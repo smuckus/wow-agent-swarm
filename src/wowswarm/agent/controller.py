@@ -252,6 +252,7 @@ class AgentLimits:
     wake_on_mail: bool = True
     wake_on_party_invite: bool = True
     wake_on_attack: bool = True
+    attack_wake_cooldown: float = 10.0
     wake_on_low_health: bool = True
 
 
@@ -490,9 +491,16 @@ def quest_target_summary(info: dict) -> dict:
 
 
 class _AttentionWatcher:
-    def __init__(self, client: HeadlessClient, limits: AgentLimits) -> None:
+    def __init__(
+        self,
+        client: HeadlessClient,
+        limits: AgentLimits,
+        *,
+        attack_wake_allowed: Callable[[], bool],
+    ) -> None:
         self.client = client
         self.limits = limits
+        self._attack_wake_allowed = attack_wake_allowed
         self._event = asyncio.Event()
         self.reason = ""
         self._unsubscribe = client.journal.subscribe(self._observe)
@@ -522,10 +530,20 @@ class _AttentionWatcher:
         own = f"0x{self.client.guid:016X}" if self.client.guid is not None else None
         if (
             self.limits.wake_on_attack
+            and self._attack_wake_allowed()
+            and self.client.attacking is None
             and kind in ("attack_started", "melee")
-            and event.get("target") == own
         ):
-            self._wake("this character was attacked")
+            target = event.get("target")
+            if target == own:
+                self._wake("this character was attacked")
+            elif any(
+                member.get("visible")
+                and member.get("distance", math.inf) <= 25
+                and member.get("guid") == target
+                for member in self.client.party["members"]
+            ):
+                self._wake("a nearby party member was attacked")
         elif self.limits.wake_on_low_health and kind == "unit_changed" and event.get("guid") == own:
             health, maximum = event.get("health"), event.get("max_health")
             if health == 0:
@@ -562,11 +580,19 @@ class AgentRunner:
         self.limits = limits or AgentLimits()
         self.memory.ensure_goal(goal)
         self.last_report: dict | None = None
+        self._attack_wake_ready_at = 0.0
 
     async def _client_state(self) -> dict:
         me = self.api.me
         if me is None:
-            raise RuntimeError("the client has no character in the world")
+            # A map/instance transition clears the old object set and rebuilds it
+            # after SMSG_NEW_WORLD. Do not turn that short server-driven gap into
+            # an agent crash; wait for this client's own object to return.
+            if not await self.client.wait_until(lambda: self.api.me is not None, timeout=10):
+                raise RuntimeError("the client has no character in the world")
+            me = self.api.me
+            if me is None:
+                raise RuntimeError("the client has no character in the world")
         compact_fields = (
             "guid",
             "type",
@@ -715,7 +741,11 @@ class AgentRunner:
         raise DecisionError("model exceeded the tool-query limit without choosing a policy")
 
     async def _run_policy(self, decision: AgentDecision, *, source: str | None = None) -> dict:
-        watcher = _AttentionWatcher(self.client, self.limits)
+        watcher = _AttentionWatcher(
+            self.client,
+            self.limits,
+            attack_wake_allowed=lambda: time.monotonic() >= self._attack_wake_ready_at,
+        )
         try:
             run = await start_policy(
                 self.api,
@@ -731,6 +761,11 @@ class AgentRunner:
             if report_task in done:
                 report = report_task.result()
             else:
+                if watcher.reason in (
+                    "this character was attacked",
+                    "a nearby party member was attacked",
+                ):
+                    self._attack_wake_ready_at = time.monotonic() + self.limits.attack_wake_cooldown
                 run.interrupt(watcher.reason)
                 report = await report_task
             wake_task.cancel()

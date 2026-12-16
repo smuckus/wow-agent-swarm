@@ -124,6 +124,23 @@ async def parse_body(opcode: int, body: bytes) -> Packet:
             message = await combat_reader.read(reader)
             if not reader.at_eof():
                 raise ValueError("trailing combat message bytes")
+        elif opcode in (0xE8, 0xEA):
+            # The generated 1.12.1 definitions read a full u64 GUID, while the
+            # server sends these controller packets with a packed GUID followed
+            # by the movement counter. A failed parse would leave the server
+            # waiting for the forced-root acknowledgement.
+            guid = await wm.read_packed_guid(reader)
+            counter = await wm.read_int(reader, 4)
+            if not reader.at_eof():
+                raise ValueError("trailing forced movement bytes")
+            message = cls(guid=guid, counter=counter)
+        elif opcode == 0x31A:
+            # The root spline notification has the same generated-layout
+            # mismatch, although it is informational and needs no ACK.
+            guid = await wm.read_packed_guid(reader)
+            if not reader.at_eof():
+                raise ValueError("trailing spline root bytes")
+            message = cls(guid=guid)
         else:
             message = await cls.read(reader, len(body))
     except Exception as exc:  # generated parsers raise all sorts of errors on bad input

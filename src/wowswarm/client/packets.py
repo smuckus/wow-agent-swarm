@@ -26,6 +26,17 @@ MSG_MOVE_TELEPORT_ACK = 0x0C7
 MSG_MOVE_SET_FACING = 0x0DA
 MSG_MOVE_WORLDPORT_ACK = 0x0DC
 MSG_MOVE_HEARTBEAT = 0x0EE
+CMSG_FORCE_RUN_SPEED_CHANGE_ACK = 0x0E3
+CMSG_FORCE_RUN_BACK_SPEED_CHANGE_ACK = 0x0E5
+CMSG_FORCE_SWIM_SPEED_CHANGE_ACK = 0x0E7
+CMSG_FORCE_MOVE_ROOT_ACK = 0x0E9
+CMSG_FORCE_MOVE_UNROOT_ACK = 0x0EB
+CMSG_MOVE_HOVER_ACK = 0x0F6
+CMSG_MOVE_FEATHER_FALL_ACK = 0x2CF
+CMSG_MOVE_WATER_WALK_ACK = 0x2D0
+CMSG_FORCE_WALK_SPEED_CHANGE_ACK = 0x2DB
+CMSG_FORCE_SWIM_BACK_SPEED_CHANGE_ACK = 0x2DD
+CMSG_FORCE_TURN_RATE_CHANGE_ACK = 0x2DF
 CMSG_PING = 0x1DC
 CMSG_AUTH_SESSION = 0x1ED
 CMSG_SET_ACTIVE_MOVER = 0x26A
@@ -71,6 +82,11 @@ LANG_COMMON = 7
 
 MOVEFLAG_NONE = 0x0
 MOVEFLAG_FORWARD = 0x1
+MOVEFLAG_MASK_MOVING = 0xF
+MOVEFLAG_ROOT = 0x1000
+MOVEFLAG_WATERWALKING = 0x10000000
+MOVEFLAG_SAFE_FALL = 0x20000000
+MOVEFLAG_HOVER = 0x40000000
 
 HORDE_RACES = {2, 5, 6, 8}  # orc, undead, tauren, troll
 
@@ -234,6 +250,23 @@ class MovementInfo:
 
 def teleport_ack(guid_packed: bytes, counter: int, timestamp: int) -> bytes:
     return guid_packed + struct.pack("<II", counter, timestamp & 0xFFFFFFFF)
+
+
+def forced_movement_ack(
+    guid: int, counter: int, info: MovementInfo, value: float | int | None = None
+) -> bytes:
+    """Acknowledge a server-directed speed or movement-state change.
+
+    In 1.12.1 these packets use a full GUID and the client's current movement
+    block. Speed changes append the accepted speed as a float; flag changes
+    append whether the state was applied as a u32.
+    """
+    body = guid_body(guid) + struct.pack("<I", counter) + info.pack()
+    if value is None:
+        return body
+    if isinstance(value, float):
+        return body + struct.pack("<f", value)
+    return body + struct.pack("<I", value)
 
 
 def pack_guid(guid: int) -> bytes:
