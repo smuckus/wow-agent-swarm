@@ -10,6 +10,7 @@
 #   scripts/server images      print the digest-pinned image references
 #   scripts/server update-images  pull upstream images and refresh the checked-in lock
 #   scripts/server compose ... any other docker compose command
+#   scripts/server agents ...  run Compose with the containerized agent overlay
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -26,6 +27,7 @@ case "$(realpath -m "$WOWSWARM_DATA_DIR")/" in
   "$repo"/*) echo "WOWSWARM_DATA_DIR must be outside the repository (R24)." >&2; exit 1 ;;
 esac
 export WOWSWARM_UID="${WOWSWARM_UID:-$(id -u)}" WOWSWARM_GID="${WOWSWARM_GID:-$(id -g)}"
+export WOWSWARM_ADMIN_BIND_ADDRESS="${WOWSWARM_ADMIN_BIND_ADDRESS:-${WOWSWARM_BIND_ADDRESS:-127.0.0.1}}"
 
 compose() {
   docker compose \
@@ -105,7 +107,8 @@ case "$cmd" in
   images)  compose config --images | sort -u ;;
   update-images) update_images ;;
   compose) compose "$@" ;;
+  agents)  compose -f "$repo/server/compose.agents.yaml" "$@" ;;
   *)
-    sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     ;;
 esac

@@ -1,0 +1,55 @@
+# Optional overlay for the containerized player-agent supervisor. Load it through
+# `scripts/server agents ...`; the base Compose stack supplies the game services
+# and private proxy/DNS names.
+services:
+  agent-swarm:
+    build:
+      context: ..
+      dockerfile: services/agent/Dockerfile
+    image: wowswarm-agent:local
+    command: ["swarm", "run", "--config", "/config/agents.json", "--data-dir", "/data"]
+    restart: unless-stopped
+    init: true
+    depends_on:
+      database:
+        condition: service_healthy
+      realmd:
+        condition: service_healthy
+      mangosd:
+        condition: service_healthy
+      navigation:
+        condition: service_started
+      dashboard:
+        condition: service_healthy
+    env_file:
+      - ${WOWSWARM_AGENT_ENV_FILE:?set WOWSWARM_AGENT_ENV_FILE to the agent password env file}
+    environment:
+      WOWSWARM_HOST: realmd
+      WOWSWARM_WORLD_HOST: mangosd
+      WOWSWARM_CLIENT_DIR: /game-client
+      WOWSWARM_NAV_URL: http://navigation:8090
+      WOWSWARM_DASHBOARD_URL: http://dashboard:8091
+      WOWSWARM_INFERENCE_URL: ${WOWSWARM_AGENT_INFERENCE_URL:?set to a reachable OpenAI-compatible inference endpoint}
+      WOWSWARM_MODEL: ${WOWSWARM_MODEL:-qwen2.5-coder:14b}
+      WOWSWARM_INFERENCE_API_KEY: ${WOWSWARM_INFERENCE_API_KEY:-}
+      WOWSWARM_INFERENCE_TIMEOUT: ${WOWSWARM_INFERENCE_TIMEOUT:-180}
+      WOWSWARM_MODEL_TEMPERATURE: ${WOWSWARM_MODEL_TEMPERATURE:-0.2}
+      WOWSWARM_MODEL_MAX_TOKENS: ${WOWSWARM_MODEL_MAX_TOKENS:-4096}
+      WOWSWARM_MODEL_REASONING_EFFORT: ${WOWSWARM_MODEL_REASONING_EFFORT:-}
+      TZ: ${TZ:-Etc/UTC}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ${WOWSWARM_CLIENT_DIR:?set WOWSWARM_CLIENT_DIR to the private client directory}:/game-client:ro
+      - ${WOWSWARM_AGENT_CONFIG:?set WOWSWARM_AGENT_CONFIG to the swarm JSON file}:/config/agents.json:ro
+      - ${WOWSWARM_AGENT_DATA_DIR:?set WOWSWARM_AGENT_DATA_DIR outside the repository}:/data
+    user: "${WOWSWARM_UID:-1000}:${WOWSWARM_GID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
+    stop_grace_period: 30s

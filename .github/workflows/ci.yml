@@ -23,3 +23,11 @@ jobs:
       - run: bash -n scripts/server
       # Tests marked `server` skip here: CI has no game data yet (see REQUIREMENTS.md R24).
       - run: uv run pytest
+
+  agent-image:
+    name: Build agent image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f services/agent/Dockerfile -t wowswarm-agent:ci .
+      - run: docker run --rm wowswarm-agent:ci --help >/dev/null

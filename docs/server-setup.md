@@ -141,8 +141,9 @@ vmangos-deploy's examples. The header of each lists what differs: a PvE realm
 
 Edit these files in place (an editor, or a script that rewrites the same file).
 Tools that replace the file instead, such as `sed -i`, leave the running
-container reading the old one until it restarts. Every published port binds to `127.0.0.1`
-unless `WOWSWARM_BIND_ADDRESS` says otherwise.
+container reading the old one until it restarts. Game ports bind to
+`WOWSWARM_BIND_ADDRESS`; MariaDB, SOAP, navigation and dashboard bind separately
+to `WOWSWARM_ADMIN_BIND_ADDRESS`. Both default to `127.0.0.1`.
 
 `scripts/server` loads `server/images.env` before `.env`; those variables pin
 both VMaNGOS images to immutable SHA-256 digests. Starting or rebuilding the
