@@ -2,7 +2,7 @@ import { WORLD, CONTINENTS, project, cluster } from "/map.js";
 
 const $ = id => document.getElementById(id);
 const show = value => value === null || value === undefined ? "—" : String(value);
-let characters = [], selected = null, grouped = [], pendingDetail = false;
+let characters = [], selected = null, grouped = [], pendingDetail = false, activityFeed = [], feedSignature = "";
 let scale = 1, offset = { x: 0, y: 0 }, fitted = false, dragging = null;
 
 function node(tag, text, className) {
@@ -322,6 +322,31 @@ async function refreshDetail() {
     if (requested === selected) $("detail").replaceChildren(node("p", "Observation unavailable; retrying…", "hint"));
   } finally { pendingDetail = false; }
 }
+function renderFeed() {
+  const signature = JSON.stringify(activityFeed);
+  if (signature === feedSignature) return;
+  feedSignature = signature;
+  const list = $("feed-list");
+  const follow = list.scrollHeight - list.scrollTop - list.clientHeight < 24;
+  const fragment = document.createDocumentFragment();
+  for (const event of activityFeed) {
+    const item = node("article", undefined, "feed-item");
+    const meta = node("div", undefined, "feed-meta");
+    const time = new Date(event.received_at * 1000).toLocaleTimeString([], {
+      hour: "2-digit", minute: "2-digit", second: "2-digit",
+    });
+    meta.append(
+      node("strong", event.name),
+      node("time", time),
+      node("span", event.kind, "feed-kind"),
+    );
+    item.append(meta, node("p", event.text));
+    fragment.append(item);
+  }
+  list.replaceChildren(fragment);
+  $("feed-count").textContent = activityFeed.length;
+  if (follow) list.scrollTop = list.scrollHeight;
+}
 async function poll() {
   const started = performance.now();
   try {
@@ -331,6 +356,8 @@ async function poll() {
       search();
       if (!$("group").hidden) renderGroup();
       renderMap();
+      activityFeed = await get("/api/activity");
+      renderFeed();
       await refreshDetail();
       $("connection").textContent = "Dashboard connected";
       $("connection").className = "";

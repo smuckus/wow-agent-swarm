@@ -19,6 +19,7 @@ from wowswarm.dashboard.areas import AreaLookup
 
 MAX_BODY = 32768
 MAX_CHARACTERS = 1000
+MAX_FEED = 200
 STALE_AFTER = 5
 EXPIRE_AFTER = 120
 AGENT_PHASES = frozenset(
@@ -150,6 +151,92 @@ def validate_agent_activity(value) -> dict | None:
     }
 
 
+def _clip_feed(text: str) -> str:
+    return text[:500]
+
+
+def _overlap(old: list[dict], new: list[dict]) -> int:
+    for size in range(min(len(old), len(new)), 0, -1):
+        if old[-size:] == new[:size]:
+            return size
+    return 0
+
+
+def _activity_changes(previous: dict | None, current: dict) -> list[tuple[str, str]]:
+    agent = current.get("agent")
+    if agent is None:
+        return []
+    old = previous.get("agent") if previous else None
+    changes: list[tuple[str, str]] = []
+    if old is None or old["goal"] != agent["goal"]:
+        changes.append(("goal", _clip_feed(f"Goal: {agent['goal']}")))
+
+    strategy = agent["strategy"]
+    strategy_changed = old is None or (
+        old["strategy"]["intent"],
+        old["strategy"]["plan"],
+        old["strategy"]["expectation"],
+    ) != (strategy["intent"], strategy["plan"], strategy["expectation"])
+    if strategy_changed and (strategy["intent"] or strategy["plan"] or strategy["expectation"]):
+        text = strategy["intent"] or "Plan updated"
+        if strategy["plan"]:
+            text += " · " + " → ".join(strategy["plan"])
+        if strategy["expectation"]:
+            text += f" · expects: {strategy['expectation']}"
+        changes.append(("plan", _clip_feed(text)))
+
+    if old is not None and old["phase"] != agent["phase"]:
+        text = agent["phase"].replace("_", " ")
+        if strategy["intent"]:
+            text += f": {strategy['intent']}"
+        changes.append(("status", _clip_feed(text)))
+
+    decision = agent["decision"]
+    if decision is not None and (old is None or old["decision"] != decision):
+        text = decision["action"]
+        if decision["skill"]:
+            text += f" using {decision['skill']}"
+        if decision["intent"]:
+            text += f": {decision['intent']}"
+        if decision["summary"]:
+            text += f" — {decision['summary']}"
+        changes.append(("decision", _clip_feed(text)))
+
+    report = agent["last_report"]
+    if report is not None and (old is None or old["last_report"] != report):
+        text = f"{report['reason']} in {report['duration']:.2f}s"
+        if report["detail"]:
+            text += f": {report['detail']}"
+        if report["result"]:
+            text += f" → {report['result']}"
+        if report["failed_actions"]:
+            text += " · failures: " + ", ".join(
+                f"{item['action']} ({item['reason']})" for item in report["failed_actions"][-3:]
+            )
+        changes.append(("policy", _clip_feed(text)))
+
+    messages = agent["messages"]
+    if old is None:
+        new_messages = messages[-3:]
+    else:
+        overlap = _overlap(old["messages"], messages)
+        new_messages = (
+            messages[overlap:]
+            if overlap
+            else ([] if old["messages"] == messages else messages[-3:])
+        )
+    for message in new_messages[-6:]:
+        if message["kind"] == "say":
+            text = f"{message['from'] or 'someone'} said: {message['text']}"
+        elif message["to"]:
+            text = f"mail to {message['to']}: {message['subject']} — {message['text']}"
+        else:
+            sender = message["from"] or "someone"
+            text = f"mail from {sender}: {message['subject']} — {message['text']}"
+        changes.append((message["kind"], _clip_feed(text)))
+    return changes
+
+
 def validate(report: object) -> dict:
     if not isinstance(report, dict):
         raise ValueError("expected an object")
@@ -228,6 +315,8 @@ class Store:
     def __init__(self, areas: AreaLookup | None = None):
         self.areas = areas
         self.entries: dict[str, tuple[float, float, dict]] = {}
+        self.feed: list[dict] = []
+        self._next_feed_id = 1
 
     def prune(self, now: float) -> None:
         for guid, (seen, _, _) in list(self.entries.items()):
@@ -238,10 +327,29 @@ class Store:
         data = validate(report)
         data["location"] = self.areas.locate(data["map"], data["position"]) if self.areas else None
         now = time.monotonic()
+        received = time.time()
         self.prune(now)
         if data["guid"] not in self.entries and len(self.entries) >= MAX_CHARACTERS:
             raise OverflowError("character limit reached")
-        self.entries[data["guid"]] = (now, time.time(), data)
+        previous = self.entries.get(data["guid"])
+        for kind, text in _activity_changes(previous[2] if previous else None, data):
+            self.feed.append(
+                {
+                    "id": self._next_feed_id,
+                    "received_at": received,
+                    "guid": data["guid"],
+                    "name": data["name"],
+                    "kind": kind,
+                    "text": text,
+                }
+            )
+            self._next_feed_id += 1
+        if len(self.feed) > MAX_FEED:
+            del self.feed[:-MAX_FEED]
+        self.entries[data["guid"]] = (now, received, data)
+
+    def activity(self) -> list[dict]:
+        return copy.deepcopy(self.feed)
 
     def read(self, guid: str | None = None) -> list[dict] | dict | None:
         now = time.monotonic()
@@ -348,6 +456,8 @@ class Dashboard:
                 return 200, "text/plain", b"ok"
             if path == "/api/characters":
                 return 200, "application/json", json.dumps(self.store.read()).encode()
+            if path == "/api/activity":
+                return 200, "application/json", json.dumps(self.store.activity()).encode()
             if path.startswith("/api/characters/"):
                 data = self.store.read(path.removeprefix("/api/characters/"))
                 if data is not None:

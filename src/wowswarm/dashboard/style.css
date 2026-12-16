@@ -57,6 +57,17 @@ main { display: flex; min-height: 0; flex: 1; position: relative; }
 .group-panel > .row { margin-bottom: 10px; font-size: 12px; }
 .group-panel .row button { border: 0; background: transparent; font-size: 20px; }
 .group-panel input { font-size: 12px; margin-bottom: 4px; }
+.activity-feed { position: absolute; right: 18px; bottom: 43px; z-index: 2; width: min(360px, calc(100% - 36px)); height: 220px; display: flex; flex-direction: column; overflow: hidden; color: #e4ebe6; background: #17251df2; border: 1px solid #536457; border-radius: 9px; box-shadow: 0 10px 40px #0004; cursor: default; }
+.activity-feed > .row { flex: none; padding: 10px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.activity-feed > .row strong { letter-spacing: .3px; }
+#feed-count { color: var(--muted); font-size: 10px; }
+#feed-list { min-height: 0; overflow-y: auto; padding: 4px 12px 8px; scrollbar-color: #536d5c transparent; }
+.feed-item { padding: 7px 0; border-bottom: 1px solid #2c3c30; }
+.feed-item:last-child { border-bottom: 0; }
+.feed-meta { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 9px; }
+.feed-meta strong { color: var(--accent); }
+.feed-kind { margin-left: auto; text-transform: uppercase; letter-spacing: .5px; }
+.feed-item p { margin: 3px 0 0; font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
 #inspector { width: 380px; max-width: 100%; position: relative; padding: 24px 22px; overflow: auto; background: #121e17; border-left: 1px solid var(--line); }
 .close { position: absolute; top: 8px; right: 10px; padding: 4px 9px; font-size: 23px; border: 0; background: transparent; z-index: 1; color: var(--muted); }
 .section-heading { display: block; padding-top: 8px; }
@@ -100,4 +111,5 @@ a { color: #bbd3bc; text-underline-offset: 2px; }
   .map-controls { right: 12px; top: 14px; }
   footer { flex-wrap: wrap; padding: 8px 14px; gap: 3px; font-size: 9px; }
   .map-note { left: 8px; font-size: 9px; }
+  .activity-feed { right: 8px; bottom: 38px; width: calc(100% - 16px); height: 170px; }
 }

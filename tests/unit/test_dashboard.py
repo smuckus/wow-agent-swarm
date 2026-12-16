@@ -137,6 +137,7 @@ def test_http_ingestion_assets_validation_and_unknown_routes():
 
             assert (await request("/healthz")) == (200, b"ok")
             assert (await request("/api/characters")) == (200, b"[]")
+            assert (await request("/api/activity")) == (200, b"[]")
             assert (await request("/api/telemetry", json.dumps(report()).encode()))[0] == 204
             code, content = await request("/api/characters/42")
             assert code == 200 and json.loads(content)["stats"]["health"] == 50
@@ -199,3 +200,49 @@ def test_invalid_agent_activity_does_not_replace_last_good_state(change):
         store.put(bad)
 
     assert store.read("42")["agent"]["goal"] == "Inspect the tower"
+
+
+def test_activity_feed_deduplicates_reports_and_records_meaningful_changes():
+    store = Store()
+    first = report()
+    first["agent"] = agent_activity()
+    store.put(first)
+
+    assert [event["kind"] for event in store.activity()] == [
+        "goal",
+        "plan",
+        "decision",
+        "policy",
+        "say",
+    ]
+    assert store.activity()[0]["name"] == "Observer"
+    assert "Inspect the tower" in store.activity()[0]["text"]
+    store.put(copy.deepcopy(first))
+    assert len(store.activity()) == 5
+
+    update = copy.deepcopy(first)
+    update["agent"]["phase"] = "thinking"
+    update["agent"]["strategy"]["intent"] = "Check the notice board"
+    update["agent"]["decision"]["action"] = "run_policy"
+    update["agent"]["decision"]["intent"] = "Read the notice"
+    update["agent"]["last_report"]["result"] = '{"result":"read"}'
+    update["agent"]["messages"].append(
+        {
+            "kind": "mail",
+            "from": "Brenna",
+            "to": "",
+            "subject": "Deadmines",
+            "text": "Meet in Stormwind",
+        }
+    )
+    store.put(update)
+
+    assert [event["kind"] for event in store.activity()[5:]] == [
+        "plan",
+        "status",
+        "decision",
+        "policy",
+        "mail",
+    ]
+    assert "Check the notice board" in store.activity()[5]["text"]
+    assert "Meet in Stormwind" in store.activity()[-1]["text"]
