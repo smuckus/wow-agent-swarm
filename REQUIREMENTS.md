@@ -15,7 +15,8 @@ Run a private WoW Classic (1.12.1) server populated by a swarm of characters. Ea
 ### 2.2 Agents and clients
 - **R3.** Each agent controls exactly one game client and character, and has its own goals.
 - **R4. Information boundary:** an agent only knows what its own client receives from the server. Agents never see server internals, other agents' state, or observer/dashboard data.
-- **R5. Communication:** agents talk to each other only through **/say** and **in-game mail**. Whisper, guild chat and other channels are not available. *(Party invites and party chat: open, see section 6.)*
+- **R5. Communication:** agents talk to each other only through **/say** and **in-game mail**. Whisper, guild chat, party chat and other channels are not available.
+  - **R5a. Parties are a game mechanic, not a channel:** agents may form parties, since dungeons need them (R7), but only in person. An agent can invite only a player its client currently sees within /say range (never by name), and receives an invite only when the inviter is within that range; any other invite is declined automatically. Party chat is not available. Party members' health, position and zone are visible only while the member is within the client's visibility range, like any other unit. Raid target icons count only on visible units, and server-side matchmaking (meeting stones, group finder) is not available.
 - **R6. Starting knowledge:** agents start with roughly what a new player knows: how to use the controls and how to observe events around them. Knowledge the model already has about WoW from pretraining is acceptable.
 - **R7. Cooperation:** some goals can only be achieved by several agents working together, e.g. clearing a dungeon.
 
@@ -63,11 +64,12 @@ Run a private WoW Classic (1.12.1) server populated by a swarm of characters. Ea
 | Event journal | The headless client records everything it receives: combat and cast results, chat, mail, units appearing and leaving, position, health/mana, loot, quest updates. Code (not the model) summarizes the period since the last call, e.g. "hit Kobold Vermin 6× for 54; it died at 0:14; looted 3c"; chat is kept word for word. A `query_journal` tool returns raw events for a time window | Implements R25. Summaries keep prompts small; drill-down covers the rest. |
 | Policy API (`g`) | A small async Python API at the physical-primitive level: `me`, `nearest`, `move_to` (with pathfinding), `face`, `target`, `cast`, `use_item`, `attack`, `loot`, `talk_to`/gossip/quest options, `mailbox`, `say`, `journal`, `log`. Actions return structured results with the server's failure reason (out of range, no line of sight, not enough rage, inventory full …) | `g` is the only bridge from policy code to the client, so R4 holds by construction. Skills are built by agents from these primitives, not given to them (R6). Pathfinding in `move_to` is the one notable built-in ability. |
 | Policy runtime | Policies run as coroutines in a separate sandboxed process per agent: no network or filesystem access, CPU/memory/time limits, a load-time allowlist (no imports beyond a safe set, no `open`/`exec`). When a policy ends, the runtime reports the exit reason, traceback, `g.log()` lines, failed actions and the journal summary | Implements R27. The main danger is accidental (runaway loops, memory), not malicious. Python chosen over a custom DSL because small models write Python far better. |
-| Wake triggers | The model is called again when: the policy returns or raises; a hard timeout (agent-chosen, 30–120 s) passes; health drops below a threshold or the character dies; a /say is heard nearby or mail arrives; the runtime detects something unhandled (attacked while idle, stuck with no movement progress, party invite) | A fixed timer alone would ignore conversation and surprises. Replies to /say still take a few seconds. |
+| Parties (R5a) | Enforced in the `g` API, the agents' only bridge to the client: `g.invite(unit)` takes a visible unit object, not a name; out-of-range invites are auto-declined before the agent sees them; the journal drops party-member stat updates (`SMSG_PARTY_MEMBER_STATS`) and raid icons for units outside visibility range; no party-chat or matchmaking calls exist | Formation becomes a face-to-face handshake negotiated over /say; the party then gives a shared instance, XP, loot rolls and quest sharing. Leaving a party is visible remotely, but carries about one bit and is ignored as a channel. |
+| Wake triggers | The model is called again when: the policy returns or raises; a hard timeout (agent-chosen, 30–120 s) passes; health drops below a threshold or the character dies; a /say is heard nearby or mail arrives; the runtime detects something unhandled (attacked while idle, stuck with no movement progress, party invite from a nearby player) | A fixed timer alone would ignore conversation and surprises. Replies to /say still take a few seconds. |
 | Memory | Episodic, semantic (beliefs with confidence and source), procedural (a skill library of working policies, saved as named, parameterized code) and social memory; periodic reflection | Learning through memory first. Fine-tuning possible later, but must respect R11. |
 | Inference | vLLM serving the model; an LLM gateway such as LiteLLM routing one logical model name to an ordered list of backends with failover | Backends: home 4090 → rented/spot GPU → optionally a pay-per-token open-weight API. |
 | Hosting | One cloud VM running Docker Compose, one container per agent; Tailscale for private networking | Kubernetes judged unnecessary at this scale. |
-| Testing | Tier 0: unit tests and replays of recorded sessions (every push). Tier 1: real server with hand-written policies on the same `g` API and runtime the agents use, no LLM (PRs); these also serve as the scripted baseline for R22. Tier 2: real model evals, reported as success rates (nightly, self-hosted runner) | Test setup via GM commands; assertions against the DB after `.saveall`. |
+| Testing | Tier 0: unit tests and replays of recorded sessions (every push). Tier 1: real server with hand-written policies on the same `g` API and runtime the agents use, no LLM (PRs); these also serve as the scripted baseline for R22. Tier 2: real model evals, reported as success rates (nightly, self-hosted runner) | Test setup via GM commands; assertions against the DB after `.saveall`. Tier 1 covers R5a: invites to out-of-range players are impossible, out-of-range invites are auto-declined, out-of-range party-member updates never reach the journal, and an in-range invite plus acceptance yields a party in the DB. |
 | CI / data | Public repo + private GHCR image holding the game data | PRs from forks cannot pull it and run Tier 0 only. |
 | Dev environment | WSL2 (Ubuntu) + Docker Engine + NVIDIA Container Toolkit; mirrored networking | WoW client stays on Windows. |
 | Observer | GM client plus a web dashboard (event log, agent reasoning, 2D map) | The map only shows positions reported to the observer. |
@@ -82,15 +84,13 @@ Run a private WoW Classic (1.12.1) server populated by a swarm of characters. Ea
 
 ## 6. Open questions
 
-1. Is a 1.12.1 (build 5875) client available for data extraction and GM viewing? **This blocks M0.**
-2. Can agents send and accept party invites? If so, is party chat blocked?
-3. Implementation language(s) for the client and harness.
-4. Target number of agents running at once (≈5 vs 20+).
-5. Monthly budget for the VM, GPU and any paid inference.
-6. Does an agent keep its memory when its character is deleted and recreated ("reincarnation")?
-7. Cloud provider for the VM.
-8. Should humans ever play alongside the agents?
-9. Limits on policies: shortest and longest allowed run time, and whether the agent can set its own wake triggers beyond the built-in ones.
+1. Implementation language(s) for the client and harness.
+2. Target number of agents running at once (≈5 vs 20+).
+3. Monthly budget for the VM, GPU and any paid inference.
+4. Does an agent keep its memory when its character is deleted and recreated ("reincarnation")?
+5. Cloud provider for the VM.
+6. Should humans ever play alongside the agents?
+7. Limits on policies: shortest and longest allowed run time, and whether the agent can set its own wake triggers beyond the built-in ones.
 
 ## 7. Risks and assumptions
 
