@@ -14,7 +14,7 @@ from wowswarm.agent.controller import (
     system_prompt,
 )
 from wowswarm.agent.memory import AgentMemory
-from wowswarm.client.client import HeadlessClient
+from wowswarm.client.client import ClientError, HeadlessClient
 from wowswarm.client.objects import Position, WorldObject
 from wowswarm.config import ServerSettings
 from wowswarm.policy.api import METHODS
@@ -190,6 +190,107 @@ def test_inference_outage_pauses_without_losing_memory_then_resumes(tmp_path):
         pause_events = client.journal.query(["agent_paused", "agent_resumed"])
         assert [event["kind"] for event in pause_events] == ["agent_paused", "agent_resumed"]
         assert memory.goal == "Keep this goal" and memory.strategy["plan"] == ["Resume safely"]
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_game_server_outage_reconnects_without_losing_the_goal_or_plan(tmp_path):
+    async def scenario():
+        client = offline_client()
+        client.closed.set()
+        attempts = []
+
+        async def reconnect():
+            attempts.append(len(attempts) + 1)
+            if len(attempts) == 1:
+                raise ClientError("server is still down")
+            client.journal.record("reconnected", character="Kalore")
+            client.closed.clear()
+
+        client.reconnect = reconnect
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend(
+            [
+                {
+                    "action": "run_policy",
+                    "intent": "Continue the interrupted goal",
+                    "plan": ["Resume after the game returns"],
+                    "policy": "async def policy(g):\n    return g.me['name']\n",
+                }
+            ]
+        )
+        runner = AgentRunner(
+            client,
+            backend,
+            memory,
+            goal="Keep this goal through the outage",
+            limits=AgentLimits(
+                reconnect_retry_initial=0.01,
+                reconnect_retry_max=0.02,
+                wake_on_say=False,
+                wake_on_mail=False,
+                wake_on_party_invite=False,
+                wake_on_attack=False,
+                wake_on_low_health=False,
+            ),
+        )
+        result = await runner.run(max_model_calls=1)
+        assert attempts == [1, 2]
+        assert result.policy_runs == 1
+        assert result.last_report["result"] == "Kalore"
+        assert memory.goal == "Keep this goal through the outage"
+        assert memory.strategy["plan"] == ["Resume after the game returns"]
+        events = client.journal.query(["agent_paused", "agent_reconnect_failed", "agent_resumed"])
+        assert [event["kind"] for event in events] == [
+            "agent_paused",
+            "agent_reconnect_failed",
+            "agent_resumed",
+        ]
+        assert events[0]["source"] == "game" and events[-1]["source"] == "game"
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_disconnect_interrupts_a_running_policy_then_reconnects_before_continuing(tmp_path):
+    async def scenario():
+        client = offline_client()
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        attempts = []
+
+        async def reconnect():
+            attempts.append(1)
+            client.journal.record("reconnected", character="Kalore")
+            client.closed.clear()
+
+        client.reconnect = reconnect
+        backend = ScriptedBackend(
+            [
+                {
+                    "action": "run_policy",
+                    "intent": "Keep observing",
+                    "plan": ["Wait until something happens"],
+                    "policy": (
+                        "async def policy(g):\n    g.log('waiting')\n    await g.sleep(30)\n"
+                    ),
+                },
+                {"action": "finish", "summary": "The connection returned"},
+            ]
+        )
+        runner = AgentRunner(client, backend, memory, goal="Survive a disconnect")
+        task = asyncio.create_task(runner.run(max_model_calls=2))
+        assert await client.wait_until(lambda: client.journal.query(["policy_log"]))
+        client.journal.record("disconnected", reason="test outage")
+        client.closed.set()
+
+        result = await asyncio.wait_for(task, 10)
+        assert result.reason == "model_finished"
+        assert result.policy_runs == 1 and attempts == [1]
+        episode = memory.recent_episodes()[0]
+        assert episode["report"]["reason"] == "interrupted"
+        assert episode["report"]["detail"] == "the game server disconnected"
+        assert client.journal.query(["reconnected"])
         memory.close()
 
     asyncio.run(scenario())

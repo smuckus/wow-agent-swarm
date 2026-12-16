@@ -181,6 +181,12 @@ class PartyMixin:
         self._discarded_raid_targets = 0
         self._party_actions = asyncio.Lock()
 
+    def _reset_party_observations(self) -> None:
+        self._group = None
+        self._party_invitation = None
+        self._party_member_stats.clear()
+        self._visible_raid_targets.clear()
+
     # --------------------------------------------------------------- visibility
 
     def _party_player_in_say_range(self, guid: int):

@@ -60,6 +60,12 @@ class Journal:
             self._file.close()
             self._file = None
 
+    def reopen(self) -> None:
+        """Continue appending after a client returns from a closed connection."""
+        if self.path and self._file is None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._file = self.path.open("a", encoding="utf-8")
+
     @staticmethod
     def load(path: str | Path) -> list[dict[str, Any]]:
         with Path(path).open(encoding="utf-8") as f:
