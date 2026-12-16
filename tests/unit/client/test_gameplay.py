@@ -388,3 +388,31 @@ def test_face_turns_towards_the_observed_unit_without_changing_position():
         assert len(sent) == 1
 
     asyncio.run(scenario())
+
+
+def test_attack_sensitive_move_stops_at_the_server_reported_attack():
+    async def scenario():
+        client = client_with_unit()
+        client.map_id = 389
+        client.run_speed = 2.0
+        sent = []
+
+        class Connection:
+            def send(self, opcode, body):
+                sent.append((opcode, body))
+
+            async def drain(self):
+                pass
+
+        client.conn = Connection()
+        moving = asyncio.create_task(client.move_to(20, 0, 0, pathfind=False, stop_on_attack=True))
+        assert await client.wait_until(lambda: bool(sent))
+        await asyncio.sleep(0.05)
+        client._on_SMSG_ATTACKSTART(wm.SMSG_ATTACKSTART(attacker=99, victim=client.guid))
+
+        result = await asyncio.wait_for(moving, 2)
+        assert result["result"] == "interrupted"
+        assert sent[-1][0] == packets.MSG_MOVE_STOP
+        assert struct.unpack_from("<I", sent[-1][1])[0] == packets.MOVEFLAG_NONE
+
+    asyncio.run(scenario())

@@ -30,8 +30,11 @@ For example, `await g.talk_to(npc)` and `await g.use_item(item)` work directly.
 The client resolves the value only against its observed state and still enforces
 all visibility, inventory and distance rules.
 
-Movement always uses pathfinding. Combat, loot, quest, gossip and mail controls
-have the signatures and structured results documented in `headless-client.md`.
+Movement always uses pathfinding. `move_to(..., stop_on_attack=True)` makes the
+route return `interrupted` when an observed attack reaches this character or a
+nearby party member, so a policy can handle a pull before continuing. Combat,
+loot, quest, gossip and mail controls have the signatures and structured
+results documented in `headless-client.md`.
 Only explicitly allowlisted actions are forwarded; connection management,
 credentials, raw packets, GM tools and arbitrary client methods are not API
 controls.

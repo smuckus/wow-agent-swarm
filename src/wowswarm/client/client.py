@@ -97,6 +97,8 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         self._tasks: list[asyncio.Task] = []
         self._cinematic: asyncio.Task | None = None
         self._last_movement_at = -math.inf  # time.monotonic() of the last movement message
+        self._interrupt_movement_on_attack = False
+        self._move_interrupted_locally = False
         self._waiters: list[tuple[Callable[[Packet], bool], asyncio.Future]] = []
         self._creature_names: dict[int, str] = {}
         self._gameobject_names: dict[int, str] = {}
@@ -280,6 +282,8 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         self._movement_flags = 0
         self._last_movement_at = -math.inf
         self._move_interrupted = False
+        self._interrupt_movement_on_attack = False
+        self._move_interrupted_locally = False
         self._reset_gameplay_observations()
         self._reset_quest_observations()
         self._reset_mail_observations()
@@ -736,6 +740,20 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         await self.conn.drain()
         self.journal.record("said", message=message)
 
+    def _interrupt_movement_on_incoming_attack(self, target: int) -> None:
+        """Stop an attack-sensitive route when combat reaches this nearby group."""
+        if not self._interrupt_movement_on_attack:
+            return
+        if target != self.guid and not any(
+            member.get("visible")
+            and member.get("distance", math.inf) <= 25
+            and member.get("guid") == f"0x{target:016X}"
+            for member in self.party["members"]
+        ):
+            return
+        self._move_interrupted = True
+        self._move_interrupted_locally = True
+
     def _movement_info(self) -> packets.MovementInfo:
         """The movement block the client would send in its current state."""
         assert self.position is not None
@@ -751,7 +769,14 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         self._last_movement_at = time.monotonic()
         return self._movement_info().pack()
 
-    async def move_to(self, x: float, y: float, z: float, pathfind: bool = True) -> dict:
+    async def move_to(
+        self,
+        x: float,
+        y: float,
+        z: float,
+        pathfind: bool = True,
+        stop_on_attack: bool = False,
+    ) -> dict:
         """Run to (x, y, z) the way a real client does: start, a heartbeat every 0.5 s,
         a facing update at each turn, stop.
 
@@ -780,7 +805,12 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
                 status = path.status
             else:
                 points = [start, (x, y, z)]
-            result = await self._follow(points, goal)
+            previous = self._interrupt_movement_on_attack
+            self._interrupt_movement_on_attack = stop_on_attack
+            try:
+                result = await self._follow(points, goal)
+            finally:
+                self._interrupt_movement_on_attack = previous
             if result["result"] == "arrived" and status == "partial":
                 result["result"] = "partial"
             return result
@@ -835,6 +865,7 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
             )
 
         self._move_interrupted = False
+        self._move_interrupted_locally = False
         self.journal.record(
             "move_started", to=goal.rounded(), distance=round(total, 1), turns=len(legs) - 1
         )
@@ -867,6 +898,11 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
             wake = min(began + corner / self.run_speed, last_sent + HEARTBEAT_INTERVAL_S)
             await asyncio.sleep(max(0.0, wake - now))
             if self._move_interrupted or self.closed.is_set():
+                now = time.monotonic()
+                if self._move_interrupted_locally and not self.closed.is_set():
+                    self.position = at(min(total, (now - began) * self.run_speed))
+                    self.conn.send(packets.MSG_MOVE_STOP, self._movement(packets.MOVEFLAG_NONE))
+                    await self.conn.drain()
                 self.journal.record("move_interrupted", position=self.position.rounded())
                 return {"result": "interrupted", "position": self.position.rounded()}
             now = time.monotonic()

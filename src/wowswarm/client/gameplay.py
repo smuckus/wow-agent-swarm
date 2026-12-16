@@ -275,6 +275,7 @@ class GameplayMixin:
     def _on_SMSG_ATTACKSTART(self, m):
         if m.attacker == self.guid:
             self.attacking = m.victim
+        self._interrupt_movement_on_incoming_attack(m.victim)
         self.journal.record(
             "attack_started", attacker=guid_text(m.attacker), target=guid_text(m.victim)
         )
@@ -287,6 +288,7 @@ class GameplayMixin:
         )
 
     def _on_SMSG_ATTACKERSTATEUPDATE(self, m):
+        self._interrupt_movement_on_incoming_attack(m.target)
         self.journal.record(
             "melee",
             attacker=guid_text(m.attacker),

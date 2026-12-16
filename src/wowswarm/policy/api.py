@@ -190,8 +190,8 @@ class GameAPI:
             raise ValueError("sleep duration must be finite and nonnegative")
         await asyncio.sleep(seconds)
 
-    async def move_to(self, x, y, z):
-        return copy.deepcopy(await self._client.move_to(x, y, z))
+    async def move_to(self, x, y, z, stop_on_attack=False):
+        return copy.deepcopy(await self._client.move_to(x, y, z, stop_on_attack=stop_on_attack))
 
     async def say(self, message):
         await self._client.say(message)
