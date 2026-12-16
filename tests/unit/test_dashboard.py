@@ -115,11 +115,16 @@ def test_http_ingestion_assets_validation_and_unknown_routes():
                 "/",
                 "/app.js",
                 "/map.js",
+                "/zonemap.js",
                 "/style.css",
                 "/maps/kalimdor.svg",
                 "/maps/eastern-kingdoms.svg",
             ]:
                 assert (await request(path))[0] == 200
             assert (await request("/../../config.py"))[0] == 404
+            # Without extracted data there are no zone maps.
+            assert (await request("/api/zones/0/12"))[0] == 404
+            assert (await request("/api/continents")) == (200, b"[]")
+            assert (await request("/zone-art/0-12.jpg"))[0] == 404
 
     asyncio.run(scenario())

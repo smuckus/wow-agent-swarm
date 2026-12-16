@@ -1,9 +1,11 @@
+import asyncio
+import json
 import struct
 
 import pytest
 
-from wowswarm.dashboard.areas import AreaLookup, read_areas
-from wowswarm.dashboard.server import Store
+from wowswarm.dashboard.areas import AreaLookup, read_areas, read_world_map_areas
+from wowswarm.dashboard.server import Dashboard, Store
 
 
 def write_areas(root, rows=None):
@@ -117,3 +119,141 @@ def test_parent_cycles_are_not_reported_as_real_zones(tmp_path):
     write_areas(tmp_path, [(10, 0, 11, 100, "A"), (11, 0, 10, 101, "B")])
     write_tile(tmp_path)
     assert AreaLookup(tmp_path).locate(0, {"x": -10, "y": -10}) is None
+
+
+def write_frames(root, frames=((1, 0, 10, 0.0, -533.3333, 0.0, -266.6667),)):
+    strings = b"\0Name\0"
+    records = b"".join(struct.pack("<4I4f", row, m, a, 1, *edges) for row, m, a, *edges in frames)
+    path = root / "5875/dbc/WorldMapArea.dbc"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(
+        struct.pack("<4s4I", b"WDBC", len(frames), 8, 32, len(strings)) + records + strings
+    )
+    return path
+
+
+def decode(zone):
+    cells = []
+    for value, count in zip(zone["cells"][::2], zone["cells"][1::2], strict=True):
+        cells += [value] * count
+    return cells
+
+
+def test_zone_map_samples_frame_north_up_with_neighbors(tmp_path):
+    write_areas(
+        tmp_path,
+        [
+            (10, 0, 0, 100, "Test Zone"),
+            (11, 0, 10, 101, "Test Village"),
+            (20, 0, 0, 102, "Neighbor Zone"),
+        ],
+    )
+    cells = [100] * 256
+    for gx in range(16):
+        cells[gx * 16] = 101  # westmost column (largest world Y) is the village
+        cells[gx * 16 + 15] = 102  # eastmost column belongs to the neighbor
+    write_tile(tmp_path, cells)
+    write_frames(tmp_path)
+    zone = AreaLookup(tmp_path).zone_map(0, 10)
+    assert (zone["name"], zone["columns"], zone["rows"]) == ("Test Zone", 16, 8)
+    assert zone["bounds"]["left"] == 0 and zone["bounds"]["bottom"] == pytest.approx(-266.6667)
+    names = ["", *(f"{a['name']}:{a['inside']}" for a in zone["areas"])]
+    grid = decode(zone)
+    assert len(grid) == 16 * 8
+    for row in range(8):
+        line = [names[v] for v in grid[row * 16 : row * 16 + 16]]
+        assert line[0] == "Test Village:True"  # west is drawn on the left
+        assert line[15] == "Neighbor Zone:False"
+        assert set(line[1:15]) == {"Test Zone:True"}
+    assert AreaLookup(tmp_path).zone_map(0, 11) is None  # no frame for a subzone
+
+
+def test_zone_map_needs_frame_and_terrain(tmp_path):
+    write_areas(tmp_path)
+    assert AreaLookup(tmp_path).zone_map(0, 10) is None  # no WorldMapArea.dbc
+    write_frames(tmp_path)
+    assert AreaLookup(tmp_path).zone_map(0, 10) is None  # no tiles in the frame
+    # Continents are kept under area 0 but never served as zones; inverted frames drop.
+    path = write_frames(
+        tmp_path, ((1, 0, 0, 0, -1, 0, -1), (2, 0, 10, -1, 0, 0, -1), (3, 1, 14, 5, 1, 5, 1))
+    )
+    assert list(read_world_map_areas(path)) == [(0, 0), (1, 14)]
+    assert AreaLookup(tmp_path).zone_map(0, 0) is None
+    path.write_bytes(path.read_bytes()[:-1])
+    with pytest.raises(ValueError):
+        read_world_map_areas(path)
+
+
+def test_zone_route(tmp_path):
+    write_areas(tmp_path)
+    write_tile(tmp_path)
+    write_frames(tmp_path)
+    app = Dashboard()
+    app.store.areas = AreaLookup(tmp_path)
+
+    class Reader:
+        def __init__(self, path):
+            self.raw = f"GET {path} HTTP/1.1\r\nHost: x\r\n\r\n".encode()
+
+        async def readuntil(self, _):
+            return self.raw
+
+    def get(path):
+        return asyncio.run(app.route(Reader(path)))
+
+    status, mime, body = get("/api/zones/0/10")
+    assert (status, mime) == (200, "application/json")
+    assert json.loads(body)["areas"][0]["name"] == "Test Village"
+    assert json.loads(body)["art"] is None
+    assert get("/api/zones/0/99")[0] == 404
+    for bad in ("/api/zones/0", "/api/zones/0/10/1", "/api/zones/x/10", "/api/zones/0/-1"):
+        with pytest.raises(ValueError):
+            get(bad)
+
+
+def test_zone_and_continent_art_are_served_only_from_the_art_folder(tmp_path, monkeypatch):
+    data, art = tmp_path / "data", tmp_path / "art"
+    write_areas(data)
+    write_tile(data)
+    write_frames(data, ((1, 0, 10, 0.0, -533.3333, 0.0, -266.6667), (2, 0, 0, 1, -1, 1, -1)))
+    art.mkdir()
+    jpeg = b"\xff\xd8\xff\xe0 fake jpeg"
+    (art / "0-10.jpg").write_bytes(jpeg)
+    (art / "0-0.jpg").write_bytes(jpeg)
+    (art / "0-11.jpg").write_bytes(b"not a jpeg")
+    (tmp_path / "secret.jpg").write_bytes(jpeg)
+    monkeypatch.setenv("WOWSWARM_DASHBOARD_ART_DIR", str(art))
+    app = Dashboard()
+    app.store.areas = AreaLookup(data)
+
+    class Reader:
+        def __init__(self, path):
+            self.raw = f"GET {path} HTTP/1.1\r\nHost: x\r\n\r\n".encode()
+
+        async def readuntil(self, _):
+            return self.raw
+
+    def get(path):
+        return asyncio.run(app.route(Reader(path)))
+
+    assert json.loads(get("/api/zones/0/10")[2])["art"] == "/zone-art/0-10.jpg"
+    assert get("/zone-art/0-10.jpg") == (200, "image/jpeg", jpeg)
+    continents = json.loads(get("/api/continents")[2])
+    assert continents == [
+        {
+            "map": 0,
+            "bounds": {"left": 1, "right": -1, "top": 1, "bottom": -1},
+            "art": "/zone-art/0-0.jpg",
+        }
+    ]
+    for path in (
+        "/zone-art/0-11.jpg",  # not a JPEG
+        "/zone-art/../secret.jpg",
+        "/zone-art/0-10.png",
+        "/zone-art/0-10.jpg.bak",
+        "/zone-art/0--10.jpg",
+        "/zone-art/0-99.jpg",
+    ):
+        assert get(path)[0] == 404, path
+    (art / "0-0.jpg").unlink()
+    assert json.loads(get("/api/continents")[2]) == []

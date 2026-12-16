@@ -22,9 +22,10 @@ from wowswarm.dashboard.server import Dashboard
 
 
 def fixture_data(root):
-    strings = b"\0Test Zone\0Test Village\0"
+    strings = b"\0Test Zone\0Test Village\0Neighbor Zone\0"
     rows = []
-    for area_id, parent, flag, offset in [(10, 0, 100, 1), (11, 10, 101, 11)]:
+    areas = [(10, 0, 100, 1), (11, 10, 101, 11), (20, 0, 102, 24)]
+    for area_id, parent, flag, offset in areas:
         row = [0] * 25
         row[:4] = area_id, 0, parent, flag
         row[11] = offset
@@ -32,13 +33,22 @@ def fixture_data(root):
     dbc = root / "5875/dbc/AreaTable.dbc"
     dbc.parent.mkdir(parents=True)
     dbc.write_bytes(
-        struct.pack("<4s4I", b"WDBC", 2, 25, 100, len(strings)) + b"".join(rows) + strings
+        struct.pack("<4s4I", b"WDBC", 3, 25, 100, len(strings)) + b"".join(rows) + strings
+    )
+    # Zone frame covering tile (32, 32): world Y 0..-533 west-to-east, X 0..-355.
+    strings = b"\0TestZone\0"
+    frame = struct.pack("<4I4f", 1, 0, 10, 1, 0, -533.3333, 0, -355.5555)
+    (root / "5875/dbc/WorldMapArea.dbc").write_bytes(
+        struct.pack("<4s4I", b"WDBC", 1, 8, 32, len(strings)) + frame + strings
     )
     maps = root / "maps"
     maps.mkdir()
+    # The eastern quarter (cell gy >= 12) belongs to a neighboring zone.
+    cells = [102 if index % 16 >= 12 else 101 for index in range(256)]
     (maps / "0003232.map").write_bytes(
-        struct.pack("<4s4s8I", b"MAPS", b"z1.4", 40, 8, 0, 0, 0, 0, 0, 0)
-        + struct.pack("<4sHH", b"AREA", 1, 101)
+        struct.pack("<4s4s8I", b"MAPS", b"z1.4", 40, 520, 0, 0, 0, 0, 0, 0)
+        + struct.pack("<4sHH", b"AREA", 0, 101)
+        + struct.pack("<256H", *cells)
     )
 
 
@@ -71,7 +81,7 @@ def main():
 
 
 def run_browser(base):
-    def send(index, map_id=0):
+    def send(index, map_id=0, x=-10, o=0):
         report = {
             "guid": str(index),
             "name": f"Synthetic{index:03}",
@@ -81,7 +91,7 @@ def run_browser(base):
             "level": 12,
             "map": map_id,
             "observed_at": 1,
-            "position": {"x": -10, "y": -10, "z": 4, "o": 0},
+            "position": {"x": x, "y": -10, "z": 4, "o": o},
             "stats": {"health": 240, "max_health": 300},
             "quests": [
                 {
@@ -152,8 +162,18 @@ def run_browser(base):
             page.locator("#group-search").fill("Synthetic099")
             page.get_by_role("button", name="Synthetic099", exact=False).click()
             expect(page.locator("#detail h2")).to_have_text("Synthetic099")
-            expect(page.locator("#detail .map")).to_have_text("Test Zone / Test Village")
-            expect(page.locator("#detail")).to_contain_text("A known quest")
+            caption = page.locator("#zone-caption")
+            expect(caption).to_have_text("Test Zone · Test Village · 1.9, 2.8")
+            expect(page.locator("#zone-map")).to_be_visible()
+            expect(page.locator("#quests")).to_contain_text("A known quest")
+            pixels = "() => document.getElementById('zone-map').toDataURL()"
+            still = page.evaluate(pixels)
+            send(99, x=-150, o=1.5)
+            expect(caption).to_have_text("Test Zone · Test Village · 1.9, 42.2")
+            page.wait_for_timeout(1200)  # let the cursor finish gliding
+            assert page.evaluate(pixels) != still, "cursor should move on the zone map"
+            page.get_by_role("button", name="Whole zone").click()
+            expect(page.get_by_role("button", name="Follow")).to_be_visible()
             assert details
             page.screenshot(path="/tmp/wowswarm-map-selected.png", full_page=True)
             page.get_by_role("button", name="Close character details").click()
@@ -163,7 +183,8 @@ def run_browser(base):
             expect(page.locator("#roster button")).to_have_count(1)
             page.keyboard.press("Enter")
             expect(page.locator("#detail h2")).to_have_text("Synthetic101")
-            expect(page.locator("#detail")).to_contain_text("Map 33")
+            expect(page.locator("#zone-status")).to_contain_text("No zone map here")
+            expect(page.locator("#zone-map")).to_be_hidden()
             page.get_by_role("button", name="Close character details").click()
             page.get_by_role("button", name="Reset", exact=True).click()
             before = page.locator("#stage").get_attribute("style")
@@ -176,10 +197,25 @@ def run_browser(base):
             assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
             page.screenshot(path="/tmp/wowswarm-map-mobile.png", full_page=True)
             expect(page.locator(".pin.stack.stale")).to_be_visible(timeout=9000)
+            # Client art mode (exact WorldMapArea frames) through the shipped module.
+            exact = page.evaluate("""async () => {
+                const {useClientArt, project, WORLD} = await import('/map.js');
+                const frame = {left: 1000, right: -1000, top: 500, bottom: -500};
+                if (useClientArt([{map: 0, bounds: frame, art: 'x'}])) return 'partial';
+                useClientArt([0, 1].map(map => ({map, bounds: frame, art: 'x'})));
+                return {world: WORLD.width, center: project({map: 0, position: {x: 0, y: 0}}),
+                    nw: project({map: 1, position: {x: 500, y: 1000}}),
+                    outside: project({map: 0, position: {x: 501, y: 0}})};
+            }""")
+            assert exact["world"] == 1480 and exact["outside"] is None
+            assert exact["center"] == {"x": 740 + 370, "y": exact["center"]["y"]}
+            assert abs(exact["center"]["y"] - 740 * 668 / 1002 / 2) < 1e-9
+            assert exact["nw"] == {"x": 0, "y": 0}
             assert not errors, errors
             print(
                 "Browser checks passed: artwork, map projection, clustering, bounded groups, "
-                "Ctrl+F, off-map search, selection, zone/subzone, zoom, mobile, stale state."
+                "Ctrl+F, off-map search, selection, zone/subzone, zone map cursor, zoom, mobile, "
+                "stale state."
             )
         finally:
             browser.close()

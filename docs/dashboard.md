@@ -25,21 +25,65 @@ matches name, class, race, GUID, zone, and subzone. Details stay closed until a
 character is selected. Instance maps or missing positions remain searchable and
 are counted as off-map; no outdoor location is invented for them.
 
-The bundled continent drawings are by Syrio under CC BY-SA 4.0; the footer links
-to the sources and license, with full credits in
-`src/wowswarm/dashboard/maps/NOTICE.md`. These are unmodified fan maps that
-include later-era geography. Pin placement uses approximate city control points,
-not game-map calibration; exact reported coordinates remain in the inspector.
-There are no external map requests, Node/npm packages, frontend build steps, or
-browser rendering inside the container. JavaScript runs in the viewer's browser.
+## Map art from your client
+
+The world and zone maps look best with the art from your own 1.12.1 client:
+
+```bash
+scripts/server zone-art
+```
+
+This reads the MPQs that `scripts/server extract` already copied to
+`$WOWSWARM_DATA_DIR/mangosd/client-data/Data` and writes one 1002×668 JPEG per
+zone and continent (51 files, ~11 MB, about 20 seconds) to
+`$WOWSWARM_DATA_DIR/dashboard/zone-art`. Zone maps are composed fully explored:
+the base tiles plus every `WorldMapOverlay.dbc` region. Only the stock
+`patch.MPQ`, `interface.MPQ` and `dbc.MPQ` are read; custom `patch-N.MPQ` files are
+ignored. The tools (`mpyq`, Pillow) are fetched by `uv run --with` for this step
+only; the dashboard image is unchanged. Restart the dashboard afterwards.
+
+This art is client data: it stays in your private data directory, mounted
+read-only, and must never be committed or published (REQUIREMENTS.md R24). The
+dashboard serves only `<map>-<area>.jpg` files from that folder.
+
+With the art, the world map shows both continents as in-game and projects pins
+exactly through each continent's `WorldMapArea.dbc` frame. Without it (a fresh
+checkout, CI, or before running the step), the dashboard falls back to bundled
+fan drawings by Syrio under CC BY-SA 4.0. The footer then links to the sources
+and license, with full credits in `src/wowswarm/dashboard/maps/NOTICE.md`. Those
+are unmodified fan maps that include later-era geography, so their pins use
+approximate city control points. In both modes, there are no external map
+requests, Node/npm packages, frontend build steps, or browser rendering inside
+the container. JavaScript runs in the viewer's browser.
 
 Select a character to see race, class, gender, level, health/resources, experience,
-zone/subzone names, map ID, coordinates/facing and the 20-slot quest log. Quest
+a zone map with the character's cursor, and the 20-slot quest log. Quest
 IDs, packed objective counters, completion/failure flags and raw expiry values come from update fields
 already received by the client. Item totals and objective descriptions are not
 inferred. Titles appear only if a quest-capable client has already learned them;
 the dashboard never requests quest data from the server. Zero active quests is
 shown as an empty log.
+
+## Zone map
+
+The inspector shows the selected character's zone, framed by `WorldMapArea.dbc`
+exactly like the in-game zone map: the client's art when `scripts/server zone-art`
+has been run, otherwise a schematic. An arrow marks the character and points along
+its reported facing; it glides between one-second reports, leaves a short dotted
+trail, and snaps instead of gliding across jumps over 150 yards. **Follow**
+(default) centers on the character about 1,300 yards across, never enlarging
+client art past 1.5× its own pixels; **Whole zone** shows the full frame. The
+caption gives zone/subzone and in-game style percentage coordinates; hovering the
+map shows raw world coordinates.
+
+The schematic is drawn from the same extracted terrain area cells used for zone
+labels (about 33 yards per cell): named subzones are tinted and labeled, the
+zone's border is drawn heavier, and neighboring zones appear in grey. It has no
+terrain shading, roads or buildings, and city/cave interiors follow outdoor
+terrain cells. Instances, the sea, and zones without a world-map frame show a
+short note instead. The browser fetches each zone once
+(`GET /api/zones/<map>/<zone>`); the dashboard caches up to 16 sampled zones (at
+most 320 columns, ~55 KB for The Barrens).
 
 ## Cadence and load
 
@@ -62,11 +106,12 @@ shown as an empty log.
 
 Zone and subzone labels are resolved inside the dashboard from each reported
 map/coordinate using read-only mounts of the extracted `maps/` area sections and
-`5875/dbc/AreaTable.dbc`. The reader caches at most 256 small tile records; it
-loads no heights or collision meshes. Labels follow outdoor terrain cells, so
-building/cave subzones that depend on WMO overrides can differ from the in-game
-UI. Missing or incompatible data shows "Zone unavailable" rather than guessing
-from a character's saved/login position. No game data is committed to the repo.
+`5875/dbc/AreaTable.dbc`, plus `WorldMapArea.dbc` for zone-map frames. The reader
+caches at most 256 small tile records; it loads no heights or collision meshes.
+Labels follow outdoor terrain cells, so building/cave subzones that depend on WMO
+overrides can differ from the in-game UI. Missing or incompatible data shows "Zone
+unavailable" rather than guessing from a character's saved/login position. No game
+data is committed to the repo.
 
 The service makes **no game-server requests**: no SQL, SOAP, forced saves, extra
 in-game messages, or changes to the world's save interval. Browser tabs add work
@@ -79,6 +124,7 @@ only to the dashboard. Game credentials and nearby objects are never reported.
 | `WOWSWARM_DASHBOARD_PORT` | `8091` | Host port published by Compose |
 | `WOWSWARM_DASHBOARD_URL` | `http://127.0.0.1:8091` | Base URL used by headless clients; empty disables telemetry |
 | `WOWSWARM_DASHBOARD_DATA_DIR` | unset outside Compose; `/data` in container | Extracted data root for zone labels |
+| `WOWSWARM_DASHBOARD_ART_DIR` | `<data dir>/zone-art` | Map art from `scripts/server zone-art` |
 | `WOWSWARM_BIND_ADDRESS` | `127.0.0.1` | Bind address shared with the other Compose services |
 
 Clients running inside the Compose network can use `http://dashboard:8091`.
