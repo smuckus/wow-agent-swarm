@@ -8,7 +8,7 @@ from wowswarm.agent.backend import (
     OpenAICompatibleBackend,
 )
 from wowswarm.agent.controller import AgentLimits, AgentResult, AgentRunner
-from wowswarm.agent.memory import AgentMemory
+from wowswarm.agent.memory import AgentMemory, SkillDraft
 
 __all__ = [
     "AgentLimits",
@@ -20,4 +20,5 @@ __all__ = [
     "InferenceUnavailable",
     "ModelReply",
     "OpenAICompatibleBackend",
+    "SkillDraft",
 ]

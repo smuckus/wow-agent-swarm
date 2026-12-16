@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from wowswarm.agent.backend import InferenceError, InferenceUnavailable, ModelBackend
-from wowswarm.agent.memory import AgentMemory, MemoryUpdate
+from wowswarm.agent.memory import AgentMemory, MemoryUpdate, SkillDraft, validate_skill
 from wowswarm.client.client import ClientError, HeadlessClient
 from wowswarm.policy import GameAPI, Limits, start_policy
 from wowswarm.policy.api import METHODS, SNAPSHOTS
@@ -61,7 +61,10 @@ Reply with one JSON object and no prose. Use one of these forms:
 Omit kinds to query every allowed event. Since/until must stay inside the current
 observation interval. Only /say chat is available.
 
-2. Run a policy:
+2. Inspect the source of one of your saved skills:
+{"action": "inspect_skill", "name": "skill_name"}
+
+3. Run a policy:
 {
   "action": "run_policy",
   "intent": "one concrete thing this policy is trying to do",
@@ -72,12 +75,35 @@ observation interval. Only /say chat is available.
   "timeout": 45,
   "memory_updates": [
     {"kind": "semantic", "text": "belief learned from your own experience"}
-  ]
+  ],
+  "save_skill": {
+    "name": "short_snake_name",
+    "description": "what reusable behavior this parameterized policy performs",
+    "parameters": ["parameter_name"]
+  }
 }
 Memory kinds are episodic, semantic, procedural and social. Keep only durable
 lessons or beliefs; do not copy the whole journal. Timeout is 30 to 120 seconds.
+save_skill is optional. The policy signature must include exactly those named
+parameters, and the host saves or updates the skill only after the policy runs
+successfully. Skills remain private to this agent.
 
-3. Stop when your goal is complete:
+4. Reuse one of your saved skills with new parameters:
+{
+  "action": "run_skill",
+  "name": "short_snake_name",
+  "params": {"parameter_name": "value"},
+  "intent": "why this saved behavior applies now",
+  "plan": ["use the saved skill"],
+  "expectation": "what should change",
+  "timeout": 45,
+  "memory_updates": []
+}
+The context lists only this agent's skill names, descriptions, declared
+parameters and success/failure counts. Inspect a source before editing it; run a
+revised policy with the same save_skill.name to update it only on success.
+
+5. Stop when your goal is complete:
 {"action": "finish", "summary": "what the client observed that completes it"}
 Finishing is not authoritative: the host and server game state decide outcomes.
 
@@ -214,6 +240,7 @@ class AgentLimits:
     max_queries_per_call: int = 4
     max_query_events: int = 250
     memory_context: int = 40
+    skill_context: int = 50
     episode_context: int = 5
     health_attention_ratio: float = 0.35
     inference_retry_initial: float = 2.0
@@ -240,6 +267,8 @@ class AgentDecision:
     memory_updates: tuple[MemoryUpdate, ...] = ()
     query: dict | None = None
     summary: str = ""
+    skill_name: str | None = None
+    save_skill: SkillDraft | None = None
 
 
 @dataclass
@@ -298,16 +327,19 @@ def parse_decision(text: str) -> AgentDecision:
             raise DecisionError("query limit must be a positive integer")
         return AgentDecision(action="query_journal", query=query)
 
+    if action == "inspect_skill":
+        name = data.get("name")
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{2,63}", name):
+            raise DecisionError("inspect_skill requires a valid skill name")
+        return AgentDecision(action="inspect_skill", skill_name=name)
+
     if action == "finish":
         return AgentDecision(action="finish", summary=str(data.get("summary", ""))[:2000])
 
-    if action != "run_policy":
-        raise DecisionError("action must be query_journal, run_policy or finish")
-    policy = data.get("policy")
-    if not isinstance(policy, str) or not policy.strip():
-        raise DecisionError("run_policy requires non-empty policy source")
-    if len(policy) > MAX_POLICY_SOURCE_CHARS:
-        raise DecisionError("policy source exceeds the size limit")
+    if action not in ("run_policy", "run_skill"):
+        raise DecisionError(
+            "action must be query_journal, inspect_skill, run_policy, run_skill or finish"
+        )
     plan = data.get("plan", [])
     if not isinstance(plan, list) or any(not isinstance(step, str) for step in plan):
         raise DecisionError("plan must be a list of strings")
@@ -329,6 +361,48 @@ def parse_decision(text: str) -> AgentDecision:
         kind, memory_text = raw.get("kind"), raw.get("text")
         if isinstance(kind, str) and isinstance(memory_text, str):
             updates.append(MemoryUpdate(kind=kind, text=memory_text[:2000]))
+
+    if action == "run_skill":
+        name = data.get("name")
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{2,63}", name):
+            raise DecisionError("run_skill requires a valid skill name")
+        return AgentDecision(
+            action="run_skill",
+            intent=str(data.get("intent", ""))[:1000],
+            plan=tuple(step[:500] for step in plan[:20]),
+            expectation=str(data.get("expectation", ""))[:1000],
+            params=params,
+            timeout=timeout,
+            memory_updates=tuple(updates),
+            skill_name=name,
+        )
+
+    policy = data.get("policy")
+    if not isinstance(policy, str) or not policy.strip():
+        raise DecisionError("run_policy requires non-empty policy source")
+    if len(policy) > MAX_POLICY_SOURCE_CHARS:
+        raise DecisionError("policy source exceeds the size limit")
+    save_skill = None
+    raw_skill = data.get("save_skill")
+    if raw_skill is not None:
+        if not isinstance(raw_skill, dict):
+            raise DecisionError("save_skill must be an object")
+        parameters = raw_skill.get("parameters", [])
+        if not isinstance(parameters, list) or any(
+            not isinstance(item, str) for item in parameters
+        ):
+            raise DecisionError("save_skill.parameters must be a list of strings")
+        try:
+            save_skill = validate_skill(
+                SkillDraft(
+                    name=str(raw_skill.get("name", "")),
+                    description=str(raw_skill.get("description", "")),
+                    parameters=tuple(parameters),
+                    source=policy,
+                )
+            )
+        except ValueError as exc:
+            raise DecisionError(f"invalid save_skill: {exc}") from exc
     return AgentDecision(
         action="run_policy",
         intent=str(data.get("intent", ""))[:1000],
@@ -338,6 +412,7 @@ def parse_decision(text: str) -> AgentDecision:
         params=params,
         timeout=timeout,
         memory_updates=tuple(updates),
+        save_skill=save_skill,
     )
 
 
@@ -368,6 +443,22 @@ def summarize_events(events: list[dict], *, limit: int = 250) -> dict:
         "notable_events": notable,
         "omitted_notable_events": omitted,
     }
+
+
+def _policy_succeeded(report: dict) -> bool:
+    if report.get("reason") != "finished" or report.get("failed_actions"):
+        return False
+    result = report.get("result")
+    return not (isinstance(result, dict) and result.get("result") in ("failed", "no_path"))
+
+
+def _skill_outcome_reason(report: dict) -> str:
+    result = report.get("result")
+    if isinstance(result, dict) and isinstance(result.get("reason"), str):
+        return result["reason"]
+    if report.get("reason") == "finished" and report.get("failed_actions"):
+        return str(report["failed_actions"][-1].get("reason", "failed"))
+    return str(report.get("reason", "unknown"))
 
 
 _SPEAK_WITH = re.compile(
@@ -552,6 +643,7 @@ class AgentRunner:
             "character": self.client.character.name if self.client.character is not None else None,
             "strategy": self.memory.strategy,
             "memories": self.memory.recent_memories(self.limits.memory_context),
+            "skills": self.memory.list_skills(self.limits.skill_context),
             "recent_episodes": [
                 {
                     "turn": episode["turn"],
@@ -598,23 +690,36 @@ class AgentRunner:
                 decision = parse_decision(reply.content)
             except DecisionError as exc:
                 raise DecisionError(f"{exc}; raw reply: {reply.content[:1000]}") from exc
-            if decision.action != "query_journal":
+            if decision.action not in ("query_journal", "inspect_skill"):
                 return _Exchange(since, until, summary, decision)
-            result = self._query_journal(decision.query, since, until)
+            if decision.action == "query_journal":
+                tool_name = "journal_query"
+                result = self._query_journal(decision.query, since, until)
+            else:
+                tool_name = "skill_inspection"
+                skill = self.memory.get_skill(decision.skill_name)
+                result = (
+                    {"found": False, "name": decision.skill_name}
+                    if skill is None
+                    else {
+                        "found": True,
+                        **skill,
+                    }
+                )
             messages.extend(
                 [
                     {"role": "assistant", "content": reply.content},
-                    {"role": "user", "content": json.dumps({"journal_query": result})},
+                    {"role": "user", "content": json.dumps({tool_name: result})},
                 ]
             )
-        raise DecisionError("model exceeded the journal-query limit without choosing a policy")
+        raise DecisionError("model exceeded the tool-query limit without choosing a policy")
 
-    async def _run_policy(self, decision: AgentDecision) -> dict:
+    async def _run_policy(self, decision: AgentDecision, *, source: str | None = None) -> dict:
         watcher = _AttentionWatcher(self.client, self.limits)
         try:
             run = await start_policy(
                 self.api,
-                decision.policy,
+                source or decision.policy,
                 params=decision.params or {},
                 limits=Limits(timeout=decision.timeout),
             )
@@ -724,6 +829,31 @@ class AgentRunner:
                     strategy=self.memory.strategy,
                 )
 
+            skill = None
+            executed_source = None
+            if decision.action == "run_skill":
+                skill = self.memory.get_skill(decision.skill_name)
+                if skill is None:
+                    error = f"skill not found: {decision.skill_name}"
+                    self.memory.set_model_error(error)
+                    self.client.journal.record(
+                        "skill_rejected", name=decision.skill_name, reason=error
+                    )
+                    continue
+                expected = set(skill["parameters"])
+                supplied = set((decision.params or {}).keys())
+                if supplied != expected:
+                    error = (
+                        f"skill {decision.skill_name} parameters are {sorted(expected)}, "
+                        f"but received {sorted(supplied)}"
+                    )
+                    self.memory.set_model_error(error)
+                    self.client.journal.record(
+                        "skill_rejected", name=decision.skill_name, reason=error
+                    )
+                    continue
+                executed_source = skill["source"]
+
             turn = self.memory.save_strategy(
                 intent=decision.intent,
                 plan=list(decision.plan),
@@ -731,10 +861,35 @@ class AgentRunner:
                 cursor=exchange.until,
             )
             self.memory.add_memories(list(decision.memory_updates))
-            report = await self._run_policy(decision)
+            report = await self._run_policy(decision, source=executed_source)
+            succeeded = _policy_succeeded(report)
             self.memory.record_episode(
-                summary=exchange.summary, report=report, policy=decision.policy
+                summary=exchange.summary, report=report, policy=executed_source or decision.policy
             )
+            if skill is not None:
+                reason = _skill_outcome_reason(report)
+                self.memory.record_skill_result(skill["name"], reason=reason, success=succeeded)
+                self.client.journal.record(
+                    "skill_used",
+                    name=skill["name"],
+                    success=succeeded,
+                    policy_reason=report["reason"],
+                )
+            if decision.save_skill is not None:
+                if succeeded:
+                    self.memory.save_skill(decision.save_skill)
+                    self.memory.record_skill_result(
+                        decision.save_skill.name,
+                        reason="saved after successful policy",
+                        success=True,
+                    )
+                    self.client.journal.record("skill_saved", name=decision.save_skill.name)
+                else:
+                    self.client.journal.record(
+                        "skill_save_skipped",
+                        name=decision.save_skill.name,
+                        reason=_skill_outcome_reason(report),
+                    )
             self.last_report = report
             policy_runs += 1
             self.client.journal.record(
@@ -742,6 +897,7 @@ class AgentRunner:
                 turn=turn,
                 intent=decision.intent,
                 policy_reason=report["reason"],
+                skill=skill["name"] if skill is not None else None,
             )
 
         strategy = dict(self.memory.strategy)
