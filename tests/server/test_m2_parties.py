@@ -44,8 +44,10 @@ def test_in_range_invitation_and_acceptance_creates_a_server_party(world, eventu
 
         assert await member_api.accept_invite() == {"result": "joined"}
         assert await leader.wait_until(
-            lambda: {m["guid"] for m in leader_api.party["members"]}
-            == {f"0x{leader.guid:016X}", f"0x{member.guid:016X}"}
+            lambda: (
+                {m["guid"] for m in leader_api.party["members"]}
+                == {f"0x{leader.guid:016X}", f"0x{member.guid:016X}"}
+            )
         )
         assert member_api.party["leader"] == f"0x{leader.guid:016X}"
         assert all(m["visible"] for m in leader_api.party["members"])
@@ -58,9 +60,10 @@ def test_in_range_invitation_and_acceptance_creates_a_server_party(world, eventu
             "WHERE gm.member_guid IN (%s, %s)",
             leader.guid,
             member.guid,
-            check=lambda rows: {row["member"] for row in rows}
-            == {leader.guid, member.guid}
-            and all(row["leader"] == leader.guid for row in rows),
+            check=lambda rows: (
+                {row["member"] for row in rows} == {leader.guid, member.guid}
+                and all(row["leader"] == leader.guid for row in rows)
+            ),
             before=saveall,
         )
         for client in (leader, member):
@@ -134,26 +137,20 @@ def test_remote_invites_and_hidden_party_state_never_reach_a_policy(world, query
         assert await leader.wait_until(lambda: member.guid not in leader.objects.objects)
         assert await member.wait_until(lambda: leader.guid not in member.objects.objects)
         hidden = next(
-            item
-            for item in leader_api.party["members"]
-            if item["guid"] == f"0x{member.guid:016X}"
+            item for item in leader_api.party["members"] if item["guid"] == f"0x{member.guid:016X}"
         )
         assert hidden["visible"] is False
         assert not {"position", "health", "zone"} & hidden.keys()
 
         before_stats = leader._discarded_party_member_updates
         before_stat_events = len(leader.journal.query(["party_member_changed"]))
-        leader.conn.send(
-            packets.CMSG_REQUEST_PARTY_MEMBER_STATS, packets.guid_body(member.guid)
-        )
+        leader.conn.send(packets.CMSG_REQUEST_PARTY_MEMBER_STATS, packets.guid_body(member.guid))
         await leader.conn.drain()
         await leader.sync()
         assert await leader.wait_until(
             lambda: leader._discarded_party_member_updates > before_stats
         ), leader.journal.query(["unparsed", "client_error"])
-        assert (
-            len(leader.journal.query(["party_member_changed"])) == before_stat_events
-        )
+        assert len(leader.journal.query(["party_member_changed"])) == before_stat_events
 
         before_targets = leader._discarded_raid_targets
         before_target_events = len(leader.journal.query(["raid_target", "raid_targets"]))
@@ -162,13 +159,8 @@ def test_remote_invites_and_hidden_party_state_never_reach_a_policy(world, query
             packets.raid_target(1, member.guid),
         )
         await leader.conn.drain()
-        assert await leader.wait_until(
-            lambda: leader._discarded_raid_targets > before_targets
-        )
-        assert (
-            len(leader.journal.query(["raid_target", "raid_targets"]))
-            == before_target_events
-        )
+        assert await leader.wait_until(lambda: leader._discarded_raid_targets > before_targets)
+        assert len(leader.journal.query(["raid_target", "raid_targets"])) == before_target_events
         assert leader_api.raid_targets == []
 
         for client in (leader, member):

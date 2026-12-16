@@ -33,13 +33,13 @@ Parties follow the in-person rule (REQUIREMENTS.md R5a):
 ```python
 player = g.nearest(type="player", radius=25)
 if player:
-    await g.invite(player)              # an observed unit object, never a name
+    await g.invite(player)  # an observed unit object, never a name
 
 if g.party["invitation"]:
-    await g.accept_invite()             # or g.decline_invite()
+    await g.accept_invite()  # or g.decline_invite()
 
-print(g.party)                          # membership and the pending invitation
-print(g.raid_targets)                   # icons currently on visible units
+print(g.party)  # membership and the pending invitation
+print(g.raid_targets)  # icons currently on visible units
 ```
 
 `invite(unit)` accepts only a player object obtained from this client's own

@@ -207,10 +207,7 @@ class PartyMixin:
             if obj.kind != "player" or obj.name != name:
                 continue
             position = obj.current_position()
-            if (
-                position is not None
-                and self.position.distance_to(position) <= SAY_RANGE
-            ):
+            if position is not None and self.position.distance_to(position) <= SAY_RANGE:
                 return obj
         return None
 
@@ -408,18 +405,14 @@ class PartyMixin:
         public = {
             "group_type": self._group["group_type"],
             "leader": guid_text(m.leader),
-            "members": [
-                {**member, "guid": guid_text(member["guid"])} for member in members
-            ],
+            "members": [{**member, "guid": guid_text(member["guid"])} for member in members],
         }
         self.journal.record("party_joined" if first else "party_updated", **public)
 
     def _on_SMSG_GROUP_SET_LEADER(self, m) -> None:
         if self._group is None:
             return
-        member = next(
-            (item for item in self._group["members"] if item["name"] == m.name), None
-        )
+        member = next((item for item in self._group["members"] if item["name"] == m.name), None)
         if member is not None:
             self._group["leader"] = member["guid"]
         self.journal.record("party_leader", name=m.name)

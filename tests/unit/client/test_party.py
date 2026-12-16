@@ -99,9 +99,7 @@ def test_vanilla_party_stats_layout_keeps_the_smaller_zone_and_signed_position()
 
 def test_party_observations_are_limited_to_currently_visible_members():
     client = player_client((2, "Visible", 5))
-    client.objects.objects[2].fields.update(
-        {F.UNIT_HEALTH: 90, F.UNIT_MAXHEALTH: 100}
-    )
+    client.objects.objects[2].fields.update({F.UNIT_HEALTH: 90, F.UNIT_MAXHEALTH: 100})
     client._on_SMSG_GROUP_LIST(
         wm.SMSG_GROUP_LIST(
             wm.GroupType.NORMAL,
@@ -155,9 +153,7 @@ def test_raid_targets_for_remote_units_are_dropped():
             ],
         )
     )
-    assert client.raid_targets == [
-        {"guid": "0x0000000000000014", "icon": 1, "name": "Visible"}
-    ]
+    assert client.raid_targets == [{"guid": "0x0000000000000014", "icon": 1, "name": "Visible"}]
     assert client._discarded_raid_targets == 1
     assert client.journal.query(["raid_targets"])[-1]["targets"] == client.raid_targets
 
