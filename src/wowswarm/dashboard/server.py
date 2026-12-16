@@ -18,6 +18,7 @@ from pathlib import Path
 from wowswarm.dashboard.areas import AreaLookup
 
 MAX_BODY = 32768
+MAX_ART = 4 << 20  # a 1002x668 zone JPEG is ~250 KiB
 MAX_CHARACTERS = 1000
 MAX_ACTIVITY_PER_CHARACTER = 100
 STALE_AFTER = 5
@@ -371,12 +372,18 @@ class Dashboard:
     def __init__(self):
         data_dir = os.environ.get("WOWSWARM_DASHBOARD_DATA_DIR")
         self.store = Store(AreaLookup(Path(data_dir)) if data_dir else None)
+        # Zone art composed by scripts/extract-zone-art.py from the user's own client.
+        art_dir = os.environ.get("WOWSWARM_DASHBOARD_ART_DIR")
+        if not art_dir and data_dir:
+            art_dir = str(Path(data_dir) / "zone-art")
+        self.art_dir = Path(art_dir) if art_dir else None
         self.active = 0
         root = Path(__file__).parent
         self.assets = {
             "/": ("text/html; charset=utf-8", (root / "index.html").read_bytes()),
             "/map.js": ("text/javascript; charset=utf-8", (root / "map.js").read_bytes()),
             "/app.js": ("text/javascript; charset=utf-8", (root / "app.js").read_bytes()),
+            "/zonemap.js": ("text/javascript; charset=utf-8", (root / "zonemap.js").read_bytes()),
             "/style.css": ("text/css; charset=utf-8", (root / "style.css").read_bytes()),
         }
         for name in ("kalimdor", "eastern-kingdoms"):
@@ -457,11 +464,56 @@ class Dashboard:
                 return 200, "text/plain", b"ok"
             if path == "/api/characters":
                 return 200, "application/json", json.dumps(self.store.read()).encode()
+            if path.startswith("/api/zones/") and self.store.areas:
+                parts = path.removeprefix("/api/zones/").split("/")
+                if len(parts) != 2 or not all(p.isascii() and p.isdigit() for p in parts):
+                    raise ValueError("invalid zone path")
+                data = self.store.areas.zone_map(int(parts[0]), int(parts[1]))
+                if data is not None:
+                    name = f"{int(parts[0])}-{int(parts[1])}.jpg"
+                    art = f"/zone-art/{name}" if self.zone_art(name) is not None else None
+                    return 200, "application/json", json.dumps(data | {"art": art}).encode()
+            if path == "/api/continents":
+                frames = self.store.areas.frames if self.store.areas else {}
+                continents = [
+                    {
+                        "map": frame.map,
+                        "bounds": {
+                            "left": frame.left,
+                            "right": frame.right,
+                            "top": frame.top,
+                            "bottom": frame.bottom,
+                        },
+                        "art": f"/zone-art/{frame.map}-0.jpg",
+                    }
+                    for (_, area), frame in sorted(frames.items())
+                    if area == 0 and self.zone_art(f"{frame.map}-0.jpg") is not None
+                ]
+                return 200, "application/json", json.dumps(continents).encode()
+            if path.startswith("/zone-art/"):
+                art = self.zone_art(path.removeprefix("/zone-art/"))
+                if art is not None:
+                    return 200, "image/jpeg", art
             if path.startswith("/api/characters/"):
                 data = self.store.read(path.removeprefix("/api/characters/"))
                 if data is not None:
                     return 200, "application/json", json.dumps(data).encode()
         return 404, "text/plain", b"Not found"
+
+    def zone_art(self, name: str) -> bytes | None:
+        """Read <map>-<zone>.jpg from the private art folder; nothing else is reachable."""
+        stem, dot, suffix = name.partition(".")
+        ids = stem.split("-")
+        if self.art_dir is None or suffix != "jpg" or not dot or len(ids) != 2:
+            return None
+        if not all(part.isascii() and part.isdigit() and len(part) <= 10 for part in ids):
+            return None
+        try:
+            with (self.art_dir / f"{int(ids[0])}-{int(ids[1])}.jpg").open("rb") as file:
+                data = file.read(MAX_ART + 1)
+        except OSError:
+            return None
+        return data if len(data) <= MAX_ART and data.startswith(b"\xff\xd8") else None
 
 
 async def serve():

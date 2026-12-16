@@ -1,6 +1,8 @@
-// Approximate control points on Syrio's fan maps (see maps/NOTICE.md).
+// Default: approximate control points on Syrio's fan maps (see maps/NOTICE.md).
 // These are schematic maps; never use these projections for game navigation.
-export const WORLD = { width: 1480, height: 1000 };
+// useClientArt swaps in the user's own client maps (scripts/server zone-art),
+// whose WorldMapArea frames make projection exact.
+export const WORLD = { width: 1480, height: 1000, clientArt: false };
 export const CONTINENTS = [
   { id: 1, name: "Kalimdor", x: 80, y: 90, width: 580, height: 819,
     image: "/maps/kalimdor.svg",
@@ -9,11 +11,29 @@ export const CONTINENTS = [
     image: "/maps/eastern-kingdoms.svg",
     anchors: [[-8833, 626, 260 / 595, 782 / 1049], [1586, 239, 272 / 595, 363 / 1049], [-4918, -940, 314 / 595, 640 / 1049]] },
 ];
+export function useClientArt(continents) {
+  // Both continents or neither: a mixed world would place pins inconsistently.
+  const art = new Map(continents.map(c => [c.map, c]));
+  if (!CONTINENTS.every(c => art.has(c.id))) return false;
+  const width = 740, height = width * 668 / 1002;
+  Object.assign(WORLD, { width: width * 2, height, clientArt: true });
+  for (const continent of CONTINENTS) {
+    const { bounds, art: image } = art.get(continent.id);
+    Object.assign(continent, { x: continent.id === 1 ? 0 : width, y: 0, width, height, image, frame: bounds });
+  }
+  return true;
+}
 export function project(character) {
   const continent = CONTINENTS.find(c => c.id === character.map);
   if (!continent || !character.position) return null;
   const { x, y } = character.position;
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  if (continent.frame) {
+    const { left, right, top, bottom } = continent.frame;
+    const u = (left - y) / (left - right), v = (top - x) / (top - bottom);
+    if (u < 0 || u > 1 || v < 0 || v > 1) return null;
+    return { x: continent.x + u * continent.width, y: continent.y + v * continent.height };
+  }
   const [a, b, c] = continent.anchors;
   const denominator = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
   const wa = ((b[1] - c[1]) * (x - c[0]) + (c[0] - b[0]) * (y - c[1])) / denominator;

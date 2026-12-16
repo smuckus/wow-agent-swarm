@@ -1,9 +1,11 @@
-import { WORLD, CONTINENTS, project, cluster } from "/map.js";
+import { WORLD, CONTINENTS, project, cluster, useClientArt } from "/map.js";
+import { ZoneMap } from "/zonemap.js";
 
 const $ = id => document.getElementById(id);
 const show = value => value === null || value === undefined ? "—" : String(value);
 let characters = [], selected = null, grouped = [], pendingDetail = false;
 let scale = 1, offset = { x: 0, y: 0 }, fitted = false, dragging = null;
+const zoneMap = new ZoneMap({ canvas: $("zone-map"), caption: $("zone-caption"), status: $("zone-status"), toggle: $("zone-toggle"), note: $("zone-note") });
 
 function node(tag, text, className) {
   const element = document.createElement(tag);
@@ -46,6 +48,11 @@ function select(character) {
   selected = character.guid;
   $("inspector").hidden = false;
   $("detail").replaceChildren(node("h2", character.name), node("p", "Loading observations…", "hint"));
+  $("quests").replaceChildren();
+  $("agent-panel").hidden = true;
+  $("agent-panel").replaceChildren();
+  zoneMap.clear();
+  zoneMap.show("Loading zone map…");
   $("search").value = "";
   $("roster").hidden = true;
   $("group").hidden = true;
@@ -63,6 +70,10 @@ function deselect() {
   selected = null;
   $("inspector").hidden = true;
   $("detail").replaceChildren();
+  $("quests").replaceChildren();
+  $("agent-panel").replaceChildren();
+  $("agent-panel").hidden = true;
+  zoneMap.clear();
   renderMap();
 }
 function fitScale() { return Math.min($("viewport").clientWidth / WORLD.width, $("viewport").clientHeight / WORLD.height) * 0.94; }
@@ -118,15 +129,31 @@ function renderMap() {
   $("unmapped").textContent = unmapped ? `· ${unmapped} off-map (use search)` : "";
   $("map-empty").hidden = characters.length > 0;
 }
-for (const continent of CONTINENTS) {
-  const image = node("img");
-  image.src = continent.image;
-  image.alt = "";
-  image.draggable = false;
-  Object.assign(image.style, { left: `${continent.x}px`, top: `${continent.y}px`, width: `${continent.width}px`, height: `${continent.height}px` });
-  const label = node("span", continent.name, "continent-label");
-  Object.assign(label.style, { left: `${continent.x}px`, top: `${continent.y - 45}px`, width: `${continent.width}px` });
-  $("stage").append(image, label);
+function drawContinents() {
+  const fragment = document.createDocumentFragment();
+  for (const continent of CONTINENTS) {
+    const image = node("img");
+    image.src = continent.image;
+    image.alt = "";
+    image.draggable = false;
+    Object.assign(image.style, { left: `${continent.x}px`, top: `${continent.y}px`, width: `${continent.width}px`, height: `${continent.height}px` });
+    fragment.append(image);
+    if (WORLD.clientArt) continue; // the client's maps are already titled
+    const label = node("span", continent.name, "continent-label");
+    Object.assign(label.style, { left: `${continent.x}px`, top: `${continent.y - 45}px`, width: `${continent.width}px` });
+    fragment.append(label);
+  }
+  $("stage").replaceChildren(fragment);
+  Object.assign($("stage").style, { width: `${WORLD.width}px`, height: `${WORLD.height}px` });
+  $("viewport").classList.toggle("client-art", WORLD.clientArt);
+  if (WORLD.clientArt) {
+    $("map-source").textContent = "Client maps · Pins use the game's map frames";
+    $("map-credit").textContent = "Maps from your own game client · not distributed";
+  }
+}
+async function loadMaps() {
+  // Without extracted client art (or the dashboard), keep the bundled fan maps.
+  try { if (useClientArt(await get("/api/continents"))) { drawContinents(); reset(); } } catch (_) {}
 }
 
 function feedItem(event) {
@@ -246,37 +273,16 @@ function detail(character) {
     metrics.append(metric);
   }
   fragment.append(metrics);
-  const location = node("article");
-  const area = character.location;
-  const labels = area
-    ? [area.zone, area.subzone].filter(Boolean).join(" / ")
-    : "Zone unavailable";
-  location.append(node("h3", "Location"), node("p", labels, "map"));
-  const coordinates = node("dl", undefined, "coordinates");
-  for (const [key, label] of [
-    ["x", "X"],
-    ["y", "Y"],
-    ["z", "Z"],
-    ["o", "Facing (rad)"],
-  ]) {
-    const pair = node("div");
-    pair.append(node("dt", label), node("dd", show(character.position?.[key])));
-    coordinates.append(pair);
-  }
-  location.append(
-    coordinates,
-    node(
-      "p",
-      `Map ${show(character.map)} · ${area ? "Terrain location; indoor subzones may differ." : "Zone data unavailable for these coordinates."}`,
-      "hint",
-    ),
-  );
+  const agentPanel = $("agent-panel");
   if (character.agent) {
-    const activity = node("article", undefined, "agent-activity");
-    activity.append(agentActivity(character.agent, character.activity_history || [], character.name));
-    fragment.append(activity);
+    agentPanel.replaceChildren(agentActivity(character.agent, character.activity_history || [], character.name));
+    agentPanel.hidden = false;
+  } else {
+    agentPanel.replaceChildren();
+    agentPanel.hidden = true;
   }
-  fragment.append(location);
+  $("detail").replaceChildren(fragment);
+  zoneMap.update(character);
   const quests = node("article");
   quests.append(node("h3", "Quest log"));
   if (!character.quests.length)
@@ -310,8 +316,7 @@ function detail(character) {
       "hint",
     ),
   );
-  fragment.append(quests);
-  $("detail").replaceChildren(fragment);
+  $("quests").replaceChildren(quests);
   const feed = document.getElementById("selected-agent-feed");
   if (feed) feed.scrollTop = followFeed ? feed.scrollHeight : oldScroll;
 }
@@ -328,7 +333,10 @@ async function refreshDetail() {
     const data = await get(`/api/characters/${requested}`);
     if (requested === selected) detail(data);
   } catch (_) {
-    if (requested === selected) $("detail").replaceChildren(node("p", "Observation unavailable; retrying…", "hint"));
+    if (requested === selected) {
+      $("detail").replaceChildren(node("p", "Observation unavailable; retrying…", "hint"));
+      zoneMap.show("Observation unavailable; retrying…");
+    }
   } finally { pendingDetail = false; }
 }
 async function poll() {
@@ -396,4 +404,6 @@ for (const event of ["pointerup", "pointercancel"]) $("viewport").addEventListen
   dragging = null; $("viewport").classList.remove("dragging");
 });
 new ResizeObserver(() => { if (!fitted) reset(); else renderMap(); }).observe($("viewport"));
+drawContinents();
+loadMaps();
 poll();

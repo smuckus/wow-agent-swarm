@@ -2,6 +2,7 @@
 # Manage the local VMaNGOS server. Reads settings from .env in the repo root.
 #
 #   scripts/server extract     copy the client's Data/ and extract maps, vmaps, mmaps, dbc (hours)
+#   scripts/server zone-art    compose zone map art for the dashboard from those MPQs (~30s)
 #   scripts/server up          start database, realmd and mangosd; wait until they are healthy
 #   scripts/server bootstrap   create the SOAP admin account (once, after the first `up`)
 #   scripts/server gm CMD...   run a GM command over SOAP
@@ -72,7 +73,8 @@ update_images() {
 
 prepare_dirs() {
   mkdir -p "$WOWSWARM_DATA_DIR"/realmd/logs \
-           "$WOWSWARM_DATA_DIR"/mangosd/{client-data,extracted-data,logs,honor}
+           "$WOWSWARM_DATA_DIR"/mangosd/{client-data,extracted-data,logs,honor} \
+           "$WOWSWARM_DATA_DIR"/dashboard/zone-art
 }
 
 cmd="${1:-help}"; shift || true
@@ -86,6 +88,14 @@ case "$cmd" in
     cp -u "$WOWSWARM_CLIENT_DIR"/Data/*.MPQ "$WOWSWARM_DATA_DIR/mangosd/client-data/Data/"
     echo "Extracting. This can take hours; output goes to $WOWSWARM_DATA_DIR/mangosd/extracted-data"
     compose run --rm -T extract-client-data "$@"
+    ;;
+  zone-art)
+    source_dir="$WOWSWARM_DATA_DIR/mangosd/client-data/Data"
+    [[ -f "$source_dir/interface.MPQ" ]] || {
+      echo "No copied client MPQs yet: run scripts/server extract first." >&2; exit 1; }
+    prepare_dirs
+    cd "$repo" && uv run --with mpyq --with pillow python scripts/extract-zone-art.py \
+      "$source_dir" "$WOWSWARM_DATA_DIR/dashboard/zone-art"
     ;;
   up)
     prepare_dirs
@@ -109,6 +119,6 @@ case "$cmd" in
   compose) compose "$@" ;;
   agents)  compose -f "$repo/server/compose.agents.yaml" "$@" ;;
   *)
-    sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     ;;
 esac
