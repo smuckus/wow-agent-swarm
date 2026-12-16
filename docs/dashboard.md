@@ -50,11 +50,13 @@ one-second snapshot. It contains only that agent's own memory and client
 journal (R4, R13); credentials, other agents' memories and host files never
 enter the payload.
 
-A compact, scrollable **Agent feed** overlays the map and records new goal,
-plan, status, decision, policy-result and communication entries across all
-reporting agents. Repeated one-second snapshots are deduplicated; only
-meaningful changes append a line. The in-memory feed is bounded to the newest
-200 entries and follows the bottom while the reader is already at the bottom.
+The selected character's details include a compact, scrollable **Agent feed**
+with that character's new goal, plan, status, decision, policy-result and
+communication entries. The map has no overlay feed and remains unobstructed.
+Repeated one-second snapshots are deduplicated; only meaningful changes append
+a line. Each in-memory history is bounded to the newest 100 entries, remains
+isolated by character, and follows the bottom while the reader is already at
+the bottom.
 
 ## Cadence and load
 

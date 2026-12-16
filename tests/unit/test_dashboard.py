@@ -137,7 +137,6 @@ def test_http_ingestion_assets_validation_and_unknown_routes():
 
             assert (await request("/healthz")) == (200, b"ok")
             assert (await request("/api/characters")) == (200, b"[]")
-            assert (await request("/api/activity")) == (200, b"[]")
             assert (await request("/api/telemetry", json.dumps(report()).encode()))[0] == 204
             code, content = await request("/api/characters/42")
             assert code == 200 and json.loads(content)["stats"]["health"] == 50
@@ -202,23 +201,24 @@ def test_invalid_agent_activity_does_not_replace_last_good_state(change):
     assert store.read("42")["agent"]["goal"] == "Inspect the tower"
 
 
-def test_activity_feed_deduplicates_reports_and_records_meaningful_changes():
+def test_selected_character_history_deduplicates_reports_and_stays_isolated():
     store = Store()
     first = report()
     first["agent"] = agent_activity()
     store.put(first)
 
-    assert [event["kind"] for event in store.activity()] == [
+    history = store.read("42")["activity_history"]
+    assert [event["kind"] for event in history] == [
         "goal",
         "plan",
         "decision",
         "policy",
         "say",
     ]
-    assert store.activity()[0]["name"] == "Observer"
-    assert "Inspect the tower" in store.activity()[0]["text"]
+    assert history[0]["name"] == "Observer"
+    assert "Inspect the tower" in history[0]["text"]
     store.put(copy.deepcopy(first))
-    assert len(store.activity()) == 5
+    assert len(store.read("42")["activity_history"]) == 5
 
     update = copy.deepcopy(first)
     update["agent"]["phase"] = "thinking"
@@ -237,12 +237,20 @@ def test_activity_feed_deduplicates_reports_and_records_meaningful_changes():
     )
     store.put(update)
 
-    assert [event["kind"] for event in store.activity()[5:]] == [
+    history = store.read("42")["activity_history"]
+    assert [event["kind"] for event in history[5:]] == [
         "plan",
         "status",
         "decision",
         "policy",
         "mail",
     ]
-    assert "Check the notice board" in store.activity()[5]["text"]
-    assert "Meet in Stormwind" in store.activity()[-1]["text"]
+    assert "Check the notice board" in history[5]["text"]
+    assert "Meet in Stormwind" in history[-1]["text"]
+    assert "activity_history" not in store.read()[0]
+    other = report("43")
+    other["name"] = "SomeoneElse"
+    other["agent"] = agent_activity()
+    store.put(other)
+    assert store.read("43")["activity_history"][0]["name"] == "SomeoneElse"
+    assert len(store.read("42")["activity_history"]) == 10

@@ -57,11 +57,7 @@ main { display: flex; min-height: 0; flex: 1; position: relative; }
 .group-panel > .row { margin-bottom: 10px; font-size: 12px; }
 .group-panel .row button { border: 0; background: transparent; font-size: 20px; }
 .group-panel input { font-size: 12px; margin-bottom: 4px; }
-.activity-feed { position: absolute; right: 18px; bottom: 43px; z-index: 2; width: min(360px, calc(100% - 36px)); height: 220px; display: flex; flex-direction: column; overflow: hidden; color: #e4ebe6; background: #17251df2; border: 1px solid #536457; border-radius: 9px; box-shadow: 0 10px 40px #0004; cursor: default; }
-.activity-feed > .row { flex: none; padding: 10px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
-.activity-feed > .row strong { letter-spacing: .3px; }
-#feed-count { color: var(--muted); font-size: 10px; }
-#feed-list { min-height: 0; overflow-y: auto; padding: 4px 12px 8px; scrollbar-color: #536d5c transparent; }
+.selected-feed { max-height: 220px; overflow-y: auto; margin: 10px 0 5px; padding: 2px 10px; border: 1px solid var(--line); border-radius: 6px; background: #1b2a20; scrollbar-color: #536d5c transparent; }
 .feed-item { padding: 7px 0; border-bottom: 1px solid #2c3c30; }
 .feed-item:last-child { border-bottom: 0; }
 .feed-meta { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 9px; }
@@ -92,10 +88,6 @@ article { border-top: 1px solid var(--line); padding: 19px 0 5px; }
 .activity-block h4 { font-size: 11px; margin: 0 0 6px; color: var(--accent); }
 .plan-list { margin: 7px 0; padding-left: 21px; color: var(--muted); font-size: 12px; }
 .activity-result { margin: 6px 0; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; color: #cfdbd2; background: #1b2a20; border: 1px solid #2c3c30; border-radius: 5px; font: 11px/1.5 ui-monospace, monospace; }
-.activity-message { padding: 8px 0; border-bottom: 1px solid #2c3c30; }
-.activity-message strong, .activity-message small { display: block; }
-.activity-message small { color: var(--muted); font-size: 10px; margin-top: 2px; }
-.activity-message p { margin: 5px 0 0; font-size: 12px; overflow-wrap: anywhere; }
 footer { padding: 10px 20px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 10px; }
 a { color: #bbd3bc; text-underline-offset: 2px; }
 .error { color: #edc48a; }
@@ -111,5 +103,4 @@ a { color: #bbd3bc; text-underline-offset: 2px; }
   .map-controls { right: 12px; top: 14px; }
   footer { flex-wrap: wrap; padding: 8px 14px; gap: 3px; font-size: 9px; }
   .map-note { left: 8px; font-size: 9px; }
-  .activity-feed { right: 8px; bottom: 38px; width: calc(100% - 16px); height: 170px; }
 }

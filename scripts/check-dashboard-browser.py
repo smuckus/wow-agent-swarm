@@ -192,13 +192,16 @@ def run_browser(base):
             expect(page.locator("#detail .agent-activity")).to_contain_text("Find the tower")
             expect(page.locator("#detail .agent-activity")).to_contain_text("talk_to: out_of_range")
             expect(page.locator("#detail .agent-activity")).to_contain_text("Meet at the tower")
-            expect(page.locator("#activity-feed")).to_be_visible()
-            expect(page.locator("#feed-list")).to_contain_text("Goal: Find the tower")
-            expect(page.locator("#feed-list")).to_contain_text("run_policy")
+            expect(page.locator("#selected-agent-feed")).to_be_visible()
+            expect(page.locator("#selected-agent-feed")).to_contain_text("Goal: Find the tower")
+            expect(page.locator("#selected-agent-feed")).to_contain_text("run_policy")
             assert (
-                page.locator("#feed-list").evaluate("node => getComputedStyle(node).overflowY")
+                page.locator("#selected-agent-feed").evaluate(
+                    "node => getComputedStyle(node).overflowY"
+                )
                 == "auto"
             )
+            assert page.locator("#activity-feed").count() == 0
             assert details
             page.screenshot(path="/tmp/wowswarm-map-selected.png", full_page=True)
             page.get_by_role("button", name="Close character details").click()

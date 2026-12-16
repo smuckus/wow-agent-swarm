@@ -2,7 +2,7 @@ import { WORLD, CONTINENTS, project, cluster } from "/map.js";
 
 const $ = id => document.getElementById(id);
 const show = value => value === null || value === undefined ? "—" : String(value);
-let characters = [], selected = null, grouped = [], pendingDetail = false, activityFeed = [], feedSignature = "";
+let characters = [], selected = null, grouped = [], pendingDetail = false;
 let scale = 1, offset = { x: 0, y: 0 }, fitted = false, dragging = null;
 
 function node(tag, text, className) {
@@ -129,7 +129,18 @@ for (const continent of CONTINENTS) {
   $("stage").append(image, label);
 }
 
-function agentActivity(agent) {
+function feedItem(event) {
+  const item = node("article", undefined, "feed-item");
+  const meta = node("div", undefined, "feed-meta");
+  const time = new Date(event.received_at * 1000).toLocaleTimeString([], {
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+  meta.append(node("strong", event.name), node("time", time), node("span", event.kind, "feed-kind"));
+  item.append(meta, node("p", event.text));
+  return item;
+}
+
+function agentActivity(agent, history, name) {
   const fragment = document.createDocumentFragment();
   const heading = node("div", undefined, "section-heading");
   heading.append(node("h3", "Agent activity"), node("span", agent.phase.replace("_", " "), "badge"));
@@ -138,6 +149,16 @@ function agentActivity(agent) {
     heading,
     node("p", agent.goal, "agent-goal"),
   );
+  if (history.length) {
+    const feedHeading = node("div", undefined, "row");
+    feedHeading.append(node("h4", "Agent feed"), node("span", `${history.length} events`, "badge"));
+    const feed = node("div", undefined, "selected-feed");
+    feed.id = "selected-agent-feed";
+    feed.setAttribute("role", "log");
+    feed.setAttribute("aria-label", `${name} activity history`);
+    for (const event of history) feed.append(feedItem(event));
+    fragment.append(feedHeading, feed);
+  }
   const strategy = agent.strategy;
   if (strategy.intent || strategy.plan.length || strategy.expectation) {
     const current = node("div", undefined, "activity-block");
@@ -179,27 +200,13 @@ function agentActivity(agent) {
       block.append(node("p", `${failure.action}: ${failure.reason}`, "error"));
     fragment.append(block);
   }
-  if (agent.messages.length) {
-    const block = node("div", undefined, "activity-block");
-    block.append(node("h4", "Recent /say and mail"));
-    for (const message of agent.messages) {
-      const route = message.kind === "say"
-        ? `${message.from || "unknown"} said`
-        : message.to
-          ? `mail to ${message.to}`
-          : `mail from ${message.from || "unknown"}`;
-      const card = node("div", undefined, "activity-message");
-      card.append(node("strong", route));
-      if (message.subject) card.append(node("small", message.subject));
-      card.append(node("p", message.text));
-      block.append(card);
-    }
-    fragment.append(block);
-  }
   return fragment;
 }
 
 function detail(character) {
+  const oldFeed = document.getElementById("selected-agent-feed");
+  const followFeed = !oldFeed || oldFeed.scrollHeight - oldFeed.scrollTop - oldFeed.clientHeight < 24;
+  const oldScroll = oldFeed ? oldFeed.scrollTop : 0;
   const fragment = document.createDocumentFragment();
   const heading = node("div", undefined, "section-heading");
   const identity = node("div");
@@ -266,7 +273,7 @@ function detail(character) {
   );
   if (character.agent) {
     const activity = node("article", undefined, "agent-activity");
-    activity.append(agentActivity(character.agent));
+    activity.append(agentActivity(character.agent, character.activity_history || [], character.name));
     fragment.append(activity);
   }
   fragment.append(location);
@@ -305,6 +312,8 @@ function detail(character) {
   );
   fragment.append(quests);
   $("detail").replaceChildren(fragment);
+  const feed = document.getElementById("selected-agent-feed");
+  if (feed) feed.scrollTop = followFeed ? feed.scrollHeight : oldScroll;
 }
 async function get(path) {
   const response = await fetch(path, { signal: AbortSignal.timeout(2000) });
@@ -322,31 +331,6 @@ async function refreshDetail() {
     if (requested === selected) $("detail").replaceChildren(node("p", "Observation unavailable; retrying…", "hint"));
   } finally { pendingDetail = false; }
 }
-function renderFeed() {
-  const signature = JSON.stringify(activityFeed);
-  if (signature === feedSignature) return;
-  feedSignature = signature;
-  const list = $("feed-list");
-  const follow = list.scrollHeight - list.scrollTop - list.clientHeight < 24;
-  const fragment = document.createDocumentFragment();
-  for (const event of activityFeed) {
-    const item = node("article", undefined, "feed-item");
-    const meta = node("div", undefined, "feed-meta");
-    const time = new Date(event.received_at * 1000).toLocaleTimeString([], {
-      hour: "2-digit", minute: "2-digit", second: "2-digit",
-    });
-    meta.append(
-      node("strong", event.name),
-      node("time", time),
-      node("span", event.kind, "feed-kind"),
-    );
-    item.append(meta, node("p", event.text));
-    fragment.append(item);
-  }
-  list.replaceChildren(fragment);
-  $("feed-count").textContent = activityFeed.length;
-  if (follow) list.scrollTop = list.scrollHeight;
-}
 async function poll() {
   const started = performance.now();
   try {
@@ -356,8 +340,6 @@ async function poll() {
       search();
       if (!$("group").hidden) renderGroup();
       renderMap();
-      activityFeed = await get("/api/activity");
-      renderFeed();
       await refreshDetail();
       $("connection").textContent = "Dashboard connected";
       $("connection").className = "";

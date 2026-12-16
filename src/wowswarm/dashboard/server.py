@@ -19,7 +19,7 @@ from wowswarm.dashboard.areas import AreaLookup
 
 MAX_BODY = 32768
 MAX_CHARACTERS = 1000
-MAX_FEED = 200
+MAX_ACTIVITY_PER_CHARACTER = 100
 STALE_AFTER = 5
 EXPIRE_AFTER = 120
 AGENT_PHASES = frozenset(
@@ -315,13 +315,14 @@ class Store:
     def __init__(self, areas: AreaLookup | None = None):
         self.areas = areas
         self.entries: dict[str, tuple[float, float, dict]] = {}
-        self.feed: list[dict] = []
+        self.activity_history: dict[str, list[dict]] = {}
         self._next_feed_id = 1
 
     def prune(self, now: float) -> None:
         for guid, (seen, _, _) in list(self.entries.items()):
             if now - seen >= EXPIRE_AFTER:
                 del self.entries[guid]
+                self.activity_history.pop(guid, None)
 
     def put(self, report: object) -> None:
         data = validate(report)
@@ -333,7 +334,8 @@ class Store:
             raise OverflowError("character limit reached")
         previous = self.entries.get(data["guid"])
         for kind, text in _activity_changes(previous[2] if previous else None, data):
-            self.feed.append(
+            history = self.activity_history.setdefault(data["guid"], [])
+            history.append(
                 {
                     "id": self._next_feed_id,
                     "received_at": received,
@@ -344,12 +346,10 @@ class Store:
                 }
             )
             self._next_feed_id += 1
-        if len(self.feed) > MAX_FEED:
-            del self.feed[:-MAX_FEED]
+        history = self.activity_history.get(data["guid"])
+        if history is not None and len(history) > MAX_ACTIVITY_PER_CHARACTER:
+            del history[:-MAX_ACTIVITY_PER_CHARACTER]
         self.entries[data["guid"]] = (now, received, data)
-
-    def activity(self) -> list[dict]:
-        return copy.deepcopy(self.feed)
 
     def read(self, guid: str | None = None) -> list[dict] | dict | None:
         now = time.monotonic()
@@ -361,6 +361,7 @@ class Store:
             age = round(now - seen, 1)
             row = data | {"age_seconds": age, "stale": age >= STALE_AFTER, "received_at": received}
             if guid is not None:
+                row["activity_history"] = copy.deepcopy(self.activity_history.get(guid, []))
                 return row
             rows.append({k: v for k, v in row.items() if k not in ("quests", "stats", "agent")})
         return None if guid is not None else sorted(rows, key=lambda r: r["name"].lower())
@@ -456,8 +457,6 @@ class Dashboard:
                 return 200, "text/plain", b"ok"
             if path == "/api/characters":
                 return 200, "application/json", json.dumps(self.store.read()).encode()
-            if path == "/api/activity":
-                return 200, "application/json", json.dumps(self.store.activity()).encode()
             if path.startswith("/api/characters/"):
                 data = self.store.read(path.removeprefix("/api/characters/"))
                 if data is not None:
