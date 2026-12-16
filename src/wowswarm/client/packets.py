@@ -29,6 +29,7 @@ MSG_MOVE_HEARTBEAT = 0x0EE
 CMSG_PING = 0x1DC
 CMSG_AUTH_SESSION = 0x1ED
 CMSG_SET_ACTIVE_MOVER = 0x26A
+CMSG_COMPLETE_CINEMATIC = 0x0FC
 
 CHAT_SAY = 0x00
 LANG_ORCISH = 1
@@ -138,6 +139,11 @@ class MovementInfo:
             )
             + self.extra
         )
+
+    @classmethod
+    def unpack(cls, body: bytes) -> MovementInfo:
+        flags, timestamp, x, y, z, orientation, fall_time = struct.unpack_from("<IIffffI", body)
+        return cls(x, y, z, orientation, timestamp, flags, fall_time, body[28:])
 
 
 def teleport_ack(guid_packed: bytes, counter: int, timestamp: int) -> bytes:

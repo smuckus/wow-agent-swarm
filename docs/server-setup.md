@@ -95,6 +95,8 @@ Then start `WoW.exe` and log in. GM characters are invulnerable by default
 | Run a GM command | `scripts/server gm server info` |
 | Run all tests | `uv run pytest` |
 | Require the server tests to run (fail instead of skip) | `WOWSWARM_REQUIRE_SERVER=1 uv run pytest` |
+| Rebuild the navigation service after changing it | `scripts/server compose up -d --build navigation` |
+| Apply a `mangosd.conf` change without a restart (most settings) | `scripts/server gm reload config` |
 
 ## Tests
 
@@ -105,7 +107,12 @@ in `tests/conftest.py` give each test:
 - `gm`: run a GM command and get its output, e.g. `gm("server info")`.
 - `query`: run SQL against `realmd`, `characters`, `mangos` or `logs`.
 - `saveall`: flush online characters to the database before asserting.
-- `temp_account`: create throwaway accounts that are deleted afterwards.
+- `temp_account`: create throwaway accounts that are deleted afterwards. The test
+  fails if the server's movement checks flagged any of them (read from
+  `Anticheat.log` under `WOWSWARM_DATA_DIR`).
+- `eventually`: poll a query until it holds; `before=` runs ahead of each try,
+  for example a `saveall`.
+- `world`: run an async scenario with headless clients (docs/headless-client.md).
 
 They skip when no server is reachable, so CI (which has no game data yet) runs
 only the lint and unit tests.
@@ -114,7 +121,11 @@ only the lint and unit tests.
 
 `server/config/mangosd.conf` and `server/config/realmd.conf` are copies of
 vmangos-deploy's examples. The header of each lists what differs: a PvE realm
-(`GameType = 0`) and SOAP enabled. Every published port binds to `127.0.0.1`
+(`GameType = 0`), SOAP enabled, and the movement checks on in log-only mode.
+
+Edit these files in place (an editor, or a script that rewrites the same file).
+Tools that replace the file instead, such as `sed -i`, leave the running
+container reading the old one until it restarts. Every published port binds to `127.0.0.1`
 unless `WOWSWARM_BIND_ADDRESS` says otherwise.
 
 The images use moving tags (`vmangos-server:5875`, `vmangos-database:latest`),

@@ -12,6 +12,7 @@ import secrets
 import socket
 import time
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pymysql
 import pytest
@@ -101,6 +102,7 @@ def query(db) -> Callable[..., list[dict]]:
 @pytest.fixture
 def eventually(query) -> Callable[..., list[dict]]:
     """Poll a query until `check(rows)` holds and return the rows; fail after `timeout`.
+    `before` runs ahead of each attempt.
 
     The server writes many changes to its databases asynchronously, so a row can appear
     a moment after the GM command that caused it has returned.
@@ -112,9 +114,12 @@ def eventually(query) -> Callable[..., list[dict]]:
         *params,
         check: Callable[[list[dict]], bool] = bool,
         timeout: float = 10.0,
+        before: Callable[[], object] | None = None,
     ) -> list[dict]:
         deadline = time.monotonic() + timeout
         while True:
+            if before is not None:
+                before()  # e.g. saveall: flush what the server has handled by now
             rows = query(database, sql, *params)
             if check(rows):
                 return rows
@@ -131,11 +136,48 @@ def saveall(gm: SoapGM) -> Callable[[], None]:
     return lambda: gm.execute("saveall")
 
 
+def _anticheat_log(settings: ServerSettings) -> Path | None:
+    if not settings.data_dir:
+        return None
+    path = Path(settings.data_dir) / "mangosd" / "logs" / "Anticheat.log"
+    return path if path.exists() else None
+
+
+def _anticheat_log_size(settings: ServerSettings) -> int | None:
+    path = _anticheat_log(settings)
+    return path.stat().st_size if path else None
+
+
+def _check_movement_referee(
+    settings: ServerSettings, accounts: list[str], log_start: int | None
+) -> None:
+    """The server runs its movement checks in log-only mode (server/config/mangosd.conf)
+    and logs a verdict line naming the account for anything a real client could not do:
+    moving too fast, teleporting, climbing walls, flying, skipping heartbeats and so on.
+    No test character may cause one. Verdicts are made every 4 s and at disconnect."""
+    path = _anticheat_log(settings)
+    if not accounts or path is None or log_start is None:
+        return
+    time.sleep(1.5)  # disconnect verdicts
+    with path.open("rb") as f:
+        f.seek(log_start)
+        new = f.read().decode(errors="replace")
+    flagged = [
+        line
+        for line in new.splitlines()
+        if "Cheat " in line and any(f"[{account}:" in line for account in accounts)
+    ]
+    if flagged:
+        pytest.fail("the server's movement checks flagged this test:\n" + "\n".join(flagged))
+
+
 @pytest.fixture
-def temp_account(gm: SoapGM, eventually) -> Iterator[Callable[..., str]]:
+def temp_account(gm: SoapGM, eventually, settings) -> Iterator[Callable[..., str]]:
     """Create throwaway accounts (in the database by the time this returns); they are
-    deleted after the test."""
+    deleted after the test. The test fails if the server's movement checks flagged
+    any of them (_check_movement_referee)."""
     created: list[str] = []
+    log_start = _anticheat_log_size(settings)
 
     def create(password: str = "testpass") -> str:
         name = "T" + secrets.token_hex(6).upper()  # 13 characters; the limit is 16
@@ -145,6 +187,7 @@ def temp_account(gm: SoapGM, eventually) -> Iterator[Callable[..., str]]:
         return name
 
     yield create
+    _check_movement_referee(settings, created, log_start)
     for name in created:
         # A character that just disconnected can stay in the world for a moment.
         deadline = time.monotonic() + 15

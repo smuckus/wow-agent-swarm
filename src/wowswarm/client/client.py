@@ -15,7 +15,9 @@ hears, and the results of its own actions. All of that goes into its journal.
 from __future__ import annotations
 
 import asyncio
+import bisect
 import contextlib
+import itertools
 import math
 import time
 from collections.abc import Callable
@@ -35,6 +37,7 @@ from wowswarm.client.objects import (
 )
 from wowswarm.client.world import Packet, WorldConnection
 from wowswarm.config import ServerSettings
+from wowswarm.navigation import NavigationError, Navigator
 
 RACES = {m.name.lower(): m.value for m in wm.Race}
 CLASSES = {m.name.lower(): m.value for m in wm.Class}
@@ -42,6 +45,15 @@ GENDERS = {"male": 0, "female": 1}
 
 PING_INTERVAL_S = 30.0
 HEARTBEAT_INTERVAL_S = 0.5
+CINEMATIC_SKIP_DELAY_S = 1.5  # a player can press Escape after a moment
+TURN_THRESHOLD = math.radians(3)  # smaller heading changes along a path are not turns
+
+
+def _angle_between(a: float, b: float) -> float:
+    d = abs(a - b) % (2 * math.pi)
+    return min(d, 2 * math.pi - d)
+
+
 DEFAULT_RUN_SPEED = 7.0
 
 
@@ -61,6 +73,7 @@ class HeadlessClient:
         self.account = account
         self.password = password
         self.journal = Journal(journal_path)
+        self.navigator = Navigator(settings.navigation_url) if settings.navigation_url else None
         self.objects = ObjectManager()
 
         self.session: LoginSession | None = None
@@ -72,8 +85,8 @@ class HeadlessClient:
         self.run_speed = DEFAULT_RUN_SPEED
         self.race: int = 1
 
-        self._started = time.monotonic()
         self._tasks: list[asyncio.Task] = []
+        self._cinematic: asyncio.Task | None = None
         self._waiters: list[tuple[Callable[[Packet], bool], asyncio.Future]] = []
         self._creature_names: dict[int, str] = {}
         self._gameobject_names: dict[int, str] = {}
@@ -87,7 +100,9 @@ class HeadlessClient:
     # ---------------------------------------------------------------- connection
 
     def _ms(self) -> int:
-        return int((time.monotonic() - self._started) * 1000)
+        # Like the real client's GetTickCount: milliseconds since the machine started,
+        # wrapping at 32 bits. Never 0, which the server's movement checks reject.
+        return int(time.monotonic() * 1000) & 0xFFFFFFFF or 1
 
     async def connect(self) -> None:
         s = self.settings
@@ -175,6 +190,8 @@ class HeadlessClient:
         await self.wait_until(lambda: self.guid in self.objects.objects, timeout=10)
         self.conn.send(packets.CMSG_SET_ACTIVE_MOVER, packets.guid_body(self.guid))
         await self.conn.drain()
+        if self._cinematic is not None:  # a new character: the intro plays first
+            await self._cinematic
 
     async def logout(self) -> None:
         """Log out cleanly (characters near no inn wait ~20 s, as a real client would)."""
@@ -342,6 +359,25 @@ class HeadlessClient:
         self.conn.send(packets.MSG_MOVE_WORLDPORT_ACK)
         self.journal.record("teleported", map=self.map_id, position=self.position.rounded())
 
+    def _on_SMSG_TRIGGER_CINEMATIC(self, m) -> None:
+        # A new character's first login plays the intro cinematic, and the server moves
+        # the player's view along its camera path until the client reports the end.
+        # Until then the character cannot see, or be seen updating by, players around
+        # it. A player can skip it with Escape after a moment, which sends the same
+        # message; until then they cannot move, so enter_world waits for the skip.
+        cinematic = int(getattr(m.cinematic_sequence_id, "value", m.cinematic_sequence_id))
+        self._cinematic = asyncio.create_task(self._skip_cinematic(cinematic), name="cinematic")
+
+    async def _skip_cinematic(self, cinematic: int) -> None:
+        await asyncio.sleep(CINEMATIC_SKIP_DELAY_S)
+        assert self.conn is not None
+        self.conn.send(packets.CMSG_COMPLETE_CINEMATIC)
+        await self.conn.drain()
+        # The server handles this in the same queue as name queries, so after sync()
+        # it has moved the view back and sent what is around the character again.
+        await self.sync()
+        self.journal.record("cinematic_skipped", cinematic=cinematic)
+
     def _on_SMSG_MESSAGECHAT(self, m) -> None:
         sender = m.speech_bubble_credit or m.sender1 or m.sender2 or m.player
         name = m.sender_name or m.monster_name
@@ -439,10 +475,14 @@ class HeadlessClient:
         ]
 
     async def sync(self, timeout: float = 10.0) -> None:
-        """Wait until the server has handled everything this client sent so far.
+        """Wait until the server has handled this client's earlier chat, queries and
+        other world messages: it handles those in order, so the answer to a name query
+        sent now comes after them.
 
-        The server processes a session's packets in order, so the answer to a name
-        query sent now arrives only after earlier movement and chat were handled.
+        Not movement: the server handles movement in a separate queue, and nothing
+        in that queue is answered, so no barrier for it exists. To know the server
+        applied a move, check its effect (another client seeing it, or the saved
+        position after `saveall`).
         """
         assert self.conn is not None and self.guid is not None
         self._pending_queries.discard(("player", self.guid))
@@ -466,47 +506,127 @@ class HeadlessClient:
         p = self.position
         return packets.MovementInfo(p.x, p.y, p.z, p.orientation, self._ms(), flags).pack()
 
-    async def move_to(self, x: float, y: float, z: float) -> dict:
-        """Run in a straight line to (x, y, z), sending what a real client sends: start,
-        heartbeats every 0.5 s, stop. No pathfinding yet (M2), so the route must be clear."""
+    async def move_to(self, x: float, y: float, z: float, pathfind: bool = True) -> dict:
+        """Run to (x, y, z) the way a real client does: start, a heartbeat every 0.5 s,
+        a facing update at each turn, stop.
+
+        With `pathfind` the route comes from the navigation service and follows the
+        ground; without it the client runs in a straight line (only safe on flat,
+        open ground). Returns a dict whose `result` is "arrived", "partial" (stopped
+        at the closest reachable point), "no_path", "failed" or "interrupted".
+        """
         async with self._moving:
-            assert self.conn is not None and self.position is not None
-            start = Position(self.position.x, self.position.y, self.position.z)
-            target = Position(x, y, z)
-            distance = start.distance_to(target)
-            self._move_interrupted = False
-            if distance < 0.1:
-                return {"result": "arrived", "distance": 0.0}
-            facing = math.atan2(y - start.y, x - start.x) % (2 * math.pi)
-            self.position.orientation = facing
-            self.journal.record("move_started", to=target.rounded(), distance=round(distance, 1))
+            assert self.conn is not None and self.position is not None and self.map_id is not None
+            start = (self.position.x, self.position.y, self.position.z)
+            goal = Position(x, y, z)
+            status = "complete"
+            if pathfind:
+                if self.navigator is None:
+                    return self._move_failed(goal, "failed", "no navigation service configured")
+                try:
+                    path = await self.navigator.apath(self.map_id, start, (x, y, z))
+                except NavigationError as exc:
+                    return self._move_failed(goal, "failed", str(exc))
+                if not path.found:
+                    return self._move_failed(goal, "no_path", path.reason or "no route")
+                points = [start, *path.points[1:]]
+                status = path.status
+            else:
+                points = [start, (x, y, z)]
+            result = await self._follow(points, goal)
+            if result["result"] == "arrived" and status == "partial":
+                result["result"] = "partial"
+            return result
 
-            self.conn.send(packets.MSG_MOVE_SET_FACING, self._movement(packets.MOVEFLAG_NONE))
-            self.conn.send(packets.MSG_MOVE_START_FORWARD, self._movement(packets.MOVEFLAG_FORWARD))
-            await self.conn.drain()
+    def _move_failed(self, goal: Position, result: str, reason: str) -> dict:
+        self.journal.record("move_failed", to=goal.rounded(), result=result, reason=reason)
+        return {"result": result, "reason": reason}
 
-            began = time.monotonic()
-            duration = distance / self.run_speed
-            while True:
-                await asyncio.sleep(
-                    min(HEARTBEAT_INTERVAL_S, max(0.0, duration - (time.monotonic() - began)))
-                )
-                if self._move_interrupted or self.closed.is_set():
-                    self.journal.record("move_interrupted", position=self.position.rounded())
-                    return {"result": "interrupted", "position": self.position.rounded()}
-                f = min(1.0, (time.monotonic() - began) / duration)
-                self.position = Position(
-                    start.x + (x - start.x) * f,
-                    start.y + (y - start.y) * f,
-                    start.z + (z - start.z) * f,
-                    facing,
-                )
-                if f >= 1.0:
-                    break
-                self.conn.send(packets.MSG_MOVE_HEARTBEAT, self._movement(packets.MOVEFLAG_FORWARD))
-                await self.conn.drain()
-
-            self.conn.send(packets.MSG_MOVE_STOP, self._movement(packets.MOVEFLAG_NONE))
-            await self.conn.drain()
-            self.journal.record("move_finished", position=self.position.rounded())
+    async def _follow(self, points: list[tuple[float, float, float]], goal: Position) -> dict:
+        """Run along `points` the way a real client reports it, so other clients see
+        smooth movement: they move a running unit along its facing at run speed across
+        the ground and place it on the terrain themselves. So the client
+        - measures progress in x and y only (climbing does not slow a runner), and
+        - starts with MSG_MOVE_START_FORWARD, which carries the initial facing,
+        - sends MSG_MOVE_SET_FACING at the exact moment it turns a corner, with a
+          heartbeat every 0.5 s on straight stretches.
+        Path points closer than a corner (heading change under TURN_THRESHOLD) only
+        carry the ground height and are not reported as turns."""
+        assert self.conn is not None and self.position is not None
+        route = [points[0]]
+        for p in points[1:]:
+            if math.dist(p[:2], route[-1][:2]) > 0.05:
+                route.append(p)
+        if len(route) < 2:
             return {"result": "arrived", "position": self.position.rounded()}
+
+        starts = [0.0]  # ground distance at which each segment starts
+        for a, b in itertools.pairwise(route):
+            starts.append(starts[-1] + math.dist(a[:2], b[:2]))
+        total = starts[-1]
+
+        def heading(i: int) -> float:
+            (ax, ay, _), (bx, by, _) = route[i], route[i + 1]
+            return math.atan2(by - ay, bx - ax) % (2 * math.pi)
+
+        # Group segments into straight legs; a leg ends where the heading turns.
+        legs: list[tuple[float, float]] = []  # (ground distance where it starts, facing)
+        for i in range(len(route) - 1):
+            h = heading(i)
+            if not legs or _angle_between(h, legs[-1][1]) > TURN_THRESHOLD:
+                legs.append((starts[i], h))
+
+        def at(distance: float) -> Position:
+            k = bisect.bisect_right(starts, distance) - 1
+            k = max(0, min(len(route) - 2, k))
+            seg = starts[k + 1] - starts[k]
+            f = 0.0 if seg <= 0 else min(1.0, max(0.0, (distance - starts[k]) / seg))
+            (ax, ay, az), (bx, by, bz) = route[k], route[k + 1]
+            leg = bisect.bisect_right([d for d, _ in legs], distance) - 1
+            return Position(
+                ax + (bx - ax) * f, ay + (by - ay) * f, az + (bz - az) * f, legs[max(0, leg)][1]
+            )
+
+        self._move_interrupted = False
+        self.journal.record(
+            "move_started", to=goal.rounded(), distance=round(total, 1), turns=len(legs) - 1
+        )
+        self.position = at(0.0)
+        self.conn.send(packets.MSG_MOVE_START_FORWARD, self._movement(packets.MOVEFLAG_FORWARD))
+        await self.conn.drain()
+
+        began = time.monotonic()
+        last_sent = began
+        next_leg = 1
+        while True:
+            now = time.monotonic()
+            at_distance = (now - began) * self.run_speed
+            # Wake for whichever comes first: the next corner, a heartbeat, or arrival.
+            corner = legs[next_leg][0] if next_leg < len(legs) else total
+            wake = min(began + corner / self.run_speed, last_sent + HEARTBEAT_INTERVAL_S)
+            await asyncio.sleep(max(0.0, wake - now))
+            if self._move_interrupted or self.closed.is_set():
+                self.journal.record("move_interrupted", position=self.position.rounded())
+                return {"result": "interrupted", "position": self.position.rounded()}
+            now = time.monotonic()
+            at_distance = min(total, (now - began) * self.run_speed)
+            if at_distance >= total:
+                self.position = at(total)
+                break
+            if next_leg < len(legs) and at_distance >= legs[next_leg][0] - 1e-6:
+                # Report the turn from the corner itself, with the new facing.
+                self.position = at(legs[next_leg][0])
+                self.position.orientation = legs[next_leg][1]
+                next_leg += 1
+                opcode = packets.MSG_MOVE_SET_FACING
+            else:
+                self.position = at(at_distance)
+                opcode = packets.MSG_MOVE_HEARTBEAT
+            self.conn.send(opcode, self._movement(packets.MOVEFLAG_FORWARD))
+            await self.conn.drain()
+            last_sent = now
+
+        self.conn.send(packets.MSG_MOVE_STOP, self._movement(packets.MOVEFLAG_NONE))
+        await self.conn.drain()
+        self.journal.record("move_finished", position=self.position.rounded())
+        return {"result": "arrived", "position": self.position.rounded()}

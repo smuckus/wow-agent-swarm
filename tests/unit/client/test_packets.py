@@ -53,3 +53,8 @@ def test_parse_body_known_and_unknown():
 def test_parse_body_keeps_raw_bytes_on_bad_input():
     packet = asyncio.run(parse_body(0x0A9, b"\x01"))  # truncated SMSG_UPDATE_OBJECT
     assert packet.error is not None and packet.body == b"\x01"
+
+
+def test_movement_info_round_trips():
+    info = packets.MovementInfo(1.5, -2.25, 3.0, 0.5, 123456, packets.MOVEFLAG_FORWARD, 7)
+    assert packets.MovementInfo.unpack(info.pack()) == info

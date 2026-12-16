@@ -58,6 +58,8 @@ class ServerSettings:
     admin_account: str = ""
     admin_password: str = ""
     client_dir: str | None = None
+    data_dir: str | None = None  # the server's data and logs (scripts/server)
+    navigation_url: str | None = "http://127.0.0.1:8090"
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> ServerSettings:
@@ -71,4 +73,8 @@ class ServerSettings:
             admin_account=env.get("WOWSWARM_ADMIN_ACCOUNT", "").upper(),
             admin_password=env.get("WOWSWARM_ADMIN_PASSWORD", ""),
             client_dir=env.get("WOWSWARM_CLIENT_DIR") or None,
+            data_dir=os.path.expandvars(os.path.expanduser(env["WOWSWARM_DATA_DIR"]))
+            if env.get("WOWSWARM_DATA_DIR")
+            else None,
+            navigation_url=env.get("WOWSWARM_NAV_URL", "http://127.0.0.1:8090") or None,
         )

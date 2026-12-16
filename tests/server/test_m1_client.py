@@ -86,21 +86,27 @@ def test_movement_is_accepted_by_the_server(world, gm, eventually):
     async def scenario(new_client):
         client = await new_client()
         p = client.position
-        result = await client.move_to(p.x + 5, p.y + 2, p.z)
+        result = await client.move_to(p.x + 5, p.y + 2, p.z, pathfind=False)
         assert result["result"] == "arrived"
-        await client.sync()  # the server has now handled the final stop
-        await asyncio.to_thread(gm.execute, "saveall")
-        return client.character.name, client.position
 
-    name, target = world(scenario)
-    eventually(
-        "characters",
-        "SELECT position_x AS x, position_y AS y FROM characters WHERE name = %s",
-        name,
-        check=lambda rows: (
-            bool(rows) and abs(rows[0]["x"] - target.x) < 0.5 and abs(rows[0]["y"] - target.y) < 0.5
-        ),
-    )
+        def saved_at_target(rows):
+            return (
+                bool(rows)
+                and abs(rows[0]["x"] - client.position.x) < 0.5
+                and abs(rows[0]["y"] - client.position.y) < 0.5
+            )
+
+        # Movement has no reply to wait for: save and read until the stop shows up.
+        await asyncio.to_thread(
+            eventually,
+            "characters",
+            "SELECT position_x AS x, position_y AS y FROM characters WHERE name = %s",
+            client.character.name,
+            check=saved_at_target,
+            before=lambda: gm.execute("saveall"),
+        )
+
+    world(scenario)
 
 
 def test_say_is_heard_by_a_nearby_client(world):
@@ -127,7 +133,7 @@ def test_movement_is_seen_by_another_client(world):
         mover = await new_client()
         watcher = await new_client()
         p = mover.position
-        await mover.move_to(p.x + 4, p.y - 3, p.z)
+        await mover.move_to(p.x + 4, p.y - 3, p.z, pathfind=False)
 
         def seen_at_target():
             for o in watcher.nearby(40):

@@ -97,6 +97,17 @@ services:
     environment: *server-environment
 
   # Runs only on demand: `scripts/server extract`.
+  navigation:
+    # Paths and ground heights for headless clients, from the server's extracted
+    # data (services/navigation).
+    build: ../services/navigation
+    image: wowswarm-navigation:local
+    restart: unless-stopped
+    ports:
+      - ${WOWSWARM_BIND_ADDRESS:-127.0.0.1}:${WOWSWARM_NAV_PORT:-8090}:8090
+    volumes:
+      - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/mangosd/extracted-data:/data:ro
+
   extract-client-data:
     image: *mangosd-image
     profiles: ["tools"]
