@@ -1,0 +1,123 @@
+# Running the server locally (M0)
+
+The server is [VMaNGOS](https://github.com/vmangos/core) for client 1.12.1
+(build 5875), run with the prebuilt images from
+[vmangos-deploy](https://github.com/mserajnik/vmangos-deploy). Everything goes
+through `scripts/server`, which reads `.env` in the repository root.
+
+Game data never goes into this repository (REQUIREMENTS.md R24). The extracted
+data, logs and the copied client files live under `WOWSWARM_DATA_DIR`, which
+must be outside the repository; `scripts/server` refuses a path inside it.
+
+## Prerequisites
+
+- WSL2 (Ubuntu) with Docker Engine and the Compose plugin, or any Linux host
+  with Docker.
+- [uv](https://docs.astral.sh/uv/) for the Python tooling and tests.
+- A WoW 1.12.1 (build 5875) client of your own.
+- About 15 GB free disk space for the copied client data and extracted data.
+
+On WSL, Docker Engine needs systemd. Make sure `/etc/wsl.conf` contains:
+
+```ini
+[boot]
+systemd=true
+```
+
+Then run `wsl --shutdown` from Windows and reopen the WSL terminal. `docker
+version` should then show both a client and a server. Without systemd,
+`sudo service docker start` starts it for the current WSL session only.
+
+With `networkingMode=mirrored` in `.wslconfig`, the Windows game client reaches
+the server at `127.0.0.1`.
+
+## First-time setup
+
+1. Create your settings:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   Set `WOWSWARM_DATA_DIR` to an absolute path outside the repository,
+   `WOWSWARM_CLIENT_DIR` to your client folder, and change all passwords.
+
+2. Extract the client data. This copies the client's `Data/*.MPQ` files into
+   `WOWSWARM_DATA_DIR` (the client folder itself is only read) and runs the
+   VMaNGOS extractors. Building the movement maps takes hours.
+
+   ```bash
+   scripts/server extract
+   ```
+
+3. Start the server. The first start also creates and fills the databases,
+   which takes a while.
+
+   ```bash
+   scripts/server up
+   ```
+
+4. Create the admin account that tooling and tests use for GM commands over
+   SOAP. This types into the server console once; after that, SOAP does
+   everything.
+
+   ```bash
+   scripts/server bootstrap
+   ```
+
+## Logging in as a GM with the real client
+
+Create an account for yourself and make it a Game Master (level 3):
+
+```bash
+scripts/server gm account create <name> <password>
+```
+
+```bash
+scripts/server gm account set gmlevel <name> 3
+```
+
+In your client folder, set `realmlist.wtf` to:
+
+```text
+set realmlist 127.0.0.1
+```
+
+Then start `WoW.exe` and log in. GM characters are invulnerable by default
+(`GM.CheatGod` in `server/config/mangosd.conf`).
+
+## Day to day
+
+| Task | Command |
+|---|---|
+| Start / stop | `scripts/server up` / `scripts/server down` |
+| Follow the world server log | `scripts/server logs mangosd` |
+| Run a GM command | `scripts/server gm server info` |
+| Run all tests | `uv run pytest` |
+| Require the server tests to run (fail instead of skip) | `WOWSWARM_REQUIRE_SERVER=1 uv run pytest` |
+
+## Tests
+
+Tests marked `server` check real game state through the GM console (SOAP) and
+the server databases, never screenshots or model judgment (R21). The fixtures
+in `tests/conftest.py` give each test:
+
+- `gm`: run a GM command and get its output, e.g. `gm("server info")`.
+- `query`: run SQL against `realmd`, `characters`, `mangos` or `logs`.
+- `saveall`: flush online characters to the database before asserting.
+- `temp_account`: create throwaway accounts that are deleted afterwards.
+
+They skip when no server is reachable, so CI (which has no game data yet) runs
+only the lint and unit tests.
+
+## Configuration changes from vmangos-deploy's defaults
+
+`server/config/mangosd.conf` and `server/config/realmd.conf` are copies of
+vmangos-deploy's examples. The header of each lists what differs: a PvE realm
+(`GameType = 0`) and SOAP enabled. Every published port binds to `127.0.0.1`
+unless `WOWSWARM_BIND_ADDRESS` says otherwise.
+
+The images use moving tags (`vmangos-server:5875`, `vmangos-database:latest`),
+and the registry deletes old images after 14 days, so a rebuild may pick up a
+newer VMaNGOS. Mirroring pinned images into our own registry is a follow-up for
+reproducible deploys (R15).

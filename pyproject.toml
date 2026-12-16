@@ -1,0 +1,39 @@
+[project]
+name = "wowswarm"
+version = "0.1.0"
+description = "A swarm of autonomous LLM agents playing on a private WoW 1.12.1 server"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pymysql>=1.1",
+]
+
+[project.scripts]
+wowswarm = "wowswarm.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/wowswarm"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "server: needs a running server (scripts/server up); skipped when none is reachable unless WOWSWARM_REQUIRE_SERVER=1",
+]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]

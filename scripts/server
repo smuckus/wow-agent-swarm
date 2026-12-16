@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Manage the local VMaNGOS server. Reads settings from .env in the repo root.
+#
+#   scripts/server extract     copy the client's Data/ and extract maps, vmaps, mmaps, dbc (hours)
+#   scripts/server up          start database, realmd and mangosd; wait until they are healthy
+#   scripts/server bootstrap   create the SOAP admin account (once, after the first `up`)
+#   scripts/server gm CMD...   run a GM command over SOAP
+#   scripts/server down        stop everything (data is kept)
+#   scripts/server logs [svc]  follow logs
+#   scripts/server compose ... any other docker compose command
+set -euo pipefail
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+env_file="$repo/.env"
+[[ -f "$env_file" ]] || { echo "Missing $env_file: copy .env.example to .env and fill it in." >&2; exit 1; }
+
+set -a
+# shellcheck disable=SC1090
+source "$env_file"
+set +a
+
+: "${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}"
+case "$(realpath -m "$WOWSWARM_DATA_DIR")/" in
+  "$repo"/*) echo "WOWSWARM_DATA_DIR must be outside the repository (R24)." >&2; exit 1 ;;
+esac
+export WOWSWARM_UID="${WOWSWARM_UID:-$(id -u)}" WOWSWARM_GID="${WOWSWARM_GID:-$(id -g)}"
+
+compose() { docker compose --env-file "$env_file" -f "$repo/server/compose.yaml" "$@"; }
+
+prepare_dirs() {
+  mkdir -p "$WOWSWARM_DATA_DIR"/realmd/logs \
+           "$WOWSWARM_DATA_DIR"/mangosd/{client-data,extracted-data,logs,honor}
+}
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  extract)
+    : "${WOWSWARM_CLIENT_DIR:?set WOWSWARM_CLIENT_DIR in .env}"
+    [[ -d "$WOWSWARM_CLIENT_DIR/Data" ]] || { echo "No Data/ folder in WOWSWARM_CLIENT_DIR." >&2; exit 1; }
+    prepare_dirs
+    echo "Copying the client's MPQ files (read-only source) ..."
+    mkdir -p "$WOWSWARM_DATA_DIR/mangosd/client-data/Data"
+    cp -u "$WOWSWARM_CLIENT_DIR"/Data/*.MPQ "$WOWSWARM_DATA_DIR/mangosd/client-data/Data/"
+    echo "Extracting. This can take hours; output goes to $WOWSWARM_DATA_DIR/mangosd/extracted-data"
+    compose run --rm -T extract-client-data "$@"
+    ;;
+  up)
+    prepare_dirs
+    [[ -d "$WOWSWARM_DATA_DIR/mangosd/extracted-data/maps" ]] || {
+      echo "No extracted data yet: run scripts/server extract first." >&2; exit 1; }
+    compose up -d --wait --wait-timeout "${WOWSWARM_UP_TIMEOUT:-1800}"
+    echo "Server is up."
+    ;;
+  bootstrap)
+    container="$(compose ps -q mangosd)"
+    [[ -n "$container" ]] || { echo "mangosd is not running: scripts/server up" >&2; exit 1; }
+    cd "$repo" && uv run wowswarm bootstrap --container "$container"
+    ;;
+  gm)
+    cd "$repo" && uv run wowswarm gm "$@"
+    ;;
+  down)    compose down "$@" ;;
+  logs)    compose logs -f "$@" ;;
+  compose) compose "$@" ;;
+  *)
+    sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    ;;
+esac

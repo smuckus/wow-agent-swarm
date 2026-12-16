@@ -1,0 +1,110 @@
+# VMaNGOS (WoW 1.12.1) for wow-agent-swarm, based on vmangos-deploy's example
+# Compose file: https://github.com/mserajnik/vmangos-deploy
+#
+# Settings come from `.env` in the repository root (see `.env.example`); run
+# Compose through `scripts/server` so it finds that file. Game data lives under
+# `WOWSWARM_DATA_DIR`, outside the repository (REQUIREMENTS.md R24).
+#
+# Every published port binds to `WOWSWARM_BIND_ADDRESS` (default 127.0.0.1),
+# so nothing is reachable from other machines unless you change that.
+
+name: wowswarm
+
+x-server-environment: &server-environment
+  VMANGOS_DEPLOY_VERSION: "1"
+  TZ: ${TZ:-Etc/UTC}
+  VMANGOS_UID: ${WOWSWARM_UID:-1000}
+  VMANGOS_GID: ${WOWSWARM_GID:-1000}
+  VMANGOS_DATABASE_USER: mangos
+  VMANGOS_DATABASE_PASSWORD: ${WOWSWARM_DB_PASSWORD:?set WOWSWARM_DB_PASSWORD in .env}
+
+services:
+  database:
+    image: ${WOWSWARM_DATABASE_IMAGE:-ghcr.io/mserajnik/vmangos-database:latest}
+    restart: unless-stopped
+    stop_grace_period: 2m
+    healthcheck:
+      test: ["CMD", "vmangos-healthcheck"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 24h
+    ports:
+      - ${WOWSWARM_BIND_ADDRESS:-127.0.0.1}:${WOWSWARM_DB_PORT:-3306}:3306
+    volumes:
+      - database:/var/lib/mysql
+    environment:
+      VMANGOS_DEPLOY_VERSION: "1"
+      TZ: ${TZ:-Etc/UTC}
+      MARIADB_USER: mangos
+      MARIADB_PASSWORD: ${WOWSWARM_DB_PASSWORD:?set WOWSWARM_DB_PASSWORD in .env}
+      MARIADB_ROOT_PASSWORD: ${WOWSWARM_DB_ROOT_PASSWORD:?set WOWSWARM_DB_ROOT_PASSWORD in .env}
+      VMANGOS_REALMLIST_NAME: ${WOWSWARM_REALM_NAME:-Agent Swarm}
+      VMANGOS_REALMLIST_ADDRESS: ${WOWSWARM_REALM_ADDRESS:-127.0.0.1}
+      VMANGOS_REALMLIST_PORT: "8085"
+      VMANGOS_REALMLIST_ICON: "0" # 0 = Normal (PvE); must match GameType in mangosd.conf.
+      VMANGOS_REALMLIST_TIMEZONE: "0"
+      VMANGOS_REALMLIST_ALLOWED_SECURITY_LEVEL: "0"
+      VMANGOS_ENABLE_AUTOMATIC_WORLD_DB_CORRECTIONS: "1"
+      VMANGOS_HALT_ON_MIGRATION_EDITS: "1"
+      VMANGOS_PROCESS_CUSTOM_SQL: "0"
+
+  realmd:
+    image: ${WOWSWARM_SERVER_IMAGE:-ghcr.io/mserajnik/vmangos-server:5875}
+    command: realmd
+    depends_on:
+      database:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "3724"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5m
+    ports:
+      - ${WOWSWARM_BIND_ADDRESS:-127.0.0.1}:3724:3724
+    volumes:
+      - ./config/realmd.conf:/opt/vmangos/config/realmd.conf:ro
+      - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/realmd/logs:/opt/vmangos/storage/logs
+    environment: *server-environment
+
+  mangosd:
+    image: &mangosd-image ${WOWSWARM_SERVER_IMAGE:-ghcr.io/mserajnik/vmangos-server:5875}
+    command: mangosd
+    # The server console reads stdin; `scripts/server console` writes to it.
+    tty: true
+    stdin_open: true
+    depends_on:
+      database:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 2m
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "8085"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5m
+    ports:
+      - ${WOWSWARM_BIND_ADDRESS:-127.0.0.1}:8085:8085
+      - ${WOWSWARM_BIND_ADDRESS:-127.0.0.1}:${WOWSWARM_SOAP_PORT:-7878}:7878
+    volumes:
+      - ./config/mangosd.conf:/opt/vmangos/config/mangosd.conf:ro
+      - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/mangosd/extracted-data:/opt/vmangos/storage/data:ro
+      - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/mangosd/logs:/opt/vmangos/storage/logs
+      - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/mangosd/honor:/opt/vmangos/storage/honor
+    environment: *server-environment
+
+  # Runs only on demand: `scripts/server extract`.
+  extract-client-data:
+    image: *mangosd-image
+    profiles: ["tools"]
+    entrypoint: ["extract-client-data"]
+    volumes:
+      - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/mangosd/client-data:/opt/vmangos/storage/client-data
+      - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/mangosd/extracted-data:/opt/vmangos/storage/data
+    environment: *server-environment
+
+volumes:
+  database:

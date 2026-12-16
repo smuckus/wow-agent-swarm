@@ -1,0 +1,105 @@
+"""Command line: `wowswarm gm <command>`, `wowswarm bootstrap --container <id>`."""
+
+from __future__ import annotations
+
+import argparse
+import secrets
+import sys
+import time
+
+from wowswarm.config import ServerSettings
+from wowswarm.gm import GMCommandError, GMError, SoapGM
+from wowswarm.server.console import send_console_line
+
+
+def _gm(settings: ServerSettings) -> SoapGM:
+    if not settings.admin_account or not settings.admin_password:
+        sys.exit("Set WOWSWARM_ADMIN_ACCOUNT and WOWSWARM_ADMIN_PASSWORD in .env first.")
+    return SoapGM(
+        settings.host, settings.soap_port, settings.admin_account, settings.admin_password
+    )
+
+
+def cmd_gm(args: argparse.Namespace) -> int:
+    gm = _gm(ServerSettings.from_env())
+    try:
+        print(gm.execute(" ".join(args.command)).rstrip())
+    except GMCommandError as exc:
+        print(exc.output.rstrip() or str(exc), file=sys.stderr)
+        return 1
+    except GMError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    return 0
+
+
+def cmd_bootstrap(args: argparse.Namespace) -> int:
+    """Create the SOAP admin account through the server console, if SOAP does not work yet."""
+    settings = ServerSettings.from_env()
+    gm = _gm(settings)
+    try:
+        gm.execute("server info")
+        print(f"SOAP already works as {settings.admin_account}; nothing to do.")
+        return 0
+    except GMError:
+        pass
+
+    if len(settings.admin_password) > 16:
+        sys.exit("WOWSWARM_ADMIN_PASSWORD must be at most 16 characters (a 1.12 client limit).")
+    for word in (settings.admin_account, settings.admin_password):
+        if not word or any(ch.isspace() for ch in word):
+            sys.exit("Account name and password must be non-empty and contain no spaces.")
+
+    # The console echoes every command into the container log, so it only ever sees a
+    # throwaway password. The real one is set over SOAP, which does not log commands.
+    account = settings.admin_account
+    temporary = secrets.token_hex(8)
+    print(f"Creating {account} through the server console ...")
+    send_console_line(args.container, f"account create {account} {temporary}")
+    send_console_line(args.container, f"account set gmlevel {account} 6")
+
+    temp_gm = SoapGM(settings.host, settings.soap_port, account, temporary)
+    if not _wait_for_soap(temp_gm):
+        return 1
+    temp_gm.execute(
+        f"account set password {account} {settings.admin_password} {settings.admin_password}"
+    )
+    if not _wait_for_soap(gm):
+        return 1
+    print(gm.execute("server info").rstrip())
+    print(f"SOAP works as {account}.")
+    return 0
+
+
+def _wait_for_soap(gm: SoapGM, timeout: float = 30) -> bool:
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            gm.execute("server info")
+            return True
+        except GMError as exc:
+            if time.monotonic() > deadline:
+                print(f"SOAP still fails: {exc}", file=sys.stderr)
+                print("Check the console output: scripts/server logs mangosd", file=sys.stderr)
+                return False
+            time.sleep(2)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="wowswarm")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_gm = sub.add_parser("gm", help="run a GM command over SOAP and print its output")
+    p_gm.add_argument("command", nargs="+")
+    p_gm.set_defaults(func=cmd_gm)
+
+    p_boot = sub.add_parser("bootstrap", help="create the SOAP admin account (once)")
+    p_boot.add_argument("--container", required=True, help="mangosd container id")
+    p_boot.set_defaults(func=cmd_bootstrap)
+
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
