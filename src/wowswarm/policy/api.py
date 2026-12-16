@@ -41,6 +41,7 @@ ACTIONS = frozenset(
         "take_mail_item",
         "delete_mail",
         "return_mail",
+        "use_item",
         "accept_invite",
         "decline_invite",
     ]
@@ -106,11 +107,7 @@ class GameAPI:
 
     @property
     def inventory(self):
-        return [
-            {"guid": f"0x{o.guid:016X}", "entry": o.entry, "type": o.kind}
-            for o in self._client.objects.objects.values()
-            if o.kind in ("item", "container")
-        ]
+        return copy.deepcopy(self._client.inventory)
 
     @property
     def loot_window(self):
