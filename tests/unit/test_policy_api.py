@@ -91,6 +91,15 @@ def test_policy_actions_accept_observed_guid_shapes_without_changing_visibility_
         assert (await g.talk_to(4)) == {"result": "opened"}
         assert calls == [2, 3, 4]
 
+        async def send_mail(mailbox, recipient, subject, body):
+            calls.append(mailbox)
+            return {"result": "sent"}
+
+        client.send_mail = send_mail
+        box = {"guid": "0x0000000000000005", "type": "gameobject", "gameobject_type": 19}
+        assert (await g.send_mail(box, "Near", "Subject", "Body")) == {"result": "sent"}
+        assert calls[-1] == 5
+
     asyncio.run(scenario())
 
 
