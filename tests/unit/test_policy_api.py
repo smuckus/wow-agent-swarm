@@ -70,3 +70,25 @@ def test_dispatch_preserves_action_failures_and_does_not_return_client_reference
         assert client.loot_window["items"] == [{"slot": 0}]
 
     asyncio.run(scenario())
+
+
+def test_policy_actions_accept_observed_guid_shapes_without_changing_visibility_checks():
+    import asyncio
+
+    async def scenario():
+        client = HeadlessClient(ServerSettings(), "test", "test")
+        calls = []
+
+        async def talk_to(guid):
+            calls.append(guid)
+            return {"result": "opened"}
+
+        client.talk_to = talk_to
+        g = GameAPI(client)
+        unit = {"guid": "0x0000000000000002", "type": "creature"}
+        assert (await g.talk_to(unit)) == {"result": "opened"}
+        assert (await g.dispatch("talk_to", ["0x0000000000000003"])) == {"result": "opened"}
+        assert (await g.talk_to(4)) == {"result": "opened"}
+        assert calls == [2, 3, 4]
+
+    asyncio.run(scenario())

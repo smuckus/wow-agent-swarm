@@ -1,13 +1,26 @@
-"""Command line: `wowswarm gm <command>`, `wowswarm bootstrap --container <id>`."""
+"""Command line for server administration, inference checks and player agents."""
 
 from __future__ import annotations
 
 import argparse
+import asyncio
+import json
 import secrets
 import sys
 import time
+from dataclasses import replace
+from pathlib import Path
 
-from wowswarm.config import ServerSettings
+from wowswarm.agent import (
+    AgentLimits,
+    AgentMemory,
+    AgentRunner,
+    InferenceError,
+    InferenceSettings,
+    OpenAICompatibleBackend,
+)
+from wowswarm.client.client import HeadlessClient
+from wowswarm.config import ServerSettings, load_env
 from wowswarm.gm import GMCommandError, GMError, SoapGM
 from wowswarm.server.console import send_console_line
 
@@ -71,6 +84,120 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _check_inference(settings: InferenceSettings) -> int:
+    backend = OpenAICompatibleBackend(settings)
+    try:
+        reply = await backend.complete(
+            [
+                {
+                    "role": "user",
+                    "content": "Reply with the single word ready. This is a connectivity check.",
+                }
+            ]
+        )
+    except InferenceError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    print(f"model: {reply.model or settings.model}")
+    print(reply.content.strip()[:500])
+    return 0
+
+
+def cmd_inference(args: argparse.Namespace) -> int:
+    settings = InferenceSettings.from_env()
+    if args.url:
+        settings = replace(settings, base_url=args.url.rstrip("/"))
+    if args.model:
+        settings = replace(settings, model=args.model)
+    return asyncio.run(_check_inference(settings))
+
+
+async def _run_agent(
+    args: argparse.Namespace, env: dict[str, str], inference: InferenceSettings
+) -> int:
+    account = args.account or env.get("WOWSWARM_AGENT_ACCOUNT", "")
+    character = args.character or env.get("WOWSWARM_AGENT_CHARACTER", "")
+    password = env.get(args.password_env, "")
+    goal = args.goal or env.get("WOWSWARM_AGENT_GOAL", "Complete a quest in your starting zone.")
+    if not account or not password or not character:
+        print(
+            "Set the agent account, password environment variable and character "
+            "(see docs/agent.md).",
+            file=sys.stderr,
+        )
+        return 2
+    for value in (account, character):
+        if Path(value).name != value:
+            print("Agent account and character must be single path components", file=sys.stderr)
+            return 2
+
+    data_dir = Path(
+        args.data_dir or env.get("WOWSWARM_AGENT_DATA_DIR", "~/.local/share/wowswarm/agents")
+    ).expanduser()
+    agent_id = f"{account}-{character}"
+    agent_dir = data_dir / agent_id
+    agent_dir.mkdir(parents=True, exist_ok=True)
+    server = ServerSettings.from_env(env)
+    client = HeadlessClient(
+        server,
+        account,
+        password,
+        journal_path=agent_dir / "journal.jsonl",
+    )
+    memory = AgentMemory(data_dir, agent_id=agent_id)
+    try:
+        await client.connect()
+        await client.enter_world(
+            character,
+            race=args.race,
+            class_=args.class_,
+            gender=args.gender,
+        )
+        runner = AgentRunner(
+            client,
+            OpenAICompatibleBackend(inference),
+            memory,
+            goal=goal,
+            limits=AgentLimits(),
+        )
+        result = await runner.run(max_model_calls=args.max_model_calls)
+        print(
+            json.dumps(
+                {
+                    "reason": result.reason,
+                    "model_calls": result.model_calls,
+                    "policy_runs": result.policy_runs,
+                    "strategy": result.strategy,
+                    "last_report": result.last_report,
+                },
+                indent=2,
+                ensure_ascii=False,
+                default=str,
+            )
+        )
+        return 0 if result.reason in ("model_finished", "max_model_calls") else 1
+    finally:
+        await client.close()
+        memory.close()
+
+
+def cmd_agent_run(args: argparse.Namespace) -> int:
+    if args.max_model_calls is not None and args.max_model_calls < 1:
+        print("--max-model-calls must be positive", file=sys.stderr)
+        return 2
+    env = load_env()
+    inference = InferenceSettings.from_env(env)
+    if args.url:
+        inference = replace(inference, base_url=args.url.rstrip("/"))
+    if args.model:
+        inference = replace(inference, model=args.model)
+    try:
+        return asyncio.run(_run_agent(args, env, inference))
+    except KeyboardInterrupt:
+        print("Agent stopped; its memory and journal are saved.", file=sys.stderr)
+        return 130
+
+
 def _wait_for_soap(gm: SoapGM, timeout: float = 30) -> bool:
     deadline = time.monotonic() + timeout
     while True:
@@ -96,6 +223,35 @@ def main(argv: list[str] | None = None) -> int:
     p_boot = sub.add_parser("bootstrap", help="create the SOAP admin account (once)")
     p_boot.add_argument("--container", required=True, help="mangosd container id")
     p_boot.set_defaults(func=cmd_bootstrap)
+
+    p_inference = sub.add_parser(
+        "inference", help="check an OpenAI-compatible local inference server"
+    )
+    p_inference.add_argument("--url", help="override WOWSWARM_INFERENCE_URL")
+    p_inference.add_argument("--model", help="override WOWSWARM_MODEL")
+    p_inference.set_defaults(func=cmd_inference)
+
+    p_agent = sub.add_parser("agent", help="manage a persistent player agent")
+    agent_sub = p_agent.add_subparsers(dest="agent_command", required=True)
+    p_agent_run = agent_sub.add_parser("run", help="connect and run one player agent")
+    p_agent_run.add_argument("--account", help="account name (default WOWSWARM_AGENT_ACCOUNT)")
+    p_agent_run.add_argument(
+        "--password-env",
+        default="WOWSWARM_AGENT_PASSWORD",
+        help="environment variable holding the password (never pass it as an argument)",
+    )
+    p_agent_run.add_argument(
+        "--character", help="character name (default WOWSWARM_AGENT_CHARACTER)"
+    )
+    p_agent_run.add_argument("--goal", help="persistent goal; default from the environment")
+    p_agent_run.add_argument("--race", default="human")
+    p_agent_run.add_argument("--class", dest="class_", default="warrior")
+    p_agent_run.add_argument("--gender", default="male")
+    p_agent_run.add_argument("--data-dir", help="private state directory for this agent")
+    p_agent_run.add_argument("--url", help="override WOWSWARM_INFERENCE_URL")
+    p_agent_run.add_argument("--model", help="override WOWSWARM_MODEL")
+    p_agent_run.add_argument("--max-model-calls", type=int, help="stop after this many calls")
+    p_agent_run.set_defaults(func=cmd_agent_run)
 
     args = parser.parse_args(argv)
     return args.func(args)

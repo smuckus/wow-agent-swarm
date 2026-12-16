@@ -6,6 +6,8 @@ Status: M2 complete (movement, combat, loot, quest, mail, item use and in-person
 [docs/server-setup.md](docs/server-setup.md) to run the server and tests,
 [docs/headless-client.md](docs/headless-client.md) for the game client, and
 [docs/policy-api.md](docs/policy-api.md) for policies and their runtime.
+The [player agent](docs/agent.md) runs one persistent character with a local
+OpenAI-compatible model, memory and sandboxed policies (M3 in progress).
 The [character dashboard](docs/dashboard.md) shows client observations at
 [localhost:8091](http://localhost:8091).
 

@@ -1,0 +1,598 @@
+"""The model/policy loop for one player (REQUIREMENTS.md R3-R13, R25-R27)."""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import math
+import time
+from collections import Counter
+from dataclasses import dataclass
+
+from wowswarm.agent.backend import InferenceError, InferenceUnavailable, ModelBackend
+from wowswarm.agent.memory import AgentMemory, MemoryUpdate
+from wowswarm.client.client import HeadlessClient
+from wowswarm.policy import GameAPI, Limits, start_policy
+from wowswarm.policy.api import METHODS, SNAPSHOTS
+
+DEFAULT_POLICY_TIMEOUT = 45.0
+MIN_POLICY_TIMEOUT = 30.0
+MAX_POLICY_TIMEOUT = 120.0
+MAX_POLICY_SOURCE_CHARS = 100_000
+
+NOISY_EVENT_KINDS = frozenset(
+    [
+        "appeared",
+        "disappeared",
+        "unit_changed",
+        "move_started",
+        "move_heartbeat",
+        "move_finished",
+        "melee",
+        "spell_damage",
+    ]
+)
+
+SYSTEM_PROMPT = """You are one player in a private World of Warcraft 1.12.1 server.
+You control exactly one game client and character. You only know what this client
+has observed. Do not assume access to server files, databases, other characters'
+state, GM tools, or observer data. You may communicate only by /say and mail.
+
+You write async Python policies that the host runs in a sandbox. A policy is the
+only way you control the character; it runs until it returns, errors, times out,
+or the host interrupts it for an important observation. The host gives you its
+exit report, logs, failed actions, and a deterministic summary of observations
+since your previous call. You may query the underlying journal before deciding.
+
+Reply with one JSON object and no prose. Use one of these forms:
+
+1. Inspect the journal since the previous model call:
+{
+  "action": "query_journal",
+  "kinds": ["chat", "quest_accepted"],
+  "since": 0,
+  "until": 0,
+  "limit": 200,
+  "reason": "why these details are needed"
+}
+Omit kinds to query every allowed event. Since/until must stay inside the current
+observation interval. Only /say chat is available.
+
+2. Run a policy:
+{
+  "action": "run_policy",
+  "intent": "one concrete thing this policy is trying to do",
+  "plan": ["short current plan step"],
+  "expectation": "what you expect the server and client to show",
+  "policy": "async def policy(g):\\n    ...",
+  "params": {},
+  "timeout": 45,
+  "memory_updates": [
+    {"kind": "semantic", "text": "belief learned from your own experience"}
+  ]
+}
+Memory kinds are episodic, semantic, procedural and social. Keep only durable
+lessons or beliefs; do not copy the whole journal. Timeout is 30 to 120 seconds.
+
+3. Stop when your goal is complete:
+{"action": "finish", "summary": "what the client observed that completes it"}
+Finishing is not authoritative: the host and server game state decide outcomes.
+
+The policy API is intentionally small. Its exact current surface is:
+
+__API_REFERENCE__
+
+Snapshot values:
+- g.me: this character's detached description and position, or None before login.
+- g.quests: mapping of integer quest id to the latest quest-giver details this
+  client received. It is populated by talking to an NPC and quest_details.
+- g.quest_log: mapping of accepted quest id to title, objective counts,
+  complete/failed flags and timer.
+- g.inventory: item GUID strings, entry ids, types and observed stack counts.
+- g.mails: this character's received letters; loot_window and dialog are the
+  current PC windows; party and raid_targets follow visibility rules.
+- context.client_state.visible_quest_givers is a filtered summary of nearby
+  visible units with npc_flags & 2, like the quest markers a normal client draws.
+
+Observed objects expose their GUID as a hexadecimal string such as "0x...". API
+methods taking a GUID accept an int, that hexadecimal string, or the observed
+object dictionary itself. Passing the observed object is simplest.
+`g.nearby`, `g.nearest` and `g.journal` are synchronous: do not await them.
+`g.journal(["chat"])` uses its kinds argument; there is no g.journal("events").
+For example:
+
+    npc = g.nearest(name="Deputy Willem", radius=100)
+    pos = npc["position"]
+    moved = await g.move_to(pos["x"], pos["y"], pos["z"])
+    if moved["result"] == "arrived":
+        opened = await g.talk_to(npc)
+        if g.quests:
+            quest_id = next(iter(g.quests))
+            accepted = await g.accept_quest(npc, quest_id)
+
+Action results are dictionaries with "result". Failures add "reason" from the
+server. Check results instead of assuming an action succeeded. A talk can expose
+quests in g.quests; accept_quest waits for the quest log. complete_quest returns
+an offer, request_reward if needed, and choose_reward(guid, quest_id, choice).
+Talk, loot and mail interactions require close range. Move to the observed
+position before talk_to or loot; when one reports timeout, check distance and
+move as needed rather than assuming the NPC has no quests.
+Read g.quest_info(quest_id), g.quest_log and nearby observations to decide where
+to go; never invent server state that the client did not receive. Friendly
+unit dictionaries with npc_flags & 2 are quest givers, though talking to another
+nearby NPC is allowed. Game objects do not have npc_flags: use
+unit.get("npc_flags", 0) when scanning heterogeneous nearby objects. The initial
+world updates can arrive over the first seconds after
+login: if an expected object is absent, await g.sleep(0.5) and observe again for
+a bounded number of attempts before giving up.
+Do not finish after merely accepting a quest. A completed goal must be supported
+by the current client state, such as g.quest_log showing completion and the quest
+disappearing after choose_reward, plus quest_rewarded in g.journal().
+When last_policy_report contains an error, do not repeat the failed expression;
+change the policy based on its traceback, failed actions and current observations.
+Policy imports are limited to bisect, collections, functools, heapq, itertools,
+json, math, random, re and statistics. There is no file, network, process,
+reflection or client-object access. Return plain data from the policy.
+
+Act from your own observations. If an action failed, use the server's reason.
+Keep the character safe and make one useful step at a time.
+"""
+
+
+def system_prompt() -> str:
+    """Build the prompt from the deployed API so argument guidance cannot drift."""
+    signatures = []
+    for name in sorted(METHODS):
+        function = getattr(GameAPI, name)
+        mode = "async" if inspect.iscoroutinefunction(function) else "sync"
+        signature = inspect.signature(function)
+        signature = signature.replace(parameters=list(signature.parameters.values())[1:])
+        signatures.append(f"- {mode} g.{name}{signature}")
+    snapshots = ", ".join(f"g.{name}" for name in sorted(SNAPSHOTS))
+    api = "\n".join(signatures) + f"\n- snapshots: {snapshots}"
+    return SYSTEM_PROMPT.replace("__API_REFERENCE__", api)
+
+
+class DecisionError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class AgentLimits:
+    default_policy_timeout: float = DEFAULT_POLICY_TIMEOUT
+    max_queries_per_call: int = 4
+    max_query_events: int = 250
+    memory_context: int = 40
+    episode_context: int = 5
+    health_attention_ratio: float = 0.35
+    inference_retry_initial: float = 2.0
+    inference_retry_max: float = 60.0
+    wake_on_say: bool = True
+    wake_on_mail: bool = True
+    wake_on_party_invite: bool = True
+    wake_on_attack: bool = True
+    wake_on_low_health: bool = True
+
+
+@dataclass(frozen=True)
+class AgentDecision:
+    action: str
+    intent: str = ""
+    plan: tuple[str, ...] = ()
+    expectation: str = ""
+    policy: str = ""
+    params: dict | None = None
+    timeout: float = DEFAULT_POLICY_TIMEOUT
+    memory_updates: tuple[MemoryUpdate, ...] = ()
+    query: dict | None = None
+    summary: str = ""
+
+
+@dataclass
+class AgentResult:
+    reason: str
+    model_calls: int = 0
+    policy_runs: int = 0
+    last_report: dict | None = None
+    strategy: dict | None = None
+
+
+@dataclass
+class _Exchange:
+    since: float
+    until: float
+    summary: dict
+    decision: AgentDecision
+
+
+def extract_json_object(text: str) -> dict:
+    """Find the first JSON object in a model reply, tolerating think/fence wrappers."""
+    start = text.find("{")
+    decoder = json.JSONDecoder()
+    while start >= 0:
+        try:
+            value, _ = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            start = text.find("{", start + 1)
+            continue
+        if isinstance(value, dict):
+            return value
+        start = text.find("{", start + 1)
+    raise DecisionError("model reply did not contain a JSON object")
+
+
+def parse_decision(text: str) -> AgentDecision:
+    data = extract_json_object(text)
+    action = data.get("action")
+    if action == "query_journal":
+        kinds = data.get("kinds")
+        if kinds is not None and (
+            not isinstance(kinds, list) or any(not isinstance(kind, str) for kind in kinds)
+        ):
+            raise DecisionError("query kinds must be a list of strings")
+        query = {
+            "kinds": kinds,
+            "since": data.get("since"),
+            "until": data.get("until"),
+            "limit": data.get("limit", 200),
+            "reason": str(data.get("reason", ""))[:500],
+        }
+        for field in ("since", "until"):
+            if query[field] is not None and not isinstance(query[field], (int, float)):
+                raise DecisionError(f"query {field} must be a number")
+        if not isinstance(query["limit"], int) or query["limit"] < 1:
+            raise DecisionError("query limit must be a positive integer")
+        return AgentDecision(action="query_journal", query=query)
+
+    if action == "finish":
+        return AgentDecision(action="finish", summary=str(data.get("summary", ""))[:2000])
+
+    if action != "run_policy":
+        raise DecisionError("action must be query_journal, run_policy or finish")
+    policy = data.get("policy")
+    if not isinstance(policy, str) or not policy.strip():
+        raise DecisionError("run_policy requires non-empty policy source")
+    if len(policy) > MAX_POLICY_SOURCE_CHARS:
+        raise DecisionError("policy source exceeds the size limit")
+    plan = data.get("plan", [])
+    if not isinstance(plan, list) or any(not isinstance(step, str) for step in plan):
+        raise DecisionError("plan must be a list of strings")
+    params = data.get("params", {})
+    if not isinstance(params, dict):
+        raise DecisionError("params must be an object")
+    timeout = data.get("timeout", DEFAULT_POLICY_TIMEOUT)
+    if not isinstance(timeout, (int, float)) or not math.isfinite(timeout):
+        raise DecisionError("timeout must be a finite number")
+    timeout = min(MAX_POLICY_TIMEOUT, max(MIN_POLICY_TIMEOUT, float(timeout)))
+
+    updates = []
+    raw_updates = data.get("memory_updates", [])
+    if not isinstance(raw_updates, list):
+        raise DecisionError("memory_updates must be a list")
+    for raw in raw_updates[:30]:
+        if not isinstance(raw, dict):
+            continue
+        kind, memory_text = raw.get("kind"), raw.get("text")
+        if isinstance(kind, str) and isinstance(memory_text, str):
+            updates.append(MemoryUpdate(kind=kind, text=memory_text[:2000]))
+    return AgentDecision(
+        action="run_policy",
+        intent=str(data.get("intent", ""))[:1000],
+        plan=tuple(step[:500] for step in plan[:20]),
+        expectation=str(data.get("expectation", ""))[:1000],
+        policy=policy,
+        params=params,
+        timeout=timeout,
+        memory_updates=tuple(updates),
+    )
+
+
+def summarize_events(events: list[dict], *, limit: int = 250) -> dict:
+    """Deterministically compress a journal interval while keeping /say verbatim."""
+    counts = Counter(event["kind"] for event in events)
+    chat = [
+        event for event in events if event["kind"] == "chat" and event.get("chat_type") == "say"
+    ]
+    notable = [
+        event
+        for event in events
+        if event["kind"] not in NOISY_EVENT_KINDS and event["kind"] != "chat"
+    ]
+    omitted = max(0, len(notable) - limit)
+    if len(notable) > limit:
+        notable = notable[-limit:]
+    failed = [
+        event
+        for event in events
+        if event["kind"] in ("action_failed", "move_failed", "client_error", "unparsed")
+    ][-50:]
+    return {
+        "event_count": len(events),
+        "counts": dict(sorted(counts.items())),
+        "say": chat,
+        "failed_observations": failed,
+        "notable_events": notable,
+        "omitted_notable_events": omitted,
+    }
+
+
+class _AttentionWatcher:
+    def __init__(self, client: HeadlessClient, limits: AgentLimits) -> None:
+        self.client = client
+        self.limits = limits
+        self._event = asyncio.Event()
+        self.reason = ""
+        self._unsubscribe = client.journal.subscribe(self._observe)
+        if client.closed.is_set():
+            self._wake("connection closed")
+
+    def _wake(self, reason: str) -> None:
+        if not self._event.is_set():
+            self.reason = reason
+            self._event.set()
+
+    def _observe(self, event: dict) -> None:
+        kind = event["kind"]
+        if kind == "chat":
+            if self.limits.wake_on_say and event.get("chat_type") == "say":
+                self._wake("a /say was heard nearby")
+            return
+        if kind == "mail_arrived" and self.limits.wake_on_mail:
+            self._wake("mail arrived")
+            return
+        if kind == "party_invite" and self.limits.wake_on_party_invite:
+            self._wake("a nearby player invited this character")
+            return
+        if kind == "disconnected":
+            self._wake("the game server disconnected")
+            return
+        own = f"0x{self.client.guid:016X}" if self.client.guid is not None else None
+        if (
+            self.limits.wake_on_attack
+            and kind in ("attack_started", "melee")
+            and event.get("target") == own
+        ):
+            self._wake("this character was attacked")
+        elif self.limits.wake_on_low_health and kind == "unit_changed" and event.get("guid") == own:
+            health, maximum = event.get("health"), event.get("max_health")
+            if health == 0:
+                self._wake("this character died")
+            elif maximum and health / maximum < self.limits.health_attention_ratio:
+                self._wake("this character's health fell below the attention threshold")
+
+    def wait(self) -> asyncio.Future:
+        return asyncio.create_task(self._event.wait())
+
+    def close(self) -> None:
+        self._unsubscribe()
+
+
+class AgentRunner:
+    """Ask a model for policies, run them, and feed their effects back to the model."""
+
+    def __init__(
+        self,
+        client: HeadlessClient,
+        backend: ModelBackend,
+        memory: AgentMemory,
+        *,
+        goal: str,
+        limits: AgentLimits | None = None,
+    ) -> None:
+        if not goal.strip():
+            raise ValueError("an agent goal is required")
+        self.client = client
+        self.api = GameAPI(client)
+        self.backend = backend
+        self.memory = memory
+        self.goal = goal
+        self.limits = limits or AgentLimits()
+        self.memory.ensure_goal(goal)
+        self.last_report: dict | None = None
+
+    def _client_state(self) -> dict:
+        me = self.api.me
+        if me is None:
+            raise RuntimeError("the client has no character in the world")
+        nearby = self.api.nearby(40)[:80]
+        quest_givers = [
+            {
+                key: unit[key]
+                for key in ("guid", "name", "position", "distance", "level")
+                if key in unit
+            }
+            for unit in nearby
+            if unit.get("type") in ("creature", "player") and unit.get("npc_flags", 0) & 2
+        ]
+        mails = sorted(
+            self.api.mails.values(),
+            key=lambda letter: letter.get("t", 0) if isinstance(letter, dict) else 0,
+        )[-30:]
+        return {
+            "me": me,
+            "nearby": nearby,
+            "visible_quest_givers": quest_givers,
+            "quests": self.api.quests,
+            "quest_log": self.api.quest_log,
+            "inventory": self.api.inventory,
+            "party": self.api.party,
+            "raid_targets": self.api.raid_targets,
+            "dialog": self.api.dialog,
+            "mails": mails,
+        }
+
+    def _context(self) -> tuple[dict, float, float, dict]:
+        until = time.time()
+        since = self.memory.journal_cursor or 0.0
+        events = self.api.journal(since=since, until=until)
+        summary = summarize_events(events)
+        context = {
+            "goal": self.goal,
+            "turn": self.memory.turn + 1,
+            "character": self.client.character.name if self.client.character is not None else None,
+            "strategy": self.memory.strategy,
+            "memories": self.memory.recent_memories(self.limits.memory_context),
+            "recent_episodes": [
+                {
+                    "turn": episode["turn"],
+                    "summary": episode["summary"],
+                    "report": episode["report"],
+                }
+                for episode in self.memory.recent_episodes(self.limits.episode_context)
+            ],
+            "observations": {"since": since, "until": until, "summary": summary},
+            "client_state": self._client_state(),
+            "last_policy_report": self.last_report,
+            "previous_model_error": self.memory.last_model_error,
+        }
+        return context, since, until, summary
+
+    def _query_journal(self, query: dict, since: float, until: float) -> dict:
+        requested_since = query.get("since")
+        requested_until = query.get("until")
+        query_since = max(since, float(requested_since)) if requested_since is not None else since
+        query_until = min(until, float(requested_until)) if requested_until is not None else until
+        query_until = max(query_since, query_until)
+        kinds = query.get("kinds")
+        events = self.api.journal(kinds=kinds, since=query_since, until=query_until)
+        limit = min(query["limit"], self.limits.max_query_events)
+        selected = events[-limit:]
+        return {
+            "reason": query.get("reason", ""),
+            "since": query_since,
+            "until": query_until,
+            "event_count": len(events),
+            "omitted": len(events) - len(selected),
+            "events": selected,
+        }
+
+    async def _model_exchange(self) -> _Exchange:
+        context, since, until, summary = self._context()
+        messages = [
+            {"role": "system", "content": system_prompt()},
+            {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
+        ]
+        for _ in range(self.limits.max_queries_per_call + 1):
+            reply = await self.backend.complete(messages)
+            try:
+                decision = parse_decision(reply.content)
+            except DecisionError as exc:
+                raise DecisionError(f"{exc}; raw reply: {reply.content[:1000]}") from exc
+            if decision.action != "query_journal":
+                return _Exchange(since, until, summary, decision)
+            result = self._query_journal(decision.query, since, until)
+            messages.extend(
+                [
+                    {"role": "assistant", "content": reply.content},
+                    {"role": "user", "content": json.dumps({"journal_query": result})},
+                ]
+            )
+        raise DecisionError("model exceeded the journal-query limit without choosing a policy")
+
+    async def _run_policy(self, decision: AgentDecision) -> dict:
+        watcher = _AttentionWatcher(self.client, self.limits)
+        try:
+            run = await start_policy(
+                self.api,
+                decision.policy,
+                params=decision.params or {},
+                limits=Limits(timeout=decision.timeout),
+            )
+            report_task = asyncio.create_task(run.wait())
+            wake_task = watcher.wait()
+            done, _ = await asyncio.wait(
+                {report_task, wake_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if report_task in done:
+                report = report_task.result()
+            else:
+                run.interrupt(watcher.reason)
+                report = await report_task
+            wake_task.cancel()
+            await asyncio.gather(wake_task, return_exceptions=True)
+            return report.as_dict()
+        finally:
+            watcher.close()
+
+    async def run(self, *, max_model_calls: int | None = None) -> AgentResult:
+        calls = 0
+        policy_runs = 0
+        retry = self.limits.inference_retry_initial
+        paused = False
+        while max_model_calls is None or calls < max_model_calls:
+            if self.client.closed.is_set():
+                return AgentResult(
+                    reason="game_unavailable",
+                    model_calls=calls,
+                    policy_runs=policy_runs,
+                    last_report=self.last_report,
+                    strategy=self.memory.strategy,
+                )
+            try:
+                exchange = await self._model_exchange()
+            except InferenceUnavailable as exc:
+                if not paused:
+                    self.client.journal.record("agent_paused", reason=str(exc), source="inference")
+                    paused = True
+                await asyncio.sleep(retry)
+                retry = min(retry * 2, self.limits.inference_retry_max)
+                continue
+            except InferenceError as exc:
+                return AgentResult(
+                    reason="inference_error",
+                    model_calls=calls,
+                    policy_runs=policy_runs,
+                    last_report=self.last_report,
+                    strategy={**self.memory.strategy, "error": str(exc)},
+                )
+            except DecisionError as exc:
+                calls += 1
+                self.memory.set_model_error(str(exc))
+                continue
+
+            calls += 1
+            retry = self.limits.inference_retry_initial
+            if paused:
+                self.client.journal.record("agent_resumed", source="inference")
+                paused = False
+            decision = exchange.decision
+            if decision.action == "finish":
+                return AgentResult(
+                    reason="model_finished",
+                    model_calls=calls,
+                    policy_runs=policy_runs,
+                    last_report=self.last_report,
+                    strategy=self.memory.strategy,
+                )
+
+            turn = self.memory.save_strategy(
+                intent=decision.intent,
+                plan=list(decision.plan),
+                expectation=decision.expectation,
+                cursor=exchange.until,
+            )
+            self.memory.add_memories(list(decision.memory_updates))
+            report = await self._run_policy(decision)
+            self.memory.record_episode(
+                summary=exchange.summary, report=report, policy=decision.policy
+            )
+            self.last_report = report
+            policy_runs += 1
+            self.client.journal.record(
+                "agent_turn",
+                turn=turn,
+                intent=decision.intent,
+                policy_reason=report["reason"],
+            )
+
+        strategy = dict(self.memory.strategy)
+        if self.memory.last_model_error:
+            strategy["error"] = self.memory.last_model_error
+        return AgentResult(
+            reason="max_model_calls",
+            model_calls=calls,
+            policy_runs=policy_runs,
+            last_report=self.last_report,
+            strategy=strategy,
+        )

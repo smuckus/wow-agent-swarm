@@ -22,6 +22,12 @@ objects. `journal(kinds=None, since=None, until=None)` returns detached events;
 chat is restricted to `/say`. `log(message)` journals policy output, and
 `await sleep(seconds)` yields between observations.
 
+Actions whose signatures take `guid`, `target` or `item` accept an integer, an
+observed `"0x..."` GUID string, or the detached observation dictionary itself.
+For example, `await g.talk_to(npc)` and `await g.use_item(item)` work directly.
+The client resolves the value only against its observed state and still enforces
+all visibility, inventory and distance rules.
+
 Movement always uses pathfinding. Combat, loot, quest, gossip and mail controls
 have the signatures and structured results documented in `headless-client.md`.
 Only explicitly allowlisted actions are forwarded; connection management,

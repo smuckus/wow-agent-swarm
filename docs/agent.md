@@ -1,0 +1,134 @@
+# Player agent (M3)
+
+`wowswarm agent run` connects one game account to one character and runs a loop
+around a local, self-hosted model (REQUIREMENTS.md R3-R13, R16, R17, R25-R27).
+The model only sees detached observations from that character's client. It
+writes Python policies; the existing sandbox runs them through `GameAPI`, and
+the resulting policy report and client journal go back into the next call.
+
+```text
+client journal + goal + persistent memory
+              |
+              v
+       local model (4090)
+              |  query_journal or run_policy
+              v
+ sandboxed policy process -> GameAPI -> this game client -> server
+              |
+              +-> exit report, logs, failed actions, new observations
+```
+
+## Local inference on the 4090
+
+The default backend is Ollama's OpenAI-compatible API at
+`http://127.0.0.1:11434/v1` with `qwen2.5-coder:7b`. That model is open-weight and
+fits comfortably in a 24 GiB RTX 4090. The inference server sees context sent
+by the agent, but it receives no game credentials, server connection, GM API or
+database access.
+
+The default local model is non-thinking, keeping each policy call bounded near
+R26's roughly 30-second target instead of spending the token budget on hidden
+reasoning. For a reasoning model, `WOWSWARM_MODEL_REASONING_EFFORT` is forwarded
+as the OpenAI-compatible control when needed (for example `low` or `none`).
+
+```bash
+scripts/inference start
+uv run wowswarm inference  # one real prompt; confirms the model answers
+scripts/inference status
+scripts/inference stop
+```
+
+`scripts/inference start` runs `ollama serve` on the host so Ollama can select
+the local GPU. Its log reports the CUDA device and memory allocation. The model
+is loaded lazily on the first request; the first response includes load time.
+
+The provider is a setting rather than an agent-code assumption. vLLM and other
+OpenAI-compatible servers use the same client:
+
+```bash
+WOWSWARM_INFERENCE_URL=http://127.0.0.1:8000/v1
+WOWSWARM_MODEL=Qwen/Qwen2.5-Coder-7B-Instruct-AWQ
+```
+
+Set `WOWSWARM_INFERENCE_API_KEY` when the selected server requires it. Changing
+backends requires no change to policies, memory, the client or the controller.
+
+## Running one agent
+
+Add these values to `.env` (or export them before running):
+
+```dotenv
+WOWSWARM_AGENT_ACCOUNT=AGENTONE
+WOWSWARM_AGENT_PASSWORD=change-me
+WOWSWARM_AGENT_CHARACTER=Kalore
+WOWSWARM_AGENT_GOAL=Complete a quest in your starting zone.
+WOWSWARM_AGENT_DATA_DIR=/home/you/wowswarm-agents
+```
+
+Then run:
+
+```bash
+uv run wowswarm agent run
+```
+
+The password is read from `WOWSWARM_AGENT_PASSWORD` (or the environment name
+given by `--password-env`); it is never accepted as a command-line argument.
+The client creates the character with `--race`, `--class` and `--gender` when
+the account does not have it yet. Stop with Ctrl-C; closing the connection saves
+the character, and the goal, plan, memories and journal remain on disk.
+
+Use `--max-model-calls N` for a bounded local run. New output is appended to
+`<data-dir>/<account>-<character>/journal.jsonl`; the goal and learned state are
+in the adjacent `memory.sqlite3`.
+
+## What one model call sees
+
+At the start of every call the controller builds a detached, client-only view:
+
+- the invariant goal, current intent, plan and expectation;
+- recent durable memories and a few recent policy episodes from this agent's
+  SQLite database;
+- `me`, nearby objects, quests, inventory, party, mail and dialogue observed by
+  this client;
+- the previous policy's exit reason, result, logs, traceback and failed actions;
+- a deterministic summary of journal events since the previous call, including
+  all nearby `/say` messages word for word.
+
+The reply is one JSON object. It can request a detailed journal query for the
+same observation interval, run a new policy for 30 to 120 seconds, or report
+that the goal is complete. Query results go through `GameAPI.journal`, so party,
+guild and whisper chat never enter the model context. `finish` is only the
+agent's claim; outcomes are measured by server state.
+
+The model can add durable memories of four kinds: `episodic`, `semantic`,
+`procedural` and `social`. Each agent has a separate directory and SQLite file.
+There is no API that lists another agent's directory or memories (R11).
+
+## Policies and early wake-ups
+
+The model writes `async def policy(g): ...` source. It runs in the existing
+sandboxed process, with only `GameAPI` and the safe imports available. The
+controller interrupts a running policy when the client hears nearby `/say`,
+receives mail, gets a nearby party invite, is attacked, falls below 35% health,
+dies, or disconnects. The next model call receives the interrupt reason and the
+observations that caused it (R25-R27).
+
+If the inference server is temporarily unavailable, the agent records a pause,
+keeps the client and memory intact, backs off, and resumes when a model reply
+succeeds (R18). A permanent configuration or model error stops the loop with an
+explicit `inference_error` result.
+
+## Verification
+
+Tier 0 tests replace the model with scripted OpenAI-compatible replies while
+keeping the sqlite memory, journal boundary, policy sandbox and controller real.
+`tests/server/test_m3_agent.py` uses the same controller with a scripted model
+decision on the live server: its policy accepts and completes Northshire's
+delivery quest, and the test checks the rewarded flag and XP in the character
+database. Model claims never stand in for that evidence.
+
+The real local-model path is checked separately with
+`uv run wowswarm inference`, which sends a prompt through the configured backend
+and shows the model name and reply. A full starting-zone model evaluation is a
+nightly/self-hosted Tier 2 check because it uses the GPU and is slower and
+probabilistic; it does not gate the public GitHub Actions unit suite.
