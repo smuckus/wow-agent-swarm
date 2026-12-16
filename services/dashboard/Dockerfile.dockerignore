@@ -1,0 +1,6 @@
+**
+!src/
+!src/wowswarm/
+!src/wowswarm/dashboard/
+!src/wowswarm/dashboard/**
+**/__pycache__

@@ -1,0 +1,224 @@
+"""Bounded HTTP ingestion and static UI, using only the Python standard library.
+
+One event loop owns the store. No database, SOAP credentials, disk writes, or
+per-character tasks. Clients send at most 32 KiB; idle entries expire after 120s.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import math
+import time
+from pathlib import Path
+
+MAX_BODY = 32768
+MAX_CHARACTERS = 1000
+STALE_AFTER = 5
+EXPIRE_AFTER = 120
+
+
+def validate(report: object) -> dict:
+    if not isinstance(report, dict):
+        raise ValueError("expected an object")
+    guid = report.get("guid")
+    if not isinstance(guid, str) or not guid.isascii() or not guid.isdigit():
+        raise ValueError("guid must be a decimal string")
+    if not 0 < int(guid) < 2**64:
+        raise ValueError("guid out of range")
+    for key in ("name", "race", "class", "gender"):
+        if not isinstance(report.get(key), str) or not 1 <= len(report[key]) <= 32:
+            raise ValueError(f"invalid {key}")
+    for key in ("level", "map", "xp", "next_level_xp"):
+        value = report.get(key)
+        if value is not None and (type(value) is not int or not 0 <= value < 2**32):
+            raise ValueError(f"invalid {key}")
+    observed = report.get("observed_at")
+    if type(observed) not in (int, float) or not math.isfinite(observed):
+        raise ValueError("invalid observed_at")
+    position = report.get("position")
+    if position is not None:
+        if not isinstance(position, dict) or set(position) != {"x", "y", "z", "o"}:
+            raise ValueError("invalid position")
+        if any(type(v) not in (int, float) or not math.isfinite(v) for v in position.values()):
+            raise ValueError("invalid coordinate")
+    stats = report.get("stats", {})
+    if not isinstance(stats, dict) or len(stats) > 16:
+        raise ValueError("invalid stats")
+    if any(len(k) > 32 or type(v) is not int or not 0 <= v < 2**32 for k, v in stats.items()):
+        raise ValueError("invalid stat")
+    quests = report.get("quests")
+    if not isinstance(quests, list) or len(quests) > 20:
+        raise ValueError("invalid quest log")
+    normalized_quests = []
+    for quest in quests:
+        if not isinstance(quest, dict):
+            raise ValueError("invalid quest")
+        for key in ("quest_id", "slot", "timer"):
+            if type(quest.get(key)) is not int or not 0 <= quest[key] < 2**32:
+                raise ValueError(f"invalid quest {key}")
+        if quest["slot"] >= 20 or quest["quest_id"] == 0:
+            raise ValueError("invalid quest slot or ID")
+        counts = quest.get("counts")
+        if not isinstance(counts, list) or len(counts) != 4:
+            raise ValueError("invalid quest counters")
+        if any(type(v) is not int or not 0 <= v <= 63 for v in counts):
+            raise ValueError("invalid quest counter")
+        if any(type(quest.get(k)) is not bool for k in ("complete", "failed")):
+            raise ValueError("invalid quest state")
+        title = quest.get("title", "")
+        if not isinstance(title, str) or len(title) > 512:
+            raise ValueError("invalid quest title")
+        normalized_quests.append(
+            {k: quest[k] for k in ("quest_id", "slot", "timer", "counts", "complete", "failed")}
+            | {"title": title}
+        )
+    return {
+        k: report.get(k)
+        for k in (
+            "name",
+            "race",
+            "class",
+            "gender",
+            "level",
+            "map",
+            "xp",
+            "next_level_xp",
+            "observed_at",
+            "position",
+        )
+    } | {"guid": str(int(guid)), "stats": stats, "quests": normalized_quests}
+
+
+class Store:
+    def __init__(self):
+        self.entries: dict[str, tuple[float, float, dict]] = {}
+
+    def prune(self, now: float) -> None:
+        for guid, (seen, _, _) in list(self.entries.items()):
+            if now - seen >= EXPIRE_AFTER:
+                del self.entries[guid]
+
+    def put(self, report: object) -> None:
+        data = validate(report)
+        now = time.monotonic()
+        self.prune(now)
+        if data["guid"] not in self.entries and len(self.entries) >= MAX_CHARACTERS:
+            raise OverflowError("character limit reached")
+        self.entries[data["guid"]] = (now, time.time(), data)
+
+    def read(self, guid: str | None = None) -> list[dict] | dict | None:
+        now = time.monotonic()
+        self.prune(now)
+        rows = []
+        for key, (seen, received, data) in self.entries.items():
+            if guid is not None and key != guid:
+                continue
+            age = round(now - seen, 1)
+            row = data | {"age_seconds": age, "stale": age >= STALE_AFTER, "received_at": received}
+            if guid is not None:
+                return row
+            rows.append({k: v for k, v in row.items() if k not in ("quests", "stats")})
+        return None if guid is not None else sorted(rows, key=lambda r: r["name"].lower())
+
+
+class Dashboard:
+    def __init__(self):
+        self.store = Store()
+        self.active = 0
+        root = Path(__file__).parent
+        self.assets = {
+            "/": ("text/html; charset=utf-8", (root / "index.html").read_bytes()),
+            "/app.js": ("text/javascript; charset=utf-8", (root / "app.js").read_bytes()),
+            "/style.css": ("text/css; charset=utf-8", (root / "style.css").read_bytes()),
+        }
+
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        if self.active >= 32:
+            writer.close()
+            return
+        self.active += 1
+        try:
+            async with asyncio.timeout(3):
+                try:
+                    status, mime, body = await self.route(reader)
+                except (
+                    ValueError,
+                    KeyError,
+                    UnicodeError,
+                    RecursionError,
+                    asyncio.LimitOverrunError,
+                ):
+                    status, mime, body = 400, "text/plain", b"Invalid request"
+                except OverflowError:
+                    status, mime, body = 503, "text/plain", b"Character limit reached"
+                writer.write(
+                    (
+                        f"HTTP/1.1 {status} Response\r\nContent-Type: {mime}\r\n"
+                        f"Content-Length: {len(body)}\r\nConnection: close\r\n"
+                        "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
+                        "Content-Security-Policy: default-src 'self'; "
+                        "frame-ancestors 'none'\r\n\r\n"
+                    ).encode()
+                    + body
+                )
+                await writer.drain()
+        except (TimeoutError, OSError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            self.active -= 1
+            writer.close()
+            with contextlib.suppress(OSError):
+                await writer.wait_closed()
+
+    async def route(self, reader):
+        raw = await reader.readuntil(b"\r\n\r\n")
+        lines = raw.decode("ascii").split("\r\n")
+        method, path, version = lines[0].split()
+        if version != "HTTP/1.1":
+            raise ValueError("unsupported HTTP version")
+        headers = {}
+        for line in lines[1:-2]:
+            key, value = line.split(":", 1)
+            key = key.lower()
+            if key in headers:
+                raise ValueError("duplicate header")
+            headers[key] = value.strip()
+        if "transfer-encoding" in headers:
+            raise ValueError("chunked requests are unsupported")
+        if method == "POST" and path == "/api/telemetry":
+            # Only clients publish; browser cross-origin ingestion is unnecessary.
+            if "origin" in headers:
+                return 403, "text/plain", b"Browser ingestion is disabled"
+            size = int(headers.get("content-length", "0"))
+            if not 0 < size <= MAX_BODY:
+                return 413, "text/plain", b"Report exceeds 32 KiB or is empty"
+            if headers.get("content-type") != "application/json":
+                return 415, "text/plain", b"Expected application/json"
+            self.store.put(json.loads(await reader.readexactly(size)))
+            return 204, "text/plain", b""
+        if method == "GET":
+            if path in self.assets:
+                mime, body = self.assets[path]
+                return 200, mime, body
+            if path == "/healthz":
+                return 200, "text/plain", b"ok"
+            if path == "/api/characters":
+                return 200, "application/json", json.dumps(self.store.read()).encode()
+            if path.startswith("/api/characters/"):
+                data = self.store.read(path.removeprefix("/api/characters/"))
+                if data is not None:
+                    return 200, "application/json", json.dumps(data).encode()
+        return 404, "text/plain", b"Not found"
+
+
+async def serve():
+    app = Dashboard()
+    server = await asyncio.start_server(app.handle, "0.0.0.0", 8091, limit=8192)
+    async with server:
+        await server.serve_forever()
+
+
+def main():
+    asyncio.run(serve())

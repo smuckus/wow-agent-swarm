@@ -96,7 +96,6 @@ services:
       - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/mangosd/honor:/opt/vmangos/storage/honor
     environment: *server-environment
 
-  # Runs only on demand: `scripts/server extract`.
   navigation:
     # Paths and ground heights for headless clients, from the server's extracted
     # data (services/navigation).
@@ -108,6 +107,30 @@ services:
     volumes:
       - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/mangosd/extracted-data:/data:ro
 
+  dashboard:
+    # Client telemetry only: no database, SOAP, game data, or Docker access.
+    build:
+      context: ..
+      dockerfile: services/dashboard/Dockerfile
+    image: wowswarm-dashboard:local
+    restart: unless-stopped
+    init: true
+    read_only: true
+    user: "65534:65534"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 32
+    ports:
+      - ${WOWSWARM_BIND_ADDRESS:-127.0.0.1}:${WOWSWARM_DASHBOARD_PORT:-8091}:8091
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/healthz', timeout=2).close()"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+  # Runs only on demand: `scripts/server extract`.
   extract-client-data:
     image: *mangosd-image
     profiles: ["tools"]

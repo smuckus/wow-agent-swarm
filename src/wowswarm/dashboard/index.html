@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Swarm · Observatory</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div>
+        <span class="eyebrow">WOW AGENT SWARM</span>
+        <h1>Observatory</h1>
+      </div>
+      <div class="connection">
+        <span id="connection">Connecting…</span
+        ><small>Client reports · 1s cadence</small>
+      </div>
+    </header>
+    <main>
+      <aside>
+        <div class="section-heading">
+          <h2>Characters</h2>
+          <span id="count">0 reporting</span>
+        </div>
+        <label for="search" class="sr-only">Find a character</label>
+        <input
+          id="search"
+          type="search"
+          placeholder="Find a character…"
+          autocomplete="off"
+        />
+        <p class="hint">Instrumented headless clients appear automatically.</p>
+        <nav id="roster" aria-label="Characters"></nav>
+      </aside>
+      <section id="detail" aria-label="Character observation">
+        <div class="empty">
+          <span class="eyebrow">WAITING FOR SIGNAL</span>
+          <h2>No character selected</h2>
+          <p>Select a reporting character to observe its state.</p>
+        </div>
+      </section>
+    </main>
+    <footer>
+      Read-only observation · No game-server queries · Stale after 5s · Removed
+      after 2m
+    </footer>
+  </body>
+</html>

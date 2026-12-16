@@ -38,6 +38,7 @@ from wowswarm.client.objects import (
     position_from_block,
 )
 from wowswarm.client.quests import QuestMixin
+from wowswarm.client.telemetry import report_loop
 from wowswarm.client.world import Packet, WorldConnection
 from wowswarm.config import ServerSettings
 from wowswarm.navigation import NavigationError, Navigator
@@ -206,6 +207,12 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin):
         # Let the initial burst of object updates arrive, then take control of our own
         # character as a real client does; the server ignores movement until then.
         await self.wait_until(lambda: self.guid in self.objects.objects, timeout=10)
+        if self.settings.dashboard_url:
+            self._tasks.append(
+                asyncio.create_task(
+                    report_loop(self, self.settings.dashboard_url), name="telemetry"
+                )
+            )
         self.conn.send(packets.CMSG_SET_ACTIVE_MOVER, packets.guid_body(self.guid))
         await self.conn.drain()
         if self._cinematic is not None:  # a new character: the intro plays first
