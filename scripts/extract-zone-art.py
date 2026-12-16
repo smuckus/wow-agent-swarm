@@ -112,6 +112,8 @@ def main(data_dir: Path, out_dir: Path) -> None:
         target = out_dir / f"{map_id}-{area_id}.jpg"
         with tempfile.NamedTemporaryFile(dir=out_dir, suffix=".tmp", delete=False) as file:
             image.save(file, "JPEG", quality=88, optimize=True)
+        # Temporary files are private (0600); the dashboard container reads as nobody.
+        os.chmod(file.name, 0o644)
         os.replace(file.name, target)
         written.append(folder)
     print(f"Wrote {len(written)} zone maps to {out_dir}")
