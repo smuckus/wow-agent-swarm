@@ -111,7 +111,9 @@ The server handles movement in a separate queue from everything else and
 answers none of it, so there is no way to wait for "the server has handled my
 movement". `client.sync()` waits for chat, queries and other world messages
 only. To check a move, check its effect: another client seeing it, or the
-saved position after `saveall` (tests poll for it).
+saved position after `saveall` (tests poll for it). For the same reason,
+`logout()` and `close()` wait until a second has passed since the last movement
+message, or the server could save the character a few steps short.
 
 ## Libraries
 

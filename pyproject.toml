@@ -16,6 +16,7 @@ wowswarm = "wowswarm.cli:main"
 [dependency-groups]
 dev = [
     "pytest>=8",
+    "pytest-xdist>=3.9.0",
     "ruff>=0.8",
 ]
 
@@ -31,7 +32,9 @@ testpaths = ["tests"]
 markers = [
     "server: needs a running server (scripts/server up); skipped when none is reachable unless WOWSWARM_REQUIRE_SERVER=1",
 ]
-addopts = "-ra"
+# Tests run on 8 workers (pytest-xdist): server tests mostly wait on the game, and each
+# uses its own accounts and characters. `-n 0` runs them one at a time.
+addopts = "-ra -n 8"
 
 [tool.ruff]
 line-length = 100

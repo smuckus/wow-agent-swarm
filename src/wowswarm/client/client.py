@@ -45,6 +45,7 @@ GENDERS = {"male": 0, "female": 1}
 
 PING_INTERVAL_S = 30.0
 HEARTBEAT_INTERVAL_S = 0.5
+MOVEMENT_SETTLE_S = 1.0  # see _let_movement_land
 CINEMATIC_SKIP_DELAY_S = 1.5  # a player can press Escape after a moment
 TURN_THRESHOLD = math.radians(3)  # smaller heading changes along a path are not turns
 
@@ -87,6 +88,7 @@ class HeadlessClient:
 
         self._tasks: list[asyncio.Task] = []
         self._cinematic: asyncio.Task | None = None
+        self._last_movement_at = -math.inf  # time.monotonic() of the last movement message
         self._waiters: list[tuple[Callable[[Packet], bool], asyncio.Future]] = []
         self._creature_names: dict[int, str] = {}
         self._gameobject_names: dict[int, str] = {}
@@ -197,6 +199,7 @@ class HeadlessClient:
         """Log out cleanly (characters near no inn wait ~20 s, as a real client would)."""
         if self.conn is None:
             return
+        await self._let_movement_land()
         with contextlib.suppress(Exception):
             self.conn.send(packets.CMSG_LOGOUT_REQUEST)
             await self.conn.drain()
@@ -204,7 +207,17 @@ class HeadlessClient:
         self.journal.record("logged_out")
         await self.close()
 
+    async def _let_movement_land(self) -> None:
+        # The server handles movement in its own queue, apart from logout and
+        # disconnects, so leaving right after moving can save the character before its
+        # last movement is applied. Nothing answers movement, so give it a moment.
+        settle = self._last_movement_at + MOVEMENT_SETTLE_S - time.monotonic()
+        if settle > 0 and self.conn is not None:
+            await asyncio.sleep(settle)
+
     async def close(self) -> None:
+        """Disconnect at once; the server saves the character when it drops it."""
+        await self._let_movement_land()
         for task in self._tasks:
             task.cancel()
         for task in self._tasks:
@@ -502,7 +515,9 @@ class HeadlessClient:
         self.journal.record("said", message=message)
 
     def _movement(self, flags: int) -> bytes:
+        """The body of a movement message about to be sent."""
         assert self.position is not None
+        self._last_movement_at = time.monotonic()
         p = self.position
         return packets.MovementInfo(p.x, p.y, p.z, p.orientation, self._ms(), flags).pack()
 

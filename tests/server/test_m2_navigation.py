@@ -197,3 +197,85 @@ def test_new_characters_are_visible_to_players_nearby(world):
             )
 
     world(scenario)
+
+
+# One route per starting zone, from where new characters appear to a quest giver,
+# chosen to go through the zone's buildings, caves or climbs.
+STARTING_ZONE_ROUTES = {
+    # race: (map, destination, what is on the way)
+    "human": (0, (-8851.57, -188.23, 89.50), "into Northshire Abbey to Khelden Bremen"),
+    "dwarf": (0, (-6091.79, 365.14, 395.62), "uphill into Anvilmar to Thorgas Grimson"),
+    "night_elf": (1, (10458.50, 827.87, 1381.02), "up Aldrassil to Ayanna Everstride"),
+    "orc": (1, (-600.13, -4186.19, 41.27), "into the Den to Gornek"),
+    "undead": (0, (1843.32, 1639.90, 97.81), "out of the crypt to Shadow Priest Sarvis"),
+    "tauren": (1, (-2947.77, -142.50, 66.97), "uphill to the Spirit Healer"),
+}
+
+
+def test_routes_in_every_starting_zone(world, navigator, gm, eventually):
+    """New characters of every starting zone walk to a quest giver at once. The
+    server must save each where the route ends, and its movement checks must flag
+    none of them (the temp_account fixture fails the test otherwise)."""
+
+    async def walk(new_client, race, destination):
+        client = await new_client(race=race, class_="warrior")
+        result = await client.move_to(*destination)
+        return client, result
+
+    async def scenario(new_client):
+        walks = [
+            walk(new_client, race, destination)
+            for race, (_, destination, _) in STARTING_ZONE_ROUTES.items()
+        ]
+        walked = dict(zip(STARTING_ZONE_ROUTES, await asyncio.gather(*walks), strict=True))
+        failed = {r: res for r, (_, res) in walked.items() if res["result"] != "arrived"}
+        assert not failed, failed
+
+        def all_saved_at_destination(rows):
+            at = {row["name"]: (row["x"], row["y"], row["z"]) for row in rows}
+            return all(
+                c.character.name in at
+                and math.dist(at[c.character.name], STARTING_ZONE_ROUTES[r][1]) < 2.0
+                for r, (c, _) in walked.items()
+            )
+
+        # Check while still logged in: the server handles logout and movement in
+        # separate queues, so logging out at once can save the position before the
+        # last movement message is applied.
+        names = [c.character.name for c, _ in walked.values()]
+        await asyncio.to_thread(
+            eventually,
+            "characters",
+            "SELECT name, position_x AS x, position_y AS y, position_z AS z FROM characters "
+            f"WHERE name IN ({', '.join(['%s'] * len(names))})",
+            *names,
+            check=all_saved_at_destination,
+            before=lambda: gm.execute("saveall"),
+        )
+
+    world(scenario, timeout=240)
+
+
+def test_leaving_right_after_moving_keeps_the_last_step(world, eventually):
+    """The server handles movement in its own queue, apart from disconnects; a client
+    that disconnects the moment a walk ends must still be saved where it ended."""
+    destination = (-8920.0, -120.0, 82.5)  # across the abbey's front yard
+
+    async def scenario(new_client):
+        client = await new_client(race="human", class_="warrior")
+        result = await client.move_to(*destination)
+        assert result["result"] == "arrived", result
+        end = client.position
+        await client.close()  # the server saves the character as it drops it
+        return client.character.name, (end.x, end.y, end.z)
+
+    name, end = world(scenario)
+    rows = eventually(
+        "characters",
+        "SELECT online, position_x AS x, position_y AS y, position_z AS z "
+        "FROM characters WHERE name = %s",
+        name,
+        check=lambda rows: bool(rows) and rows[0]["online"] == 0,
+    )
+    saved = (rows[0]["x"], rows[0]["y"], rows[0]["z"])
+    assert math.dist(saved, end) < 0.5, f"saved at {saved}, walked to {end}"

@@ -93,7 +93,7 @@ Then start `WoW.exe` and log in. GM characters are invulnerable by default
 | Start / stop | `scripts/server up` / `scripts/server down` |
 | Follow the world server log | `scripts/server logs mangosd` |
 | Run a GM command | `scripts/server gm server info` |
-| Run all tests | `uv run pytest` |
+| Run all tests (8 at a time; `-n 0` for one at a time) | `uv run pytest` |
 | Require the server tests to run (fail instead of skip) | `WOWSWARM_REQUIRE_SERVER=1 uv run pytest` |
 | Rebuild the navigation service after changing it | `scripts/server compose up -d --build navigation` |
 | Apply a `mangosd.conf` change without a restart (most settings) | `scripts/server gm reload config` |
