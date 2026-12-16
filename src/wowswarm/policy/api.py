@@ -41,6 +41,8 @@ ACTIONS = frozenset(
         "take_mail_item",
         "delete_mail",
         "return_mail",
+        "accept_invite",
+        "decline_invite",
     ]
 )
 
@@ -93,6 +95,14 @@ class GameAPI:
     @property
     def mails(self):
         return copy.deepcopy(self._client.mails)
+
+    @property
+    def party(self):
+        return copy.deepcopy(self._client.party)
+
+    @property
+    def raid_targets(self):
+        return copy.deepcopy(self._client.raid_targets)
 
     @property
     def inventory(self):
@@ -156,6 +166,23 @@ class GameAPI:
         await self._client.say(message)
         return {"result": "sent"}
 
+    async def invite(self, unit):
+        """Invite a player object obtained from this policy's own observations.
+
+        A name string is never accepted. The client resolves the object's GUID
+        against its current object set and enforces /say distance before sending.
+        """
+        if not isinstance(unit, dict) or unit.get("type") != "player":
+            return self._client._failure("invite", "invalid_unit")
+        raw_guid = unit.get("guid")
+        if not isinstance(raw_guid, str) or not raw_guid.startswith("0x"):
+            return self._client._failure("invite", "invalid_unit")
+        try:
+            guid = int(raw_guid, 16)
+        except ValueError:
+            return self._client._failure("invite", "invalid_unit")
+        return copy.deepcopy(await self._client.invite(guid))
+
 
 def _action(name):
     @wraps(getattr(HeadlessClient, name))
@@ -170,5 +197,19 @@ for _name in ACTIONS:
     setattr(GameAPI, _name, _action(_name))
 
 
-SNAPSHOTS = frozenset(["me", "quests", "quest_log", "dialog", "mails", "inventory", "loot_window"])
-METHODS = ACTIONS | frozenset(["nearby", "nearest", "journal", "log", "sleep", "move_to", "say"])
+SNAPSHOTS = frozenset(
+    [
+        "me",
+        "quests",
+        "quest_log",
+        "dialog",
+        "mails",
+        "party",
+        "raid_targets",
+        "inventory",
+        "loot_window",
+    ]
+)
+METHODS = ACTIONS | frozenset(
+    ["nearby", "nearest", "journal", "log", "sleep", "move_to", "say", "invite"]
+)

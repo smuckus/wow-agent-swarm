@@ -30,6 +30,11 @@ CMSG_PING = 0x1DC
 CMSG_AUTH_SESSION = 0x1ED
 CMSG_SET_ACTIVE_MOVER = 0x26A
 CMSG_COMPLETE_CINEMATIC = 0x0FC
+CMSG_GROUP_INVITE = 0x06E
+CMSG_GROUP_ACCEPT = 0x072
+CMSG_GROUP_DECLINE = 0x073
+CMSG_REQUEST_PARTY_MEMBER_STATS = 0x27F
+MSG_RAID_TARGET_UPDATE = 0x321
 CMSG_AUTOSTORE_LOOT_ITEM = 0x108
 CMSG_CAST_SPELL = 0x12E
 CMSG_SET_SELECTION = 0x13D
@@ -176,6 +181,10 @@ def say(message: str, language: int) -> bytes:
 
 def ping(sequence: int, latency_ms: int) -> bytes:
     return struct.pack("<II", sequence, latency_ms)
+
+
+def raid_target(icon: int, guid: int) -> bytes:
+    return struct.pack("<BQ", icon, guid)
 
 
 @dataclass
