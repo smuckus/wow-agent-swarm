@@ -128,6 +128,77 @@ for (const continent of CONTINENTS) {
   Object.assign(label.style, { left: `${continent.x}px`, top: `${continent.y - 45}px`, width: `${continent.width}px` });
   $("stage").append(image, label);
 }
+
+function agentActivity(agent) {
+  const fragment = document.createDocumentFragment();
+  const heading = node("div", undefined, "section-heading");
+  heading.append(node("h3", "Agent activity"), node("span", agent.phase.replace("_", " "), "badge"));
+  fragment.append(
+    node("span", "AGENT DECISION", "eyebrow"),
+    heading,
+    node("p", agent.goal, "agent-goal"),
+  );
+  const strategy = agent.strategy;
+  if (strategy.intent || strategy.plan.length || strategy.expectation) {
+    const current = node("div", undefined, "activity-block");
+    current.append(node("h4", "Current plan"));
+    if (strategy.intent) current.append(node("p", strategy.intent));
+    if (strategy.plan.length) {
+      const list = node("ol", undefined, "plan-list");
+      for (const step of strategy.plan) list.append(node("li", step));
+      current.append(list);
+    }
+    if (strategy.expectation)
+      current.append(node("small", `Expecting: ${strategy.expectation}`, "hint"));
+    fragment.append(current);
+  }
+  if (agent.decision) {
+    const action = agent.decision.skill
+      ? `${agent.decision.action} · ${agent.decision.skill}`
+      : agent.decision.action;
+    fragment.append(node("p", `Latest decision: ${action}`, "hint"));
+    if (agent.decision.summary)
+      fragment.append(node("p", agent.decision.summary, "activity-block"));
+  }
+  if (agent.last_report) {
+    const report = agent.last_report;
+    const block = node("div", undefined, "activity-block");
+    const title = node("div", undefined, "row");
+    title.append(
+      node("h4", "Last policy report"),
+      node("span", `${report.reason} · ${report.duration.toFixed(2)}s`, "badge"),
+    );
+    block.append(title);
+    if (report.detail) block.append(node("p", report.detail));
+    if (report.result) block.append(node("pre", report.result, "activity-result"));
+    if (report.logs.length) {
+      block.append(node("h4", "Policy logs"));
+      for (const line of report.logs) block.append(node("pre", line, "activity-result"));
+    }
+    for (const failure of report.failed_actions)
+      block.append(node("p", `${failure.action}: ${failure.reason}`, "error"));
+    fragment.append(block);
+  }
+  if (agent.messages.length) {
+    const block = node("div", undefined, "activity-block");
+    block.append(node("h4", "Recent /say and mail"));
+    for (const message of agent.messages) {
+      const route = message.kind === "say"
+        ? `${message.from || "unknown"} said`
+        : message.to
+          ? `mail to ${message.to}`
+          : `mail from ${message.from || "unknown"}`;
+      const card = node("div", undefined, "activity-message");
+      card.append(node("strong", route));
+      if (message.subject) card.append(node("small", message.subject));
+      card.append(node("p", message.text));
+      block.append(card);
+    }
+    fragment.append(block);
+  }
+  return fragment;
+}
+
 function detail(character) {
   const fragment = document.createDocumentFragment();
   const heading = node("div", undefined, "section-heading");
@@ -193,6 +264,11 @@ function detail(character) {
       "hint",
     ),
   );
+  if (character.agent) {
+    const activity = node("article", undefined, "agent-activity");
+    activity.append(agentActivity(character.agent));
+    fragment.append(activity);
+  }
   fragment.append(location);
   const quests = node("article");
   quests.append(node("h3", "Quest log"));

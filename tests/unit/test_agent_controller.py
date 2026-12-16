@@ -174,6 +174,61 @@ def test_model_context_waits_for_the_client_object_to_return_after_a_map_change(
     asyncio.run(scenario())
 
 
+def test_runner_exposes_goal_strategy_and_final_policy_report_for_observation(tmp_path):
+    async def scenario():
+        client = offline_client()
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend(
+            [
+                {
+                    "action": "run_policy",
+                    "intent": "Travel to the tower",
+                    "plan": ["Walk north", "Report arrival"],
+                    "expectation": "The client reaches the tower",
+                    "policy": "async def policy(g):\n    return {'result': 'arrived'}\n",
+                },
+                {"action": "finish", "summary": "Observed the tower"},
+            ]
+        )
+        runner = AgentRunner(
+            client,
+            backend,
+            memory,
+            goal="Inspect the tower",
+            limits=AgentLimits(
+                wake_on_say=False,
+                wake_on_mail=False,
+                wake_on_party_invite=False,
+                wake_on_attack=False,
+                wake_on_low_health=False,
+            ),
+        )
+
+        result = await runner.run(max_model_calls=2)
+
+        assert result.reason == "model_finished"
+        activity = client.agent_status
+        assert activity["goal"] == "Inspect the tower"
+        assert activity["phase"] == "finished"
+        assert activity["turn"] == 1
+        assert activity["strategy"] == {
+            "intent": "Travel to the tower",
+            "plan": ["Walk north", "Report arrival"],
+            "expectation": "The client reaches the tower",
+        }
+        assert activity["decision"] == {
+            "action": "finish",
+            "intent": "",
+            "summary": "Observed the tower",
+            "skill": "",
+        }
+        assert activity["last_report"]["reason"] == "finished"
+        assert activity["last_report"]["result"] == '{"result":"arrived"}'
+        memory.close()
+
+    asyncio.run(scenario())
+
+
 def test_quest_target_summary_reads_delivery_and_kill_objectives():
     delivery = {
         "objective_text": "Speak with Marshal McBride.",

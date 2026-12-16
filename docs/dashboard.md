@@ -41,6 +41,15 @@ inferred. Titles appear only if a quest-capable client has already learned them;
 the dashboard never requests quest data from the server. Zero active quests is
 shown as an empty log.
 
+When the selected character is controlled by `AgentRunner`, the inspector also
+shows bounded agent activity: its goal, current turn and phase, plan and
+expectation, the latest decision, the last policy's exit reason/duration/result,
+logs and failed actions, plus up to 12 recent client-visible `/say` messages and
+mail sends/reads. This is reported by the agent process as part of the same
+one-second snapshot. It contains only that agent's own memory and client
+journal (R4, R13); credentials, other agents' memories and host files never
+enter the payload.
+
 ## Cadence and load
 
 - Clients send one full snapshot per second, bounded to 32 KiB. This includes the

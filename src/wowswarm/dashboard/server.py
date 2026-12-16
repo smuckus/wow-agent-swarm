@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import json
 import math
 import os
@@ -20,6 +21,133 @@ MAX_BODY = 32768
 MAX_CHARACTERS = 1000
 STALE_AFTER = 5
 EXPIRE_AFTER = 120
+AGENT_PHASES = frozenset(
+    {
+        "starting",
+        "thinking",
+        "running_policy",
+        "paused_game",
+        "paused_inference",
+        "finished",
+        "stopped",
+    }
+)
+
+
+def _bounded_string(value, name: str, maximum: int, *, empty: bool = True) -> str:
+    if not isinstance(value, str) or len(value) > maximum or (not empty and not value):
+        raise ValueError(f"invalid agent {name}")
+    return value
+
+
+def validate_agent_activity(value) -> dict | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {
+        "goal",
+        "turn",
+        "phase",
+        "updated_at",
+        "strategy",
+        "decision",
+        "last_report",
+        "messages",
+    }:
+        raise ValueError("invalid agent activity")
+    turn = value["turn"]
+    updated_at = value["updated_at"]
+    if type(turn) is not int or not 0 <= turn < 2**31:
+        raise ValueError("invalid agent turn")
+    if type(updated_at) not in (int, float) or not math.isfinite(updated_at) or updated_at <= 0:
+        raise ValueError("invalid agent updated_at")
+    if not isinstance(value["phase"], str) or value["phase"] not in AGENT_PHASES:
+        raise ValueError("invalid agent phase")
+
+    strategy = value["strategy"]
+    if not isinstance(strategy, dict) or set(strategy) != {"intent", "plan", "expectation"}:
+        raise ValueError("invalid agent strategy")
+    plan = strategy["plan"]
+    if not isinstance(plan, list) or len(plan) > 10:
+        raise ValueError("invalid agent plan")
+
+    decision = value["decision"]
+    if decision is not None:
+        if not isinstance(decision, dict) or set(decision) != {
+            "action",
+            "intent",
+            "summary",
+            "skill",
+        }:
+            raise ValueError("invalid agent decision")
+        _bounded_string(decision["action"], "decision action", 32, empty=False)
+        _bounded_string(decision["intent"], "decision intent", 500)
+        _bounded_string(decision["summary"], "decision summary", 500)
+        _bounded_string(decision["skill"], "decision skill", 64)
+
+    report = value["last_report"]
+    if report is not None:
+        if not isinstance(report, dict) or set(report) != {
+            "reason",
+            "detail",
+            "duration",
+            "result",
+            "logs",
+            "failed_actions",
+        }:
+            raise ValueError("invalid agent report")
+        _bounded_string(report["reason"], "report reason", 64, empty=False)
+        _bounded_string(report["detail"], "report detail", 500)
+        _bounded_string(report["result"], "report result", 1000)
+        duration = report["duration"]
+        if type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0:
+            raise ValueError("invalid agent report duration")
+        logs = report["logs"]
+        if not isinstance(logs, list) or len(logs) > 8:
+            raise ValueError("invalid agent report logs")
+        for line in logs:
+            _bounded_string(line, "report log", 500)
+        failures = report["failed_actions"]
+        if not isinstance(failures, list) or len(failures) > 8:
+            raise ValueError("invalid agent failures")
+        for failure in failures:
+            if not isinstance(failure, dict) or set(failure) != {"action", "reason"}:
+                raise ValueError("invalid agent failure")
+            _bounded_string(failure["action"], "failure action", 64)
+            _bounded_string(failure["reason"], "failure reason", 200)
+
+    messages = value["messages"]
+    if not isinstance(messages, list) or len(messages) > 12:
+        raise ValueError("invalid agent messages")
+    for message in messages:
+        if not isinstance(message, dict) or set(message) != {
+            "kind",
+            "from",
+            "to",
+            "subject",
+            "text",
+        }:
+            raise ValueError("invalid agent message")
+        if message["kind"] not in ("say", "mail"):
+            raise ValueError("invalid agent message kind")
+        _bounded_string(message["from"], "message sender", 128)
+        _bounded_string(message["to"], "message recipient", 128)
+        _bounded_string(message["subject"], "message subject", 200)
+        _bounded_string(message["text"], "message text", 300)
+
+    return {
+        "goal": _bounded_string(value["goal"], "goal", 500, empty=False),
+        "turn": turn,
+        "phase": value["phase"],
+        "updated_at": updated_at,
+        "strategy": {
+            "intent": _bounded_string(strategy["intent"], "strategy intent", 500),
+            "plan": [_bounded_string(step, "plan step", 500) for step in plan],
+            "expectation": _bounded_string(strategy["expectation"], "strategy expectation", 500),
+        },
+        "decision": copy.deepcopy(decision),
+        "last_report": copy.deepcopy(report),
+        "messages": copy.deepcopy(messages),
+    }
 
 
 def validate(report: object) -> dict:
@@ -77,7 +205,7 @@ def validate(report: object) -> dict:
             {k: quest[k] for k in ("quest_id", "slot", "timer", "counts", "complete", "failed")}
             | {"title": title}
         )
-    return {
+    data = {
         k: report.get(k)
         for k in (
             "name",
@@ -92,6 +220,8 @@ def validate(report: object) -> dict:
             "position",
         )
     } | {"guid": str(int(guid)), "stats": stats, "quests": normalized_quests}
+    data["agent"] = validate_agent_activity(report.get("agent"))
+    return data
 
 
 class Store:
@@ -124,7 +254,7 @@ class Store:
             row = data | {"age_seconds": age, "stale": age >= STALE_AFTER, "received_at": received}
             if guid is not None:
                 return row
-            rows.append({k: v for k, v in row.items() if k not in ("quests", "stats")})
+            rows.append({k: v for k, v in row.items() if k not in ("quests", "stats", "agent")})
         return None if guid is not None else sorted(rows, key=lambda r: r["name"].lower())
 
 

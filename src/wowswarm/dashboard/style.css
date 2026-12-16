@@ -76,6 +76,15 @@ article { border-top: 1px solid var(--line); padding: 19px 0 5px; }
 .quest { padding: 13px 0; border-bottom: 1px solid #2c3c30; }
 .quest > .row { align-items: start; font-size: 12px; }
 .quest small { display: block; color: var(--muted); font-size: 11px; margin-top: 7px; }
+.agent-goal { font-size: 13px; margin: 12px 0 4px; }
+.activity-block { margin: 13px 0; }
+.activity-block h4 { font-size: 11px; margin: 0 0 6px; color: var(--accent); }
+.plan-list { margin: 7px 0; padding-left: 21px; color: var(--muted); font-size: 12px; }
+.activity-result { margin: 6px 0; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; color: #cfdbd2; background: #1b2a20; border: 1px solid #2c3c30; border-radius: 5px; font: 11px/1.5 ui-monospace, monospace; }
+.activity-message { padding: 8px 0; border-bottom: 1px solid #2c3c30; }
+.activity-message strong, .activity-message small { display: block; }
+.activity-message small { color: var(--muted); font-size: 10px; margin-top: 2px; }
+.activity-message p { margin: 5px 0 0; font-size: 12px; overflow-wrap: anywhere; }
 footer { padding: 10px 20px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 10px; }
 a { color: #bbd3bc; text-underline-offset: 2px; }
 .error { color: #edc48a; }

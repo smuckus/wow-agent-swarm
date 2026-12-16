@@ -90,6 +90,7 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         self.map_id: int | None = None
         self.position: Position | None = None
         self.run_speed = DEFAULT_RUN_SPEED
+        self.agent_status: dict | None = None
         self._forced_movement_flags = 0
         self._movement_flags = 0
         self.race: int = 1

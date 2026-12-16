@@ -95,6 +95,41 @@ def run_browser(base):
                 }
             ],
         }
+        if index == 99:
+            report["agent"] = {
+                "goal": "Find the tower",
+                "turn": 4,
+                "phase": "thinking",
+                "updated_at": 1,
+                "strategy": {
+                    "intent": "Ask the nearby guard",
+                    "plan": ["Approach the guard", "Wait for an answer"],
+                    "expectation": "The guard describes the route",
+                },
+                "decision": {
+                    "action": "run_policy",
+                    "intent": "Ask the nearby guard",
+                    "summary": "",
+                    "skill": "",
+                },
+                "last_report": {
+                    "reason": "finished",
+                    "detail": "",
+                    "duration": 1.5,
+                    "result": '{"result":"waiting"}',
+                    "logs": ["watching the road"],
+                    "failed_actions": [{"action": "talk_to", "reason": "out_of_range"}],
+                },
+                "messages": [
+                    {
+                        "kind": "say",
+                        "from": "Synthetic098",
+                        "to": "",
+                        "subject": "",
+                        "text": "Meet at the tower",
+                    }
+                ],
+            }
         request = urllib.request.Request(
             base + "/api/telemetry",
             data=json.dumps(report).encode(),
@@ -154,6 +189,9 @@ def run_browser(base):
             expect(page.locator("#detail h2")).to_have_text("Synthetic099")
             expect(page.locator("#detail .map")).to_have_text("Test Zone / Test Village")
             expect(page.locator("#detail")).to_contain_text("A known quest")
+            expect(page.locator("#detail .agent-activity")).to_contain_text("Find the tower")
+            expect(page.locator("#detail .agent-activity")).to_contain_text("talk_to: out_of_range")
+            expect(page.locator("#detail .agent-activity")).to_contain_text("Meet at the tower")
             assert details
             page.screenshot(path="/tmp/wowswarm-map-selected.png", full_page=True)
             page.get_by_role("button", name="Close character details").click()

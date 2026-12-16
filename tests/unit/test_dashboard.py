@@ -25,6 +25,43 @@ def report(guid="42"):
     }
 
 
+def agent_activity():
+    return {
+        "goal": "Inspect the tower",
+        "turn": 3,
+        "phase": "running_policy",
+        "updated_at": 10.0,
+        "strategy": {
+            "intent": "Walk to the tower",
+            "plan": ["Follow the road"],
+            "expectation": "The tower appears",
+        },
+        "decision": {
+            "action": "run_skill",
+            "intent": "Walk north",
+            "summary": "",
+            "skill": "travel",
+        },
+        "last_report": {
+            "reason": "finished",
+            "detail": "",
+            "duration": 1.5,
+            "result": '{"result":"arrived"}',
+            "logs": ["watching"],
+            "failed_actions": [{"action": "move_to", "reason": "no_path"}],
+        },
+        "messages": [
+            {
+                "kind": "say",
+                "from": "Ragokara",
+                "to": "",
+                "subject": "",
+                "text": "Meet at the tower",
+            }
+        ],
+    }
+
+
 def test_freshness_expiry_and_capacity_are_bounded_by_receipt_clock(monkeypatch):
     now = [1000.0]
     monkeypatch.setattr("wowswarm.dashboard.server.time.monotonic", lambda: now[0])
@@ -123,3 +160,42 @@ def test_http_ingestion_assets_validation_and_unknown_routes():
             assert (await request("/../../config.py"))[0] == 404
 
     asyncio.run(scenario())
+
+
+def test_agent_activity_is_validated_and_only_sent_in_character_detail():
+    store = Store()
+    with_agent = report()
+    with_agent["agent"] = agent_activity()
+
+    store.put(with_agent)
+
+    detail = store.read("42")
+    assert detail["agent"]["goal"] == "Inspect the tower"
+    assert detail["agent"]["messages"][0]["text"] == "Meet at the tower"
+    assert "agent" not in store.read()[0]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda data: data.update(phase="unknown"),
+        lambda data: data["strategy"].update(plan=["x"] * 11),
+        lambda data: data["decision"].update(action=7),
+        lambda data: data["last_report"].update(duration=float("inf")),
+        lambda data: data["last_report"].update(logs=["line"] * 9),
+        lambda data: data["messages"][0].update(text="x" * 301),
+        lambda data: data["messages"][0].update(extra="rejected"),
+    ],
+)
+def test_invalid_agent_activity_does_not_replace_last_good_state(change):
+    store = Store()
+    good = report()
+    good["agent"] = agent_activity()
+    store.put(good)
+    bad = copy.deepcopy(good)
+    change(bad["agent"])
+
+    with pytest.raises(ValueError):
+        store.put(bad)
+
+    assert store.read("42")["agent"]["goal"] == "Inspect the tower"
