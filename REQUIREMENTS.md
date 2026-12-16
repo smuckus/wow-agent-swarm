@@ -29,6 +29,12 @@ Run a private WoW Classic (1.12.1) server populated by a swarm of characters. Ea
 - **R12.** A human can observe the game state, through a GM-logged-in game client and/or a viewer such as a web dashboard.
 - **R13.** It must be possible to inspect what each agent is doing and why: goals, decisions, chat and mail.
 
+### 2.5 Control and perception
+*(Added later, so numbered after R24 to keep existing references valid.)*
+- **R25. Retrospective perception:** at each model call, the agent can review what its client observed since the previous call. It gets a summary and can query the underlying events in detail. This record holds only data the client received (R4).
+- **R26. Agent-written control:** the agent controls its character by writing code (a *policy*) that runs on its own for an extended period between model calls. The target is about one model call every ~30 s, with earlier calls when something needs the agent's attention.
+- **R27. Debuggable policies:** when a policy ends, the agent learns why (finished, error, timeout or interrupted) and gets the policy's own log output and every failed action with the reason the server gave. This lets it find and fix mistakes in its own logic.
+
 ## 3. Platform and operations
 
 - **R14.** Development happens locally; the system runs on cloud infrastructure so it can operate independently of the developer's machine.
@@ -53,21 +59,25 @@ Run a private WoW Classic (1.12.1) server populated by a swarm of characters. Ea
 | Server | VMaNGOS in Docker | CMaNGOS-Classic is an alternative. Needs map data extracted from a 1.12.1 client. |
 | Clients | Custom headless protocol client instead of running real WoW.exe instances | Biggest engineering effort. Language open (Rust or Python). gtker's `wow_messages` crates may help. |
 | Pathfinding | Recast/Detour queries against the server's mmaps | 1.12 servers trust client movement, so the client must path correctly. |
-| Agent loop | Event-driven calls; structured tool calls with constrained JSON output; task-scoped context plus explicit intent, plan and expectation fields carried between calls | Reflexes in code kept to physical primitives, consistent with R6. |
-| Memory | Episodic, semantic (beliefs with confidence and source), procedural (a learned skill library) and social memory; periodic reflection | Learning through memory first. Fine-tuning possible later, but must respect R11. |
+| Agent loop | Each model call returns structured JSON: reasoning and plan updates, a policy to run (new code, or a saved skill with parameters) and wake conditions. Task-scoped context plus explicit intent, plan and expectation fields carried between calls | The policy, not the model, handles moment-to-moment play (R26). |
+| Event journal | The headless client records everything it receives: combat and cast results, chat, mail, units appearing and leaving, position, health/mana, loot, quest updates. Code (not the model) summarizes the period since the last call, e.g. "hit Kobold Vermin 6× for 54; it died at 0:14; looted 3c"; chat is kept word for word. A `query_journal` tool returns raw events for a time window | Implements R25. Summaries keep prompts small; drill-down covers the rest. |
+| Policy API (`g`) | A small async Python API at the physical-primitive level: `me`, `nearest`, `move_to` (with pathfinding), `face`, `target`, `cast`, `use_item`, `attack`, `loot`, `talk_to`/gossip/quest options, `mailbox`, `say`, `journal`, `log`. Actions return structured results with the server's failure reason (out of range, no line of sight, not enough rage, inventory full …) | `g` is the only bridge from policy code to the client, so R4 holds by construction. Skills are built by agents from these primitives, not given to them (R6). Pathfinding in `move_to` is the one notable built-in ability. |
+| Policy runtime | Policies run as coroutines in a separate sandboxed process per agent: no network or filesystem access, CPU/memory/time limits, a load-time allowlist (no imports beyond a safe set, no `open`/`exec`). When a policy ends, the runtime reports the exit reason, traceback, `g.log()` lines, failed actions and the journal summary | Implements R27. The main danger is accidental (runaway loops, memory), not malicious. Python chosen over a custom DSL because small models write Python far better. |
+| Wake triggers | The model is called again when: the policy returns or raises; a hard timeout (agent-chosen, 30–120 s) passes; health drops below a threshold or the character dies; a /say is heard nearby or mail arrives; the runtime detects something unhandled (attacked while idle, stuck with no movement progress, party invite) | A fixed timer alone would ignore conversation and surprises. Replies to /say still take a few seconds. |
+| Memory | Episodic, semantic (beliefs with confidence and source), procedural (a skill library of working policies, saved as named, parameterized code) and social memory; periodic reflection | Learning through memory first. Fine-tuning possible later, but must respect R11. |
 | Inference | vLLM serving the model; an LLM gateway such as LiteLLM routing one logical model name to an ordered list of backends with failover | Backends: home 4090 → rented/spot GPU → optionally a pay-per-token open-weight API. |
 | Hosting | One cloud VM running Docker Compose, one container per agent; Tailscale for private networking | Kubernetes judged unnecessary at this scale. |
-| Testing | Tier 0: unit tests and replays of recorded sessions (every push). Tier 1: real server with scripted (no-LLM) policies (PRs). Tier 2: real model evals, reported as success rates (nightly, self-hosted runner) | Test setup via GM commands; assertions against the DB after `.saveall`. |
+| Testing | Tier 0: unit tests and replays of recorded sessions (every push). Tier 1: real server with hand-written policies on the same `g` API and runtime the agents use, no LLM (PRs); these also serve as the scripted baseline for R22. Tier 2: real model evals, reported as success rates (nightly, self-hosted runner) | Test setup via GM commands; assertions against the DB after `.saveall`. |
 | CI / data | Public repo + private GHCR image holding the game data | PRs from forks cannot pull it and run Tier 0 only. |
 | Dev environment | WSL2 (Ubuntu) + Docker Engine + NVIDIA Container Toolkit; mirrored networking | WoW client stays on Windows. |
 | Observer | GM client plus a web dashboard (event log, agent reasoning, 2D map) | The map only shows positions reported to the observer. |
 
 ### Proposed milestones
 - **M0:** Server running locally in Docker; GM login works; test fixtures for the server, GM console and DB.
-- **M1:** Headless client logs in, sees nearby objects, moves and uses /say.
-- **M2:** Pathing, combat, looting, quests and mail; Tier 1 scenarios for each.
-- **M3:** One LLM agent with memory and reflection completes a starting-zone quest.
-- **M4:** Several agents with different goals coordinate through /say and mail; skill library.
+- **M1:** Headless client logs in, sees nearby objects, moves and uses /say; event journal records what it receives.
+- **M2:** Pathing, combat, looting, quests and mail exposed through the `g` API; sandboxed policy runtime with exit reports; Tier 1 scenarios for each as hand-written policies.
+- **M3:** One LLM agent writes, runs and debugs its own policies, and with memory and reflection completes a starting-zone quest.
+- **M4:** Several agents with different goals coordinate through /say and mail; skill library of saved policies.
 - **M5:** Five agents form a group and clear a low-level dungeon.
 
 ## 6. Open questions
@@ -80,11 +90,13 @@ Run a private WoW Classic (1.12.1) server populated by a swarm of characters. Ea
 6. Does an agent keep its memory when its character is deleted and recreated ("reincarnation")?
 7. Cloud provider for the VM.
 8. Should humans ever play alongside the agents?
+9. Limits on policies: shortest and longest allowed run time, and whether the agent can set its own wake triggers beyond the built-in ones.
 
 ## 7. Risks and assumptions
 
 - **Headless client complexity:** object-update parsing, movement and pathing may take longer than expected.
 - **Model capability:** small open-weight models may struggle with long-horizon play, which would push more structure into code and pull against R6.
 - **Confounded learning:** because pretrained WoW knowledge is allowed, measured "learning" mixes real learning with recall. Comparing a fresh agent with an experienced one on the same tasks helps separate the two.
+- **Buggy policies:** small models will often write code that fails. This is expected, since the debug loop is how agents learn (R27), but the `g` API must stay small, be well documented in the prompt and return structured errors, or agents will stall on the same mistakes.
 - **Home GPU dependency:** relying on the home GPU partly works against R14. Fallback backends reduce this.
 - **Legal:** private, non-commercial use only. Game data comes from a client the owner owns and is never distributed (R24).
