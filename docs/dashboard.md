@@ -16,9 +16,26 @@ created with the default `ServerSettings`. Existing client processes must restar
 to pick up this code. Regular WoW clients do not report; an addon bridge is a
 separate follow-up.
 
+The default view is a large, draggable/zoomable map of Azeroth with compact
+character pins. Nearby pins form count badges; select a badge to search its
+members, or select a single pin to inspect a character. Group lists and search
+results render at most 40 entries at a time; refine the search to reach any
+character in a large group. **Ctrl+F** (or **Cmd+F**) focuses the search, which
+matches name, class, race, GUID, zone, and subzone. Details stay closed until a
+character is selected. Instance maps or missing positions remain searchable and
+are counted as off-map; no outdoor location is invented for them.
+
+The bundled continent drawings are by Syrio under CC BY-SA 4.0; the footer links
+to the sources and license, with full credits in
+`src/wowswarm/dashboard/maps/NOTICE.md`. These are unmodified fan maps that
+include later-era geography. Pin placement uses approximate city control points,
+not game-map calibration; exact reported coordinates remain in the inspector.
+There are no external map requests, Node/npm packages, frontend build steps, or
+browser rendering inside the container. JavaScript runs in the viewer's browser.
+
 Select a character to see race, class, gender, level, health/resources, experience,
-map ID, coordinates/facing and the 20-slot quest log. Quest IDs, packed objective
-counters, completion/failure flags and raw expiry values come from update fields
+zone/subzone names, map ID, coordinates/facing and the 20-slot quest log. Quest
+IDs, packed objective counters, completion/failure flags and raw expiry values come from update fields
 already received by the client. Item totals and objective descriptions are not
 inferred. Titles appear only if a quest-capable client has already learned them;
 the dashboard never requests quest data from the server. Zero active quests is
@@ -43,6 +60,14 @@ shown as an empty log.
   the container at 128 MiB and 0.25 CPU. These are guardrails, not a measured load
   guarantee for a 1,000-character swarm.
 
+Zone and subzone labels are resolved inside the dashboard from each reported
+map/coordinate using read-only mounts of the extracted `maps/` area sections and
+`5875/dbc/AreaTable.dbc`. The reader caches at most 256 small tile records; it
+loads no heights or collision meshes. Labels follow outdoor terrain cells, so
+building/cave subzones that depend on WMO overrides can differ from the in-game
+UI. Missing or incompatible data shows "Zone unavailable" rather than guessing
+from a character's saved/login position. No game data is committed to the repo.
+
 The service makes **no game-server requests**: no SQL, SOAP, forced saves, extra
 in-game messages, or changes to the world's save interval. Browser tabs add work
 only to the dashboard. Game credentials and nearby objects are never reported.
@@ -53,6 +78,7 @@ only to the dashboard. Game credentials and nearby objects are never reported.
 |---|---|---|
 | `WOWSWARM_DASHBOARD_PORT` | `8091` | Host port published by Compose |
 | `WOWSWARM_DASHBOARD_URL` | `http://127.0.0.1:8091` | Base URL used by headless clients; empty disables telemetry |
+| `WOWSWARM_DASHBOARD_DATA_DIR` | unset outside Compose; `/data` in container | Extracted data root for zone labels |
 | `WOWSWARM_BIND_ADDRESS` | `127.0.0.1` | Bind address shared with the other Compose services |
 
 Clients running inside the Compose network can use `http://dashboard:8091`.
@@ -62,7 +88,7 @@ reporting for an individual client.
 
 Like the other local services, this dashboard assumes a trusted local machine.
 There is no authentication; don't expose its port to an untrusted network.
-The container runs without root privileges, filesystem writes, or mounted data.
+The container runs without root privileges, filesystem writes, or writable data mounts.
 
 ## Local verification without WoW
 
@@ -73,3 +99,12 @@ uv run pytest tests/unit/test_dashboard.py tests/unit/client/test_telemetry.py -
 
 These tests use synthetic client state and ephemeral HTTP ports. They never log
 in to WoW, issue GM commands, or access its databases.
+
+Browser checks are optional development tooling, separate from the zero-build
+runtime. They use an isolated ephemeral server and never add sample data to the
+running dashboard:
+
+```bash
+uv run --with playwright python -m playwright install chromium
+uv run --with playwright python scripts/check-dashboard-browser.py
+```

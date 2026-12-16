@@ -1,0 +1,2 @@
+# Preserve original map artwork and keep generated SVG paths out of code diffs.
+src/wowswarm/dashboard/maps/*.svg binary

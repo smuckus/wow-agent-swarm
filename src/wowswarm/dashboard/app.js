@@ -1,61 +1,132 @@
-"use strict";
-const $ = (id) => document.getElementById(id);
-let characters = [],
-  selected = null;
-const show = (value) =>
-  value === null || value === undefined ? "—" : String(value);
+import { WORLD, CONTINENTS, project, cluster } from "/map.js";
+
+const $ = id => document.getElementById(id);
+const show = value => value === null || value === undefined ? "—" : String(value);
+let characters = [], selected = null, grouped = [], pendingDetail = false;
+let scale = 1, offset = { x: 0, y: 0 }, fitted = false, dragging = null;
+
 function node(tag, text, className) {
   const element = document.createElement(tag);
   if (text !== undefined) element.textContent = text;
   if (className) element.className = className;
   return element;
 }
-function roster() {
+function matches(character, query) {
+  return [character.name, character.class, character.race, character.location?.zone,
+    character.location?.subzone, character.guid].filter(Boolean).join(" ").toLowerCase().includes(query.toLowerCase());
+}
+function resultList(target, list, query) {
+  const matchesList = list.filter(character => matches(character, query));
   const fragment = document.createDocumentFragment();
-  const query = $("search").value.toLowerCase();
-  for (const character of characters.filter((c) =>
-    c.name.toLowerCase().includes(query),
-  )) {
-    const button = node(
-      "button",
-      undefined,
-      `character ${selected === character.guid ? "selected" : ""}`,
-    );
+  for (const character of matchesList.slice(0, 40)) {
+    const button = node("button", undefined, "character");
     button.type = "button";
-    button.setAttribute("aria-pressed", String(selected === character.guid));
     const title = node("div", undefined, "row");
-    title.append(
-      node("strong", character.name),
-      node(
-        "span",
-        character.stale ? "Stale" : "Reporting",
-        character.stale ? "badge stale" : "badge",
-      ),
-    );
-    button.append(
-      title,
-      node(
-        "small",
-        `Level ${show(character.level)} · ${character.race} ${character.class}`,
-      ),
-    );
+    title.append(node("strong", character.name), node("span", character.stale ? "Stale" : `Lvl ${show(character.level)}`, character.stale ? "badge stale" : "badge"));
+    button.append(title, node("small", `${character.race} ${character.class} · ${character.location?.zone || `Map ${show(character.map)}`}`));
+    button.addEventListener("click", () => select(character));
+    fragment.append(button);
+  }
+  if (!matchesList.length) fragment.append(node("p", "No matching characters.", "hint"));
+  if (matchesList.length > 40) fragment.append(node("p", `${matchesList.length} matches · refine your search to see more`, "hint"));
+  target.replaceChildren(fragment);
+}
+function search() {
+  const query = $("search").value.trim();
+  $("roster").hidden = !query && document.activeElement !== $("search");
+  if (!$("roster").hidden) resultList($("roster"), characters, query);
+}
+function renderGroup() {
+  grouped = grouped.map(c => characters.find(current => current.guid === c.guid)).filter(Boolean);
+  if (!grouped.length) { $("group").hidden = true; return; }
+  $("group-title").textContent = `${grouped.length} characters nearby`;
+  resultList($("group-roster"), grouped, $("group-search").value);
+}
+function select(character) {
+  selected = character.guid;
+  $("inspector").hidden = false;
+  $("detail").replaceChildren(node("h2", character.name), node("p", "Loading observations…", "hint"));
+  $("search").value = "";
+  $("roster").hidden = true;
+  $("group").hidden = true;
+  const point = project(character);
+  requestAnimationFrame(() => {
+    if (point) {
+      scale = Math.max(scale, fitScale() * 2.5);
+      offset = { x: $("viewport").clientWidth / 2 - point.x * scale, y: $("viewport").clientHeight / 2 - point.y * scale };
+    }
+    renderMap();
+  });
+  refreshDetail();
+}
+function deselect() {
+  selected = null;
+  $("inspector").hidden = true;
+  $("detail").replaceChildren();
+  renderMap();
+}
+function fitScale() { return Math.min($("viewport").clientWidth / WORLD.width, $("viewport").clientHeight / WORLD.height) * 0.94; }
+function reset() {
+  scale = fitScale();
+  offset = { x: ($("viewport").clientWidth - WORLD.width * scale) / 2, y: ($("viewport").clientHeight - WORLD.height * scale) / 2 };
+  fitted = true;
+  renderMap();
+}
+function zoom(factor, x = $("viewport").clientWidth / 2, y = $("viewport").clientHeight / 2) {
+  const next = Math.min(fitScale() * 8, Math.max(fitScale() * 0.7, scale * factor));
+  offset = { x: x - (x - offset.x) * next / scale, y: y - (y - offset.y) * next / scale };
+  scale = next;
+  renderMap();
+}
+function renderMap() {
+  $("stage").style.transform = `translate(${offset.x}px, ${offset.y}px) scale(${scale})`;
+  const points = [], width = $("viewport").clientWidth, height = $("viewport").clientHeight;
+  let unmapped = 0;
+  for (const character of characters) {
+    const point = project(character);
+    if (!point) { unmapped++; continue; }
+    const x = point.x * scale + offset.x, y = point.y * scale + offset.y;
+    if (x >= -20 && y >= -20 && x <= width + 20 && y <= height + 20) points.push({ x, y, character });
+  }
+  const fragment = document.createDocumentFragment();
+  for (const group of cluster(points)) {
+    const multiple = group.members.length > 1;
+    const chosen = group.members.some(c => c.guid === selected);
+    const stale = group.members.every(c => c.stale);
+    const button = node("button", multiple ? String(group.members.length) : "", `pin${multiple ? " stack" : ""}${chosen ? " selected" : ""}${stale ? " stale" : ""}`);
+    button.type = "button";
+    button.style.left = `${group.x}px`;
+    button.style.top = `${group.y}px`;
+    const label = multiple ? `${group.members.length} characters near ${group.members[0].location?.zone || group.members[0].name}` : group.members[0].name;
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.setAttribute("aria-pressed", String(chosen));
     button.addEventListener("click", () => {
-      selected = character.guid;
-      roster();
+      if (!multiple) select(group.members[0]);
+      else {
+        grouped = group.members;
+        $("group-search").value = "";
+        $("group").hidden = false;
+        renderGroup();
+        $("group-search").focus();
+      }
     });
     fragment.append(button);
   }
-  if (!fragment.childNodes.length)
-    fragment.append(
-      node(
-        "p",
-        characters.length ? "No matches." : "Waiting for client reports…",
-        "hint",
-      ),
-    );
-  $("roster").replaceChildren(fragment);
-  $("count").textContent =
-    `${characters.filter((c) => !c.stale).length} reporting`;
+  $("pins").replaceChildren(fragment);
+  $("count").textContent = `${characters.filter(c => !c.stale).length} reporting · ${characters.length} observed`;
+  $("unmapped").textContent = unmapped ? `· ${unmapped} off-map (use search)` : "";
+  $("map-empty").hidden = characters.length > 0;
+}
+for (const continent of CONTINENTS) {
+  const image = node("img");
+  image.src = continent.image;
+  image.alt = "";
+  image.draggable = false;
+  Object.assign(image.style, { left: `${continent.x}px`, top: `${continent.y}px`, width: `${continent.width}px`, height: `${continent.height}px` });
+  const label = node("span", continent.name, "continent-label");
+  Object.assign(label.style, { left: `${continent.x}px`, top: `${continent.y - 45}px`, width: `${continent.width}px` });
+  $("stage").append(image, label);
 }
 function detail(character) {
   const fragment = document.createDocumentFragment();
@@ -98,10 +169,11 @@ function detail(character) {
   }
   fragment.append(metrics);
   const location = node("article");
-  location.append(
-    node("h3", "Location"),
-    node("p", `Map ${show(character.map)}`, "map"),
-  );
+  const area = character.location;
+  const labels = area
+    ? [area.zone, area.subzone].filter(Boolean).join(" / ")
+    : "Zone unavailable";
+  location.append(node("h3", "Location"), node("p", labels, "map"));
   const coordinates = node("dl", undefined, "coordinates");
   for (const [key, label] of [
     ["x", "X"],
@@ -117,7 +189,7 @@ function detail(character) {
     coordinates,
     node(
       "p",
-      "Client coordinates; map names and terrain are not loaded.",
+      `Map ${show(character.map)} · ${area ? "Terrain location; indoor subzones may differ." : "Zone data unavailable for these coordinates."}`,
       "hint",
     ),
   );
@@ -163,36 +235,80 @@ async function get(path) {
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json();
 }
+async function refreshDetail() {
+  if (!selected || pendingDetail) return;
+  const requested = selected;
+  pendingDetail = true;
+  try {
+    const data = await get(`/api/characters/${requested}`);
+    if (requested === selected) detail(data);
+  } catch (_) {
+    if (requested === selected) $("detail").replaceChildren(node("p", "Observation unavailable; retrying…", "hint"));
+  } finally { pendingDetail = false; }
+}
 async function poll() {
   const started = performance.now();
   try {
     if (!document.hidden) {
       characters = await get("/api/characters");
-      if (!selected && characters.length) selected = characters[0].guid;
-      if (selected && !characters.some((c) => c.guid === selected))
-        selected = null;
-      roster();
-      if (selected) {
-        const requested = selected;
-        const data = await get(`/api/characters/${requested}`);
-        if (requested === selected) detail(data);
-      } else
-        $("detail").replaceChildren(
-          node(
-            "p",
-            "Waiting for client reports. Select a character when it appears.",
-            "empty",
-          ),
-        );
+      if (selected && !characters.some(c => c.guid === selected)) deselect();
+      search();
+      if (!$("group").hidden) renderGroup();
+      renderMap();
+      await refreshDetail();
       $("connection").textContent = "Dashboard connected";
       $("connection").className = "";
     }
   } catch (_) {
-    $("connection").textContent = "Dashboard unavailable · retrying";
+    $("connection").textContent = "Disconnected · retrying";
     $("connection").className = "error";
-  } finally {
-    setTimeout(poll, Math.max(100, 1000 - (performance.now() - started)));
-  }
+    characters = characters.map(c => ({ ...c, stale: true }));
+    renderMap();
+  } finally { setTimeout(poll, Math.max(100, 1000 - (performance.now() - started))); }
 }
-$("search").addEventListener("input", roster);
+$("search").addEventListener("input", search);
+$("search").addEventListener("focus", search);
+$("search").addEventListener("keydown", event => {
+  if (event.key === "ArrowDown") { event.preventDefault(); $("roster").querySelector("button")?.focus(); }
+  if (event.key === "Enter") $("roster").querySelector("button")?.click();
+});
+$("group-search").addEventListener("input", renderGroup);
+$("close-group").addEventListener("click", () => { $("group").hidden = true; });
+$("close-detail").addEventListener("click", deselect);
+$("zoom-in").addEventListener("click", () => zoom(1.4));
+$("zoom-out").addEventListener("click", () => zoom(1 / 1.4));
+$("reset").addEventListener("click", reset);
+document.addEventListener("keydown", event => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+    event.preventDefault(); $("search").focus(); $("search").select();
+  }
+  if (event.key === "Escape") {
+    $("roster").hidden = true; $("group").hidden = true; $("search").blur();
+    if (selected) deselect();
+  }
+});
+document.addEventListener("pointerdown", event => {
+  if (!event.target.closest(".search-box")) $("roster").hidden = true;
+});
+$("viewport").addEventListener("wheel", event => {
+  if (event.target.closest(".group-panel")) return;
+  event.preventDefault();
+  const rect = $("viewport").getBoundingClientRect();
+  zoom(Math.exp(-Math.max(-100, Math.min(100, event.deltaY)) * 0.002), event.clientX - rect.left, event.clientY - rect.top);
+}, { passive: false });
+$("viewport").addEventListener("pointerdown", event => {
+  if (event.button !== 0 || event.target.closest("button,input,.group-panel")) return;
+  dragging = { x: event.clientX, y: event.clientY, offset: { ...offset } };
+  $("viewport").setPointerCapture(event.pointerId);
+  $("viewport").classList.add("dragging");
+});
+$("viewport").addEventListener("pointermove", event => {
+  if (!dragging) return;
+  offset = { x: dragging.offset.x + event.clientX - dragging.x, y: dragging.offset.y + event.clientY - dragging.y };
+  renderMap();
+});
+for (const event of ["pointerup", "pointercancel"]) $("viewport").addEventListener(event, () => {
+  dragging = null; $("viewport").classList.remove("dragging");
+});
+new ResizeObserver(() => { if (!fitted) reset(); else renderMap(); }).observe($("viewport"));
 poll();

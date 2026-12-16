@@ -108,11 +108,16 @@ services:
       - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/mangosd/extracted-data:/data:ro
 
   dashboard:
-    # Client telemetry only: no database, SOAP, game data, or Docker access.
+    # Client telemetry plus cached local area labels; no database or SOAP access.
     build:
       context: ..
       dockerfile: services/dashboard/Dockerfile
     image: wowswarm-dashboard:local
+    environment:
+      WOWSWARM_DASHBOARD_DATA_DIR: /data
+    volumes:
+      - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/mangosd/extracted-data/maps:/data/maps:ro
+      - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/mangosd/extracted-data/5875/dbc/AreaTable.dbc:/data/5875/dbc/AreaTable.dbc:ro
     restart: unless-stopped
     init: true
     read_only: true

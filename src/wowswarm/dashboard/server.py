@@ -10,8 +10,11 @@ import asyncio
 import contextlib
 import json
 import math
+import os
 import time
 from pathlib import Path
+
+from wowswarm.dashboard.areas import AreaLookup
 
 MAX_BODY = 32768
 MAX_CHARACTERS = 1000
@@ -92,7 +95,8 @@ def validate(report: object) -> dict:
 
 
 class Store:
-    def __init__(self):
+    def __init__(self, areas: AreaLookup | None = None):
+        self.areas = areas
         self.entries: dict[str, tuple[float, float, dict]] = {}
 
     def prune(self, now: float) -> None:
@@ -102,6 +106,7 @@ class Store:
 
     def put(self, report: object) -> None:
         data = validate(report)
+        data["location"] = self.areas.locate(data["map"], data["position"]) if self.areas else None
         now = time.monotonic()
         self.prune(now)
         if data["guid"] not in self.entries and len(self.entries) >= MAX_CHARACTERS:
@@ -125,14 +130,21 @@ class Store:
 
 class Dashboard:
     def __init__(self):
-        self.store = Store()
+        data_dir = os.environ.get("WOWSWARM_DASHBOARD_DATA_DIR")
+        self.store = Store(AreaLookup(Path(data_dir)) if data_dir else None)
         self.active = 0
         root = Path(__file__).parent
         self.assets = {
             "/": ("text/html; charset=utf-8", (root / "index.html").read_bytes()),
+            "/map.js": ("text/javascript; charset=utf-8", (root / "map.js").read_bytes()),
             "/app.js": ("text/javascript; charset=utf-8", (root / "app.js").read_bytes()),
             "/style.css": ("text/css; charset=utf-8", (root / "style.css").read_bytes()),
         }
+        for name in ("kalimdor", "eastern-kingdoms"):
+            self.assets[f"/maps/{name}.svg"] = (
+                "image/svg+xml",
+                (root / "maps" / f"{name}.svg").read_bytes(),
+            )
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         if self.active >= 32:

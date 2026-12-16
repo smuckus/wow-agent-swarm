@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Exercise the dashboard on an ephemeral local port with synthetic reports.
+
+    uv run --with playwright python scripts/check-dashboard-browser.py
+
+Requires a Playwright Chromium install. No WoW/networked game access and no Node
+build step. This checks the real browser modules rather than a copy of their logic.
+"""
+
+import asyncio
+import json
+import struct
+import tempfile
+import threading
+import urllib.request
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+from wowswarm.dashboard.areas import AreaLookup
+from wowswarm.dashboard.server import Dashboard
+
+
+def fixture_data(root):
+    strings = b"\0Test Zone\0Test Village\0"
+    rows = []
+    for area_id, parent, flag, offset in [(10, 0, 100, 1), (11, 10, 101, 11)]:
+        row = [0] * 25
+        row[:4] = area_id, 0, parent, flag
+        row[11] = offset
+        rows.append(struct.pack("<25I", *row))
+    dbc = root / "5875/dbc/AreaTable.dbc"
+    dbc.parent.mkdir(parents=True)
+    dbc.write_bytes(
+        struct.pack("<4s4I", b"WDBC", 2, 25, 100, len(strings)) + b"".join(rows) + strings
+    )
+    maps = root / "maps"
+    maps.mkdir()
+    (maps / "0003232.map").write_bytes(
+        struct.pack("<4s4s8I", b"MAPS", b"z1.4", 40, 8, 0, 0, 0, 0, 0, 0)
+        + struct.pack("<4sHH", b"AREA", 1, 101)
+    )
+
+
+def main():
+    stop = threading.Event()
+    ready = threading.Event()
+    address = []
+    with tempfile.TemporaryDirectory(prefix="wowswarm-map-test-") as directory:
+        root = Path(directory)
+        fixture_data(root)
+        app = Dashboard()
+        app.store.areas = AreaLookup(root)
+
+        async def serve():
+            server = await asyncio.start_server(app.handle, "127.0.0.1", 0, limit=8192)
+            address.append(f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}")
+            ready.set()
+            async with server:
+                while not stop.is_set():
+                    await asyncio.sleep(0.05)
+
+        thread = threading.Thread(target=lambda: asyncio.run(serve()), daemon=True)
+        thread.start()
+        assert ready.wait(5), "test server didn't start"
+        try:
+            run_browser(address[0])
+        finally:
+            stop.set()
+            thread.join(5)
+
+
+def run_browser(base):
+    def send(index, map_id=0):
+        report = {
+            "guid": str(index),
+            "name": f"Synthetic{index:03}",
+            "race": "human",
+            "class": "warrior",
+            "gender": "male",
+            "level": 12,
+            "map": map_id,
+            "observed_at": 1,
+            "position": {"x": -10, "y": -10, "z": 4, "o": 0},
+            "stats": {"health": 240, "max_health": 300},
+            "quests": [
+                {
+                    "quest_id": 7,
+                    "slot": 0,
+                    "counts": [3, 0, 0, 0],
+                    "complete": False,
+                    "failed": False,
+                    "timer": 0,
+                    "title": "A known quest",
+                }
+            ],
+        }
+        request = urllib.request.Request(
+            base + "/api/telemetry",
+            data=json.dumps(report).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=2) as response:
+            assert response.status == 204
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1440, "height": 1000})
+        errors, details = [], []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on(
+            "request",
+            lambda request: (
+                details.append(request.url) if "/api/characters/" in request.url else None
+            ),
+        )
+        try:
+            page.goto(base)
+            expect(page.locator("#map-empty")).to_be_visible()
+            expect(page.locator("#inspector")).to_be_hidden()
+            expect(page.locator("#stage img")).to_have_count(2)
+            assert page.evaluate(
+                "() => [...document.images].every(i => i.complete && i.naturalWidth > 0)"
+            )
+            assert not details, "details should only be fetched after selection"
+            # Run spatial boundary and density checks against the shipped module.
+            result = page.evaluate("""async () => {
+                const {cluster, project} = await import('/map.js');
+                const make = (guid, x, y) => ({x, y, character: {guid: String(guid)}});
+                const dense = cluster(Array.from({length: 1000}, (_, i) => make(i, 100, 100)));
+                const boundary = cluster([make(1, 29, 0), make(2, 31, 0)]);
+                const separated = cluster([make(1, 0, 0), make(2, 31, 0)]);
+                const stable = cluster([make(2, 31, 0), make(1, 29, 0)]);
+                return {dense: dense.length, members: dense[0].members.length,
+                    boundary: boundary.length, separated: separated.length,
+                    stableLeader: stable[0].members[0].guid,
+                    unsupported: project({map: 33, position: {x: 1, y: 1}}),
+                    known: project({map: 0, position: {x: -8833, y: 626}})};
+            }""")
+            assert result["dense"] == 1 and result["members"] == 1000
+            assert result["boundary"] == 1 and result["separated"] == 2
+            assert result["stableLeader"] == "1" and result["unsupported"] is None
+            assert result["known"] is not None
+            for index in range(1, 101):
+                send(index)
+            send(101, map_id=33)
+            expect(page.locator(".pin.stack")).to_have_text("100")
+            expect(page.locator("#inspector")).to_be_hidden()
+            assert not details
+            page.locator(".pin.stack").click()
+            expect(page.locator("#group-roster button")).to_have_count(40)
+            page.locator("#group-search").fill("Synthetic099")
+            page.get_by_role("button", name="Synthetic099", exact=False).click()
+            expect(page.locator("#detail h2")).to_have_text("Synthetic099")
+            expect(page.locator("#detail .map")).to_have_text("Test Zone / Test Village")
+            expect(page.locator("#detail")).to_contain_text("A known quest")
+            assert details
+            page.screenshot(path="/tmp/wowswarm-map-selected.png", full_page=True)
+            page.get_by_role("button", name="Close character details").click()
+            page.keyboard.press("Control+f")
+            expect(page.locator("#search")).to_be_focused()
+            page.locator("#search").fill("Synthetic101")
+            expect(page.locator("#roster button")).to_have_count(1)
+            page.keyboard.press("Enter")
+            expect(page.locator("#detail h2")).to_have_text("Synthetic101")
+            expect(page.locator("#detail")).to_contain_text("Map 33")
+            page.get_by_role("button", name="Close character details").click()
+            page.get_by_role("button", name="Reset", exact=True).click()
+            before = page.locator("#stage").get_attribute("style")
+            page.get_by_role("button", name="Zoom in", exact=True).click()
+            assert page.locator("#stage").get_attribute("style") != before
+            page.get_by_role("button", name="Reset", exact=True).click()
+            page.screenshot(path="/tmp/wowswarm-map-overview.png", full_page=True)
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.get_by_role("button", name="Reset", exact=True).click()
+            assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
+            page.screenshot(path="/tmp/wowswarm-map-mobile.png", full_page=True)
+            expect(page.locator(".pin.stack.stale")).to_be_visible(timeout=9000)
+            assert not errors, errors
+            print(
+                "Browser checks passed: artwork, map projection, clustering, bounded groups, "
+                "Ctrl+F, off-map search, selection, zone/subzone, zoom, mobile, stale state."
+            )
+        finally:
+            browser.close()
+
+
+if __name__ == "__main__":
+    main()

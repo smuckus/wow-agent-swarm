@@ -1,50 +1,50 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Swarm · Observatory</title>
-    <link rel="stylesheet" href="/style.css" />
-    <script src="/app.js" defer></script>
-  </head>
-  <body>
-    <header>
-      <div>
-        <span class="eyebrow">WOW AGENT SWARM</span>
-        <h1>Observatory</h1>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Swarm · Azeroth Observatory</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="eyebrow">WOW AGENT SWARM</span><h1>Azeroth Observatory</h1></div>
+    <div class="search-box">
+      <label for="search" class="sr-only">Find a character, class, or zone</label>
+      <input id="search" type="search" placeholder="Find a character, class, or zone…" autocomplete="off" aria-controls="roster">
+      <kbd>Ctrl F</kbd>
+      <nav id="roster" aria-label="Search results" hidden></nav>
+    </div>
+    <div class="connection"><span id="connection" role="status">Connecting…</span><small id="count">0 reporting</small></div>
+  </header>
+  <main>
+    <section id="viewport" aria-label="Azeroth map" tabindex="0">
+      <div id="stage" aria-hidden="true"></div>
+      <div id="pins" aria-label="Character pins"></div>
+      <div class="map-caption"><strong>Azeroth</strong><span>Drag to pan · Scroll to zoom · Select a pin to inspect</span></div>
+      <div class="map-controls" aria-label="Map controls">
+        <button id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+        <button id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
+        <button id="reset" title="Show all Azeroth">Reset</button>
       </div>
-      <div class="connection">
-        <span id="connection">Connecting…</span
-        ><small>Client reports · 1s cadence</small>
+      <div id="map-empty" role="status">Waiting for character reports</div>
+      <div id="group" class="group-panel" hidden>
+        <div class="row"><strong id="group-title">Characters at this location</strong><button id="close-group" aria-label="Close group">×</button></div>
+        <label for="group-search" class="sr-only">Search this group</label>
+        <input id="group-search" type="search" placeholder="Search this group…">
+        <nav id="group-roster" aria-label="Grouped characters"></nav>
       </div>
-    </header>
-    <main>
-      <aside>
-        <div class="section-heading">
-          <h2>Characters</h2>
-          <span id="count">0 reporting</span>
-        </div>
-        <label for="search" class="sr-only">Find a character</label>
-        <input
-          id="search"
-          type="search"
-          placeholder="Find a character…"
-          autocomplete="off"
-        />
-        <p class="hint">Instrumented headless clients appear automatically.</p>
-        <nav id="roster" aria-label="Characters"></nav>
-      </aside>
-      <section id="detail" aria-label="Character observation">
-        <div class="empty">
-          <span class="eyebrow">WAITING FOR SIGNAL</span>
-          <h2>No character selected</h2>
-          <p>Select a reporting character to observe its state.</p>
-        </div>
-      </section>
-    </main>
-    <footer>
-      Read-only observation · No game-server queries · Stale after 5s · Removed
-      after 2m
-    </footer>
-  </body>
+      <div class="map-note">Fan map · Pin placement is approximate <span id="unmapped"></span></div>
+    </section>
+    <aside id="inspector" aria-label="Selected character" hidden>
+      <button id="close-detail" class="close" aria-label="Close character details">×</button>
+      <section id="detail" aria-label="Character observation"></section>
+    </aside>
+  </main>
+  <footer>
+    <span>Client reports · 1s cadence · Stale after 5s</span>
+    <span>Maps by Syrio · <a href="https://commons.wikimedia.org/wiki/File:Kalimdor_english.svg" target="_blank" rel="noreferrer">Kalimdor</a> / <a href="https://commons.wikimedia.org/wiki/File:Eastern_Kingdoms.svg" target="_blank" rel="noreferrer">Eastern Kingdoms</a> · <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noreferrer">CC BY-SA 4.0</a></span>
+  </footer>
+</body>
 </html>

@@ -111,7 +111,14 @@ def test_http_ingestion_assets_validation_and_unknown_routes():
             assert (await request("/api/telemetry", b"{}", "Transfer-Encoding: chunked\r\n"))[
                 0
             ] == 400
-            for path in ["/", "/app.js", "/style.css"]:
+            for path in [
+                "/",
+                "/app.js",
+                "/map.js",
+                "/style.css",
+                "/maps/kalimdor.svg",
+                "/maps/eastern-kingdoms.svg",
+            ]:
                 assert (await request(path))[0] == 200
             assert (await request("/../../config.py"))[0] == 404
 
