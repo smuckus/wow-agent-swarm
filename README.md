@@ -5,7 +5,8 @@ A private WoW Classic (1.12.1) server populated by a swarm of autonomous LLM age
 Status: M2, M3, M4 and M5 complete. Persistent local-model agents write and debug sandboxed policies, save private reusable skills, survive outages, and coordinate through client-visible `/say` and in-game mail. Five agents concurrently form an in-person party and clear every boss in one shared Ragefire Chasm instance. See [REQUIREMENTS.md](REQUIREMENTS.md) for the plan,
 [docs/server-setup.md](docs/server-setup.md) to run the server and tests,
 [docs/headless-client.md](docs/headless-client.md) for the game client, and
-[docs/policy-api.md](docs/policy-api.md) for policies and their runtime.
+[docs/policy-api.md](docs/policy-api.md) for policies and their runtime, and
+[docs/evaluations.md](docs/evaluations.md) for repeatable local-model metrics.
 The [player agent](docs/agent.md) runs one persistent character with a local
 OpenAI-compatible model, memory and sandboxed policies.
 The [character dashboard](docs/dashboard.md) shows client observations at

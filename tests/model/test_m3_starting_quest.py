@@ -1,4 +1,4 @@
-"""Tier 2: one real local model completes and verifies a starting-zone quest."""
+"""Tier 2: a real local model passes the server-verified quest evaluation."""
 
 import asyncio
 import os
@@ -6,11 +6,9 @@ import os
 import pytest
 
 from wowswarm.agent import (
-    AgentMemory,
-    AgentRunner,
     InferenceSettings,
-    OpenAICompatibleBackend,
 )
+from wowswarm.evaluation import EvaluationConfig, evaluate_starting_quest
 
 pytestmark = [pytest.mark.server, pytest.mark.model]
 
@@ -19,48 +17,26 @@ pytestmark = [pytest.mark.server, pytest.mark.model]
     os.environ.get("WOWSWARM_RUN_MODEL_EVALS") != "1",
     reason="real-model evals are disabled; set WOWSWARM_RUN_MODEL_EVALS=1",
 )
-def test_local_model_completes_a_starting_zone_quest(world, tmp_path, gm, eventually):
+def test_local_model_completes_a_starting_zone_quest(settings, tmp_path):
     calls = int(os.environ.get("WOWSWARM_MODEL_EVAL_CALLS", "30"))
-    settings = InferenceSettings.from_env()
-
-    async def scenario(new_client):
-        backend = OpenAICompatibleBackend(settings)
-        # A dead/unconfigured server must fail the explicitly enabled eval, rather
-        # than letting the agent sit in its normal R18 retry loop.
-        await backend.complete([{"role": "user", "content": "Reply with the single word ready."}])
-        client = await new_client()
-        memory = AgentMemory(tmp_path, agent_id=client.character.name)
-        runner = AgentRunner(
-            client,
-            backend,
-            memory,
-            goal="Complete a quest in your starting zone.",
-        )
-        result = await runner.run(
-            max_model_calls=calls,
-            # This observer sees only the agent's own client journal. It bounds a
-            # successful run without giving the controller database knowledge.
-            stop_when=lambda: any(
-                event.get("quest_id") == 783 for event in client.journal.query(["quest_rewarded"])
+    report = asyncio.run(
+        evaluate_starting_quest(
+            settings,
+            InferenceSettings.from_env(),
+            EvaluationConfig(
+                trials=1,
+                max_model_calls=calls,
+                data_dir=tmp_path,
             ),
         )
-        assert result.reason in ("model_finished", "stop_condition"), result
+    )
 
-        # The model's finish claim is not the measurement. VMaNGOS must show the
-        # rewarded quest and real XP for this disposable character.
-        rows = await asyncio.to_thread(
-            eventually,
-            "characters",
-            "SELECT qs.rewarded, c.xp FROM character_queststatus qs "
-            "JOIN characters c ON c.guid = qs.guid WHERE c.name = %s AND qs.quest = 783",
-            client.character.name,
-            check=lambda rows: bool(rows) and rows[0]["rewarded"] == 1 and rows[0]["xp"] > 0,
-            timeout=20,
-            before=lambda: gm.execute("saveall"),
-        )
-        assert rows[0]["rewarded"] == 1
-        assert client.journal.query(["quest_rewarded"])
-        assert not client.journal.query(["unparsed", "client_error"])
-        memory.close()
-
-    world(scenario, timeout=900)
+    assert report["summary"]["success_rate"] == 1.0
+    trial = report["trials"][0]
+    assert trial["success"] is True
+    assert trial["quest_rewarded"] is True and trial["experience"] > 0
+    assert trial["duration_seconds"] > 0
+    assert trial["model_calls"] > 0
+    assert trial["inference"]["endpoint_calls"] >= trial["model_calls"]
+    assert trial["client_errors"] == 0
+    assert not trial["anticheat_findings"]
