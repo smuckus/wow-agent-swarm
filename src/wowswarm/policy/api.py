@@ -124,8 +124,8 @@ class GameAPI:
         function = getattr(self, method)
         try:
             inspect.signature(function).bind(*args, **kwargs)
-        except TypeError:
-            return {"result": "failed", "reason": "invalid_arguments"}
+        except TypeError as exc:
+            return {"result": "failed", "reason": "invalid_arguments", "detail": str(exc)}
         value = function(*args, **kwargs)
         if hasattr(value, "__await__"):
             value = await value

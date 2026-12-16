@@ -666,6 +666,20 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin):
         await self.conn.drain()
 
         began = time.monotonic()
+        try:
+            return await self._run_route(legs, total, at, began)
+        except asyncio.CancelledError:
+            # A cancelled caller (e.g. an interrupted policy) must not leave the
+            # character running on the server: stop where it is now.
+            if not self.closed.is_set():
+                distance = min(total, (time.monotonic() - began) * self.run_speed)
+                self.position = at(distance)
+                self.conn.send(packets.MSG_MOVE_STOP, self._movement(packets.MOVEFLAG_NONE))
+                self.journal.record("move_cancelled", position=self.position.rounded())
+            raise
+
+    async def _run_route(self, legs, total, at, began) -> dict:
+        assert self.conn is not None and self.position is not None
         last_sent = began
         next_leg = 1
         while True:
