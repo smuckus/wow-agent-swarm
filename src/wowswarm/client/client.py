@@ -36,6 +36,7 @@ from wowswarm.client.objects import (
     WorldObject,
     position_from_block,
 )
+from wowswarm.client.quests import QuestMixin
 from wowswarm.client.world import Packet, WorldConnection
 from wowswarm.config import ServerSettings
 from wowswarm.navigation import NavigationError, Navigator
@@ -63,7 +64,7 @@ class ClientError(Exception):
     pass
 
 
-class HeadlessClient(GameplayMixin):
+class HeadlessClient(GameplayMixin, QuestMixin):
     def __init__(
         self,
         settings: ServerSettings,
@@ -100,6 +101,7 @@ class HeadlessClient(GameplayMixin):
         self._move_interrupted = False
         self.closed = asyncio.Event()
         self._init_gameplay()
+        self._init_quests()
 
     # ---------------------------------------------------------------- connection
 
@@ -311,6 +313,7 @@ class HeadlessClient(GameplayMixin):
                     update.guid3, update.object_type, update.movement2, update.mask2
                 )
                 if obj.guid == self.guid:
+                    self._refresh_quest_log()
                     block = update.movement2
                     if block is not None and block.running_speed:
                         self.run_speed = block.running_speed
@@ -322,6 +325,8 @@ class HeadlessClient(GameplayMixin):
                     self.journal.record("appeared", **obj.describe(self.position))
             elif t == wm.UpdateType.VALUES:
                 obj, changed = self.objects.update_values(update.guid1, update.mask1)
+                if update.guid1 == self.guid:
+                    self._refresh_quest_log()
                 if obj is not None and obj.is_unit:
                     stats = obj.unit_stats()
                     keys = {

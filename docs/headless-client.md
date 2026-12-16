@@ -54,6 +54,9 @@ a time `t`, a `kind`, and data. Current kinds:
 | `unit_changed`, `attack_started`, `attack_stopped`, `melee` | Health/resources/flags and melee combat observed nearby |
 | `cast_started`, `spell_launched`, `spell_damage` | Casting, hits/misses and spell damage observed nearby |
 | `loot_opened`, `loot_removed`, `loot_closed`, `money_looted`, `item_received` | Loot windows, removed slots and received items/money |
+| `dialog`, `dialog_closed`, `npc_text`, `questgiver_status`, `quest_info` | NPC dialogue, gossip options and quest text received |
+| `quest_log`, `quest_accepted`, `quest_abandoned` | This character's quest log and confirmed changes |
+| `quest_kill`, `quest_item`, `quest_complete`, `quest_failed`, `quest_rewarded`, `xp_gained` | Objective credit, completion, failures and rewards |
 | `cinematic_skipped` | A new character's intro cinematic was skipped |
 | `teleported` | The server moved the character |
 | `unparsed`, `client_error` | A message that failed to parse or handle (should not happen) |
@@ -172,8 +175,53 @@ This version supports individual creature loot; group rolls and master loot
 are not implemented yet.
 
 Unit observations now include health, mana, rage (in tenths of a point), energy,
-unit flags and dynamic flags, only as received. Other units' health remains a
+unit flags, NPC flags and dynamic flags, only as received. Other units' health remains a
 percentage. `unit_changed` retains changes between calls, including deaths.
+
+## Quests and gossip (M2)
+
+The client reads NPC dialogue and quest menus from the server. It can open a
+quest's details, accept it, request the turn-in/reward screen, choose a reward
+or abandon it. It does not choose a quest, solve objectives or travel to the
+NPC automatically.
+
+```python
+await client.talk_to(npc_guid)  # approach the NPC first
+client.dialog  # the current screen and its kind
+await client.quest_details(npc_guid, quest_id)  # a quest already seen in a menu
+info = await client.quest_info(quest_id)  # text and numerical objectives
+await client.accept_quest(npc_guid, quest_id)
+client.quest_log  # this character's active quests
+
+# After satisfying the objectives and approaching the turn-in NPC:
+screen = await client.complete_quest(npc_guid, quest_id)
+if screen.get("kind") == "request_items":
+    screen = await client.request_reward(npc_guid, quest_id)
+if screen.get("kind") == "offer_reward":
+    await client.choose_reward(npc_guid, quest_id, choice=0)
+
+await client.abandon_quest(quest_id)  # removes an active quest
+```
+
+`talk_to` opens the server's gossip, quest list, quest details, required-items
+or reward screen. Gossip includes its text variants and visible `options`;
+`select_gossip(npc_guid, option_id, code=None)` selects a received option that
+leads to another dialogue screen. Vendor and trainer transactions are not
+implemented. `quest_status(npc_guid)` queries the NPC's quest marker. NPCs
+must be visible, and interactions still require the game's normal range.
+Quest-giving game objects use the normal game-object interaction packet.
+
+`quest_info` only queries IDs already received in a menu or in the character's
+quest log. Its data comes from the same query a real client makes, including
+text, objective counts and rewards. `client.quests` keeps this received data;
+it contains no server database or quest-location lookup.
+
+`quest_log` maps quest IDs to the received slot, four kill/object counters,
+completion/failure flags and timer. It is reconstructed from this character's
+object updates, including on login. Item credit is also journaled as the server
+sends it. Acceptance and abandonment wait for the log to actually change;
+reward selection waits for the server's reward notification. Actions return a
+`result`, and failures a `reason`; a server that gives no reply yields `timeout`.
 
 ## Libraries
 
@@ -184,13 +232,15 @@ percentage. `unit_changed` retains changes between calls, including deaths.
   strings sized by characters), so client messages are built in
   `client/packets.py`, and the framing is ours too. A message that fails to
   parse is logged and skipped, without breaking the connection. Narrow readers
-  in `client/combat.py` and `client/loot.py` correct the generated readers for
-  combat hit bitmasks, cast success/failure branches and loot item fields.
+  in `client/combat.py`, `client/loot.py` and `client/quests.py` correct the
+  generated readers for combat hit bitmasks, cast success/failure branches,
+  loot/reward item fields, quest faction widths and kill/quest XP branches.
 
 ## Tests
 
 `tests/unit/client/` covers message layouts, parsing, objects and the journal.
-`tests/server/test_m1_client.py`, `test_m2_navigation.py` and `test_m2_combat.py` run real clients
+`tests/server/test_m1_client.py`, `test_m2_navigation.py`, `test_m2_combat.py`
+and `test_m2_quests.py` run real clients
 against the server and check the results in the server's databases, or with a
 second client as an observer (R21):
 
@@ -208,6 +258,10 @@ second client as an observer (R21):
   XP and looted money saved in the database, and any dropped items saved in inventory
 - a known spell returning the server's failure reason for a bad target
 - a mage casting Frost Armor and the resulting aura being saved by the server
+- accepting and turning in A Threat Within, with the reward and XP saved by the server
+- abandoning a quest, with its removed status saved by the server
+- a kill updating the quest log, journal and saved objective counter
+- receiving an NPC's gossip text and options
 
 The `world` fixture in `tests/conftest.py` gives each scenario fresh accounts
 and characters, and removes them afterwards.

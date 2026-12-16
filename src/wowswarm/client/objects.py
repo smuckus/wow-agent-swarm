@@ -103,6 +103,7 @@ class WorldObject:
             "energy": f.get(F.UNIT_POWER4, 0),
             "flags": f.get(F.UNIT_FLAGS, 0),
             "dynamic_flags": f.get(F.UNIT_DYNAMIC_FLAGS, 0),
+            "npc_flags": f.get(F.UNIT_NPC_FLAGS, 0),
         }
 
     def describe(self, origin: Position | None = None) -> dict:

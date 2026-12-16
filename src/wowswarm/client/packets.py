@@ -38,6 +38,18 @@ CMSG_ATTACKSTOP = 0x142
 CMSG_LOOT = 0x15D
 CMSG_LOOT_MONEY = 0x15E
 CMSG_LOOT_RELEASE = 0x15F
+CMSG_QUEST_QUERY = 0x05C
+CMSG_GOSSIP_HELLO = 0x17B
+CMSG_GOSSIP_SELECT_OPTION = 0x17C
+CMSG_NPC_TEXT_QUERY = 0x17F
+CMSG_QUESTGIVER_STATUS_QUERY = 0x182
+CMSG_QUESTGIVER_QUERY_QUEST = 0x186
+CMSG_QUESTGIVER_ACCEPT_QUEST = 0x189
+CMSG_QUESTGIVER_COMPLETE_QUEST = 0x18A
+CMSG_QUESTGIVER_REQUEST_REWARD = 0x18C
+CMSG_QUESTGIVER_CHOOSE_REWARD = 0x18E
+CMSG_QUESTLOG_REMOVE_QUEST = 0x194
+CMSG_GAMEOBJ_USE = 0x0B1
 
 CHAT_SAY = 0x00
 LANG_ORCISH = 1
@@ -108,6 +120,18 @@ def cast_spell(spell: int, target: int | None = None) -> bytes:
     return struct.pack("<IH", spell, 0 if target is None else 2) + (
         b"" if target is None else pack_guid(target)
     )
+
+
+def quest_at(guid: int, quest: int) -> bytes:
+    return struct.pack("<QI", guid, quest)
+
+
+def quest_reward(guid: int, quest: int, choice: int) -> bytes:
+    return struct.pack("<QII", guid, quest, choice)
+
+
+def gossip_option(guid: int, option: int, code: str | None = None) -> bytes:
+    return struct.pack("<QI", guid, option) + (cstring(code) if code is not None else b"")
 
 
 def creature_query(entry: int, guid: int) -> bytes:
