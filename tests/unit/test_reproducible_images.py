@@ -38,3 +38,12 @@ def test_server_launcher_loads_the_image_lock_and_can_refresh_it_explicitly():
     assert '--env-file "$repo/server/images.env"' in script
     assert "update-images) update_images" in script
     assert 'docker pull "$source"' in script
+
+
+def test_all_dockerfile_base_images_are_digest_pinned():
+    dockerfiles = list((ROOT / "services").glob("*/Dockerfile"))
+    assert dockerfiles
+    for dockerfile in dockerfiles:
+        for line in dockerfile.read_text().splitlines():
+            if line.startswith("FROM "):
+                assert "@sha256:" in line, f"{dockerfile}: {line}"

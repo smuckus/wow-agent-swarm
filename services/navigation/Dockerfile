@@ -7,7 +7,7 @@
 #   extract_gridmap.sh).
 # This service is therefore GPLv2, like VMaNGOS (LICENSE in this folder).
 
-FROM debian:bookworm-slim AS build
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS build
 RUN apt-get update && apt-get install -y --no-install-recommends \
       g++ make git ca-certificates curl zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -52,7 +52,7 @@ RUN V=vmangos \
       $G3D_SOURCES \
       -lz -o /navigation
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN apt-get update && apt-get install -y --no-install-recommends zlib1g \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /navigation /usr/local/bin/navigation
