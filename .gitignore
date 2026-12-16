@@ -1,0 +1,22 @@
+# Game client data and extracted server data: never commit (see REQUIREMENTS.md R24)
+data/
+client/
+maps/
+vmaps/
+mmaps/
+dbc/
+*.MPQ
+*.mpq
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+
+# Python / Rust / misc
+__pycache__/
+*.pyc
+.venv/
+target/
+node_modules/
+.DS_Store
