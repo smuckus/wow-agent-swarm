@@ -49,6 +49,11 @@ a time `t`, a `kind`, and data. Current kinds:
 | `identified` | A name arrived for an object already seen |
 | `chat` | Chat the client heard (not its own) |
 | `said`, `move_started`, `move_finished`, `move_interrupted`, `move_failed` | The client's own actions |
+| `targeted`, `faced`, `action_sent`, `action_failed` | Combat/loot controls and failures, including server reasons |
+| `spellbook`, `spell_learned`, `spell_removed` | Spells the server says the character knows |
+| `unit_changed`, `attack_started`, `attack_stopped`, `melee` | Health/resources/flags and melee combat observed nearby |
+| `cast_started`, `spell_launched`, `spell_damage` | Casting, hits/misses and spell damage observed nearby |
+| `loot_opened`, `loot_removed`, `loot_closed`, `money_looted`, `item_received` | Loot windows, removed slots and received items/money |
 | `cinematic_skipped` | A new character's intro cinematic was skipped |
 | `teleported` | The server moved the character |
 | `unparsed`, `client_error` | A message that failed to parse or handle (should not happen) |
@@ -92,6 +97,9 @@ character by moving it along its facing at run speed until the next update, so
 these must agree with that, or the character jumps on their screens. Speed is
 measured along the ground; climbing does not slow a runner.
 
+Incoming batched movement messages are unpacked and handled in order, just like
+individual updates. Creature stop messages clear their announced motion.
+
 A new character's first login plays the intro cinematic, during which the
 server shows the player the cinematic's view and nearby players do not see its
 updates. The client skips it as a player would, with a short delay, before
@@ -115,6 +123,58 @@ saved position after `saveall` (tests poll for it). For the same reason,
 `logout()` and `close()` wait until a second has passed since the last movement
 message, or the server could save the character a few steps short.
 
+## Combat and loot (M2)
+
+The client exposes controls for policies to compose; it does not choose targets,
+chase enemies or run a combat rotation. These are client primitives; the `g` API
+and sandboxed policy runtime are still to come.
+
+```python
+# Choose a unit from the objects this client can currently see.
+unit = client.objects.get(guid)
+pos = unit.current_position()
+await client.move_to(pos.x, pos.y, pos.z)
+await client.face(guid)
+await client.target(guid)  # None clears the selection
+await client.attack(guid)  # starts autoattack; does not wait for a kill
+await client.stop_attack()
+
+client.spells  # IDs supplied by the server's spellbook
+await client.cast(spell, guid)  # explicit visible unit target, or None for self
+
+# After the creature dies, approach it and open its loot window.
+window = await client.loot(guid)
+if window["result"] == "opened":
+    await client.loot_money()
+    for item in window["items"]:
+        await client.loot_item(item["slot"])
+    await client.release_loot()
+```
+
+Controls return dictionaries with a `result`; failures also carry a `reason`.
+`face` and `target` return `sent`, since the server does not acknowledge them.
+`attack` returns `started` on the server's acknowledgement; later swing errors
+(such as `notinrange` and `badfacing`) go into `action_failed` in the journal.
+`cast` waits for launch (`launched`) or a failure such as `bad_targets`,
+`out_of_range` or `no_power`. A launch can still miss or resist; its hit/miss
+list and later damage are separate journal observations. Unknown spells are
+rejected using the received spellbook, since the server silently ignores them.
+
+The cast timeout defaults to 15 seconds. `timeout` means no matching response
+was received; it does not cancel a cast or queued next-swing ability. Cancelling
+the awaiting coroutine also does not undo an action already sent to the server.
+
+Looting opens a window containing `guid`, `gold` (copper) and `items` with slot,
+item ID, count, display ID, random suffix/property and slot type. Items and money
+are collected explicitly and confirmed by the server; inventory failures go
+into the journal. The current window is also available as `client.loot_window`.
+This version supports individual creature loot; group rolls and master loot
+are not implemented yet.
+
+Unit observations now include health, mana, rage (in tenths of a point), energy,
+unit flags and dynamic flags, only as received. Other units' health remains a
+percentage. `unit_changed` retains changes between calls, including deaths.
+
 ## Libraries
 
 - [`wow_srp`](https://pypi.org/project/wow-srp/) (Rust): SRP6 login and the
@@ -123,12 +183,14 @@ message, or the server could save the character a few steps short.
   server messages. Its client-side writers have bugs (wrong header cipher,
   strings sized by characters), so client messages are built in
   `client/packets.py`, and the framing is ours too. A message that fails to
-  parse is logged and skipped, without breaking the connection.
+  parse is logged and skipped, without breaking the connection. Narrow readers
+  in `client/combat.py` and `client/loot.py` correct the generated readers for
+  combat hit bitmasks, cast success/failure branches and loot item fields.
 
 ## Tests
 
 `tests/unit/client/` covers message layouts, parsing, objects and the journal.
-`tests/server/test_m1_client.py` and `test_m2_navigation.py` run real clients
+`tests/server/test_m1_client.py`, `test_m2_navigation.py` and `test_m2_combat.py` run real clients
 against the server and check the results in the server's databases, or with a
 second client as an observer (R21):
 
@@ -142,6 +204,10 @@ second client as an observer (R21):
 - heights matching creature spawn points on both continents
 - a watching client receiving every movement update and never seeing a jump
 - new characters being visible to players nearby
+- a starting warrior killing a creature, with the death seen by another client,
+  XP and looted money saved in the database, and any dropped items saved in inventory
+- a known spell returning the server's failure reason for a bad target
+- a mage casting Frost Armor and the resulting aura being saved by the server
 
 The `world` fixture in `tests/conftest.py` gives each scenario fresh accounts
 and characters, and removes them afterwards.

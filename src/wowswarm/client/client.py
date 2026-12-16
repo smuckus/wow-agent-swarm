@@ -27,6 +27,7 @@ import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
 from wowswarm.client.auth import LoginSession, login
+from wowswarm.client.gameplay import GameplayMixin
 from wowswarm.client.journal import Journal
 from wowswarm.client.objects import (
     ObjectManager,
@@ -62,7 +63,7 @@ class ClientError(Exception):
     pass
 
 
-class HeadlessClient:
+class HeadlessClient(GameplayMixin):
     def __init__(
         self,
         settings: ServerSettings,
@@ -98,6 +99,7 @@ class HeadlessClient:
         self._moving = asyncio.Lock()
         self._move_interrupted = False
         self.closed = asyncio.Event()
+        self._init_gameplay()
 
     # ---------------------------------------------------------------- connection
 
@@ -126,10 +128,20 @@ class HeadlessClient:
         """Send a message and wait for the first reply that matches (before the world loop
         runs, packets are read here; afterwards the loop hands them over)."""
         assert self.conn is not None
+        # Register before drain yields: an immediate server reply must not be lost.
+        if self._tasks:
+            future = asyncio.get_running_loop().create_future()
+            entry = (reply, future)
+            self._waiters.append(entry)
+            try:
+                self.conn.send(opcode, body)
+                await self.conn.drain()
+                return await asyncio.wait_for(future, timeout)
+            finally:
+                if entry in self._waiters:
+                    self._waiters.remove(entry)
         self.conn.send(opcode, body)
         await self.conn.drain()
-        if self._tasks:
-            return await self._wait_for(reply, timeout)
         deadline = time.monotonic() + timeout
         while True:
             packet = await asyncio.wait_for(self.conn.recv(), max(0.1, deadline - time.monotonic()))
@@ -257,7 +269,7 @@ class HeadlessClient:
                     predicate, future = entry
                     if future.done():
                         self._waiters.remove(entry)
-                    elif predicate(packet):
+                    elif packet.error is None and predicate(packet):
                         future.set_result(packet)
                         self._waiters.remove(entry)
         except (asyncio.IncompleteReadError, ConnectionError) as exc:
@@ -281,6 +293,8 @@ class HeadlessClient:
         if handler is None and packet.name.startswith("MSG_MOVE_"):
             handler = self._on_other_moved
         if handler is None:
+            if packet.name.startswith("SMSG_ATTACKSWING_"):
+                self._failure("attack", packet.name.removeprefix("SMSG_ATTACKSWING_").lower())
             return
         try:
             handler(packet.message)
@@ -307,7 +321,20 @@ class HeadlessClient:
                     self._identify(obj)
                     self.journal.record("appeared", **obj.describe(self.position))
             elif t == wm.UpdateType.VALUES:
-                self.objects.update_values(update.guid1, update.mask1)
+                obj, changed = self.objects.update_values(update.guid1, update.mask1)
+                if obj is not None and obj.is_unit:
+                    stats = obj.unit_stats()
+                    keys = {
+                        wm.UpdateMaskValue.UNIT_HEALTH,
+                        wm.UpdateMaskValue.UNIT_MAXHEALTH,
+                        wm.UpdateMaskValue.UNIT_POWER1,
+                        wm.UpdateMaskValue.UNIT_POWER2,
+                        wm.UpdateMaskValue.UNIT_POWER4,
+                        wm.UpdateMaskValue.UNIT_FLAGS,
+                        wm.UpdateMaskValue.UNIT_DYNAMIC_FLAGS,
+                    }
+                    if changed.keys() & keys:
+                        self.journal.record("unit_changed", guid=f"0x{obj.guid:016X}", **stats)
             elif t == wm.UpdateType.MOVEMENT:
                 pos = position_from_block(update.movement1)
                 if pos is not None:
@@ -335,6 +362,11 @@ class HeadlessClient:
             return
         p = m.info.position
         self.objects.move(m.guid, Position(p.x, p.y, p.z, m.info.orientation))
+
+    def _on_SMSG_COMPRESSED_MOVES(self, m) -> None:
+        # The server batches ordinary movement messages when many units move nearby.
+        for packet in m.packets:
+            self._dispatch(packet)
 
     def _on_SMSG_MONSTER_MOVE(self, m) -> None:
         obj = self.objects.get(m.guid)

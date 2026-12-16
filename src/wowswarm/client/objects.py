@@ -98,6 +98,11 @@ class WorldObject:
             "health": f.get(F.UNIT_HEALTH, 0),
             "max_health": f.get(F.UNIT_MAXHEALTH, 0),
             "faction_template": f.get(F.UNIT_FACTIONTEMPLATE, 0),
+            "mana": f.get(F.UNIT_POWER1, 0),
+            "rage": f.get(F.UNIT_POWER2, 0),
+            "energy": f.get(F.UNIT_POWER4, 0),
+            "flags": f.get(F.UNIT_FLAGS, 0),
+            "dynamic_flags": f.get(F.UNIT_DYNAMIC_FLAGS, 0),
         }
 
     def describe(self, origin: Position | None = None) -> dict:

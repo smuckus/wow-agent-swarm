@@ -30,6 +30,14 @@ CMSG_PING = 0x1DC
 CMSG_AUTH_SESSION = 0x1ED
 CMSG_SET_ACTIVE_MOVER = 0x26A
 CMSG_COMPLETE_CINEMATIC = 0x0FC
+CMSG_AUTOSTORE_LOOT_ITEM = 0x108
+CMSG_CAST_SPELL = 0x12E
+CMSG_SET_SELECTION = 0x13D
+CMSG_ATTACKSWING = 0x141
+CMSG_ATTACKSTOP = 0x142
+CMSG_LOOT = 0x15D
+CMSG_LOOT_MONEY = 0x15E
+CMSG_LOOT_RELEASE = 0x15F
 
 CHAT_SAY = 0x00
 LANG_ORCISH = 1
@@ -93,6 +101,13 @@ def char_create(
 
 def guid_body(guid: int) -> bytes:
     return struct.pack("<Q", guid)
+
+
+def cast_spell(spell: int, target: int | None = None) -> bytes:
+    # Vanilla has no cast counter; UNIT targets use a packed GUID and a u16 mask.
+    return struct.pack("<IH", spell, 0 if target is None else 2) + (
+        b"" if target is None else pack_guid(target)
+    )
 
 
 def creature_query(entry: int, guid: int) -> bytes:

@@ -1,0 +1,363 @@
+"""Combat and loot primitives, using only this client's server messages.
+
+No chasing, rotation or choice of target is built in: policies will compose these
+controls with movement. Actions with no server reply (face/target) return `sent`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+from dataclasses import asdict
+
+import wow_world_messages.vanilla as wm
+
+from wowswarm.client import packets
+
+
+def guid_text(guid: int) -> str:
+    return f"0x{guid:016X}"
+
+
+def reason_name(reason) -> str:
+    return getattr(reason, "name", str(reason)).lower()
+
+
+class GameplayMixin:
+    def _init_gameplay(self) -> None:
+        self.spells: set[int] = set()
+        self.loot_window: dict | None = None
+        self.attacking: int | None = None
+        self._actions = asyncio.Lock()
+
+    def _visible_unit(self, guid: int) -> bool:
+        obj = self.objects.get(guid)
+        return obj is not None and obj.is_unit
+
+    def _failure(self, action: str, reason: str, **details) -> dict:
+        self.journal.record("action_failed", action=action, reason=reason, **details)
+        return {"result": "failed", "reason": reason, **details}
+
+    async def _game_request(self, action, opcode, body, predicate, timeout=10.0):
+        self.journal.record("action_sent", action=action)
+        try:
+            return await self._request(opcode, body, predicate, timeout)
+        except TimeoutError:
+            return None
+
+    async def target(self, guid: int | None) -> dict:
+        if guid is not None and not self._visible_unit(guid):
+            return self._failure("target", "not_visible")
+        assert self.conn is not None
+        self.conn.send(packets.CMSG_SET_SELECTION, packets.guid_body(guid or 0))
+        await self.conn.drain()
+        self.journal.record("targeted", target=guid_text(guid or 0))
+        return {"result": "sent"}
+
+    async def face(self, guid: int) -> dict:
+        if not self._visible_unit(guid):
+            return self._failure("face", "not_visible")
+        async with self._moving:
+            obj = self.objects.get(guid)
+            pos = obj.current_position() if obj else None
+            if pos is None:
+                return self._failure("face", "no_position")
+            assert self.conn is not None and self.position is not None
+            self.position.orientation = math.atan2(
+                pos.y - self.position.y, pos.x - self.position.x
+            ) % (2 * math.pi)
+            self.conn.send(packets.MSG_MOVE_SET_FACING, self._movement(packets.MOVEFLAG_NONE))
+            await self.conn.drain()
+            self.journal.record("faced", target=guid_text(guid))
+            return {"result": "sent"}
+
+    async def attack(self, guid: int) -> dict:
+        """Start autoattack. Swing errors (range/facing) arrive later in the journal."""
+        async with self._actions:
+            if not self._visible_unit(guid):
+                return self._failure("attack", "not_visible")
+            if self.attacking == guid:
+                return {"result": "started"}
+            p = await self._game_request(
+                "attack",
+                packets.CMSG_ATTACKSWING,
+                packets.guid_body(guid),
+                lambda p: (
+                    (
+                        p.name == "SMSG_ATTACKSTART"
+                        and p.message.attacker == self.guid
+                        and p.message.victim == guid
+                    )
+                    or (p.name == "SMSG_ATTACKSTOP" and p.message.player == self.guid)
+                ),
+            )
+            if p is None:
+                return self._failure("attack", "timeout")
+            if p.name == "SMSG_ATTACKSTOP":
+                return self._failure("attack", "server_rejected")
+            return {"result": "started"}
+
+    async def stop_attack(self) -> dict:
+        async with self._actions:
+            p = await self._game_request(
+                "stop_attack",
+                packets.CMSG_ATTACKSTOP,
+                b"",
+                lambda p: p.name == "SMSG_ATTACKSTOP" and p.message.player == self.guid,
+            )
+            return {"result": "stopped"} if p else self._failure("stop_attack", "timeout")
+
+    async def cast(self, spell: int, guid: int | None = None, timeout: float = 15.0) -> dict:
+        """Wait for spell launch or rejection, not impact. None is an implicit self target.
+
+        A timeout is an unknown outcome; it does not cancel a spell already in flight.
+        Queued next-swing spells can remain queued after this call times out.
+        """
+        async with self._actions:
+            if spell not in self.spells:
+                return self._failure("cast", "not_known", spell=spell)
+            if guid is not None and not self._visible_unit(guid):
+                return self._failure("cast", "not_visible", spell=spell)
+            p = await self._game_request(
+                "cast",
+                packets.CMSG_CAST_SPELL,
+                packets.cast_spell(spell, guid),
+                lambda p: (
+                    (
+                        p.name == "SMSG_CAST_RESULT"
+                        and p.message.spell == spell
+                        and p.message.result != wm.SimpleSpellCastResult.SUCCESS
+                    )
+                    or (
+                        p.name == "SMSG_SPELL_GO"
+                        and p.message.caster == self.guid
+                        and p.message.spell == spell
+                    )
+                    or (
+                        p.name == "SMSG_SPELL_FAILURE"
+                        and p.message.guid == self.guid
+                        and p.message.spell == spell
+                    )
+                ),
+                timeout,
+            )
+            if p is None:
+                return self._failure("cast", "timeout", spell=spell)
+            if p.name != "SMSG_SPELL_GO":
+                return {
+                    "result": "failed",
+                    "reason": reason_name(
+                        p.message.reason if p.name == "SMSG_CAST_RESULT" else p.message.result
+                    ),
+                    "spell": spell,
+                }
+            return {"result": "launched", "spell": spell}
+
+    async def loot(self, guid: int) -> dict:
+        """Open a visible corpse's loot window. Taking items/money is explicit."""
+        async with self._actions:
+            if not self._visible_unit(guid):
+                return self._failure("loot", "not_visible")
+            p = await self._game_request(
+                "loot",
+                packets.CMSG_LOOT,
+                packets.guid_body(guid),
+                lambda p: (
+                    p.name in ("SMSG_LOOT_RESPONSE", "SMSG_LOOT_RELEASE_RESPONSE")
+                    and p.message.guid == guid
+                ),
+            )
+            if p is None:
+                return self._failure("loot", "timeout")
+            if p.name == "SMSG_LOOT_RELEASE_RESPONSE":
+                return self._failure("loot", "server_released")
+            if p.message.loot_error is not None:
+                return {"result": "failed", "reason": self._loot_reason(p.message.loot_error)}
+            return {
+                "result": "opened",
+                **self.loot_window,
+                "items": [dict(i) for i in self.loot_window["items"]],
+            }
+
+    async def loot_item(self, slot: int) -> dict:
+        async with self._actions:
+            if self.loot_window is None:
+                return self._failure("loot_item", "no_loot_window")
+            if not any(i["slot"] == slot for i in self.loot_window["items"]):
+                return self._failure("loot_item", "no_such_slot")
+            p = await self._game_request(
+                "loot_item",
+                packets.CMSG_AUTOSTORE_LOOT_ITEM,
+                bytes([slot]),
+                lambda p: (
+                    (p.name == "SMSG_LOOT_REMOVED" and p.message.slot == slot)
+                    or p.name
+                    in (
+                        "SMSG_INVENTORY_CHANGE_FAILURE",
+                        "SMSG_LOOT_RESPONSE",
+                        "SMSG_LOOT_RELEASE_RESPONSE",
+                    )
+                ),
+            )
+            if p is None:
+                return self._failure("loot_item", "timeout")
+            if p.name == "SMSG_LOOT_REMOVED":
+                return {"result": "stored", "slot": slot}
+            return self._loot_failure_result(p, "loot_item")
+
+    async def loot_money(self) -> dict:
+        async with self._actions:
+            if self.loot_window is None:
+                return self._failure("loot_money", "no_loot_window")
+            if not self.loot_window["gold"]:
+                return {"result": "empty"}
+            p = await self._game_request(
+                "loot_money",
+                packets.CMSG_LOOT_MONEY,
+                b"",
+                lambda p: (
+                    p.name
+                    in ("SMSG_LOOT_CLEAR_MONEY", "SMSG_LOOT_RESPONSE", "SMSG_LOOT_RELEASE_RESPONSE")
+                ),
+            )
+            if p is None:
+                return self._failure("loot_money", "timeout")
+            if p.name == "SMSG_LOOT_CLEAR_MONEY":
+                return {"result": "collected"}
+            return self._loot_failure_result(p, "loot_money")
+
+    async def release_loot(self) -> dict:
+        async with self._actions:
+            if self.loot_window is None:
+                return {"result": "closed"}
+            guid = self.loot_window["guid"]
+            p = await self._game_request(
+                "release_loot",
+                packets.CMSG_LOOT_RELEASE,
+                packets.guid_body(guid),
+                lambda p: p.name == "SMSG_LOOT_RELEASE_RESPONSE" and p.message.guid == guid,
+            )
+            return {"result": "closed"} if p else self._failure("release_loot", "timeout")
+
+    @staticmethod
+    def _loot_reason(code):
+        try:
+            return wm.LootMethodError(code).name.lower()
+        except ValueError:
+            return f"loot_error_{code}"
+
+    def _loot_failure_result(self, p, action):
+        if p.name == "SMSG_INVENTORY_CHANGE_FAILURE":
+            reason = reason_name(p.message.result)
+        elif p.name == "SMSG_LOOT_RESPONSE" and p.message.loot_error is not None:
+            reason = self._loot_reason(p.message.loot_error)
+        else:
+            reason = "server_released"
+        return self._failure(action, reason)
+
+    def _on_SMSG_INITIAL_SPELLS(self, m):
+        self.spells = {s.spell_id for s in m.initial_spells}
+        self.journal.record("spellbook", spells=sorted(self.spells))
+
+    def _on_SMSG_LEARNED_SPELL(self, m):
+        self.spells.add(m.id)
+        self.journal.record("spell_learned", spell=m.id)
+
+    def _on_SMSG_REMOVED_SPELL(self, m):
+        self.spells.discard(m.spell)
+        self.journal.record("spell_removed", spell=m.spell)
+
+    def _on_SMSG_ATTACKSTART(self, m):
+        if m.attacker == self.guid:
+            self.attacking = m.victim
+        self.journal.record(
+            "attack_started", attacker=guid_text(m.attacker), target=guid_text(m.victim)
+        )
+
+    def _on_SMSG_ATTACKSTOP(self, m):
+        if m.player == self.guid:
+            self.attacking = None
+        self.journal.record(
+            "attack_stopped", attacker=guid_text(m.player), target=guid_text(m.enemy)
+        )
+
+    def _on_SMSG_ATTACKERSTATEUPDATE(self, m):
+        self.journal.record(
+            "melee",
+            attacker=guid_text(m.attacker),
+            target=guid_text(m.target),
+            damage=m.total_damage,
+            hit_info=m.hit_info,
+            victim_state=m.damage_state,
+            blocked=m.blocked_amount,
+            damages=[asdict(d) for d in m.damages],
+        )
+
+    def _on_SMSG_SPELLNONMELEEDAMAGELOG(self, m):
+        self.journal.record(
+            "spell_damage",
+            attacker=guid_text(m.attacker),
+            target=guid_text(m.target),
+            spell=m.spell,
+            damage=m.damage,
+            absorbed=m.absorbed_damage,
+            resisted=m.resisted,
+        )
+
+    def _on_SMSG_CAST_RESULT(self, m):
+        if m.result != wm.SimpleSpellCastResult.SUCCESS:
+            self._failure("cast", reason_name(m.reason), spell=m.spell)
+
+    def _on_SMSG_SPELL_FAILURE(self, m):
+        if m.guid == self.guid:
+            self._failure("cast", reason_name(m.result), spell=m.spell)
+
+    def _on_SMSG_SPELL_START(self, m):
+        self.journal.record("cast_started", caster=guid_text(m.caster), spell=m.spell, ms=m.timer)
+
+    def _on_SMSG_SPELL_GO(self, m):
+        self.journal.record(
+            "spell_launched",
+            caster=guid_text(m.caster),
+            spell=m.spell,
+            hits=[guid_text(g) for g in m.hits],
+            misses=[
+                {"target": guid_text(x.target), "reason": reason_name(x.miss_info)}
+                for x in m.misses
+            ],
+        )
+
+    def _on_SMSG_LOOT_RESPONSE(self, m):
+        if m.loot_error is not None:
+            self._failure("loot", self._loot_reason(m.loot_error), target=guid_text(m.guid))
+            return
+        self.loot_window = {"guid": m.guid, "gold": m.gold, "items": [asdict(i) for i in m.items]}
+        self.journal.record("loot_opened", **self.loot_window)
+
+    def _on_SMSG_LOOT_REMOVED(self, m):
+        if self.loot_window is not None:
+            self.loot_window["items"] = [
+                i for i in self.loot_window["items"] if i["slot"] != m.slot
+            ]
+        self.journal.record("loot_removed", slot=m.slot)
+
+    def _on_SMSG_LOOT_RELEASE_RESPONSE(self, m):
+        if self.loot_window is not None and self.loot_window["guid"] == m.guid:
+            self.loot_window = None
+        self.journal.record("loot_closed", target=guid_text(m.guid))
+
+    def _on_SMSG_LOOT_CLEAR_MONEY(self, m):
+        if self.loot_window is not None:
+            self.loot_window["gold"] = 0
+
+    def _on_SMSG_LOOT_MONEY_NOTIFY(self, m):
+        self.journal.record("money_looted", copper=m.amount)
+
+    def _on_SMSG_ITEM_PUSH_RESULT(self, m):
+        if m.guid == self.guid:
+            self.journal.record(
+                "item_received", item=m.item, count=m.item_count, bag=m.bag_slot, slot=m.item_slot
+            )
+
+    def _on_SMSG_INVENTORY_CHANGE_FAILURE(self, m):
+        self._failure("inventory", reason_name(m.result))

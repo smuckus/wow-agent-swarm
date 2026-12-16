@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import struct
+import zlib
 from dataclasses import dataclass
 from typing import Any
 
@@ -22,6 +23,8 @@ import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
 from wowswarm.client.auth import CLIENT_BUILD, LoginSession
+from wowswarm.client.combat import CastResult, MeleeUpdate, SpellDamage
+from wowswarm.client.loot import LootResponse
 
 SMSG_AUTH_CHALLENGE = 0x1EC
 SMSG_AUTH_RESPONSE = 0x1EE
@@ -45,6 +48,11 @@ class Packet:
         return cls.__name__ if cls else f"0x{self.opcode:04X}"
 
 
+@dataclass
+class CompressedMoves:
+    packets: list[Packet]
+
+
 async def parse_body(opcode: int, body: bytes) -> Packet:
     cls = wm.server_opcodes.get(opcode)
     if cls is None:
@@ -53,7 +61,58 @@ async def parse_body(opcode: int, body: bytes) -> Packet:
     reader.feed_data(body)
     reader.feed_eof()
     try:
-        message = await cls.read(reader, len(body))
+        if opcode == 0x2FB:
+            (size,) = struct.unpack_from("<I", body)
+            if size > 900_000:
+                raise ValueError("compressed movement batch too large")
+            decompressor = zlib.decompressobj()
+            data = decompressor.decompress(body[4:], size + 1)
+            if len(data) != size or not decompressor.eof or decompressor.unused_data:
+                raise ValueError("invalid compressed movement size")
+            moves = []
+            offset = 0
+            while offset < size:
+                length = data[offset]  # opcode + body, excludes this length byte
+                if length < 2 or offset + 1 + length > size:
+                    raise ValueError("invalid batched movement length")
+                (inner_opcode,) = struct.unpack_from("<H", data, offset + 1)
+                if inner_opcode == opcode:
+                    raise ValueError("nested compressed movement")
+                moves.append(await parse_body(inner_opcode, data[offset + 3 : offset + 1 + length]))
+                offset += length + 1
+            message = CompressedMoves(moves)
+        elif (
+            opcode == 0xDD
+            and len(body) >= 1 + body[0].bit_count() + 17
+            and (body[1 + body[0].bit_count() + 16] == wm.MonsterMoveType.STOP.value)
+        ):
+            # STOP ends after move_type; it has no flags, duration or path.
+            guid = await wm.read_packed_guid(reader)
+            point = await wm.Vector3d.read(reader)
+            spline_id = await wm.read_int(reader, 4)
+            await wm.read_int(reader, 1)
+            if not reader.at_eof():
+                raise ValueError("trailing monster stop bytes")
+            message = wm.SMSG_MONSTER_MOVE(
+                guid,
+                point,
+                spline_id,
+                wm.MonsterMoveType.STOP,
+                wm.SplineFlag(0),
+                0,
+                wm.MonsterMoveSpline([]),
+            )
+        elif opcode == 0x160:
+            message = LootResponse.unpack(body)
+        elif opcode == 0x130:
+            message = await CastResult.read(reader)
+        elif opcode in (0x14A, 0x250):
+            combat_reader = MeleeUpdate if opcode == 0x14A else SpellDamage
+            message = await combat_reader.read(reader)
+            if not reader.at_eof():
+                raise ValueError("trailing combat message bytes")
+        else:
+            message = await cls.read(reader, len(body))
     except Exception as exc:  # generated parsers raise all sorts of errors on bad input
         return Packet(opcode, body, error=f"{type(exc).__name__}: {exc}")
     return Packet(opcode, body, message=message)
