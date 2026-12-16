@@ -6,11 +6,13 @@ import pytest
 
 from wowswarm.agent.backend import InferenceUnavailable, ModelReply
 from wowswarm.agent.controller import (
+    AgentDecision,
     AgentLimits,
     AgentRunner,
     DecisionError,
     analyze_stuck_episodes,
     parse_decision,
+    policy_fingerprint,
     quest_target_summary,
     summarize_events,
     system_prompt,
@@ -381,6 +383,20 @@ def test_stuck_analysis_detects_repeated_failures_and_resets_after_progress():
     assert analysis["consecutive_no_progress"] == 0 and not analysis["repeated_policy"]
 
 
+def test_policy_fingerprint_ignores_comments_and_whitespace():
+    first = AgentDecision(
+        action="run_policy",
+        intent="Accept the quest",
+        policy="async def policy(g):\n    return 1\n",
+    )
+    second = AgentDecision(
+        action="run_policy",
+        intent="Accept the quest",
+        policy="async def policy(g):\n    # same code\n    return 1\n",
+    )
+    assert policy_fingerprint(first, first.policy) == policy_fingerprint(second, second.policy)
+
+
 def test_progress_detection_tracks_map_movement_quests_xp_and_inventory(tmp_path):
     async def scenario():
         client = offline_client()
@@ -418,6 +434,30 @@ def test_progress_detection_tracks_map_movement_quests_xp_and_inventory(tmp_path
     asyncio.run(scenario())
 
 
+def test_progress_detection_counts_client_server_messages_before_update_fields(tmp_path):
+    async def scenario():
+        client = offline_client()
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        runner = AgentRunner(client, ScriptedBackend([]), memory, goal="Complete a quest")
+
+        before = runner._progress_snapshot()
+        client.journal.record("quest_rewarded", quest_id=783, experience_reward=50)
+        delta = runner._progress_delta(before, runner._progress_snapshot())
+        assert delta == {
+            "changed": True,
+            "changes": ["quest_log", "xp"],
+            "moved_yards": 0.0,
+        }
+
+        before_noise = runner._progress_snapshot()
+        client.journal.record("policy_log", message="trying again")
+        noise_delta = runner._progress_delta(before_noise, runner._progress_snapshot())
+        assert noise_delta["changed"] is False
+        memory.close()
+
+    asyncio.run(scenario())
+
+
 def test_runner_feeds_repeated_no_progress_analysis_into_the_next_model_call(tmp_path):
     async def scenario():
         client = offline_client()
@@ -443,10 +483,44 @@ def test_runner_feeds_repeated_no_progress_analysis_into_the_next_model_call(tmp
         assert len({episode["policy_fingerprint"] for episode in episodes}) == 1
         context = json.loads(backend.requests[3][1]["content"])
         stuck = context["stuck_analysis"]
+        assert "CURRENT HOST FEEDBACK" in backend.requests[3][0]["content"]
         assert stuck["stuck"] and stuck["repeated_policy"]
         assert stuck["policy_repetitions"] == 3
         assert stuck["last_intent"] == "Accept quest 783 from Deputy Willem"
         assert any("Do not repeat" in suggestion for suggestion in stuck["suggestions"])
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_runner_rejects_an_identical_no_progress_policy_after_stuck_analysis(tmp_path):
+    async def scenario():
+        client = offline_client()
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        repeated = {
+            "action": "run_policy",
+            "intent": "Talk to Deputy Willem",
+            "policy": "async def policy(g):\n    return 'already accepted'\n",
+        }
+        changed = {
+            "action": "run_policy",
+            "intent": "Find Marshal McBride for quest 783",
+            "policy": "async def policy(g):\n    return 'find Marshal McBride'\n",
+        }
+        backend = ScriptedBackend(
+            [repeated, repeated, repeated, repeated, changed, {"action": "finish"}]
+        )
+        runner = AgentRunner(client, backend, memory, goal="Complete a quest")
+
+        result = await runner.run(max_model_calls=6)
+
+        assert result.reason == "model_finished" and result.policy_runs == 4
+        rejected = client.journal.query(["policy_stuck_rejected"])
+        assert len(rejected) == 1 and rejected[0]["intent"] == "Talk to Deputy Willem"
+        assert len(memory.recent_episodes()) == 4
+        after_rejection = json.loads(backend.requests[4][1]["content"])
+        assert "stuck_analysis rejected" in after_rejection["previous_model_error"]
+        assert memory.recent_episodes()[-1]["intent"] == "Find Marshal McBride for quest 783"
         memory.close()
 
     asyncio.run(scenario())

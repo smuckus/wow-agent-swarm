@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
 import hashlib
@@ -323,6 +324,7 @@ class _Exchange:
     until: float
     summary: dict
     decision: AgentDecision
+    stuck_analysis: dict
 
 
 def extract_json_object(text: str) -> dict:
@@ -498,6 +500,13 @@ def _skill_outcome_reason(report: dict) -> str:
     return str(report.get("reason", "unknown"))
 
 
+def _canonical_policy_source(source: str) -> str:
+    try:
+        return ast.dump(ast.parse(source), include_attributes=False)
+    except SyntaxError:
+        return source
+
+
 def policy_fingerprint(decision: AgentDecision, source: str) -> str:
     """Identify equivalent policy attempts without persisting raw parameters separately."""
     payload = {
@@ -505,7 +514,7 @@ def policy_fingerprint(decision: AgentDecision, source: str) -> str:
         "intent": decision.intent,
         "skill": decision.skill_name or "",
         "params": decision.params or {},
-        "source": source,
+        "source": _canonical_policy_source(source),
     }
     encoded = json.dumps(
         payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
@@ -921,8 +930,24 @@ class AgentRunner:
 
     async def _model_exchange(self) -> _Exchange:
         context, since, until, summary = await self._context()
+        system = system_prompt()
+        stuck = context.get("stuck_analysis") or {}
+        if stuck.get("stuck"):
+            feedback = {
+                "last_intent": stuck.get("last_intent", ""),
+                "last_report": stuck.get("last_report", ""),
+                "consecutive_no_progress": stuck.get("consecutive_no_progress", 0),
+                "repeated_policy": stuck.get("repeated_policy", False),
+                "suggestions": stuck.get("suggestions", []),
+            }
+            system += (
+                "\n\nCURRENT HOST FEEDBACK:\n"
+                + json.dumps(feedback, ensure_ascii=False)
+                + "\nDo not choose the same policy or intent. Re-read the current quest objective "
+                "and choose a different observed target or exploration move."
+            )
         messages = [
-            {"role": "system", "content": system_prompt()},
+            {"role": "system", "content": system},
             {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
         ]
         for _ in range(self.limits.max_queries_per_call + 1):
@@ -932,7 +957,13 @@ class AgentRunner:
             except DecisionError as exc:
                 raise DecisionError(f"{exc}; raw reply: {reply.content[:1000]}") from exc
             if decision.action not in ("query_journal", "inspect_skill"):
-                return _Exchange(since, until, summary, decision)
+                return _Exchange(
+                    since,
+                    until,
+                    summary,
+                    decision,
+                    context.get("stuck_analysis") or {},
+                )
             if decision.action == "query_journal":
                 tool_name = "journal_query"
                 result = self._query_journal(decision.query, since, until)
@@ -981,7 +1012,19 @@ class AgentRunner:
             "xp": int(me.get("xp") or 0),
             "level": int(me.get("level") or 0),
             "inventory": tuple(inventory),
+            "journal_marker": self.client.journal.events[-1]
+            if self.client.journal.events
+            else None,
         }
+
+    def _events_after_marker(self, marker: dict | None) -> list[dict]:
+        events = list(self.client.journal.events)
+        if marker is None:
+            return events
+        for index in range(len(events) - 1, -1, -1):
+            if events[index] is marker:
+                return events[index + 1 :]
+        return events
 
     def _progress_delta(self, before: dict, after: dict) -> dict:
         changes = []
@@ -997,6 +1040,22 @@ class AgentRunner:
         if before["xp"] != after["xp"] or before["level"] != after["level"]:
             changes.append("xp")
         if before["inventory"] != after["inventory"]:
+            changes.append("inventory")
+        observed = self._events_after_marker(before["journal_marker"])
+        event_kinds = {event.get("kind") for event in observed}
+        quest_progress = bool(
+            event_kinds
+            & {"quest_log", "quest_accepted", "quest_complete", "quest_kill", "quest_item"}
+        )
+        rewarded_xp = any(
+            event.get("kind") == "quest_rewarded" and int(event.get("experience_reward") or 0) > 0
+            for event in observed
+        )
+        if (quest_progress or event_kinds & {"quest_rewarded"}) and "quest_log" not in changes:
+            changes.append("quest_log")
+        if ("xp_gained" in event_kinds or rewarded_xp) and "xp" not in changes:
+            changes.append("xp")
+        if "item_changed" in event_kinds and "inventory" not in changes:
             changes.append("inventory")
         return {
             "changed": bool(changes),
@@ -1176,6 +1235,27 @@ class AgentRunner:
 
             policy_source = executed_source or decision.policy
             fingerprint = policy_fingerprint(decision, policy_source)
+            latest_episodes = self.memory.recent_episodes(1)
+            latest_fingerprint = (
+                latest_episodes[-1].get("policy_fingerprint", "") if latest_episodes else ""
+            )
+            if (
+                exchange.stuck_analysis.get("stuck")
+                and latest_fingerprint
+                and fingerprint == latest_fingerprint
+            ):
+                error = (
+                    "stuck_analysis rejected a repeated no-progress policy. Do not repeat the "
+                    "same source, skill parameters, or intent. Inspect g.quest_log, "
+                    "g.quest_info and visible_quest_givers, then choose a different action."
+                )
+                self.memory.set_model_error(error)
+                self.client.journal.record(
+                    "policy_stuck_rejected",
+                    intent=decision.intent,
+                    policy_fingerprint=fingerprint,
+                )
+                continue
             turn = self.memory.save_strategy(
                 intent=decision.intent,
                 plan=list(decision.plan),

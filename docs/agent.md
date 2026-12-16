@@ -166,11 +166,17 @@ server responses (R4).
 
 After every policy run, the controller compares client observations from before
 and after the run: map, meaningful position movement, quest log, XP/level and
-inventory. It stores that `progress` summary with the episode and policy
+inventory. It also counts qualifying client messages received during the run,
+such as quest log changes, kill/item credit, quest rewards, XP gains and item
+changes, so a fast action sequence is not missed if an update field arrives a
+moment after the policy returns. It stores that `progress` summary with the episode and policy
 fingerprint. Three repetitions of the same no-progress policy, or four
 consecutive no-progress runs, produce `stuck_analysis.stuck` in the next model
-context with an instruction to change approach. A policy reporting `finished`
-therefore does not by itself prove that the character made progress.
+context with an instruction to change approach. The controller also repeats that
+warning as host feedback in the system prompt and rejects an identical
+no-progress policy fingerprint while stuck, returning the reason to the next
+model call. A policy reporting `finished` therefore does not by itself prove that
+the character made progress.
 
 The reply is one JSON object. It can request a detailed journal query for the
 same observation interval, run a new policy for 30 to 120 seconds, or report
