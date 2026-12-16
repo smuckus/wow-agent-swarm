@@ -8,6 +8,7 @@ def test_agent_activity_contains_bounded_plan_report_and_private_communications(
     client.mails[7] = {"sender_name": "Loravune"}
     client.journal.record("chat", chat_type="whisper", sender="Nobody", message="ignored")
     client.journal.record("chat", chat_type="say", sender="Ragokara", message="Meet at the forge")
+    client.journal.record("said", message="On my way")
     client.journal.record(
         "mail_sent", recipient="Loravune", subject="Route", body="Follow the east tunnel", money=0
     )
@@ -74,6 +75,13 @@ def test_agent_activity_contains_bounded_plan_report_and_private_communications(
             "to": "",
             "subject": "",
             "text": "Meet at the forge",
+        },
+        {
+            "kind": "say",
+            "from": "self",
+            "to": "",
+            "subject": "",
+            "text": "On my way",
         },
         {
             "kind": "mail",

@@ -1,11 +1,14 @@
 """Tier 1: the M3 agent loop drives the real client and sandboxed policies."""
 
 import asyncio
+import contextlib
 import json
 
 import pytest
 
 from wowswarm.agent import AgentLimits, AgentMemory, AgentRunner, InferenceSettings, ModelReply
+from wowswarm.client.telemetry import report_loop
+from wowswarm.dashboard.server import Dashboard
 from wowswarm.evaluation import EvaluationConfig, evaluate_starting_quest
 
 pytestmark = pytest.mark.server
@@ -167,6 +170,66 @@ def test_evaluation_records_server_verified_success_and_removes_its_account(
         for row in query("realmd", "SELECT username FROM account WHERE username LIKE %s", "EV%")
     }
     assert after == before
+
+
+def test_runner_activity_reaches_the_dashboard_from_a_real_client(world, tmp_path):
+    async def scenario(new_client):
+        client = await new_client()
+        memory = AgentMemory(tmp_path, agent_id=client.character.name)
+        backend = ScriptedBackend(
+            {
+                "action": "run_policy",
+                "intent": "Report the local surroundings",
+                "plan": ["Speak to nearby players", "Return the map"],
+                "expectation": "The dashboard receives the policy result",
+                "policy": (
+                    "async def policy(g):\n"
+                    "    await g.say('checking the area')\n"
+                    "    return {'result': 'observed', 'map': g.me['map']}\n"
+                ),
+            }
+        )
+        runner = AgentRunner(
+            client,
+            backend,
+            memory,
+            goal="Inspect the starting area",
+            limits=AgentLimits(
+                wake_on_say=False,
+                wake_on_mail=False,
+                wake_on_party_invite=False,
+                wake_on_attack=False,
+                wake_on_low_health=False,
+            ),
+        )
+        app = Dashboard()
+        server = await asyncio.start_server(app.handle, "127.0.0.1", 0, limit=8192)
+        url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        reporting = asyncio.create_task(report_loop(client, url))
+        try:
+            result = await runner.run(max_model_calls=1)
+            assert result.reason == "max_model_calls"
+            async with asyncio.timeout(3):
+                while True:
+                    detail = app.store.read(str(client.guid))
+                    if detail and detail.get("agent", {}).get("phase") == "stopped":
+                        break
+                    await asyncio.sleep(0.05)
+            activity = detail["agent"]
+            assert activity["goal"] == "Inspect the starting area"
+            assert activity["phase"] == "stopped"
+            assert activity["strategy"]["intent"] == "Report the local surroundings"
+            assert activity["last_report"]["result"] == '{"result":"observed","map":0}'
+            assert activity["messages"][-1]["text"] == "checking the area"
+        finally:
+            reporting.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await reporting
+            server.close()
+            await server.wait_closed()
+            memory.close()
+
+    world(scenario, timeout=120)
 
 
 def test_agent_reconnects_after_the_game_connection_drops(world, tmp_path):

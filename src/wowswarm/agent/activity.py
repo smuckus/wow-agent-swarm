@@ -44,7 +44,7 @@ def summarize_policy_report(report: dict | None) -> dict | None:
 
 def _recent_messages(client) -> list[dict]:
     messages = []
-    events = client.journal.query(["chat", "mail_sent", "mail_read", "mail_arrived"])
+    events = client.journal.query(["chat", "said", "mail_sent", "mail_read", "mail_arrived"])
     for event in reversed(events):
         if len(messages) >= MAX_MESSAGES:
             break
@@ -56,6 +56,16 @@ def _recent_messages(client) -> list[dict]:
                 {
                     "kind": "say",
                     "from": _text(event.get("sender"), 128),
+                    "to": "",
+                    "subject": "",
+                    "text": _text(event.get("message"), 300),
+                }
+            )
+        elif kind == "said":
+            messages.append(
+                {
+                    "kind": "say",
+                    "from": "self",
                     "to": "",
                     "subject": "",
                     "text": _text(event.get("message"), 300),
