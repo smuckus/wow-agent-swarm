@@ -1,0 +1,72 @@
+from wowswarm.client.client import HeadlessClient
+from wowswarm.config import ServerSettings
+from wowswarm.policy import GameAPI
+
+
+def test_journal_filters_other_chat_and_returns_detached_data():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.journal.record("chat", chat_type="whisper", message="private")
+    client.journal.record("chat", chat_type="say", message="hello")
+    g = GameAPI(client)
+    events = g.journal()
+    assert [e["message"] for e in events] == ["hello"]
+    events[0]["message"] = "changed"
+    assert g.journal()[0]["message"] == "hello"
+    assert not hasattr(g, "connect") and not hasattr(g, "sync")
+    assert not hasattr(g, "whisper")
+
+
+def test_quest_observations_are_detached_and_logs_are_journaled():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.quests[7] = {"title": "Known"}
+    g = GameAPI(client)
+    g.quests[7]["title"] = "changed"
+    assert client.quests[7]["title"] == "Known"
+    g.log("waiting")
+    assert g.journal(["policy_log"])[0]["message"] == "waiting"
+
+
+def test_me_uses_current_position_and_returns_a_detached_snapshot():
+    from wowswarm.client.objects import Position, WorldObject
+
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.guid = 1
+    client.objects.objects[1] = WorldObject(1, "player")
+    client.position = Position(1, 2, 3)
+    g = GameAPI(client)
+    assert g.me["position"]["x"] == 1
+    g.me["position"]["x"] = 99
+    assert client.position.x == 1
+
+
+def test_dispatch_rejects_private_and_non_api_methods():
+    import asyncio
+
+    async def scenario():
+        client = HeadlessClient(ServerSettings(), "test", "test")
+        g = GameAPI(client)
+        for method in ["_client", "connect", "dispatch", "__class__", "settings", "sync"]:
+            assert (await g.dispatch(method))["reason"] == "unknown_method"
+        assert await g.dispatch("me") is None
+        assert (await g.dispatch("me", [1]))["reason"] == "invalid_arguments"
+        await g.dispatch("log", ["a policy message"])
+        assert (await g.dispatch("journal", [["policy_log"]]))[0]["message"] == "a policy message"
+
+    asyncio.run(scenario())
+
+
+def test_dispatch_preserves_action_failures_and_does_not_return_client_references():
+    import asyncio
+
+    async def scenario():
+        client = HeadlessClient(ServerSettings(), "test", "test")
+        g = GameAPI(client)
+        result = await g.dispatch("attack", [999])
+        assert result["result"] == "failed" and result["reason"] == "not_visible"
+        assert g.journal(["action_failed"])[-1]["reason"] == "not_visible"
+        client.loot_window = {"guid": 1, "items": [{"slot": 0}]}
+        snapshot = await g.dispatch("loot_window")
+        snapshot["items"].clear()
+        assert client.loot_window["items"] == [{"slot": 0}]
+
+    asyncio.run(scenario())
