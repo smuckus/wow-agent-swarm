@@ -1,0 +1,512 @@
+"""A headless 1.12.1 game client: one account, one character (REQUIREMENTS.md R3).
+
+It knows only what the server sends it (R4): the objects around it, chat it
+hears, and the results of its own actions. All of that goes into its journal.
+
+    client = HeadlessClient(settings, "ACCOUNT", "password", journal_path=...)
+    await client.connect()
+    await client.enter_world("Name")   # creates the character if needed
+    await client.say("Hello")
+    await client.move_to(x, y, z)
+    client.nearby(30)
+    await client.logout()
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import math
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import wow_world_messages.vanilla as wm
+
+from wowswarm.client import packets
+from wowswarm.client.auth import LoginSession, login
+from wowswarm.client.journal import Journal
+from wowswarm.client.objects import (
+    ObjectManager,
+    Position,
+    Spline,
+    WorldObject,
+    position_from_block,
+)
+from wowswarm.client.world import Packet, WorldConnection
+from wowswarm.config import ServerSettings
+
+RACES = {m.name.lower(): m.value for m in wm.Race}
+CLASSES = {m.name.lower(): m.value for m in wm.Class}
+GENDERS = {"male": 0, "female": 1}
+
+PING_INTERVAL_S = 30.0
+HEARTBEAT_INTERVAL_S = 0.5
+DEFAULT_RUN_SPEED = 7.0
+
+
+class ClientError(Exception):
+    pass
+
+
+class HeadlessClient:
+    def __init__(
+        self,
+        settings: ServerSettings,
+        account: str,
+        password: str,
+        journal_path: str | Path | None = None,
+    ) -> None:
+        self.settings = settings
+        self.account = account
+        self.password = password
+        self.journal = Journal(journal_path)
+        self.objects = ObjectManager()
+
+        self.session: LoginSession | None = None
+        self.conn: WorldConnection | None = None
+        self.character: wm.Character | None = None
+        self.guid: int | None = None
+        self.map_id: int | None = None
+        self.position: Position | None = None
+        self.run_speed = DEFAULT_RUN_SPEED
+        self.race: int = 1
+
+        self._started = time.monotonic()
+        self._tasks: list[asyncio.Task] = []
+        self._waiters: list[tuple[Callable[[Packet], bool], asyncio.Future]] = []
+        self._creature_names: dict[int, str] = {}
+        self._gameobject_names: dict[int, str] = {}
+        self._player_names: dict[int, str] = {}
+        self._pending_queries: set[tuple[str, int]] = set()
+        self._ping_seq = 0
+        self._moving = asyncio.Lock()
+        self._move_interrupted = False
+        self.closed = asyncio.Event()
+
+    # ---------------------------------------------------------------- connection
+
+    def _ms(self) -> int:
+        return int((time.monotonic() - self._started) * 1000)
+
+    async def connect(self) -> None:
+        s = self.settings
+        self.session = await login(
+            s.host, s.realmd_port, self.account, self.password, client_dir=s.client_dir
+        )
+        if not self.session.realms:
+            raise ClientError("the login server lists no realms")
+        host, port = self.session.realms[0].host_port
+        # The realm list gives the address clients outside Docker use; keep our host.
+        self.conn = await WorldConnection.open(
+            s.host if host in ("127.0.0.1", "localhost") else host, port, self.session
+        )
+        self.journal.record("connected", account=self.session.username)
+
+    async def _request(
+        self, opcode: int, body: bytes, reply: Callable[[Packet], bool], timeout: float = 10.0
+    ) -> Packet:
+        """Send a message and wait for the first reply that matches (before the world loop
+        runs, packets are read here; afterwards the loop hands them over)."""
+        assert self.conn is not None
+        self.conn.send(opcode, body)
+        await self.conn.drain()
+        if self._tasks:
+            return await self._wait_for(reply, timeout)
+        deadline = time.monotonic() + timeout
+        while True:
+            packet = await asyncio.wait_for(self.conn.recv(), max(0.1, deadline - time.monotonic()))
+            if reply(packet):
+                return packet
+
+    async def characters(self) -> list[wm.Character]:
+        p = await self._request(packets.CMSG_CHAR_ENUM, b"", lambda p: p.name == "SMSG_CHAR_ENUM")
+        return list(p.message.characters)
+
+    async def create_character(
+        self, name: str, race: str = "human", class_: str = "warrior", gender: str = "male"
+    ) -> None:
+        await self.characters()  # the server only allows creation after a listing
+        p = await self._request(
+            packets.CMSG_CHAR_CREATE,
+            packets.char_create(name, RACES[race], CLASSES[class_], GENDERS[gender]),
+            lambda p: p.name == "SMSG_CHAR_CREATE",
+        )
+        result = p.message.result
+        if result != wm.WorldResult.CHAR_CREATE_SUCCESS:
+            raise ClientError(f"could not create {name}: {result.name}")
+        self.journal.record("character_created", name=name, race=race, class_=class_)
+
+    async def enter_world(
+        self, name: str, race: str = "human", class_: str = "warrior", gender: str = "male"
+    ) -> None:
+        """Log in as `name`, creating the character first if the account lacks it."""
+        chars = {c.name: c for c in await self.characters()}
+        if name not in chars:
+            await self.create_character(name, race, class_, gender)
+            chars = {c.name: c for c in await self.characters()}
+        self.character = chars[name]
+        self.guid = self.character.guid
+        self.race = self.character.race.value
+        self._player_names[self.guid] = name
+
+        assert self.conn is not None
+        self.conn.send(packets.CMSG_PLAYER_LOGIN, packets.guid_body(self.guid))
+        await self.conn.drain()
+        while True:
+            packet = await asyncio.wait_for(self.conn.recv(), 30)
+            if packet.name == "SMSG_LOGIN_VERIFY_WORLD":
+                m = packet.message
+                self.map_id = m.map.value
+                self.position = Position(m.position.x, m.position.y, m.position.z, m.orientation)
+                break
+            if packet.name == "SMSG_CHARACTER_LOGIN_FAILED":
+                raise ClientError(f"login as {name} failed")
+            self._dispatch(packet)
+        self.journal.record(
+            "entered_world", character=name, map=self.map_id, position=self.position.rounded()
+        )
+        self._tasks = [
+            asyncio.create_task(self._read_loop(), name="read"),
+            asyncio.create_task(self._ping_loop(), name="ping"),
+        ]
+        # Let the initial burst of object updates arrive, then take control of our own
+        # character as a real client does; the server ignores movement until then.
+        await self.wait_until(lambda: self.guid in self.objects.objects, timeout=10)
+        self.conn.send(packets.CMSG_SET_ACTIVE_MOVER, packets.guid_body(self.guid))
+        await self.conn.drain()
+
+    async def logout(self) -> None:
+        """Log out cleanly (characters near no inn wait ~20 s, as a real client would)."""
+        if self.conn is None:
+            return
+        with contextlib.suppress(Exception):
+            self.conn.send(packets.CMSG_LOGOUT_REQUEST)
+            await self.conn.drain()
+            await self._wait_for(lambda p: p.name == "SMSG_LOGOUT_COMPLETE", timeout=30)
+        self.journal.record("logged_out")
+        await self.close()
+
+    async def close(self) -> None:
+        for task in self._tasks:
+            task.cancel()
+        for task in self._tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        self._tasks = []
+        if self.conn is not None:
+            await self.conn.close()
+            self.conn = None
+        self.journal.close()
+        self.closed.set()
+
+    # ------------------------------------------------------------------ waiting
+
+    def _wait_for(self, predicate: Callable[[Packet], bool], timeout: float) -> asyncio.Future:
+        future = asyncio.get_running_loop().create_future()
+        self._waiters.append((predicate, future))
+        return asyncio.wait_for(future, timeout)
+
+    async def wait_until(self, condition: Callable[[], bool], timeout: float = 10.0) -> bool:
+        deadline = time.monotonic() + timeout
+        while not condition():
+            if time.monotonic() > deadline or self.closed.is_set():
+                return False
+            await asyncio.sleep(0.05)
+        return True
+
+    # ------------------------------------------------------------ read and dispatch
+
+    async def _read_loop(self) -> None:
+        assert self.conn is not None
+        try:
+            while True:
+                packet = await self.conn.recv()
+                self._dispatch(packet)
+                for entry in list(self._waiters):
+                    predicate, future = entry
+                    if future.done():
+                        self._waiters.remove(entry)
+                    elif predicate(packet):
+                        future.set_result(packet)
+                        self._waiters.remove(entry)
+        except (asyncio.IncompleteReadError, ConnectionError) as exc:
+            self.journal.record("disconnected", reason=type(exc).__name__)
+            self.closed.set()
+
+    async def _ping_loop(self) -> None:
+        assert self.conn is not None
+        while True:
+            await asyncio.sleep(PING_INTERVAL_S)
+            self._ping_seq += 1
+            self.conn.send(packets.CMSG_PING, packets.ping(self._ping_seq, 0))
+            await self.conn.drain()
+
+    def _dispatch(self, packet: Packet) -> None:
+        if packet.error is not None:
+            if packet.error != "unknown opcode":
+                self.journal.record("unparsed", opcode=packet.name, error=packet.error)
+            return
+        handler = getattr(self, f"_on_{packet.name}", None)
+        if handler is None and packet.name.startswith("MSG_MOVE_"):
+            handler = self._on_other_moved
+        if handler is None:
+            return
+        try:
+            handler(packet.message)
+        except Exception as exc:  # one bad message must not stop the client
+            self.journal.record(
+                "client_error", opcode=packet.name, error=f"{type(exc).__name__}: {exc}"
+            )
+
+    def _on_SMSG_UPDATE_OBJECT(self, m) -> None:
+        for update in m.objects:
+            t = update.update_type
+            if t in (wm.UpdateType.CREATE_OBJECT, wm.UpdateType.CREATE_OBJECT2):
+                obj = self.objects.create(
+                    update.guid3, update.object_type, update.movement2, update.mask2
+                )
+                if obj.guid == self.guid:
+                    block = update.movement2
+                    if block is not None and block.running_speed:
+                        self.run_speed = block.running_speed
+                    if obj.position is not None:
+                        self.position = obj.position
+                    continue
+                if obj.kind in ("creature", "player", "gameobject", "corpse", "dynamicobject"):
+                    self._identify(obj)
+                    self.journal.record("appeared", **obj.describe(self.position))
+            elif t == wm.UpdateType.VALUES:
+                self.objects.update_values(update.guid1, update.mask1)
+            elif t == wm.UpdateType.MOVEMENT:
+                pos = position_from_block(update.movement1)
+                if pos is not None:
+                    self.objects.move(update.guid2, pos)
+            elif t == wm.UpdateType.OUT_OF_RANGE_OBJECTS:
+                for guid in update.guids or []:
+                    self._forget(guid)
+
+    _on_SMSG_COMPRESSED_UPDATE_OBJECT = _on_SMSG_UPDATE_OBJECT
+
+    def _on_SMSG_DESTROY_OBJECT(self, m) -> None:
+        self._forget(m.guid)
+
+    def _forget(self, guid: int) -> None:
+        obj = self.objects.remove(guid)
+        if (
+            obj is not None
+            and guid != self.guid
+            and obj.kind in ("creature", "player", "gameobject", "corpse", "dynamicobject")
+        ):
+            self.journal.record("disappeared", **obj.describe(self.position))
+
+    def _on_other_moved(self, m) -> None:
+        if m.guid == self.guid:
+            return
+        p = m.info.position
+        self.objects.move(m.guid, Position(p.x, p.y, p.z, m.info.orientation))
+
+    def _on_SMSG_MONSTER_MOVE(self, m) -> None:
+        obj = self.objects.get(m.guid)
+        if obj is None:
+            return
+        start = Position(m.spline_point.x, m.spline_point.y, m.spline_point.z)
+        points = m.splines.splines if m.splines else []
+        if not points or not m.duration:
+            obj.position, obj.spline = start, None
+            return
+        end_v = points[0]
+        end = Position(end_v.x, end_v.y, end_v.z, math.atan2(end_v.y - start.y, end_v.x - start.x))
+        obj.position = end
+        obj.spline = Spline(start, end, time.time(), m.duration / 1000)
+
+    def _on_MSG_MOVE_TELEPORT_ACK_Server(self, m) -> None:
+        if m.guid != self.guid:
+            return
+        p = m.info.position
+        self.position = Position(p.x, p.y, p.z, m.info.orientation)
+        self._move_interrupted = True
+        assert self.conn is not None
+        self.conn.send(
+            packets.MSG_MOVE_TELEPORT_ACK,
+            packets.teleport_ack(packets.pack_guid(self.guid), m.movement_counter, self._ms()),
+        )
+        self.journal.record("teleported", map=self.map_id, position=self.position.rounded())
+
+    def _on_SMSG_NEW_WORLD(self, m) -> None:
+        self.map_id = m.map.value
+        self.position = Position(m.position.x, m.position.y, m.position.z, m.orientation)
+        self._move_interrupted = True
+        self.objects.clear()
+        assert self.conn is not None
+        self.conn.send(packets.MSG_MOVE_WORLDPORT_ACK)
+        self.journal.record("teleported", map=self.map_id, position=self.position.rounded())
+
+    def _on_SMSG_MESSAGECHAT(self, m) -> None:
+        sender = m.speech_bubble_credit or m.sender1 or m.sender2 or m.player
+        name = m.sender_name or m.monster_name
+        if name is None and sender:
+            name = self._player_names.get(sender)
+            obj = self.objects.get(sender)
+            if name is None and obj is not None:
+                name = obj.name
+            if name is None:
+                self._query_name(sender)
+        event = {
+            "chat_type": m.chat_type.name.lower(),
+            "language": m.language.name.lower(),
+            "message": m.message,
+        }
+        if sender:
+            event["sender_guid"] = f"0x{sender:016X}"
+        if name:
+            event["sender"] = name
+        if sender != self.guid:
+            self.journal.record("chat", **event)
+
+    # ------------------------------------------------------------------ names
+
+    def _identify(self, obj: WorldObject) -> None:
+        if obj.kind == "creature":
+            obj.name = self._creature_names.get(obj.entry)
+            if obj.name is None:
+                self._query(
+                    "creature",
+                    obj.entry,
+                    packets.CMSG_CREATURE_QUERY,
+                    packets.creature_query(obj.entry, obj.guid),
+                )
+        elif obj.kind == "gameobject":
+            obj.name = self._gameobject_names.get(obj.entry)
+            if obj.name is None:
+                self._query(
+                    "gameobject",
+                    obj.entry,
+                    packets.CMSG_GAMEOBJECT_QUERY,
+                    packets.gameobject_query(obj.entry, obj.guid),
+                )
+        elif obj.kind == "player":
+            obj.name = self._player_names.get(obj.guid)
+            if obj.name is None:
+                self._query_name(obj.guid)
+
+    def _query_name(self, guid: int) -> None:
+        self._query("player", guid, packets.CMSG_NAME_QUERY, packets.guid_body(guid))
+
+    def _query(self, kind: str, key: int, opcode: int, body: bytes) -> None:
+        if (kind, key) in self._pending_queries or self.conn is None:
+            return
+        self._pending_queries.add((kind, key))
+        self.conn.send(opcode, body)
+
+    def _named(self, kind: str, match: Callable[[WorldObject], bool], name: str) -> None:
+        for obj in self.objects.objects.values():
+            if obj.kind == kind and match(obj) and obj.name != name:
+                obj.name = name
+                self.journal.record("identified", guid=f"0x{obj.guid:016X}", type=kind, name=name)
+
+    def _on_SMSG_CREATURE_QUERY_RESPONSE(self, m) -> None:
+        entry = m.creature_entry & 0x7FFFFFFF  # the high bit marks "unknown entry"
+        self._pending_queries.discard(("creature", entry))
+        if m.name1:
+            self._creature_names[entry] = m.name1
+            self._named("creature", lambda o: o.entry == entry, m.name1)
+
+    def _on_SMSG_GAMEOBJECT_QUERY_RESPONSE(self, m) -> None:
+        entry = m.entry_id & 0x7FFFFFFF
+        self._pending_queries.discard(("gameobject", entry))
+        if m.name1:
+            self._gameobject_names[entry] = m.name1
+            self._named("gameobject", lambda o: o.entry == entry, m.name1)
+
+    def _on_SMSG_NAME_QUERY_RESPONSE(self, m) -> None:
+        self._pending_queries.discard(("player", m.guid))
+        self._player_names[m.guid] = m.character_name
+        self._named("player", lambda o: o.guid == m.guid, m.character_name)
+
+    # ------------------------------------------------------------------ actions
+
+    @property
+    def me(self) -> WorldObject | None:
+        return self.objects.get(self.guid) if self.guid is not None else None
+
+    def nearby(self, radius: float = 50.0) -> list[dict]:
+        if self.position is None:
+            return []
+        return [
+            o.describe(self.position)
+            for o in self.objects.nearby(self.position, radius, exclude=self.guid)
+        ]
+
+    async def sync(self, timeout: float = 10.0) -> None:
+        """Wait until the server has handled everything this client sent so far.
+
+        The server processes a session's packets in order, so the answer to a name
+        query sent now arrives only after earlier movement and chat were handled.
+        """
+        assert self.conn is not None and self.guid is not None
+        self._pending_queries.discard(("player", self.guid))
+        self.conn.send(packets.CMSG_NAME_QUERY, packets.guid_body(self.guid))
+        await self.conn.drain()
+        await self._wait_for(
+            lambda p: p.name == "SMSG_NAME_QUERY_RESPONSE" and p.message.guid == self.guid,
+            timeout,
+        )
+
+    async def say(self, message: str) -> None:
+        assert self.conn is not None
+        self.conn.send(
+            packets.CMSG_MESSAGECHAT, packets.say(message, packets.default_language(self.race))
+        )
+        await self.conn.drain()
+        self.journal.record("said", message=message)
+
+    def _movement(self, flags: int) -> bytes:
+        assert self.position is not None
+        p = self.position
+        return packets.MovementInfo(p.x, p.y, p.z, p.orientation, self._ms(), flags).pack()
+
+    async def move_to(self, x: float, y: float, z: float) -> dict:
+        """Run in a straight line to (x, y, z), sending what a real client sends: start,
+        heartbeats every 0.5 s, stop. No pathfinding yet (M2), so the route must be clear."""
+        async with self._moving:
+            assert self.conn is not None and self.position is not None
+            start = Position(self.position.x, self.position.y, self.position.z)
+            target = Position(x, y, z)
+            distance = start.distance_to(target)
+            self._move_interrupted = False
+            if distance < 0.1:
+                return {"result": "arrived", "distance": 0.0}
+            facing = math.atan2(y - start.y, x - start.x) % (2 * math.pi)
+            self.position.orientation = facing
+            self.journal.record("move_started", to=target.rounded(), distance=round(distance, 1))
+
+            self.conn.send(packets.MSG_MOVE_SET_FACING, self._movement(packets.MOVEFLAG_NONE))
+            self.conn.send(packets.MSG_MOVE_START_FORWARD, self._movement(packets.MOVEFLAG_FORWARD))
+            await self.conn.drain()
+
+            began = time.monotonic()
+            duration = distance / self.run_speed
+            while True:
+                await asyncio.sleep(
+                    min(HEARTBEAT_INTERVAL_S, max(0.0, duration - (time.monotonic() - began)))
+                )
+                if self._move_interrupted or self.closed.is_set():
+                    self.journal.record("move_interrupted", position=self.position.rounded())
+                    return {"result": "interrupted", "position": self.position.rounded()}
+                f = min(1.0, (time.monotonic() - began) / duration)
+                self.position = Position(
+                    start.x + (x - start.x) * f,
+                    start.y + (y - start.y) * f,
+                    start.z + (z - start.z) * f,
+                    facing,
+                )
+                if f >= 1.0:
+                    break
+                self.conn.send(packets.MSG_MOVE_HEARTBEAT, self._movement(packets.MOVEFLAG_FORWARD))
+                await self.conn.drain()
+
+            self.conn.send(packets.MSG_MOVE_STOP, self._movement(packets.MOVEFLAG_NONE))
+            await self.conn.drain()
+            self.journal.record("move_finished", position=self.position.rounded())
+            return {"result": "arrived", "position": self.position.rounded()}

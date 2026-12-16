@@ -6,7 +6,7 @@ They check real game state through authoritative sources only: the GM console
 
 from __future__ import annotations
 
-import contextlib
+import asyncio
 import os
 import secrets
 import socket
@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator
 import pymysql
 import pytest
 
+from wowswarm.client.client import ClientError, HeadlessClient
 from wowswarm.config import ServerSettings
 from wowswarm.gm import GMCommandError, SoapGM
 
@@ -145,5 +146,70 @@ def temp_account(gm: SoapGM, eventually) -> Iterator[Callable[..., str]]:
 
     yield create
     for name in created:
-        with contextlib.suppress(GMCommandError):
-            gm.execute(f"account delete {name}")
+        # A character that just disconnected can stay in the world for a moment.
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                gm.execute(f"account delete {name}")
+                break
+            except GMCommandError:
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(1)
+
+
+_SYLLABLES = ["ka", "lo", "mi", "ra", "te", "vu", "zo", "ne", "si", "da", "fe", "go"]
+
+
+def random_character_name() -> str:
+    return "".join(secrets.choice(_SYLLABLES) for _ in range(4)).capitalize()
+
+
+@pytest.fixture
+def world(settings, temp_account, tmp_path):
+    """Run an async scenario with headless clients on the live server:
+
+        def test_x(world):
+            async def scenario(new_client):
+                a = await new_client()          # fresh account + character, in the world
+                ...
+            world(scenario)
+
+    Each client gets its own throwaway account and a journal under `tmp_path`;
+    all clients are disconnected when the scenario ends.
+    """
+    if not settings.client_dir:
+        pytest.skip("WOWSWARM_CLIENT_DIR is needed for the login integrity proof")
+
+    def run(scenario, timeout: float = 120.0):
+        async def main():
+            created: list[HeadlessClient] = []
+
+            async def new_client(name: str | None = None, **character) -> HeadlessClient:
+                account = temp_account()
+                for attempt in range(5):
+                    chosen = name or random_character_name()
+                    client = HeadlessClient(
+                        settings, account, "testpass", journal_path=tmp_path / f"{chosen}.jsonl"
+                    )
+                    created.append(client)
+                    await client.connect()
+                    try:
+                        await client.enter_world(chosen, **character)
+                        return client
+                    except ClientError as exc:
+                        # Random names can hit the server's reserved or profane name lists.
+                        if name or "NAME" not in str(exc) or attempt == 4:
+                            raise
+                        await client.close()
+                raise AssertionError("unreachable")
+
+            try:
+                return await asyncio.wait_for(scenario(new_client), timeout)
+            finally:
+                for client in created:
+                    await client.close()
+
+        return asyncio.run(main())
+
+    return run

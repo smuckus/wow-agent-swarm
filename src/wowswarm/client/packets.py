@@ -1,0 +1,156 @@
+"""Client-to-server messages for 1.12.1, built by hand.
+
+Layouts follow https://gtker.com/wow_messages/. (The generated
+`wow_world_messages` writers encrypt client headers with the server routine and
+size strings by characters, so they are only used for reading server messages.)
+"""
+
+from __future__ import annotations
+
+import struct
+import zlib
+from dataclasses import dataclass, field
+
+CMSG_CHAR_CREATE = 0x036
+CMSG_CHAR_ENUM = 0x037
+CMSG_CHAR_DELETE = 0x038
+CMSG_PLAYER_LOGIN = 0x03D
+CMSG_LOGOUT_REQUEST = 0x04B
+CMSG_NAME_QUERY = 0x050
+CMSG_GAMEOBJECT_QUERY = 0x05E
+CMSG_CREATURE_QUERY = 0x060
+CMSG_MESSAGECHAT = 0x095
+MSG_MOVE_START_FORWARD = 0x0B5
+MSG_MOVE_STOP = 0x0B7
+MSG_MOVE_TELEPORT_ACK = 0x0C7
+MSG_MOVE_SET_FACING = 0x0DA
+MSG_MOVE_WORLDPORT_ACK = 0x0DC
+MSG_MOVE_HEARTBEAT = 0x0EE
+CMSG_PING = 0x1DC
+CMSG_AUTH_SESSION = 0x1ED
+CMSG_SET_ACTIVE_MOVER = 0x26A
+
+CHAT_SAY = 0x00
+LANG_ORCISH = 1
+LANG_COMMON = 7
+
+MOVEFLAG_NONE = 0x0
+MOVEFLAG_FORWARD = 0x1
+
+HORDE_RACES = {2, 5, 6, 8}  # orc, undead, tauren, troll
+
+
+def cstring(text: str) -> bytes:
+    data = text.encode("utf-8")
+    if b"\0" in data:
+        raise ValueError("strings cannot contain NUL")
+    return data + b"\0"
+
+
+def default_language(race: int) -> int:
+    return LANG_ORCISH if race in HORDE_RACES else LANG_COMMON
+
+
+def auth_session(build: int, username: str, client_seed: int, client_proof: bytes) -> bytes:
+    # No addons: an empty, zlib-compressed addon list.
+    addons = struct.pack("<I", 0) + zlib.compress(b"")
+    return (
+        struct.pack("<II", build, 0)
+        + cstring(username)
+        + struct.pack("<I", client_seed)
+        + bytes(client_proof)
+        + addons
+    )
+
+
+@dataclass(frozen=True)
+class Appearance:
+    skin: int = 0
+    face: int = 0
+    hair_style: int = 0
+    hair_color: int = 0
+    facial_hair: int = 0
+
+
+def char_create(
+    name: str, race: int, class_: int, gender: int, look: Appearance = Appearance()
+) -> bytes:
+    return cstring(name) + bytes(
+        [
+            race,
+            class_,
+            gender,
+            look.skin,
+            look.face,
+            look.hair_style,
+            look.hair_color,
+            look.facial_hair,
+            0,  # outfit id
+        ]
+    )
+
+
+def guid_body(guid: int) -> bytes:
+    return struct.pack("<Q", guid)
+
+
+def creature_query(entry: int, guid: int) -> bytes:
+    return struct.pack("<IQ", entry, guid)
+
+
+def gameobject_query(entry: int, guid: int) -> bytes:
+    return struct.pack("<IQ", entry, guid)
+
+
+def say(message: str, language: int) -> bytes:
+    return struct.pack("<II", CHAT_SAY, language) + cstring(message)
+
+
+def ping(sequence: int, latency_ms: int) -> bytes:
+    return struct.pack("<II", sequence, latency_ms)
+
+
+@dataclass
+class MovementInfo:
+    """The movement block every client movement message carries (no transport, not
+    swimming, not falling)."""
+
+    x: float
+    y: float
+    z: float
+    orientation: float
+    timestamp: int
+    flags: int = MOVEFLAG_NONE
+    fall_time: int = 0
+    extra: bytes = field(default=b"", repr=False)
+
+    def pack(self) -> bytes:
+        return (
+            struct.pack(
+                "<IIffffI",
+                self.flags,
+                self.timestamp & 0xFFFFFFFF,
+                self.x,
+                self.y,
+                self.z,
+                self.orientation,
+                self.fall_time,
+            )
+            + self.extra
+        )
+
+
+def teleport_ack(guid_packed: bytes, counter: int, timestamp: int) -> bytes:
+    return guid_packed + struct.pack("<II", counter, timestamp & 0xFFFFFFFF)
+
+
+def pack_guid(guid: int) -> bytes:
+    """Packed GUID: a mask byte, then only the non-zero bytes."""
+    mask = 0
+    data = bytearray()
+    for i in range(8):
+        byte = (guid >> (8 * i)) & 0xFF
+        if byte:
+            mask |= 1 << i
+            data.append(byte)
+    return bytes([mask]) + bytes(data)

@@ -6,6 +6,8 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "pymysql>=1.1",
+    "wow-srp>=0.5.1",
+    "wow-world-messages>=0.1.0",
 ]
 
 [project.scripts]

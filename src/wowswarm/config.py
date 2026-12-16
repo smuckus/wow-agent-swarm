@@ -57,6 +57,7 @@ class ServerSettings:
     db_password: str = ""
     admin_account: str = ""
     admin_password: str = ""
+    client_dir: str | None = None
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> ServerSettings:
@@ -69,4 +70,5 @@ class ServerSettings:
             db_password=env.get("WOWSWARM_DB_PASSWORD", ""),
             admin_account=env.get("WOWSWARM_ADMIN_ACCOUNT", "").upper(),
             admin_password=env.get("WOWSWARM_ADMIN_PASSWORD", ""),
+            client_dir=env.get("WOWSWARM_CLIENT_DIR") or None,
         )

@@ -1,10 +1,11 @@
 # Game client data and extracted server data: never commit (see REQUIREMENTS.md R24)
-data/
-client/
-maps/
-vmaps/
-mmaps/
-dbc/
+# (anchored to the repository root, so code folders such as src/wowswarm/client/ are kept)
+/data/
+/client/
+/maps/
+/vmaps/
+/mmaps/
+/dbc/
 *.MPQ
 *.mpq
 
