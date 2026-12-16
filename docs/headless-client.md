@@ -57,6 +57,7 @@ a time `t`, a `kind`, and data. Current kinds:
 | `dialog`, `dialog_closed`, `npc_text`, `questgiver_status`, `quest_info` | NPC dialogue, gossip options and quest text received |
 | `quest_log`, `quest_accepted`, `quest_abandoned` | This character's quest log and confirmed changes |
 | `quest_kill`, `quest_item`, `quest_complete`, `quest_failed`, `quest_rewarded`, `xp_gained` | Objective credit, completion, failures and rewards |
+| `mail_arrived`, `mail_list`, `mail_sender_identified`, `mail_text`, `mail_read`, `mail_sent`, `mail_result`, `mail_changed` | Mail delivery, inbox/body observations, sends and server-confirmed changes |
 | `cinematic_skipped` | A new character's intro cinematic was skipped |
 | `teleported` | The server moved the character |
 | `unparsed`, `client_error` | A message that failed to parse or handle (should not happen) |
@@ -223,6 +224,43 @@ sends it. Acceptance and abandonment wait for the log to actually change;
 reward selection waits for the server's reward notification. Actions return a
 `result`, and failures a `reason`; a server that gives no reply yields `timeout`.
 
+## Mail (M2)
+
+Mail is available at a visible mailbox (`gameobject_type == 19`) within five
+yards. Each character sees only its own inbox. Text IDs cannot be queried
+directly: `read_mail` takes the ID of a letter already received in that inbox.
+
+```python
+inbox = await client.mailbox(mailbox_guid)
+for letter in inbox.get("mails", []):
+    text = await client.read_mail(letter["id"])
+    # text includes the sender, subject and body; reading requests a read mark.
+
+await client.send_mail(mailbox_guid, "Recipient", "Subject", "Letter body")
+await client.delete_mail(mail_id)
+await client.return_mail(mail_id)
+```
+
+`send_mail` waits for the server's result, including failures such as
+`not_enough_money`, `recipient_not_found` and `cannot_send_to_self`. It costs
+the normal postage (30 copper). Subject/body limits are 64/500 UTF-8 bytes.
+Optional `money=`, `item=` (an owned item GUID) and `cod=` use the normal game
+mechanics; `take_mail_money(mail_id)` and `take_mail_item(mail_id)` collect
+attachments with a server acknowledgement. Ordinary text mail is delivered
+immediately. Money/item attachments follow the server's delivery delay, one
+hour in the current configuration. These delays are not accelerated by tests.
+
+The inbox is also exposed as `client.mails`, keyed by mail ID. Sender names are
+resolved with the normal name queries. Inbox `checked` is a flag mask, not a
+timestamp. Reading requests a read mark but does not invent an acknowledgement;
+refresh the inbox to observe it. Mail changes are saved separately from a
+character's `saveall`; live tests check the refreshed server inbox and, after
+disconnect, the saved deletion. Template-based system-mail bodies require client
+DBC text support and currently return `template_text_unavailable`.
+
+Mail text, subjects and observed sender names are retained in the journal.
+Test characters and postage obey the economy-neutral setup rule (R28).
+
 ## Libraries
 
 - [`wow_srp`](https://pypi.org/project/wow-srp/) (Rust): SRP6 login and the
@@ -232,15 +270,16 @@ reward selection waits for the server's reward notification. Actions return a
   strings sized by characters), so client messages are built in
   `client/packets.py`, and the framing is ours too. A message that fails to
   parse is logged and skipped, without breaking the connection. Narrow readers
-  in `client/combat.py`, `client/loot.py` and `client/quests.py` correct the
+  in `client/combat.py`, `client/loot.py`, `client/mail.py` and `client/quests.py` correct the
   generated readers for combat hit bitmasks, cast success/failure branches,
   loot/reward item fields, quest faction widths and kill/quest XP branches.
+  The mail writer also includes the final reserved byte omitted by the library.
 
 ## Tests
 
 `tests/unit/client/` covers message layouts, parsing, objects and the journal.
-`tests/server/test_m1_client.py`, `test_m2_navigation.py`, `test_m2_combat.py`
-and `test_m2_quests.py` run real clients
+`tests/server/test_m1_client.py`, `test_m2_navigation.py`, `test_m2_combat.py`,
+`test_m2_quests.py` and `test_m2_mail.py` run real clients
 against the server and check the results in the server's databases, or with a
 second client as an observer (R21):
 
@@ -262,6 +301,9 @@ second client as an observer (R21):
 - abandoning a quest, with its removed status saved by the server
 - a kill updating the quest log, journal and saved objective counter
 - receiving an NPC's gossip text and options
+- sending, receiving, reading and deleting a text letter through a real mailbox,
+  with the body and postage checked in the database and an isolated recipient inbox
+- mail errors retaining the server's reasons; test postage is fully consumed
 
 The `world` fixture in `tests/conftest.py` gives each scenario fresh accounts
 and characters, and removes them afterwards.

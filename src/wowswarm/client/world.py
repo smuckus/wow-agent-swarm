@@ -25,6 +25,7 @@ from wowswarm.client import packets
 from wowswarm.client.auth import CLIENT_BUILD, LoginSession
 from wowswarm.client.combat import CastResult, MeleeUpdate, SpellDamage
 from wowswarm.client.loot import LootResponse
+from wowswarm.client.mail import MailResult
 from wowswarm.client.quests import QuestDialog, read_quest_info, read_xp_gain
 
 SMSG_AUTH_CHALLENGE = 0x1EC
@@ -109,6 +110,8 @@ async def parse_body(opcode: int, body: bytes) -> Packet:
             message = await read_xp_gain(reader)
         elif opcode == 0x05D:
             message = await read_quest_info(reader)
+        elif opcode == 0x239:
+            message = await MailResult.read(reader)
         elif opcode in (0x188, 0x18D):
             message = await QuestDialog.read(reader, offer=opcode == 0x18D)
         elif opcode == 0x130:

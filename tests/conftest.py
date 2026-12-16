@@ -187,18 +187,25 @@ def temp_account(gm: SoapGM, eventually, settings) -> Iterator[Callable[..., str
         return name
 
     yield create
-    _check_movement_referee(settings, created, log_start)
-    for name in created:
-        # A character that just disconnected can stay in the world for a moment.
-        deadline = time.monotonic() + 15
-        while True:
-            try:
-                gm.execute(f"account delete {name}")
-                break
-            except GMCommandError:
-                if time.monotonic() > deadline:
+    try:
+        _check_movement_referee(settings, created, log_start)
+    finally:
+        # R28: a referee failure must not prevent disposal of test money/items.
+        failed = []
+        for name in created:
+            # A character that just disconnected can stay in the world for a moment.
+            deadline = time.monotonic() + 15
+            while True:
+                try:
+                    gm.execute(f"account delete {name}")
                     break
-                time.sleep(1)
+                except GMCommandError:
+                    if time.monotonic() > deadline:
+                        failed.append(name)
+                        break
+                    time.sleep(1)
+        if failed:
+            pytest.fail(f"could not remove temporary accounts: {', '.join(failed)}")
 
 
 _SYLLABLES = ["ka", "lo", "mi", "ra", "te", "vu", "zo", "ne", "si", "da", "fe", "go"]
@@ -228,7 +235,9 @@ def world(settings, temp_account, tmp_path):
         async def main():
             created: list[HeadlessClient] = []
 
-            async def new_client(name: str | None = None, **character) -> HeadlessClient:
+            async def new_client(
+                name: str | None = None, *, before_login=None, **character
+            ) -> HeadlessClient:
                 account = temp_account()
                 for attempt in range(5):
                     chosen = name or random_character_name()
@@ -238,6 +247,10 @@ def world(settings, temp_account, tmp_path):
                     created.append(client)
                     await client.connect()
                     try:
+                        if before_login is not None:
+                            # Authoritative fixture setup while the new character is offline.
+                            await client.create_character(chosen, **character)
+                            await asyncio.to_thread(before_login, chosen)
                         await client.enter_world(chosen, **character)
                         return client
                     except ClientError as exc:

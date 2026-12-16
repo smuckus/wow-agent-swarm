@@ -22,6 +22,7 @@ OBJECT_KINDS = {
     wm.ObjectType.CORPSE: "corpse",
 }
 WORLD_KINDS = {"creature", "player", "gameobject", "dynamicobject", "corpse"}
+GAMEOBJECT_TYPE_ID = 0x15  # 1.12 update field, missing from the generated mask enum
 
 
 def as_float(raw: int) -> float:
@@ -84,6 +85,10 @@ class WorldObject:
     def is_unit(self) -> bool:
         return self.kind in ("creature", "player")
 
+    @property
+    def gameobject_type(self) -> int | None:
+        return self.fields.get(GAMEOBJECT_TYPE_ID) if self.kind == "gameobject" else None
+
     def current_position(self, now: float | None = None) -> Position | None:
         if self.spline is not None:
             return self.spline.position_at(time.time() if now is None else now)
@@ -116,6 +121,8 @@ class WorldObject:
             if origin is not None:
                 info["distance"] = round(origin.distance_to(pos), 1)
         info.update(self.unit_stats())
+        if self.gameobject_type is not None:
+            info["gameobject_type"] = self.gameobject_type
         return info
 
 

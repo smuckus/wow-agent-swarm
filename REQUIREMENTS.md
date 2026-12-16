@@ -52,6 +52,7 @@ Run a private WoW Classic (1.12.1) server populated by a swarm of characters. Ea
 - **R22.** Agent performance is measured by objective, server-verified outcomes (quests completed, deaths, time, etc.), not by subjective review.
 - **R23.** A **public repository** is preferred, for free GitHub Actions minutes.
 - **R24.** Data extracted from the game client (maps, etc.) must never be published: not in the repo, not in CI logs or artifacts. It is kept in private storage.
+- **R28. Economy-neutral testing and setup:** tests and development interventions must not leave artificial money, items or other value in the persistent economy. Small allowances consumed by normal game sinks, such as postage, are fine. Otherwise artificial value must remain on disposable test characters and be removed at teardown. Never transfer it to persistent characters or change their balances, global drop rates or prices for test convenience.
 
 ## 5. Proposed approach (not decided)
 

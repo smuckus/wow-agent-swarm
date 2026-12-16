@@ -50,6 +50,14 @@ CMSG_QUESTGIVER_REQUEST_REWARD = 0x18C
 CMSG_QUESTGIVER_CHOOSE_REWARD = 0x18E
 CMSG_QUESTLOG_REMOVE_QUEST = 0x194
 CMSG_GAMEOBJ_USE = 0x0B1
+CMSG_SEND_MAIL = 0x238
+CMSG_GET_MAIL_LIST = 0x23A
+CMSG_ITEM_TEXT_QUERY = 0x243
+CMSG_MAIL_TAKE_MONEY = 0x245
+CMSG_MAIL_TAKE_ITEM = 0x246
+CMSG_MAIL_MARK_AS_READ = 0x247
+CMSG_MAIL_RETURN_TO_SENDER = 0x248
+CMSG_MAIL_DELETE = 0x249
 
 CHAT_SAY = 0x00
 LANG_ORCISH = 1
@@ -132,6 +140,26 @@ def quest_reward(guid: int, quest: int, choice: int) -> bytes:
 
 def gossip_option(guid: int, option: int, code: str | None = None) -> bytes:
     return struct.pack("<QI", guid, option) + (cstring(code) if code is not None else b"")
+
+
+def send_mail(
+    mailbox: int,
+    recipient: str,
+    subject: str,
+    body: str,
+    money: int = 0,
+    item: int = 0,
+    cod: int = 0,
+) -> bytes:
+    # Stationery 41 (ordinary mail), no package, one attachment at most. Build 5875
+    # ends with a reserved u64 AND a u8; the generated writer omits the last byte.
+    return (
+        guid_body(mailbox)
+        + cstring(recipient)
+        + cstring(subject)
+        + cstring(body)
+        + struct.pack("<IIQIIQB", 41, 0, item, money, cod, 0, 0)
+    )
 
 
 def creature_query(entry: int, guid: int) -> bytes:

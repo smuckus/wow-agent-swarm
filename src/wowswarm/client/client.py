@@ -29,6 +29,7 @@ from wowswarm.client import packets
 from wowswarm.client.auth import LoginSession, login
 from wowswarm.client.gameplay import GameplayMixin
 from wowswarm.client.journal import Journal
+from wowswarm.client.mail import MailMixin
 from wowswarm.client.objects import (
     ObjectManager,
     Position,
@@ -64,7 +65,7 @@ class ClientError(Exception):
     pass
 
 
-class HeadlessClient(GameplayMixin, QuestMixin):
+class HeadlessClient(GameplayMixin, QuestMixin, MailMixin):
     def __init__(
         self,
         settings: ServerSettings,
@@ -102,6 +103,7 @@ class HeadlessClient(GameplayMixin, QuestMixin):
         self.closed = asyncio.Event()
         self._init_gameplay()
         self._init_quests()
+        self._init_mail()
 
     # ---------------------------------------------------------------- connection
 
@@ -508,6 +510,15 @@ class HeadlessClient(GameplayMixin, QuestMixin):
     def _on_SMSG_NAME_QUERY_RESPONSE(self, m) -> None:
         self._pending_queries.discard(("player", m.guid))
         self._player_names[m.guid] = m.character_name
+        for letter in self.mails.values():
+            if letter.get("sender") == m.guid and letter.get("sender_name") != m.character_name:
+                letter["sender_name"] = m.character_name
+                self.journal.record(
+                    "mail_sender_identified",
+                    mail_id=letter["id"],
+                    sender=m.character_name,
+                    guid=m.guid,
+                )
         self._named("player", lambda o: o.guid == m.guid, m.character_name)
 
     # ------------------------------------------------------------------ actions

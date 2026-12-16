@@ -117,6 +117,20 @@ in `tests/conftest.py` give each test:
 They skip when no server is reachable, so CI (which has no game data yet) runs
 only the lint and unit tests.
 
+### Keep tests economically neutral (R28)
+
+Setup money and items belong only to disposable test characters and must be
+consumed by normal game sinks or removed with those characters during teardown.
+For example, the mail test funds exactly 30 copper on its sender, verifies the
+postage consumes it, and leaves its recipient unfunded. Never transfer artificial
+value to persistent characters, change their balances, or change global drop
+rates or prices for test convenience. Use the `temp_account`/`world` fixtures so
+cleanup runs even when a scenario fails.
+
+`new_client(before_login=prepare)` optionally runs test setup after character
+creation and before login. The callback must wait for the new character's row
+to be saved before updating it; character creation writes asynchronously.
+
 ## Configuration changes from vmangos-deploy's defaults
 
 `server/config/mangosd.conf` and `server/config/realmd.conf` are copies of
