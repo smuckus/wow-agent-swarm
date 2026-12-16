@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import hashlib
 import inspect
 import json
 import math
@@ -103,6 +105,9 @@ successfully. Skills remain private to this agent.
 The context lists only this agent's skill names, descriptions, declared
 parameters and success/failure counts. Inspect a source before editing it; run a
 revised policy with the same save_skill.name to update it only on success.
+Skill success counts only mean the policy returned after its actions; they do not
+prove game progress. Check report.progress and stuck_analysis before reusing a
+skill that produced no client-observed change.
 
 5. Stop when your goal is complete:
 {"action": "finish", "summary": "what the client observed that completes it"}
@@ -121,19 +126,41 @@ Snapshot values:
 - g.inventory: item GUID strings, entry ids, types and observed stack counts.
 - g.mails: this character's received letters; loot_window and dialog are the
   current PC windows; party and raid_targets follow visibility rules.
-- context.client_state.visible_quest_givers is a filtered summary of nearby
-  visible units with npc_flags & 2, like the quest markers a normal client draws.
+- context.client_state.visible_quest_givers lists nearby visible quest-giver
+  candidates: creatures with npc_flags & 2 and gameobjects with
+  gameobject_type == 2. Before each model call the controller asks the server
+  for their status within a bounded limit and adds quest_status and
+  quest_marker, like the markers a normal client draws. yellow_exclamation means
+  an available quest; gray_question_mark means an accepted quest still needs
+  work; yellow_question_mark or blue_question_mark means a turn-in or repeatable
+  turn-in; chat_bubble means a conversation; none means no visible marker. The
+  same fields also appear on matching nearby objects when their status is known.
+  If no visible quest giver shows yellow_exclamation, explore along roads,
+  settlements, and nearby areas and observe again instead of repeatedly talking
+  to the same NPC.
 - context.client_state.current_quest_offers lists quest ids visible in the
   current dialogue and not already accepted; it can be empty before talking.
 - context.client_state.quest_targets maps accepted quest ids to objective text
   and structured targets: speak_with names, kill creature ids and required item
-  ids. These are parsed only from the quest_info this client received.
+  ids plus their observed counts. These are parsed only from the quest_info this
+  client received.
 - context.client_state.quests is refreshed with quest_info for every accepted
-  quest, so its objectives text is available before writing a policy. If an id is
-  already in quest_log, accepting it again is a no-op failure; read its objective
-  and work on completion instead. g.quests retains previously seen quests, so do
-  not choose next(iter(g.quests)) as the current offer. Use the quests list in the
+  quest, so its title, details, objective_text, end_text, structured objectives
+  and objective_texts are available before writing a policy. Read the actual
+  quest text and objective targets before choosing actions. If an id is already
+  in quest_log, accepting it again is a no-op failure; read its objective and
+  work on completion instead. g.quests retains previously seen quests, so do not
+  choose next(iter(g.quests)) as the current offer. Use the quests list in the
   dialog returned by the latest talk_to.
+- context.stuck_analysis summarizes recent policy runs using only this client's
+  observations. A policy report of finished means the code returned; it does not
+  prove game progress. Check report.progress.changed and report.progress.changes
+  (map, position, quest_log, xp, inventory). When stuck_analysis.stuck is true,
+  do not repeat the same policy or intent. Re-read the objective text and
+  targets, inspect visible_quest_givers and nearby observations, and choose a
+  different concrete action such as moving to an objective target, exploring for
+  another yellow_exclamation quest giver, attacking the required creature, or
+  handling the required item.
 
 Observed objects expose their GUID as a hexadecimal string such as "0x...". API
 methods taking a GUID accept an int, that hexadecimal string, or the observed
@@ -183,6 +210,10 @@ target_name = "<name>"; find g.nearest(name=target_name, radius=150), move
 there, then call complete_quest(target, quest_id) directly. Do not re-derive
 quest_id from the target NPC's current dialogue, and do not call accept_quest;
 the active quest is already in g.quest_log. Handle request_items/offer_reward.
+For example, once quest 783 "A Threat Within" is already in g.quest_log and its
+objective_text says "Speak with Marshal McBride.", do not accept quest 783 again.
+Find Marshal McBride in observed nearby objects, move to him, call
+complete_quest(marshal, 783), and choose_reward if offered.
 Do not attack creatures for that delivery
 objective, and do not return to the original quest giver unless target_name is
 that giver. A quest id already in g.quest_log must skip accept_quest and go
@@ -238,6 +269,7 @@ class DecisionError(Exception):
 @dataclass(frozen=True)
 class AgentLimits:
     default_policy_timeout: float = DEFAULT_POLICY_TIMEOUT
+    max_quest_giver_queries: int = 8
     max_queries_per_call: int = 4
     max_query_events: int = 250
     memory_context: int = 40
@@ -255,6 +287,9 @@ class AgentLimits:
     wake_on_attack: bool = True
     attack_wake_cooldown: float = 10.0
     wake_on_low_health: bool = True
+    progress_move_yards: float = 2.0
+    stuck_no_progress_runs: int = 4
+    stuck_repeated_policy_runs: int = 3
 
 
 @dataclass(frozen=True)
@@ -463,6 +498,92 @@ def _skill_outcome_reason(report: dict) -> str:
     return str(report.get("reason", "unknown"))
 
 
+def policy_fingerprint(decision: AgentDecision, source: str) -> str:
+    """Identify equivalent policy attempts without persisting raw parameters separately."""
+    payload = {
+        "action": decision.action,
+        "intent": decision.intent,
+        "skill": decision.skill_name or "",
+        "params": decision.params or {},
+        "source": source,
+    }
+    encoded = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
+    ).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _episode_progress_changed(episode: dict) -> bool | None:
+    report = episode.get("report")
+    progress = report.get("progress") if isinstance(report, dict) else None
+    changed = progress.get("changed") if isinstance(progress, dict) else None
+    return changed if isinstance(changed, bool) else None
+
+
+def analyze_stuck_episodes(
+    episodes: list[dict],
+    *,
+    no_progress_runs: int = 4,
+    repeated_policy_runs: int = 3,
+    fallback_intent: str = "",
+) -> dict:
+    """Summarize ineffective policy loops from this agent's own episode history."""
+    episodes = list(episodes)
+    latest = episodes[-1] if episodes else {}
+    latest_report = latest.get("report") if isinstance(latest.get("report"), dict) else {}
+
+    consecutive_no_progress = 0
+    for episode in reversed(episodes):
+        if _episode_progress_changed(episode) is not False:
+            break
+        consecutive_no_progress += 1
+
+    repetitions = 0
+    latest_fingerprint = str(latest.get("policy_fingerprint") or "")
+    if latest_fingerprint:
+        for episode in reversed(episodes):
+            if episode.get("policy_fingerprint") != latest_fingerprint:
+                break
+            if _episode_progress_changed(episode) is not False:
+                break
+            repetitions += 1
+
+    repeated_policy = repetitions >= max(1, repeated_policy_runs)
+    no_progress = consecutive_no_progress >= max(1, no_progress_runs)
+    stuck = repeated_policy or no_progress
+    suggestions = []
+    if stuck:
+        if repeated_policy:
+            suggestions.append(
+                "Do not repeat this policy or intent; use save_skill or reuse only after changing "
+                "the approach."
+            )
+        suggestions.append(
+            "Re-read g.quest_log, g.quest_info and the objective text, then inspect "
+            "visible_quest_givers and nearby observations for a concrete target."
+        )
+        suggestions.append(
+            "If no yellow_exclamation quest giver is visible, explore roads or settlements; "
+            "otherwise move to the objective target and perform the required interaction."
+        )
+        suggestions.append(
+            "Verify the new policy by its report.progress changes: map, position, quest_log, xp "
+            "or inventory."
+        )
+
+    last_progress = latest_report.get("progress")
+    return {
+        "stuck": stuck,
+        "consecutive_no_progress": consecutive_no_progress,
+        "repeated_policy": repeated_policy,
+        "policy_repetitions": repetitions,
+        "last_intent": str(latest.get("intent") or fallback_intent)[:1000],
+        "last_report": str(latest_report.get("reason", ""))[:64],
+        "last_progress": last_progress if isinstance(last_progress, dict) else None,
+        "suggestions": suggestions,
+    }
+
+
 _SPEAK_WITH = re.compile(
     r"\b(?:speak with|talk to|return to)\s+([A-Z][A-Za-z' -]+?)(?=[.,;:]|$)",
     re.IGNORECASE,
@@ -472,23 +593,51 @@ _SPEAK_WITH = re.compile(
 def quest_target_summary(info: dict) -> dict:
     """Extract actionable targets only from quest data this client received."""
     text = str(info.get("objective_text", ""))
+    objective_lines = [
+        str(line).strip() for line in info.get("objective_texts", []) if str(line).strip()
+    ]
     objectives = info.get("objectives", [])
-    creatures = [
-        objective["creature_id"]
-        for objective in objectives
-        if isinstance(objective, dict) and objective.get("creature_id")
-    ]
-    items = [
-        objective["required_item_id"]
-        for objective in objectives
-        if isinstance(objective, dict) and objective.get("required_item_id")
-    ]
+    kill_targets = []
+    item_targets = []
+    for objective in objectives:
+        if not isinstance(objective, dict):
+            continue
+        if objective.get("creature_id"):
+            kill_targets.append(
+                {
+                    "creature_id": int(objective["creature_id"]),
+                    "count": int(objective.get("kill_count") or 0),
+                }
+            )
+        if objective.get("required_item_id"):
+            item_targets.append(
+                {
+                    "item_id": int(objective["required_item_id"]),
+                    "count": int(objective.get("required_item_count") or 0),
+                }
+            )
+    speak_with = []
+    for part in [text, *objective_lines]:
+        if part:
+            speak_with.extend(match.strip() for match in _SPEAK_WITH.findall(part))
     return {
         "objective_text": text,
-        "speak_with": list(dict.fromkeys(match.strip() for match in _SPEAK_WITH.findall(text))),
-        "kill_creature_ids": list(dict.fromkeys(creatures)),
-        "required_item_ids": list(dict.fromkeys(items)),
+        "objective_lines": objective_lines,
+        "speak_with": list(dict.fromkeys(speak_with)),
+        "kill_creature_ids": list(dict.fromkeys(item["creature_id"] for item in kill_targets)),
+        "kill_targets": kill_targets,
+        "required_item_ids": list(dict.fromkeys(item["item_id"] for item in item_targets)),
+        "item_targets": item_targets,
     }
+
+
+def is_quest_giver_candidate(observation: dict) -> bool:
+    kind = observation.get("type")
+    if kind == "creature":
+        return bool(int(observation.get("npc_flags") or 0) & 2)
+    if kind == "gameobject":
+        return observation.get("gameobject_type") == 2
+    return False
 
 
 class _AttentionWatcher:
@@ -595,6 +744,25 @@ class AgentRunner:
             decision=decision,
         )
 
+    async def _discover_quest_givers(self, nearby: list[dict]) -> dict[str, dict]:
+        """Refresh quest markers through this client's normal server query."""
+        if self.client.conn is None or self.client.closed.is_set():
+            return {}
+        candidates = [unit for unit in nearby if is_quest_giver_candidate(unit)]
+        discovered = {}
+        for candidate in candidates[: max(0, self.limits.max_quest_giver_queries)]:
+            result = await self.api.quest_status(candidate)
+            if not isinstance(result, dict) or result.get("result") != "read":
+                continue
+            status = result.get("status")
+            marker = result.get("marker")
+            if isinstance(status, str):
+                discovered[candidate["guid"]] = {
+                    "quest_status": status,
+                    "quest_marker": marker if isinstance(marker, str) else "none",
+                }
+        return discovered
+
     async def _client_state(self) -> dict:
         me = self.api.me
         if me is None:
@@ -618,19 +786,37 @@ class AgentRunner:
             "max_health",
             "npc_flags",
             "gameobject_type",
+            "quest_status",
+            "quest_marker",
         )
+        nearby_all = self.api.nearby(40)[:60]
+        statuses = await self._discover_quest_givers(nearby_all)
+        for unit in nearby_all:
+            if unit.get("guid") in statuses:
+                unit.update(statuses[unit["guid"]])
         nearby = [
             {key: value for key, value in unit.items() if key in compact_fields}
-            for unit in self.api.nearby(40)[:60]
+            for unit in nearby_all
         ]
         quest_givers = [
             {
                 key: unit[key]
-                for key in ("guid", "name", "position", "distance", "level")
+                for key in (
+                    "guid",
+                    "type",
+                    "entry",
+                    "name",
+                    "position",
+                    "distance",
+                    "level",
+                    "gameobject_type",
+                    "quest_status",
+                    "quest_marker",
+                )
                 if key in unit
             }
             for unit in nearby
-            if unit.get("type") in ("creature", "player") and unit.get("npc_flags", 0) & 2
+            if is_quest_giver_candidate(unit)
         ]
         quests = self.api.quests
         quest_targets = {}
@@ -642,9 +828,14 @@ class AgentRunner:
         dialog = self.api.dialog
         current_offers = []
         if isinstance(dialog, dict):
-            if dialog.get("quest_id") is not None and dialog.get("kind") in (
-                "quest_details",
-                "offer_reward",
+            if (
+                dialog.get("quest_id") is not None
+                and dialog.get("kind")
+                in (
+                    "quest_details",
+                    "offer_reward",
+                )
+                and dialog["quest_id"] not in self.api.quest_log
             ):
                 current_offers.append(dialog["quest_id"])
             for offer in dialog.get("quests", []):
@@ -676,6 +867,23 @@ class AgentRunner:
         since = self.memory.journal_cursor or 0.0
         events = self.api.journal(since=since, until=until)
         summary = summarize_events(events)
+        episodes = self.memory.recent_episodes(self.limits.episode_context)
+        recent_episodes = [
+            {
+                "turn": episode["turn"],
+                "intent": episode.get("intent", ""),
+                "policy_fingerprint": episode.get("policy_fingerprint", ""),
+                "summary": episode["summary"],
+                "report": episode["report"],
+            }
+            for episode in episodes
+        ]
+        stuck = analyze_stuck_episodes(
+            episodes,
+            no_progress_runs=self.limits.stuck_no_progress_runs,
+            repeated_policy_runs=self.limits.stuck_repeated_policy_runs,
+            fallback_intent=self.memory.strategy.get("intent", ""),
+        )
         context = {
             "goal": self.goal,
             "turn": self.memory.turn + 1,
@@ -683,14 +891,8 @@ class AgentRunner:
             "strategy": self.memory.strategy,
             "memories": self.memory.recent_memories(self.limits.memory_context),
             "skills": self.memory.list_skills(self.limits.skill_context),
-            "recent_episodes": [
-                {
-                    "turn": episode["turn"],
-                    "summary": episode["summary"],
-                    "report": episode["report"],
-                }
-                for episode in self.memory.recent_episodes(self.limits.episode_context)
-            ],
+            "recent_episodes": recent_episodes,
+            "stuck_analysis": stuck,
             "observations": {"since": since, "until": until, "summary": summary},
             "client_state": client_state,
             "last_policy_report": self.last_report,
@@ -752,6 +954,68 @@ class AgentRunner:
                 ]
             )
         raise DecisionError("model exceeded the tool-query limit without choosing a policy")
+
+    def _progress_snapshot(self) -> dict:
+        """Capture client-observed state that counts as meaningful game progress."""
+        me = self.api.me or {}
+        position = self.client.position
+        quest_log = []
+        for quest_id, quest in sorted(self.api.quest_log.items()):
+            quest_log.append(
+                (
+                    int(quest_id),
+                    bool(quest.get("complete")),
+                    bool(quest.get("failed")),
+                    tuple(int(count) for count in quest.get("counts") or ()),
+                )
+            )
+        inventory = sorted(
+            (item.get("guid"), item.get("entry"), item.get("type"), item.get("count"))
+            for item in self.api.inventory
+            if isinstance(item, dict)
+        )
+        return {
+            "map": self.client.map_id,
+            "position": ((position.x, position.y, position.z) if position is not None else None),
+            "quest_log": tuple(quest_log),
+            "xp": int(me.get("xp") or 0),
+            "level": int(me.get("level") or 0),
+            "inventory": tuple(inventory),
+        }
+
+    def _progress_delta(self, before: dict, after: dict) -> dict:
+        changes = []
+        moved_yards = 0.0
+        if before["map"] != after["map"]:
+            changes.append("map")
+        elif before["position"] is not None and after["position"] is not None:
+            moved_yards = math.dist(before["position"], after["position"])
+            if moved_yards >= self.limits.progress_move_yards:
+                changes.append("position")
+        if before["quest_log"] != after["quest_log"]:
+            changes.append("quest_log")
+        if before["xp"] != after["xp"] or before["level"] != after["level"]:
+            changes.append("xp")
+        if before["inventory"] != after["inventory"]:
+            changes.append("inventory")
+        return {
+            "changed": bool(changes),
+            "changes": changes,
+            "moved_yards": round(moved_yards, 2),
+        }
+
+    async def _settle_after_policy(self) -> None:
+        """Wait briefly for ordered world updates before judging progress."""
+        conn = self.client.conn
+        if (
+            conn is None
+            or self.client.closed.is_set()
+            or self.client.guid is None
+            or not hasattr(conn, "send")
+        ):
+            return
+        with contextlib.suppress(ClientError, ConnectionError, TimeoutError):
+            await self.client.sync(timeout=2.0)
 
     async def _run_policy(self, decision: AgentDecision, *, source: str | None = None) -> dict:
         watcher = _AttentionWatcher(
@@ -910,6 +1174,8 @@ class AgentRunner:
                     continue
                 executed_source = skill["source"]
 
+            policy_source = executed_source or decision.policy
+            fingerprint = policy_fingerprint(decision, policy_source)
             turn = self.memory.save_strategy(
                 intent=decision.intent,
                 plan=list(decision.plan),
@@ -918,10 +1184,17 @@ class AgentRunner:
             )
             self.memory.add_memories(list(decision.memory_updates))
             self._set_activity("running_policy", decision=decision)
+            before = self._progress_snapshot()
             report = await self._run_policy(decision, source=executed_source)
+            await self._settle_after_policy()
+            report["progress"] = self._progress_delta(before, self._progress_snapshot())
             succeeded = _policy_succeeded(report)
             self.memory.record_episode(
-                summary=exchange.summary, report=report, policy=executed_source or decision.policy
+                summary=exchange.summary,
+                report=report,
+                policy=policy_source,
+                policy_fingerprint=fingerprint,
+                intent=decision.intent,
             )
             if skill is not None:
                 reason = _skill_outcome_reason(report)
@@ -955,6 +1228,8 @@ class AgentRunner:
                 intent=decision.intent,
                 policy_reason=report["reason"],
                 skill=skill["name"] if skill is not None else None,
+                progress_changed=report["progress"]["changed"],
+                progress_changes=report["progress"]["changes"],
             )
             self._set_activity("thinking", decision=decision)
 

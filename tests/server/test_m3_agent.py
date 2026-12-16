@@ -120,6 +120,9 @@ def test_agent_loop_runs_a_policy_and_completes_a_starting_quest(world, tmp_path
         assert result.reason == "max_model_calls" and result.policy_runs == 1
         assert result.last_report["reason"] == "finished", result.last_report
         assert result.last_report["result"]["result"] == "rewarded"
+        progress = result.last_report["progress"]
+        assert progress["changed"] is True
+        assert {"position", "xp"} <= set(progress["changes"])
         reward = result.last_report["result"]["experience_reward"]
         assert reward > 0
 
@@ -135,7 +138,10 @@ def test_agent_loop_runs_a_policy_and_completes_a_starting_quest(world, tmp_path
         )
         assert rows[0]["rewarded"] == 1
         assert "Deputy Willem" in memory.recent_memories()[0]["text"]
-        assert memory.recent_episodes()[0]["report"]["reason"] == "finished"
+        episode = memory.recent_episodes()[0]
+        assert episode["report"]["reason"] == "finished"
+        assert episode["report"]["progress"] == progress
+        assert episode["policy_fingerprint"] and episode["intent"]
         assert not client.journal.query(["unparsed", "client_error"])
         memory.close()
 

@@ -83,7 +83,9 @@ class AgentMemory:
                 turn INTEGER NOT NULL,
                 summary TEXT NOT NULL,
                 report TEXT NOT NULL,
-                policy TEXT NOT NULL DEFAULT ''
+                policy TEXT NOT NULL DEFAULT '',
+                policy_fingerprint TEXT NOT NULL DEFAULT '',
+                intent TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS skills (
                 name TEXT PRIMARY KEY,
@@ -103,6 +105,14 @@ class AgentMemory:
         if "policy" not in columns:
             self._connection.execute(
                 "ALTER TABLE episodes ADD COLUMN policy TEXT NOT NULL DEFAULT ''"
+            )
+        if "policy_fingerprint" not in columns:
+            self._connection.execute(
+                "ALTER TABLE episodes ADD COLUMN policy_fingerprint TEXT NOT NULL DEFAULT ''"
+            )
+        if "intent" not in columns:
+            self._connection.execute(
+                "ALTER TABLE episodes ADD COLUMN intent TEXT NOT NULL DEFAULT ''"
             )
         self._connection.commit()
 
@@ -188,15 +198,27 @@ class AgentMemory:
         ).fetchall()
         return [dict(row) for row in reversed(rows)]
 
-    def record_episode(self, *, summary: dict, report: dict, policy: str = "") -> int:
+    def record_episode(
+        self,
+        *,
+        summary: dict,
+        report: dict,
+        policy: str = "",
+        policy_fingerprint: str = "",
+        intent: str = "",
+    ) -> int:
         cursor = self._connection.execute(
-            "INSERT INTO episodes(created, turn, summary, report, policy) VALUES(?, ?, ?, ?, ?)",
+            "INSERT INTO episodes("
+            "created, turn, summary, report, policy, policy_fingerprint, intent"
+            ") VALUES(?, ?, ?, ?, ?, ?, ?)",
             (
                 time.time(),
                 self.turn,
                 json.dumps(summary, ensure_ascii=False),
                 json.dumps(report, ensure_ascii=False),
                 policy,
+                policy_fingerprint,
+                intent,
             ),
         )
         self._connection.commit()
@@ -204,7 +226,8 @@ class AgentMemory:
 
     def recent_episodes(self, limit: int = 10) -> list[dict]:
         rows = self._connection.execute(
-            "SELECT id, created, turn, summary, report, policy FROM episodes "
+            "SELECT id, created, turn, summary, report, policy, policy_fingerprint, intent "
+            "FROM episodes "
             "ORDER BY id DESC LIMIT ?",
             (max(0, limit),),
         ).fetchall()

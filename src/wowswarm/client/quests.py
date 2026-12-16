@@ -23,6 +23,20 @@ DIALOG_KINDS = {
     "SMSG_QUESTGIVER_OFFER_REWARD": "offer_reward",
 }
 
+QUESTGIVER_MARKERS = {
+    "available": "yellow_exclamation",
+    "incomplete": "gray_question_mark",
+    "reward_rep": "blue_question_mark",
+    "reward_old": "yellow_question_mark",
+    "reward2": "yellow_question_mark",
+    "chat": "chat_bubble",
+    "unavailable": "none",
+}
+
+
+def questgiver_marker(status: str) -> str:
+    return QUESTGIVER_MARKERS.get(status, "none")
+
 
 def observation(value):
     """Plain journal/API values, including generated message dataclasses and enums."""
@@ -141,12 +155,14 @@ class QuestMixin:
         self.quests: dict[int, dict] = {}
         self.dialog: dict | None = None
         self.npc_texts: dict[int, list] = {}
+        self.questgiver_statuses: dict[int, str] = {}
         self._last_quest_log: dict = {}
 
     def _reset_quest_observations(self) -> None:
         self.quests.clear()
         self.dialog = None
         self.npc_texts.clear()
+        self.questgiver_statuses.clear()
         self._last_quest_log = {}
 
     @property
@@ -309,11 +325,10 @@ class QuestMixin:
                 packets.guid_body(guid),
                 lambda p: p.name == "SMSG_QUESTGIVER_STATUS" and p.message.guid == guid,
             )
-            return (
-                {"result": "read", "status": reason_name(p.message.status)}
-                if p
-                else (self._failure("quest_status", "timeout"))
-            )
+            if p is None:
+                return self._failure("quest_status", "timeout")
+            status = self.questgiver_statuses[guid]
+            return {"result": "read", "status": status, "marker": questgiver_marker(status)}
 
     async def accept_quest(self, guid: int, quest: int) -> dict:
         async with self._actions:
@@ -447,7 +462,9 @@ class QuestMixin:
         self.journal.record("quest_info", **observation(m))
 
     def _on_SMSG_QUESTGIVER_STATUS(self, m):
-        self.journal.record("questgiver_status", guid=m.guid, status=reason_name(m.status))
+        status = reason_name(m.status)
+        self.questgiver_statuses[m.guid] = status
+        self.journal.record("questgiver_status", guid=m.guid, status=status)
 
     def _on_SMSG_QUESTGIVER_QUEST_COMPLETE(self, m):
         self.journal.record("quest_rewarded", **observation(m))

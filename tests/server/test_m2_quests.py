@@ -4,6 +4,8 @@ import asyncio
 
 import pytest
 
+from wowswarm.client.quests import questgiver_marker
+
 pytestmark = pytest.mark.server
 
 
@@ -170,6 +172,7 @@ def test_gossip_contains_the_npcs_text_and_visible_options(world):
         trainer = await approach(client, 925)  # Brother Sammuel inside the abbey
         status = await client.quest_status(trainer)
         assert status["result"] == "read", status
+        assert status["marker"] == questgiver_marker(status["status"])
         dialog = await client.talk_to(trainer)
         assert dialog["result"] == "opened" and dialog["kind"] == "gossip", dialog
         assert dialog["options"] and dialog["texts"]

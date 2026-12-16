@@ -144,6 +144,8 @@ At the start of every call the controller builds a detached, client-only view:
 - the invariant goal, current intent, plan and expectation;
 - recent durable memories and a few recent policy episodes from this agent's
   SQLite database;
+- `stuck_analysis`, computed only from those episodes and this client's current
+  observations;
 - `me`, nearby objects, quests, inventory, party, mail and dialogue observed by
   this client;
 - the previous policy's exit reason, result, logs, traceback and failed actions;
@@ -153,9 +155,22 @@ At the start of every call the controller builds a detached, client-only view:
 Before building that context, the controller treats each accepted quest like a
 normal quest log: it requests `quest_info` from this client, places the returned
 objective text in the context and derives `quest_targets` (speak-with names,
-kill creature ids and required item ids) only from those received fields. Nearby
-objects are compacted to the fields relevant to a policy, and quest givers are
-listed separately with the same visible marker rule a normal client uses.
+kill creature ids, required item ids and their objective counts) only from those
+received fields. Nearby objects are compacted to the fields relevant to a policy.
+The controller also queries visible quest-giver candidates through the client's
+normal `quest_status` request, bounded per model call, and lists them separately
+with `quest_status` and `quest_marker` values such as `yellow_exclamation` for an
+available quest. The prompt tells the agent to explore roads and settlements
+when no available marker is visible. These values come only from this client's
+server responses (R4).
+
+After every policy run, the controller compares client observations from before
+and after the run: map, meaningful position movement, quest log, XP/level and
+inventory. It stores that `progress` summary with the episode and policy
+fingerprint. Three repetitions of the same no-progress policy, or four
+consecutive no-progress runs, produce `stuck_analysis.stuck` in the next model
+context with an instruction to change approach. A policy reporting `finished`
+therefore does not by itself prove that the character made progress.
 
 The reply is one JSON object. It can request a detailed journal query for the
 same observation interval, run a new policy for 30 to 120 seconds, or report

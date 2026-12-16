@@ -1,3 +1,5 @@
+import sqlite3
+
 import pytest
 
 from wowswarm.agent.memory import AgentMemory, MemoryUpdate, SkillDraft
@@ -23,6 +25,8 @@ def test_memory_persists_goal_strategy_memories_and_episodes(tmp_path):
         summary={"say": ["hello"]},
         report={"reason": "finished"},
         policy="async def policy(g):\n    return 1\n",
+        policy_fingerprint="fingerprint-1",
+        intent="Talk to the quest giver",
     )
     memory.close()
 
@@ -42,6 +46,8 @@ def test_memory_persists_goal_strategy_memories_and_episodes(tmp_path):
     assert episode["summary"] == {"say": ["hello"]}
     assert episode["report"] == {"reason": "finished"}
     assert episode["policy"] == "async def policy(g):\n    return 1\n"
+    assert episode["policy_fingerprint"] == "fingerprint-1"
+    assert episode["intent"] == "Talk to the quest giver"
     reopened.close()
 
 
@@ -63,6 +69,40 @@ def test_two_agents_cannot_see_each_others_memory(tmp_path):
     assert first.path != second.path
     first.close()
     second.close()
+
+
+def test_memory_migrates_existing_episodes_for_stuck_metadata(tmp_path):
+    directory = tmp_path / "Kalore"
+    directory.mkdir()
+    connection = sqlite3.connect(directory / "memory.sqlite3")
+    connection.executescript(
+        """
+        CREATE TABLE episodes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created REAL NOT NULL,
+            turn INTEGER NOT NULL,
+            summary TEXT NOT NULL,
+            report TEXT NOT NULL
+        );
+        INSERT INTO episodes(created, turn, summary, report)
+        VALUES(1, 1, '{}', '{"reason":"finished"}');
+        """
+    )
+    connection.commit()
+    connection.close()
+
+    memory = AgentMemory(tmp_path, agent_id="Kalore")
+    old = memory.recent_episodes()[0]
+    assert old["policy"] == "" and old["policy_fingerprint"] == "" and old["intent"] == ""
+    memory.record_episode(
+        summary={},
+        report={"reason": "finished"},
+        policy_fingerprint="new-fingerprint",
+        intent="Try a new action",
+    )
+    assert memory.recent_episodes()[-1]["policy_fingerprint"] == "new-fingerprint"
+    assert memory.recent_episodes()[-1]["intent"] == "Try a new action"
+    memory.close()
 
 
 def test_skills_persist_with_source_parameters_and_usage_stats(tmp_path):

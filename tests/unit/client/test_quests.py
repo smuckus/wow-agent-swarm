@@ -6,8 +6,8 @@ import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
 from wowswarm.client.client import HeadlessClient
-from wowswarm.client.objects import WorldObject
-from wowswarm.client.quests import QUEST_LOG_START
+from wowswarm.client.objects import Position, WorldObject
+from wowswarm.client.quests import QUEST_LOG_START, questgiver_marker
 from wowswarm.client.world import parse_body
 from wowswarm.config import ServerSettings
 
@@ -40,6 +40,37 @@ def test_quest_log_decodes_all_four_counters_and_state_and_timer_only_for_self()
     client.objects.get(1).fields[QUEST_LOG_START] = 0
     client._refresh_quest_log()
     assert len(client.journal.query(["quest_log"])) == 2
+
+
+def test_questgiver_status_marks_available_yellow_exclamation_on_nearby_objects():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.position = Position(0, 0, 0)
+    client.objects.objects[2] = WorldObject(
+        2, "creature", position=Position(5, 0, 0), name="Deputy Willem"
+    )
+    client._on_SMSG_QUESTGIVER_STATUS(
+        wm.SMSG_QUESTGIVER_STATUS(guid=2, status=wm.QuestGiverStatus.AVAILABLE)
+    )
+
+    assert client.nearby(10)[0]["quest_status"] == "available"
+    assert client.nearby(10)[0]["quest_marker"] == "yellow_exclamation"
+    client._reset_quest_observations()
+    assert "quest_status" not in client.nearby(10)[0]
+
+
+@pytest.mark.parametrize(
+    ("status", "marker"),
+    [
+        ("available", "yellow_exclamation"),
+        ("incomplete", "gray_question_mark"),
+        ("reward_rep", "blue_question_mark"),
+        ("reward_old", "yellow_question_mark"),
+        ("Chat", "chat_bubble"),
+        ("none", "none"),
+    ],
+)
+def test_questgiver_marker_matches_vanilla_client_markers(status, marker):
+    assert questgiver_marker(status.lower()) == marker
 
 
 def reward_item(item, count, display):

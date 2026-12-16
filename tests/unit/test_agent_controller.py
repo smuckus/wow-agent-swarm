@@ -9,6 +9,7 @@ from wowswarm.agent.controller import (
     AgentLimits,
     AgentRunner,
     DecisionError,
+    analyze_stuck_episodes,
     parse_decision,
     quest_target_summary,
     summarize_events,
@@ -16,7 +17,7 @@ from wowswarm.agent.controller import (
 )
 from wowswarm.agent.memory import AgentMemory, SkillDraft
 from wowswarm.client.client import ClientError, HeadlessClient
-from wowswarm.client.objects import F, Position, WorldObject
+from wowswarm.client.objects import GAMEOBJECT_TYPE_ID, F, Position, WorldObject
 from wowswarm.client.quests import QUEST_LOG_START
 from wowswarm.config import ServerSettings
 from wowswarm.policy.api import METHODS
@@ -89,6 +90,9 @@ def test_system_prompt_is_generated_from_the_actual_policy_surface():
     assert "- async g.talk_to(guid: 'int') -> 'dict'" in prompt
     assert "(self," not in prompt
     assert "visible_quest_givers" in prompt
+    assert "yellow_exclamation" in prompt
+    assert "stuck_analysis" in prompt
+    assert "Marshal McBride" in prompt
 
 
 def test_model_context_compacts_world_data_and_refreshes_accepted_quest_objectives(tmp_path):
@@ -134,18 +138,105 @@ def test_model_context_compacts_world_data_and_refreshes_accepted_quest_objectiv
                 "quest_id": quest,
                 "title": "A Threat Within",
                 "objective_text": "Speak with Marshal McBride.",
+                "details": "Speak with my superior, Marshal McBride, in the abbey.",
+                "end_text": "",
                 "objectives": [{"creature_id": 0, "required_item_id": 0}],
+                "objective_texts": ["", "", "", ""],
             }
 
         runner.api.quest_info = quest_info
         state = await runner._client_state()
         assert queried == [783]
         assert state["quests"][783]["objective_text"] == "Speak with Marshal McBride."
+        assert "abbey" in state["quests"][783]["details"]
         assert state["quest_targets"][783]["speak_with"] == ["Marshal McBride"]
         assert state["visible_quest_givers"][0]["name"] == "Deputy Willem"
         nearby = state["nearby"][0]
         assert nearby["health"] == 100 and nearby["npc_flags"] == 2
         assert "mana" not in nearby and "faction_template" not in nearby
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_model_context_queries_visible_quest_givers_and_exposes_markers(tmp_path):
+    async def scenario():
+        client = offline_client()
+        client.conn = object()
+        client.objects.objects[2] = WorldObject(
+            2,
+            "creature",
+            fields={F.UNIT_NPC_FLAGS: 2},
+            position=Position(5, 0, 0),
+            name="Deputy Willem",
+        )
+        client.objects.objects[3] = WorldObject(
+            3,
+            "gameobject",
+            fields={GAMEOBJECT_TYPE_ID: 2},
+            position=Position(6, 0, 0),
+            name="Quest Poster",
+        )
+        client.objects.objects[4] = WorldObject(
+            4,
+            "creature",
+            fields={F.UNIT_NPC_FLAGS: 0},
+            position=Position(7, 0, 0),
+            name="Wolf",
+        )
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        runner = AgentRunner(client, ScriptedBackend([]), memory, goal="Find quests")
+        queried = []
+        statuses = {
+            "Deputy Willem": ("available", "yellow_exclamation"),
+            "Quest Poster": ("reward2", "yellow_question_mark"),
+        }
+
+        async def quest_status(observation):
+            queried.append(observation["name"])
+            status, marker = statuses[observation["name"]]
+            return {"result": "read", "status": status, "marker": marker}
+
+        runner.api.quest_status = quest_status
+        state = await runner._client_state()
+
+        assert set(queried) == {"Deputy Willem", "Quest Poster"}
+        givers = {unit["name"]: unit for unit in state["visible_quest_givers"]}
+        assert givers["Deputy Willem"]["quest_marker"] == "yellow_exclamation"
+        assert givers["Quest Poster"]["quest_status"] == "reward2"
+        nearby = {unit["name"]: unit for unit in state["nearby"]}
+        assert nearby["Deputy Willem"]["quest_marker"] == "yellow_exclamation"
+        assert nearby["Quest Poster"]["quest_marker"] == "yellow_question_mark"
+        assert "Wolf" not in givers
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_model_context_does_not_query_quest_givers_when_client_is_offline(tmp_path):
+    async def scenario():
+        client = offline_client()
+        client.objects.objects[2] = WorldObject(
+            2,
+            "creature",
+            fields={F.UNIT_NPC_FLAGS: 2},
+            position=Position(5, 0, 0),
+            name="Deputy Willem",
+        )
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        runner = AgentRunner(client, ScriptedBackend([]), memory, goal="Find quests")
+        calls = []
+
+        async def quest_status(observation):
+            calls.append(observation)
+            return {"result": "read", "status": "available", "marker": "yellow_exclamation"}
+
+        runner.api.quest_status = quest_status
+        state = await runner._client_state()
+
+        assert calls == []
+        assert state["visible_quest_givers"][0]["name"] == "Deputy Willem"
+        assert "quest_marker" not in state["visible_quest_givers"][0]
         memory.close()
 
     asyncio.run(scenario())
@@ -232,16 +323,133 @@ def test_runner_exposes_goal_strategy_and_final_policy_report_for_observation(tm
 def test_quest_target_summary_reads_delivery_and_kill_objectives():
     delivery = {
         "objective_text": "Speak with Marshal McBride.",
-        "objectives": [{"creature_id": 0, "required_item_id": 0}],
+        "objective_texts": ["", "", "", ""],
+        "objectives": [
+            {"creature_id": 0, "kill_count": 0, "required_item_id": 0, "required_item_count": 0}
+        ],
     }
     hunt = {
         "objective_text": "Kill 10 Kobold Vermin, then return to Marshal McBride.",
-        "objectives": [{"creature_id": 6, "required_item_id": 0}],
+        "objective_texts": ["Kobold Vermin slain: 0/10", "", "", ""],
+        "objectives": [
+            {"creature_id": 6, "kill_count": 10, "required_item_id": 0, "required_item_count": 0}
+        ],
     }
     assert quest_target_summary(delivery)["speak_with"] == ["Marshal McBride"]
     assert quest_target_summary(delivery)["kill_creature_ids"] == []
     assert quest_target_summary(hunt)["speak_with"] == ["Marshal McBride"]
     assert quest_target_summary(hunt)["kill_creature_ids"] == [6]
+    assert quest_target_summary(hunt)["kill_targets"] == [{"creature_id": 6, "count": 10}]
+    assert quest_target_summary(hunt)["objective_lines"] == ["Kobold Vermin slain: 0/10"]
+
+
+def test_stuck_analysis_detects_repeated_failures_and_resets_after_progress():
+    def episode(fingerprint, changed, intent="Repeat the same action"):
+        return {
+            "intent": intent,
+            "policy_fingerprint": fingerprint,
+            "report": {
+                "reason": "finished",
+                "progress": {"changed": changed, "changes": ["position"] if changed else []},
+            },
+        }
+
+    no_progress = episode("same", False)
+    analysis = analyze_stuck_episodes(
+        [no_progress, no_progress], no_progress_runs=4, repeated_policy_runs=3
+    )
+    assert not analysis["stuck"] and analysis["policy_repetitions"] == 2
+
+    analysis = analyze_stuck_episodes(
+        [no_progress, no_progress, no_progress],
+        no_progress_runs=4,
+        repeated_policy_runs=3,
+    )
+    assert analysis["stuck"] and analysis["repeated_policy"]
+    assert analysis["policy_repetitions"] == 3 and analysis["suggestions"]
+
+    varied = [episode(f"different-{index}", False) for index in range(4)]
+    analysis = analyze_stuck_episodes(varied, no_progress_runs=4, repeated_policy_runs=3)
+    assert analysis["stuck"] and analysis["consecutive_no_progress"] == 4
+    assert not analysis["repeated_policy"]
+
+    progressed = episode("same", True)
+    analysis = analyze_stuck_episodes(
+        [no_progress, no_progress, progressed], no_progress_runs=4, repeated_policy_runs=3
+    )
+    assert not analysis["stuck"]
+    assert analysis["consecutive_no_progress"] == 0 and not analysis["repeated_policy"]
+
+
+def test_progress_detection_tracks_map_movement_quests_xp_and_inventory(tmp_path):
+    async def scenario():
+        client = offline_client()
+        client.map_id = 0
+        me = client.objects.get(1)
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        runner = AgentRunner(client, ScriptedBackend([]), memory, goal="Progress")
+
+        before = runner._progress_snapshot()
+        client.position = Position(10, 0, 0)
+        me.fields[QUEST_LOG_START] = 783
+        me.fields[F.PLAYER_XP] = 25
+        client.objects.objects[9] = WorldObject(
+            9, "item", fields={F.OBJECT_ENTRY: 123, F.ITEM_STACK_COUNT: 2}
+        )
+        after = runner._progress_snapshot()
+        delta = runner._progress_delta(before, after)
+        assert delta == {
+            "changed": True,
+            "changes": ["position", "quest_log", "xp", "inventory"],
+            "moved_yards": 10.0,
+        }
+
+        before_map = after
+        client.map_id = 12
+        map_delta = runner._progress_delta(before_map, runner._progress_snapshot())
+        assert map_delta == {"changed": True, "changes": ["map"], "moved_yards": 0.0}
+
+        before_small = runner._progress_snapshot()
+        client.position = Position(10.5, 0, 0)
+        small_delta = runner._progress_delta(before_small, runner._progress_snapshot())
+        assert small_delta == {"changed": False, "changes": [], "moved_yards": 0.5}
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_runner_feeds_repeated_no_progress_analysis_into_the_next_model_call(tmp_path):
+    async def scenario():
+        client = offline_client()
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        policy = "async def policy(g):\n    return {'result': 'accepted'}\n"
+        repeated = {
+            "action": "run_policy",
+            "intent": "Accept quest 783 from Deputy Willem",
+            "policy": policy,
+        }
+        backend = ScriptedBackend([repeated, repeated, repeated, {"action": "finish"}])
+        runner = AgentRunner(client, backend, memory, goal="Complete a quest")
+
+        result = await runner.run(max_model_calls=4)
+
+        assert result.reason == "model_finished"
+        episodes = memory.recent_episodes()
+        assert len(episodes) == 3
+        assert all(
+            episode["report"]["progress"] == {"changed": False, "changes": [], "moved_yards": 0.0}
+            for episode in episodes
+        )
+        assert len({episode["policy_fingerprint"] for episode in episodes}) == 1
+        context = json.loads(backend.requests[3][1]["content"])
+        stuck = context["stuck_analysis"]
+        assert stuck["stuck"] and stuck["repeated_policy"]
+        assert stuck["policy_repetitions"] == 3
+        assert stuck["last_intent"] == "Accept quest 783 from Deputy Willem"
+        assert any("Do not repeat" in suggestion for suggestion in stuck["suggestions"])
+        memory.close()
+
+    asyncio.run(scenario())
 
 
 def test_model_queries_journal_then_runs_sandboxed_policy_and_remembers(tmp_path):

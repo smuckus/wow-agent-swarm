@@ -91,6 +91,8 @@ class GameAPI:
         data["position"] = c.position.rounded() if c.position else None
         data["map"] = c.map_id
         data["money"] = obj.fields.get(F.PLAYER_FIELD_COINAGE, 0)
+        data["xp"] = obj.fields.get(F.PLAYER_XP, 0)
+        data["next_level_xp"] = obj.fields.get(F.PLAYER_NEXT_LEVEL_XP, 0)
         data["spells"] = sorted(c.spells)
         return copy.deepcopy(data)
 
