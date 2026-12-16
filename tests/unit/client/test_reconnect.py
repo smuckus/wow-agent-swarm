@@ -47,6 +47,18 @@ def test_journal_can_reopen_for_reconnect_events_and_keeps_history(tmp_path):
     assert [event["kind"] for event in Journal.load(path)] == ["connected", "reconnected"]
 
 
+def test_move_to_the_current_location_is_already_arrived():
+    async def scenario():
+        client = HeadlessClient(ServerSettings(), "test", "test")
+        client.conn = object()
+        client.position = Position(1, 2, 3)
+        client.map_id = 0
+        result = await client.move_to(1.2, 2.1, 3.0)
+        assert result == {"result": "arrived", "position": client.position.rounded()}
+
+    asyncio.run(scenario())
+
+
 def test_reconnect_clears_closed_state_after_reauthentication(tmp_path):
     async def scenario():
         client = HeadlessClient(

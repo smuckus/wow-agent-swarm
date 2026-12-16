@@ -94,14 +94,21 @@ class GameAPI:
         data["spells"] = sorted(c.spells)
         return copy.deepcopy(data)
 
-    def nearby(self, radius=50.0):
-        return copy.deepcopy(self._client.nearby(radius))
+    def nearby(self, radius=50.0, **filters):
+        observations = self._client.nearby(radius)
+        if filters:
+            observations = [
+                observation
+                for observation in observations
+                if all(observation.get(field) == value for field, value in filters.items())
+            ]
+        return copy.deepcopy(observations)
 
-    def nearest(self, *, name=None, type=None, radius=50.0):
+    def nearest(self, *, name=None, type=None, radius=50.0, **filters):
         return next(
             (
                 o
-                for o in self.nearby(radius)
+                for o in self.nearby(radius, **filters)
                 if (name is None or o.get("name") == name)
                 and (type is None or o.get("type") == type)
             ),

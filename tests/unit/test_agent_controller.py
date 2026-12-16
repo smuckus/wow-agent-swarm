@@ -10,12 +10,14 @@ from wowswarm.agent.controller import (
     AgentRunner,
     DecisionError,
     parse_decision,
+    quest_target_summary,
     summarize_events,
     system_prompt,
 )
 from wowswarm.agent.memory import AgentMemory
 from wowswarm.client.client import ClientError, HeadlessClient
-from wowswarm.client.objects import Position, WorldObject
+from wowswarm.client.objects import F, Position, WorldObject
+from wowswarm.client.quests import QUEST_LOG_START
 from wowswarm.config import ServerSettings
 from wowswarm.policy.api import METHODS
 
@@ -80,6 +82,81 @@ def test_system_prompt_is_generated_from_the_actual_policy_surface():
     assert "- async g.talk_to(guid: 'int') -> 'dict'" in prompt
     assert "(self," not in prompt
     assert "visible_quest_givers" in prompt
+
+
+def test_model_context_compacts_world_data_and_refreshes_accepted_quest_objectives(tmp_path):
+    async def scenario():
+        client = offline_client()
+        me = client.objects.get(1)
+        me.name = "Kalore"
+        me.fields.update(
+            {
+                QUEST_LOG_START: 783,
+                QUEST_LOG_START + 1: 0,
+                QUEST_LOG_START + 2: 0,
+            }
+        )
+        willem = WorldObject(
+            2,
+            "creature",
+            fields={
+                F.OBJECT_ENTRY: 823,
+                F.UNIT_LEVEL: 18,
+                F.UNIT_HEALTH: 100,
+                F.UNIT_MAXHEALTH: 100,
+                F.UNIT_POWER1: 50,
+                F.UNIT_NPC_FLAGS: 2,
+            },
+            position=Position(5, 0, 0),
+            name="Deputy Willem",
+        )
+        client.objects.objects[2] = willem
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        runner = AgentRunner(
+            client,
+            ScriptedBackend([]),
+            memory,
+            goal="Complete a quest",
+        )
+        queried = []
+
+        async def quest_info(quest):
+            queried.append(quest)
+            return {
+                "result": "read",
+                "quest_id": quest,
+                "title": "A Threat Within",
+                "objective_text": "Speak with Marshal McBride.",
+                "objectives": [{"creature_id": 0, "required_item_id": 0}],
+            }
+
+        runner.api.quest_info = quest_info
+        state = await runner._client_state()
+        assert queried == [783]
+        assert state["quests"][783]["objective_text"] == "Speak with Marshal McBride."
+        assert state["quest_targets"][783]["speak_with"] == ["Marshal McBride"]
+        assert state["visible_quest_givers"][0]["name"] == "Deputy Willem"
+        nearby = state["nearby"][0]
+        assert nearby["health"] == 100 and nearby["npc_flags"] == 2
+        assert "mana" not in nearby and "faction_template" not in nearby
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_quest_target_summary_reads_delivery_and_kill_objectives():
+    delivery = {
+        "objective_text": "Speak with Marshal McBride.",
+        "objectives": [{"creature_id": 0, "required_item_id": 0}],
+    }
+    hunt = {
+        "objective_text": "Kill 10 Kobold Vermin, then return to Marshal McBride.",
+        "objectives": [{"creature_id": 6, "required_item_id": 0}],
+    }
+    assert quest_target_summary(delivery)["speak_with"] == ["Marshal McBride"]
+    assert quest_target_summary(delivery)["kill_creature_ids"] == []
+    assert quest_target_summary(hunt)["speak_with"] == ["Marshal McBride"]
+    assert quest_target_summary(hunt)["kill_creature_ids"] == [6]
 
 
 def test_model_queries_journal_then_runs_sandboxed_policy_and_remembers(tmp_path):
@@ -291,6 +368,32 @@ def test_disconnect_interrupts_a_running_policy_then_reconnects_before_continuin
         assert episode["report"]["reason"] == "interrupted"
         assert episode["report"]["detail"] == "the game server disconnected"
         assert client.journal.query(["reconnected"])
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_host_can_stop_after_an_observed_goal_without_asking_the_model_again(tmp_path):
+    async def scenario():
+        client = offline_client()
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend(
+            [
+                {
+                    "action": "run_policy",
+                    "intent": "Record completion evidence",
+                    "policy": "async def policy(g):\n    g.log('observed')\n    return True\n",
+                }
+            ]
+        )
+        runner = AgentRunner(client, backend, memory, goal="Finish a task")
+        result = await runner.run(
+            max_model_calls=2,
+            stop_when=lambda: bool(client.journal.query(["policy_log"])),
+        )
+        assert result.reason == "stop_condition"
+        assert result.policy_runs == 1 and result.model_calls == 1
+        assert len(backend.requests) == 1
         memory.close()
 
     asyncio.run(scenario())

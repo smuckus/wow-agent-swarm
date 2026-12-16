@@ -17,8 +17,10 @@ async def policy(g):
 
 `me`, `quest_log`, `quests`, `dialog`, `mails`, `party` and `raid_targets` are
 detached snapshots.
-`nearby(radius)` and `nearest(name=..., type=..., radius=...)` observe visible
-objects. `journal(kinds=None, since=None, until=None)` returns detached events;
+`nearby(radius, **field_filters)` and
+`nearest(name=..., type=..., radius=..., **field_filters)` observe visible
+objects. For example, `g.nearby(npc_flags=2)` finds nearby visible quest givers.
+`journal(kinds=None, since=None, until=None)` returns detached events;
 chat is restricted to `/say`. `log(message)` journals policy output, and
 `await sleep(seconds)` yields between observations.
 

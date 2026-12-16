@@ -6,8 +6,10 @@ import asyncio
 import inspect
 import json
 import math
+import re
 import time
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from wowswarm.agent.backend import InferenceError, InferenceUnavailable, ModelBackend
@@ -94,12 +96,24 @@ Snapshot values:
   current PC windows; party and raid_targets follow visibility rules.
 - context.client_state.visible_quest_givers is a filtered summary of nearby
   visible units with npc_flags & 2, like the quest markers a normal client draws.
+- context.client_state.current_quest_offers lists quest ids visible in the
+  current dialogue and not already accepted; it can be empty before talking.
+- context.client_state.quest_targets maps accepted quest ids to objective text
+  and structured targets: speak_with names, kill creature ids and required item
+  ids. These are parsed only from the quest_info this client received.
+- context.client_state.quests is refreshed with quest_info for every accepted
+  quest, so its objectives text is available before writing a policy. If an id is
+  already in quest_log, accepting it again is a no-op failure; read its objective
+  and work on completion instead. g.quests retains previously seen quests, so do
+  not choose next(iter(g.quests)) as the current offer. Use the quests list in the
+  dialog returned by the latest talk_to.
 
 Observed objects expose their GUID as a hexadecimal string such as "0x...". API
 methods taking a GUID accept an int, that hexadecimal string, or the observed
 object dictionary itself. Passing the observed object is simplest.
 `g.nearby`, `g.nearest` and `g.journal` are synchronous: do not await them.
 `g.journal(["chat"])` uses its kinds argument; there is no g.journal("events").
+g.nearby(npc_flags=2) is a valid field-filtered list of visible quest givers.
 For example:
 
     npc = g.nearest(name="Deputy Willem", radius=100)
@@ -107,14 +121,47 @@ For example:
     moved = await g.move_to(pos["x"], pos["y"], pos["z"])
     if moved["result"] == "arrived":
         opened = await g.talk_to(npc)
-        if g.quests:
-            quest_id = next(iter(g.quests))
+        quest_id = opened.get("quest_id") if isinstance(opened, dict) else None
+        if quest_id is None and isinstance(opened, dict):
+            candidates = [
+                item["quest_id"]
+                for item in opened.get("quests", [])
+                if item.get("quest_id") not in g.quest_log
+            ]
+            quest_id = candidates[0] if candidates else None
+        if quest_id is not None and quest_id not in g.quest_log:
             accepted = await g.accept_quest(npc, quest_id)
 
 Action results are dictionaries with "result". Failures add "reason" from the
 server. Check results instead of assuming an action succeeded. A talk can expose
 quests in g.quests; accept_quest waits for the quest log. complete_quest returns
 an offer, request_reward if needed, and choose_reward(guid, quest_id, choice).
+talk_to can return a gossip screen with a `quests` list, a single
+`quest_details` screen with `quest_id`, or a `quest_list` screen. Handle the
+screen shape the server actually returned; dialogue data comes from g.dialog.
+`offer_reward` is not completion yet: always call choose_reward and check that
+it returns a rewarded result. If complete_quest returns request_items with an
+incomplete objective, the quest still needs normal gameplay before turn-in.
+Choose the NPC for complete_quest from the refreshed objective text, not merely
+the NPC that gave the quest. For an objective such as "Speak with Marshal
+McBride", move to that observed NPC before complete_quest and choose_reward.
+Exact success values matter: move_to uses result "arrived"; talk_to uses result
+"opened" and a kind such as quest_details/gossip; accept_quest uses result
+"accepted"; complete_quest uses kind "offer_reward" or "request_items"; and
+choose_reward uses result "rewarded". Do not compare these results to "success".
+Policy code cannot read this JSON context directly. Translate observed context
+into policy arguments. If quest_targets[qid].speak_with is [name], write that
+observed qid and name as literals in the policy: quest_id = <qid>,
+target_name = "<name>"; find g.nearest(name=target_name, radius=150), move
+there, then call complete_quest(target, quest_id) directly. Do not re-derive
+quest_id from the target NPC's current dialogue, and do not call accept_quest;
+the active quest is already in g.quest_log. Handle request_items/offer_reward.
+Do not attack creatures for that delivery
+objective, and do not return to the original quest giver unless target_name is
+that giver. A quest id already in g.quest_log must skip accept_quest and go
+straight to this objective workflow. If kill_creature_ids is nonempty, find one
+observed creature with g.nearest(entry=<id>, radius=150), approach, attack until
+dead or the quest log updates, then return to speak_with.
 Talk, loot and mail interactions require close range. Move to the observed
 position before talk_to or loot; when one reports timeout, check distance and
 move as needed rather than assuming the NPC has no quests.
@@ -129,6 +176,9 @@ a bounded number of attempts before giving up.
 Do not finish after merely accepting a quest. A completed goal must be supported
 by the current client state, such as g.quest_log showing completion and the quest
 disappearing after choose_reward, plus quest_rewarded in g.journal().
+When the goal is to complete one quest, choose the finish action as soon as a
+quest_rewarded result has arrived for your chosen quest. Do not accept the next
+quest offered by that NPC; that starts a different goal. Other goals may continue.
 When last_policy_report contains an error, do not repeat the failed expression;
 change the policy based on its traceback, failed actions and current observations.
 Policy imports are limited to bisect, collections, functools, heapq, itertools,
@@ -320,6 +370,34 @@ def summarize_events(events: list[dict], *, limit: int = 250) -> dict:
     }
 
 
+_SPEAK_WITH = re.compile(
+    r"\b(?:speak with|talk to|return to)\s+([A-Z][A-Za-z' -]+?)(?=[.,;:]|$)",
+    re.IGNORECASE,
+)
+
+
+def quest_target_summary(info: dict) -> dict:
+    """Extract actionable targets only from quest data this client received."""
+    text = str(info.get("objective_text", ""))
+    objectives = info.get("objectives", [])
+    creatures = [
+        objective["creature_id"]
+        for objective in objectives
+        if isinstance(objective, dict) and objective.get("creature_id")
+    ]
+    items = [
+        objective["required_item_id"]
+        for objective in objectives
+        if isinstance(objective, dict) and objective.get("required_item_id")
+    ]
+    return {
+        "objective_text": text,
+        "speak_with": list(dict.fromkeys(match.strip() for match in _SPEAK_WITH.findall(text))),
+        "kill_creature_ids": list(dict.fromkeys(creatures)),
+        "required_item_ids": list(dict.fromkeys(items)),
+    }
+
+
 class _AttentionWatcher:
     def __init__(self, client: HeadlessClient, limits: AgentLimits) -> None:
         self.client = client
@@ -394,11 +472,27 @@ class AgentRunner:
         self.memory.ensure_goal(goal)
         self.last_report: dict | None = None
 
-    def _client_state(self) -> dict:
+    async def _client_state(self) -> dict:
         me = self.api.me
         if me is None:
             raise RuntimeError("the client has no character in the world")
-        nearby = self.api.nearby(40)[:80]
+        compact_fields = (
+            "guid",
+            "type",
+            "name",
+            "entry",
+            "position",
+            "distance",
+            "level",
+            "health",
+            "max_health",
+            "npc_flags",
+            "gameobject_type",
+        )
+        nearby = [
+            {key: value for key, value in unit.items() if key in compact_fields}
+            for unit in self.api.nearby(40)[:60]
+        ]
         quest_givers = [
             {
                 key: unit[key]
@@ -408,6 +502,25 @@ class AgentRunner:
             for unit in nearby
             if unit.get("type") in ("creature", "player") and unit.get("npc_flags", 0) & 2
         ]
+        quests = self.api.quests
+        quest_targets = {}
+        for quest_id in self.api.quest_log:
+            info = await self.api.quest_info(quest_id)
+            if info.get("result") == "read":
+                quests[quest_id] = info
+                quest_targets[quest_id] = quest_target_summary(info)
+        dialog = self.api.dialog
+        current_offers = []
+        if isinstance(dialog, dict):
+            if dialog.get("quest_id") is not None and dialog.get("kind") in (
+                "quest_details",
+                "offer_reward",
+            ):
+                current_offers.append(dialog["quest_id"])
+            for offer in dialog.get("quests", []):
+                quest_id = offer.get("quest_id") if isinstance(offer, dict) else None
+                if quest_id is not None and quest_id not in self.api.quest_log:
+                    current_offers.append(quest_id)
         mails = sorted(
             self.api.mails.values(),
             key=lambda letter: letter.get("t", 0) if isinstance(letter, dict) else 0,
@@ -416,7 +529,9 @@ class AgentRunner:
             "me": me,
             "nearby": nearby,
             "visible_quest_givers": quest_givers,
-            "quests": self.api.quests,
+            "current_quest_offers": list(dict.fromkeys(current_offers)),
+            "quests": quests,
+            "quest_targets": quest_targets,
             "quest_log": self.api.quest_log,
             "inventory": self.api.inventory,
             "party": self.api.party,
@@ -425,7 +540,8 @@ class AgentRunner:
             "mails": mails,
         }
 
-    def _context(self) -> tuple[dict, float, float, dict]:
+    async def _context(self) -> tuple[dict, float, float, dict]:
+        client_state = await self._client_state()
         until = time.time()
         since = self.memory.journal_cursor or 0.0
         events = self.api.journal(since=since, until=until)
@@ -445,7 +561,7 @@ class AgentRunner:
                 for episode in self.memory.recent_episodes(self.limits.episode_context)
             ],
             "observations": {"since": since, "until": until, "summary": summary},
-            "client_state": self._client_state(),
+            "client_state": client_state,
             "last_policy_report": self.last_report,
             "previous_model_error": self.memory.last_model_error,
         }
@@ -471,7 +587,7 @@ class AgentRunner:
         }
 
     async def _model_exchange(self) -> _Exchange:
-        context, since, until, summary = self._context()
+        context, since, until, summary = await self._context()
         messages = [
             {"role": "system", "content": system_prompt()},
             {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
@@ -544,7 +660,12 @@ class AgentRunner:
             return True
         return True
 
-    async def run(self, *, max_model_calls: int | None = None) -> AgentResult:
+    async def run(
+        self,
+        *,
+        max_model_calls: int | None = None,
+        stop_when: Callable[[], bool] | None = None,
+    ) -> AgentResult:
         calls = 0
         policy_runs = 0
         retry = self.limits.inference_retry_initial
@@ -553,6 +674,14 @@ class AgentRunner:
             if not await self._resume_game_server():
                 return AgentResult(
                     reason="game_unavailable",
+                    model_calls=calls,
+                    policy_runs=policy_runs,
+                    last_report=self.last_report,
+                    strategy=self.memory.strategy,
+                )
+            if stop_when is not None and stop_when():
+                return AgentResult(
+                    reason="stop_condition",
                     model_calls=calls,
                     policy_runs=policy_runs,
                     last_report=self.last_report,

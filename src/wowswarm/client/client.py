@@ -651,6 +651,8 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
             assert self.conn is not None and self.position is not None and self.map_id is not None
             start = (self.position.x, self.position.y, self.position.z)
             goal = Position(x, y, z)
+            if self.position.distance_to(goal) <= 1.0:
+                return {"result": "arrived", "position": self.position.rounded()}
             status = "complete"
             if pathfind:
                 if self.navigator is None:

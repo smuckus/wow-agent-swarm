@@ -21,7 +21,7 @@ client journal + goal + persistent memory
 ## Local inference on the 4090
 
 The default backend is Ollama's OpenAI-compatible API at
-`http://127.0.0.1:11434/v1` with `qwen2.5-coder:7b`. That model is open-weight and
+`http://127.0.0.1:11434/v1` with `qwen2.5-coder:14b`. That model is open-weight and
 fits comfortably in a 24 GiB RTX 4090. The inference server sees context sent
 by the agent, but it receives no game credentials, server connection, GM API or
 database access.
@@ -94,6 +94,13 @@ At the start of every call the controller builds a detached, client-only view:
 - a deterministic summary of journal events since the previous call, including
   all nearby `/say` messages word for word.
 
+Before building that context, the controller treats each accepted quest like a
+normal quest log: it requests `quest_info` from this client, places the returned
+objective text in the context and derives `quest_targets` (speak-with names,
+kill creature ids and required item ids) only from those received fields. Nearby
+objects are compacted to the fields relevant to a policy, and quest givers are
+listed separately with the same visible marker rule a normal client uses.
+
 The reply is one JSON object. It can request a detailed journal query for the
 same observation interval, run a new policy for 30 to 120 seconds, or report
 that the goal is complete. Query results go through `GameAPI.journal`, so party,
@@ -138,6 +145,17 @@ database. Model claims never stand in for that evidence.
 
 The real local-model path is checked separately with
 `uv run wowswarm inference`, which sends a prompt through the configured backend
-and shows the model name and reply. A full starting-zone model evaluation is a
-nightly/self-hosted Tier 2 check because it uses the GPU and is slower and
-probabilistic; it does not gate the public GitHub Actions unit suite.
+and shows the model name and reply. `tests/model/test_m3_starting_quest.py` is
+the server-verified Tier 2 check. Enable it explicitly:
+
+```bash
+WOWSWARM_RUN_MODEL_EVALS=1 uv run pytest tests/model/test_m3_starting_quest.py -q -n 0
+```
+
+It uses the real local model, one client, the agent controller, sandboxed
+policies and VMaNGOS. The test stops after its client journal observes the
+rewarded quest, then independently checks the rewarded flag and XP in the
+character database. On a 24 GiB RTX 4090 with `qwen2.5-coder:14b`, the verified
+run completed in 36 seconds. The eval is opt-in because it uses the GPU and is
+probabilistic; it does not gate the public GitHub Actions unit suite. Its call
+budget can be changed with `WOWSWARM_MODEL_EVAL_CALLS` (default 30).
