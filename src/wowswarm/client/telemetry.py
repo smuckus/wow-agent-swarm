@@ -74,8 +74,18 @@ async def publish(url: str, report: dict) -> None:
     agent = outgoing.get("agent")
     if len(body) > 32768 and isinstance(agent, dict) and "policy_preview" in agent:
         # Keep character telemetry flowing when the source preview cannot fit.
-        outgoing["agent"] = {key: value for key, value in agent.items() if key != "policy_preview"}
+        agent = {key: value for key, value in agent.items() if key != "policy_preview"}
+        outgoing["agent"] = agent
         body = _encode(outgoing)
+    if len(body) > 32768 and isinstance(agent, dict) and agent.get("reasoning"):
+        # Keep the newest reasoning entries if the full bounded journal is still too large.
+        for limit in (3, 1, 0):
+            trimmed = dict(agent)
+            trimmed["reasoning"] = agent["reasoning"][-limit:] if limit else []
+            outgoing["agent"] = trimmed
+            body = _encode(outgoing)
+            if len(body) <= 32768:
+                break
     if len(body) > 32768 and isinstance(outgoing.get("inventory"), dict):
         outgoing["inventory"] = _compact_inventory(outgoing["inventory"])
         body = _encode(outgoing)

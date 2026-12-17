@@ -142,9 +142,13 @@ class AgentMemory:
                 created REAL NOT NULL,
                 turn INTEGER NOT NULL,
                 summary TEXT NOT NULL,
+                diagnosis TEXT NOT NULL DEFAULT '',
+                next_test TEXT NOT NULL DEFAULT '',
                 strategy TEXT NOT NULL,
                 context_stats TEXT NOT NULL,
-                model_turns INTEGER NOT NULL
+                model_turns INTEGER NOT NULL,
+                strategy_updated INTEGER NOT NULL DEFAULT 0,
+                duration_seconds REAL NOT NULL DEFAULT 0
             );
             """
         )
@@ -160,6 +164,25 @@ class AgentMemory:
         if "intent" not in columns:
             self._connection.execute(
                 "ALTER TABLE episodes ADD COLUMN intent TEXT NOT NULL DEFAULT ''"
+            )
+        reflection_columns = {
+            row["name"] for row in self._connection.execute("PRAGMA table_info(reflections)")
+        }
+        if "diagnosis" not in reflection_columns:
+            self._connection.execute(
+                "ALTER TABLE reflections ADD COLUMN diagnosis TEXT NOT NULL DEFAULT ''"
+            )
+        if "next_test" not in reflection_columns:
+            self._connection.execute(
+                "ALTER TABLE reflections ADD COLUMN next_test TEXT NOT NULL DEFAULT ''"
+            )
+        if "strategy_updated" not in reflection_columns:
+            self._connection.execute(
+                "ALTER TABLE reflections ADD COLUMN strategy_updated INTEGER NOT NULL DEFAULT 0"
+            )
+        if "duration_seconds" not in reflection_columns:
+            self._connection.execute(
+                "ALTER TABLE reflections ADD COLUMN duration_seconds REAL NOT NULL DEFAULT 0"
             )
         self._connection.commit()
 
@@ -311,9 +334,13 @@ class AgentMemory:
         self,
         *,
         summary: str,
+        diagnosis: str = "",
+        next_test: str = "",
         context_stats: dict | None = None,
         model_turns: int = 1,
         strategy: dict | None = None,
+        strategy_updated: bool | None = None,
+        duration_seconds: float = 0.0,
     ) -> int:
         """Persist one long-term reasoning turn and optionally revise the strategy."""
         turn = self.turn + 1
@@ -329,16 +356,23 @@ class AgentMemory:
             }
             self._set("strategy", current)
         self._set("turn", turn)
+        updated_strategy = strategy is not None if strategy_updated is None else strategy_updated
         self._connection.execute(
-            "INSERT INTO reflections(created, turn, summary, strategy, context_stats, model_turns) "
-            "VALUES(?, ?, ?, ?, ?, ?)",
+            "INSERT INTO reflections("
+            "created, turn, summary, diagnosis, next_test, strategy, context_stats, model_turns, "
+            "strategy_updated, duration_seconds"
+            ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 time.time(),
                 turn,
                 summary.strip(),
+                diagnosis.strip(),
+                next_test.strip(),
                 json.dumps(current, ensure_ascii=False),
                 json.dumps(context_stats or {}, ensure_ascii=False),
                 max(1, int(model_turns)),
+                int(bool(updated_strategy)),
+                max(0.0, float(duration_seconds)),
             ),
         )
         self._connection.commit()
@@ -346,7 +380,8 @@ class AgentMemory:
 
     def recent_reflections(self, limit: int = 5) -> list[dict]:
         rows = self._connection.execute(
-            "SELECT id, created, turn, summary, strategy, context_stats, model_turns "
+            "SELECT id, created, turn, summary, diagnosis, next_test, strategy, "
+            "context_stats, model_turns, strategy_updated, duration_seconds "
             "FROM reflections ORDER BY id DESC LIMIT ?",
             (max(0, limit),),
         ).fetchall()
@@ -357,6 +392,8 @@ class AgentMemory:
                     **dict(row),
                     "strategy": json.loads(row["strategy"]),
                     "context_stats": json.loads(row["context_stats"]),
+                    "strategy_updated": bool(row["strategy_updated"]),
+                    "duration_seconds": float(row["duration_seconds"]),
                 }
             )
         return result

@@ -1,3 +1,5 @@
+import asyncio
+
 from wowswarm.client.client import HeadlessClient
 from wowswarm.config import ServerSettings
 from wowswarm.policy import GameAPI
@@ -354,3 +356,27 @@ def test_spatial_observations_recover_sightings_and_discovery_from_the_local_cli
     assert g.sightings(name="Kobold Worker") == []
     assert [point["map"] for point in g.spatial["recent_waypoints"]] == [1]
     client.journal.close()
+
+
+def test_quest_list_offers_are_exposed_under_the_stable_quests_key():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    offers = [{"quest_id": 234, "title": "Coldridge Valley Mail Delivery", "level": 4}]
+
+    async def talk_to(guid):
+        return {
+            "result": "opened",
+            "kind": "quest_list",
+            "guid": guid,
+            "title": "Greetings",
+            "quest_items": offers,
+        }
+
+    client.talk_to = talk_to
+    client.dialog = {"kind": "quest_list", "guid": 4, "quest_items": offers}
+    g = GameAPI(client)
+
+    opened = asyncio.run(g.talk_to(4))
+    assert opened["quests"] == offers and opened["quest_items"] == offers
+    assert g.dialog["quests"] == offers and g.dialog["quest_items"] == offers
+    opened["quests"][0]["title"] = "changed"
+    assert offers[0]["title"] == "Coldridge Valley Mail Delivery"

@@ -110,6 +110,15 @@ def _objectives_satisfied(status: dict, info: dict, inventory: list[dict]) -> bo
     return has_requirement
 
 
+def _normalize_dialog_observation(value):
+    """Expose quest-list offers under the stable policy-facing ``quests`` key."""
+    if isinstance(value, dict):
+        offers = value.get("quest_items")
+        if isinstance(offers, list) and "quests" not in value:
+            value["quests"] = offers
+    return value
+
+
 class GameAPI:
     """Construct in trusted host code, then pass the facade to handwritten policies."""
 
@@ -219,7 +228,7 @@ class GameAPI:
 
     @property
     def dialog(self):
-        return copy.deepcopy(self._client.dialog)
+        return _normalize_dialog_observation(copy.deepcopy(self._client.dialog))
 
     @property
     def last_quest_giver(self):
@@ -338,7 +347,8 @@ def _action(name):
     @wraps(original)
     async def action(self, *args, **kwargs):
         args, kwargs = _coerce_guid_arguments(original, args, kwargs)
-        return copy.deepcopy(await getattr(self._client, name)(*args, **kwargs))
+        result = copy.deepcopy(await getattr(self._client, name)(*args, **kwargs))
+        return _normalize_dialog_observation(result)
 
     action.__name__ = name
     return action

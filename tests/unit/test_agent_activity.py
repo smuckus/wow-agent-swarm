@@ -118,3 +118,39 @@ def test_policy_report_summary_bounds_large_outputs():
     assert len(report["logs"]) == 8 and all(len(line) == 500 for line in report["logs"])
     assert len(report["failed_actions"]) == 8
     assert report["failed_actions"][0] == {"action": "a", "reason": "b" * 200}
+
+
+def test_agent_activity_includes_a_bounded_long_term_reasoning_journal():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    for turn in range(1, 11):
+        client.journal.record(
+            "long_term_reasoning",
+            turn=turn,
+            summary=f"turn {turn} " + "s" * 1000,
+            diagnosis="d" * 600,
+            next_test="n" * 600,
+            memory_updates=2,
+            strategy_updated=True,
+            model_turns=3,
+            duration_seconds=12.3456,
+        )
+
+    activity = build_activity(
+        client,
+        goal="Find the next settlement",
+        turn=10,
+        strategy={"intent": "Travel", "plan": [], "expectation": "New ground"},
+        phase="thinking",
+        last_report=None,
+    )
+
+    reasoning = activity["reasoning"]
+    assert len(reasoning) == 8
+    assert reasoning[-1]["turn"] == 10
+    assert len(reasoning[-1]["summary"]) == 600
+    assert len(reasoning[-1]["diagnosis"]) == 400
+    assert len(reasoning[-1]["next_test"]) == 400
+    assert reasoning[-1]["memory_updates"] == 2
+    assert reasoning[-1]["strategy_updated"] is True
+    assert reasoning[-1]["model_turns"] == 3
+    assert reasoning[-1]["duration_seconds"] == 12.346

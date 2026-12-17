@@ -109,6 +109,20 @@ def inventory():
     }
 
 
+def reasoning_entry(turn=1, summary="The route loops back to the same field."):
+    return {
+        "turn": turn,
+        "t": 1700000000.0 + turn,
+        "summary": summary,
+        "diagnosis": "The character keeps returning to an already visited area.",
+        "next_test": "Move toward unvisited map geography before searching again.",
+        "memory_updates": 1,
+        "strategy_updated": True,
+        "model_turns": 2,
+        "duration_seconds": 14.25,
+    }
+
+
 def test_freshness_expiry_and_capacity_are_bounded_by_receipt_clock(monkeypatch):
     now = [1000.0]
     monkeypatch.setattr("wowswarm.dashboard.server.time.monotonic", lambda: now[0])
@@ -225,6 +239,7 @@ def test_agent_activity_is_validated_and_only_sent_in_character_detail():
     detail = store.read("42")
     assert detail["agent"]["goal"] == "Inspect the tower"
     assert detail["agent"]["messages"][0]["text"] == "Meet at the tower"
+    assert detail["agent"]["reasoning"] == []
     assert "agent" not in store.read()[0]
 
     policy = {"source": "async def policy(g):\n    await g.sleep(10)\n", "truncated": False}
@@ -337,6 +352,39 @@ def test_item_icon_manifest_is_filtered_and_served_with_cache_header(tmp_path, m
     asyncio.run(scenario())
 
 
+def test_dashboard_validates_and_journals_long_term_reasoning_entries():
+    store = Store()
+    character = report()
+    first = reasoning_entry(1, "Turn one found the target through the map view.")
+    character["agent"] = {**agent_activity(), "reasoning": [first]}
+
+    store.put(character)
+
+    detail = store.read("42")
+    assert detail["agent"]["reasoning"] == [first]
+    reasoning_events = [
+        event for event in detail["activity_history"] if event["kind"] == "reasoning"
+    ]
+    assert len(reasoning_events) == 1
+    assert "Turn 1" in reasoning_events[0]["text"]
+    assert "diagnosis:" in reasoning_events[0]["text"]
+    assert "next test:" in reasoning_events[0]["text"]
+
+    store.put(copy.deepcopy(character))
+    assert [
+        event for event in store.read("42")["activity_history"] if event["kind"] == "reasoning"
+    ] == reasoning_events
+
+    update = copy.deepcopy(character)
+    update["agent"]["reasoning"].append(reasoning_entry(2, "The revised route reached a new area."))
+    store.put(update)
+    reasoning_events = [
+        event for event in store.read("42")["activity_history"] if event["kind"] == "reasoning"
+    ]
+    assert len(reasoning_events) == 2
+    assert "Turn 2" in reasoning_events[-1]["text"]
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -347,6 +395,10 @@ def test_item_icon_manifest_is_filtered_and_served_with_cache_header(tmp_path, m
         lambda data: data["last_report"].update(logs=["line"] * 9),
         lambda data: data["messages"][0].update(text="x" * 301),
         lambda data: data["messages"][0].update(extra="rejected"),
+        lambda data: data.update(reasoning=[{**reasoning_entry(), "summary": "x" * 601}]),
+        lambda data: data.update(reasoning=[{**reasoning_entry(), "turn": True}]),
+        lambda data: data.update(reasoning=[{"turn": 1}]),
+        lambda data: data.update(reasoning=[reasoning_entry()] * 9),
         lambda data: data.update(policy_preview={"source": "x" * 6001, "truncated": True}),
         lambda data: data.update(policy_preview={"source": "x", "truncated": "false"}),
     ],

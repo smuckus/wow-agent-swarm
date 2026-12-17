@@ -8,6 +8,10 @@ import time
 MAX_GOAL = 500
 MAX_TEXT = 500
 MAX_MESSAGES = 12
+MAX_REASONING = 8
+MAX_REASONING_SUMMARY = 600
+MAX_REASONING_DIAGNOSIS = 400
+MAX_REASONING_NEXT_TEST = 400
 MAX_LOGS = 8
 MAX_FAILURES = 8
 MAX_POLICY_PREVIEW = 6000
@@ -100,6 +104,49 @@ def _recent_messages(client) -> list[dict]:
     return list(reversed(messages))
 
 
+def _reasoning_entry(event: dict) -> dict:
+    try:
+        timestamp = max(0.0, float(event.get("t", event.get("created", 0.0)) or 0.0))
+    except (TypeError, ValueError):
+        timestamp = 0.0
+    try:
+        turn = max(0, int(event.get("turn") or 0))
+    except (TypeError, ValueError):
+        turn = 0
+    try:
+        memory_updates = max(0, min(100, int(event.get("memory_updates") or 0)))
+    except (TypeError, ValueError):
+        memory_updates = 0
+    try:
+        model_turns = max(1, min(8, int(event.get("model_turns") or 1)))
+    except (TypeError, ValueError):
+        model_turns = 1
+    try:
+        duration = max(0.0, float(event.get("duration_seconds") or 0.0))
+    except (TypeError, ValueError):
+        duration = 0.0
+    return {
+        "turn": turn,
+        "t": round(timestamp, 3),
+        "summary": _text(event.get("summary", ""), MAX_REASONING_SUMMARY),
+        "diagnosis": _text(event.get("diagnosis", ""), MAX_REASONING_DIAGNOSIS),
+        "next_test": _text(event.get("next_test", ""), MAX_REASONING_NEXT_TEST),
+        "memory_updates": memory_updates,
+        "strategy_updated": bool(event.get("strategy_updated")),
+        "model_turns": model_turns,
+        "duration_seconds": round(duration, 3),
+    }
+
+
+def _recent_reasoning(client) -> list[dict]:
+    """Return the bounded long-term reasoning journal visible in R13."""
+    return [
+        _reasoning_entry(event)
+        for event in client.journal.query(["long_term_reasoning"])[-MAX_REASONING:]
+        if isinstance(event, dict)
+    ]
+
+
 def build_activity(
     client,
     *,
@@ -110,6 +157,7 @@ def build_activity(
     last_report: dict | None,
     decision=None,
     policy_source: str | None = None,
+    reasoning: list[dict] | None = None,
 ) -> dict:
     """Return the fixed dashboard schema for one agent's current activity."""
     plan = strategy.get("plan") if isinstance(strategy, dict) else []
@@ -136,6 +184,15 @@ def build_activity(
         "decision": decision_summary,
         "last_report": summarize_policy_report(last_report),
         "messages": _recent_messages(client),
+        "reasoning": (
+            _recent_reasoning(client)
+            if reasoning is None
+            else [
+                _reasoning_entry(item)
+                for item in reasoning[-MAX_REASONING:]
+                if isinstance(item, dict)
+            ]
+        ),
     }
     if policy_source:
         activity["policy_preview"] = {

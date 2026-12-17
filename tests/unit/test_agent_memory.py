@@ -81,6 +81,8 @@ def test_long_term_memories_and_reflections_persist_without_duplicates(tmp_path)
     )
     turn = memory.record_reflection(
         summary="The route loops back to the same field.",
+        diagnosis="Movement returns to the same visited area.",
+        next_test="Try the unvisited map direction for three bounded steps.",
         context_stats={"episodes": 12},
         model_turns=3,
         strategy={
@@ -117,9 +119,41 @@ def test_long_term_memories_and_reflections_persist_without_duplicates(tmp_path)
     reflection = reopened.recent_reflections()[0]
     assert reflection["turn"] == 2 and reflection["model_turns"] == 3
     assert reflection["summary"] == "The route loops back to the same field."
+    assert reflection["diagnosis"] == "Movement returns to the same visited area."
+    assert reflection["next_test"] == "Try the unvisited map direction for three bounded steps."
     assert reflection["strategy"]["intent"] == "Search the east road"
     assert reflection["context_stats"] == {"episodes": 12}
     reopened.close()
+
+
+def test_memory_migrates_existing_reflections_for_diagnosis_and_next_test(tmp_path):
+    directory = tmp_path / "Kalore"
+    directory.mkdir()
+    connection = sqlite3.connect(directory / "memory.sqlite3")
+    connection.executescript(
+        """
+        CREATE TABLE reflections (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created REAL NOT NULL,
+            turn INTEGER NOT NULL,
+            summary TEXT NOT NULL,
+            strategy TEXT NOT NULL,
+            context_stats TEXT NOT NULL,
+            model_turns INTEGER NOT NULL
+        );
+        INSERT INTO reflections(created, turn, summary, strategy, context_stats, model_turns)
+        VALUES(1, 4, 'old reflection', '{}', '{}', 2);
+        """
+    )
+    connection.commit()
+    connection.close()
+
+    memory = AgentMemory(tmp_path, agent_id="Kalore")
+    reflection = memory.recent_reflections()[0]
+
+    assert reflection["summary"] == "old reflection"
+    assert reflection["diagnosis"] == "" and reflection["next_test"] == ""
+    memory.close()
 
 
 def test_journal_cursor_can_advance_without_replaying_old_observations(tmp_path):

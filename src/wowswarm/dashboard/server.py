@@ -30,6 +30,10 @@ MAX_INVENTORY_ITEMS = 320
 MAX_INVENTORY_SLOTS = 64
 MAX_INVENTORY_BAGS = 5
 EQUIPMENT_SLOT_COUNT = 19
+MAX_REASONING = 8
+MAX_REASONING_SUMMARY = 600
+MAX_REASONING_DIAGNOSIS = 400
+MAX_REASONING_NEXT_TEST = 400
 STALE_AFTER = 5
 EXPIRE_AFTER = 120
 ITEM_QUALITIES = frozenset(
@@ -58,7 +62,11 @@ def _bounded_string(value, name: str, maximum: int, *, empty: bool = True) -> st
 def validate_agent_activity(value) -> dict | None:
     if value is None:
         return None
-    if not isinstance(value, dict) or value.keys() - {"policy_preview", "running_policy"} != {
+    if not isinstance(value, dict) or value.keys() - {
+        "policy_preview",
+        "running_policy",
+        "reasoning",
+    } != {
         "goal",
         "turn",
         "phase",
@@ -163,6 +171,46 @@ def validate_agent_activity(value) -> dict | None:
         _bounded_string(message["subject"], "message subject", 200)
         _bounded_string(message["text"], "message text", 300)
 
+    reasoning = value.get("reasoning", [])
+    if not isinstance(reasoning, list) or len(reasoning) > MAX_REASONING:
+        raise ValueError("invalid agent reasoning")
+    for entry in reasoning:
+        if not isinstance(entry, dict) or set(entry) != {
+            "turn",
+            "t",
+            "summary",
+            "diagnosis",
+            "next_test",
+            "memory_updates",
+            "strategy_updated",
+            "model_turns",
+            "duration_seconds",
+        }:
+            raise ValueError("invalid agent reasoning entry")
+        if type(entry["turn"]) is not int or not 0 <= entry["turn"] < 2**31:
+            raise ValueError("invalid agent reasoning turn")
+        if (
+            type(entry["t"]) not in (int, float)
+            or not math.isfinite(entry["t"])
+            or entry["t"] < 0
+        ):
+            raise ValueError("invalid agent reasoning time")
+        _bounded_string(entry["summary"], "reasoning summary", MAX_REASONING_SUMMARY)
+        _bounded_string(entry["diagnosis"], "reasoning diagnosis", MAX_REASONING_DIAGNOSIS)
+        _bounded_string(entry["next_test"], "reasoning next test", MAX_REASONING_NEXT_TEST)
+        if type(entry["memory_updates"]) is not int or not 0 <= entry["memory_updates"] <= 100:
+            raise ValueError("invalid agent reasoning memory updates")
+        if type(entry["strategy_updated"]) is not bool:
+            raise ValueError("invalid agent reasoning strategy flag")
+        if type(entry["model_turns"]) is not int or not 1 <= entry["model_turns"] <= 8:
+            raise ValueError("invalid agent reasoning model turns")
+        if (
+            type(entry["duration_seconds"]) not in (int, float)
+            or not math.isfinite(entry["duration_seconds"])
+            or entry["duration_seconds"] < 0
+        ):
+            raise ValueError("invalid agent reasoning duration")
+
     return {
         "goal": _bounded_string(value["goal"], "goal", 500, empty=False),
         "turn": turn,
@@ -176,6 +224,7 @@ def validate_agent_activity(value) -> dict | None:
         "decision": copy.deepcopy(decision),
         "last_report": copy.deepcopy(report),
         "messages": copy.deepcopy(messages),
+        "reasoning": copy.deepcopy(reasoning),
         **({"policy_preview": policy.copy()} if policy is not None else {}),
     }
 
@@ -326,6 +375,33 @@ def _activity_changes(previous: dict | None, current: dict) -> list[tuple[str, s
         if strategy["intent"]:
             text += f": {strategy['intent']}"
         changes.append(("status", _clip_feed(text)))
+
+    reasoning = agent.get("reasoning") or []
+    old_reasoning = (old or {}).get("reasoning") or []
+    if old is None:
+        new_reasoning = reasoning[-2:]
+    else:
+        overlap = _overlap(old_reasoning, reasoning)
+        new_reasoning = (
+            reasoning[overlap:]
+            if overlap
+            else ([] if old_reasoning == reasoning else reasoning[-2:])
+        )
+    for entry in new_reasoning[-4:]:
+        text = f"Turn {entry['turn']}: {entry['summary']}"
+        if entry["diagnosis"]:
+            text += f" · diagnosis: {entry['diagnosis']}"
+        if entry["next_test"]:
+            text += f" · next test: {entry['next_test']}"
+        details = []
+        if entry["memory_updates"]:
+            count = entry["memory_updates"]
+            details.append(f"{count} {'memory' if count == 1 else 'memories'}")
+        if entry["strategy_updated"]:
+            details.append("strategy revised")
+        if details:
+            text += f" ({', '.join(details)})"
+        changes.append(("reasoning", _clip_feed(text)))
 
     decision = agent["decision"]
     if decision is not None and (old is None or old["decision"] != decision):

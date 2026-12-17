@@ -205,6 +205,19 @@ def test_client_report_reaches_real_http_handler_and_close_cancels_reporting():
                 "decision": None,
                 "last_report": None,
                 "messages": [],
+                "reasoning": [
+                    {
+                        "turn": 1,
+                        "t": 1700000001.0,
+                        "summary": "The character found a new route.",
+                        "diagnosis": "The previous route repeated one waypoint.",
+                        "next_test": "Try the unvisited map direction.",
+                        "memory_updates": 1,
+                        "strategy_updated": True,
+                        "model_turns": 2,
+                        "duration_seconds": 8.5,
+                    }
+                ],
                 "policy_preview": {"source": "🐉" * 6000, "truncated": False},
             }
             task = asyncio.create_task(report_loop(client, url))
@@ -214,6 +227,7 @@ def test_client_report_reaches_real_http_handler_and_close_cancels_reporting():
                     await asyncio.sleep(0.01)
             assert app.store.read("42")["quests"][0]["quest_id"] == 7
             assert app.store.read("42")["agent"]["goal"] == "Observe through telemetry"
+            assert app.store.read("42")["agent"]["reasoning"][0]["turn"] == 1
             assert "policy_preview" not in app.store.read("42")["agent"]
             assert "policy_preview" in client.agent_status
             await client.close()

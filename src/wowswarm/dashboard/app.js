@@ -198,6 +198,33 @@ function feedItem(event) {
   return item;
 }
 
+function reasoningItem(entry) {
+  const item = node("article", undefined, "reasoning-entry");
+  const meta = node("div", undefined, "reasoning-meta");
+  const time = entry.t
+    ? new Date(entry.t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+    : "";
+  meta.append(node("strong", `Turn ${entry.turn}`), node("time", time));
+  if (entry.model_turns) meta.append(node("span", `${entry.model_turns} model calls`, "journal-tag"));
+  if (entry.memory_updates) {
+    meta.append(node("span", `${entry.memory_updates} ${entry.memory_updates === 1 ? "memory" : "memories"}`, "journal-tag"));
+  }
+  if (entry.strategy_updated) meta.append(node("span", "strategy revised", "journal-tag"));
+  if (entry.duration_seconds) meta.append(node("span", `${entry.duration_seconds.toFixed(1)}s`, "journal-tag"));
+  item.append(meta, node("p", entry.summary || "Long-term reasoning completed.", "reasoning-summary"));
+  if (entry.diagnosis) {
+    const field = node("div", undefined, "reasoning-field");
+    field.append(node("small", "DIAGNOSIS"), node("p", entry.diagnosis));
+    item.append(field);
+  }
+  if (entry.next_test) {
+    const field = node("div", undefined, "reasoning-field next");
+    field.append(node("small", "NEXT TEST"), node("p", entry.next_test));
+    item.append(field);
+  }
+  return item;
+}
+
 function agentActivity(agent, history, name, stale) {
   const fragment = document.createDocumentFragment();
   const heading = node("div", undefined, "section-heading");
@@ -207,6 +234,33 @@ function agentActivity(agent, history, name, stale) {
     heading,
     node("p", agent.goal, "agent-goal"),
   );
+  const reasoning = agent.reasoning || [];
+  const reasoningJournal = node("section", undefined, "reasoning-journal");
+  const reasoningHeading = node("div", undefined, "row");
+  reasoningHeading.append(
+    node("h4", "Long-term reasoning"),
+    node("span", `${reasoning.length} ${reasoning.length === 1 ? "turn" : "turns"}`, "badge"),
+  );
+  const reasoningLog = node("div", undefined, "selected-reasoning");
+  reasoningLog.id = "selected-reasoning";
+  reasoningLog.setAttribute("role", "log");
+  reasoningLog.setAttribute("aria-label", `${name} long-term reasoning journal`);
+  for (const entry of reasoning) reasoningLog.append(reasoningItem(entry));
+  if (!reasoning.length) {
+    reasoningLog.append(
+      node(
+        "p",
+        agent.phase === "long_term_reasoning"
+          ? "Long-term reasoning turn in progress…"
+          : "No completed long-term reasoning turns yet.",
+        "hint",
+      ),
+    );
+  } else if (agent.phase === "long_term_reasoning") {
+    reasoningLog.append(node("p", "Another long-term reasoning turn is in progress…", "hint"));
+  }
+  reasoningJournal.append(reasoningHeading, reasoningLog);
+  fragment.append(reasoningJournal);
   if (agent.policy_preview) {
     const previous = $("policy-preview");
     const preview = node("details", undefined, "policy-preview");
@@ -492,6 +546,9 @@ function detail(character) {
   const oldFeed = document.getElementById("selected-agent-feed");
   const followFeed = !oldFeed || oldFeed.scrollHeight - oldFeed.scrollTop - oldFeed.clientHeight < 24;
   const oldScroll = oldFeed ? oldFeed.scrollTop : 0;
+  const oldReasoning = document.getElementById("selected-reasoning");
+  const followReasoning = !oldReasoning || oldReasoning.scrollHeight - oldReasoning.scrollTop - oldReasoning.clientHeight < 24;
+  const oldReasoningScroll = oldReasoning ? oldReasoning.scrollTop : 0;
   const fragment = document.createDocumentFragment();
   const heading = node("div", undefined, "section-heading");
   const identity = node("div");
@@ -583,6 +640,10 @@ function detail(character) {
   $("quests").replaceChildren(quests);
   const feed = document.getElementById("selected-agent-feed");
   if (feed) feed.scrollTop = followFeed ? feed.scrollHeight : oldScroll;
+  const reasoning = document.getElementById("selected-reasoning");
+  if (reasoning) {
+    reasoning.scrollTop = followReasoning ? reasoning.scrollHeight : oldReasoningScroll;
+  }
 }
 async function get(path) {
   const response = await fetch(path, { signal: AbortSignal.timeout(2000) });

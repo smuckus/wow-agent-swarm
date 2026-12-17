@@ -182,14 +182,18 @@ def _discovered_zones(lookup: AreaLookup | None, map_id: int | None, flags: list
     return names[:40]
 
 
-def _known_subzones(
-    lookup: AreaLookup | None, map_id: int | None, zone_id: int | None
+def _discovered_subzones(
+    lookup: AreaLookup | None,
+    map_id: int | None,
+    zone_id: int | None,
+    allowed_area_ids: set[int],
 ) -> list[str]:
     if lookup is None or map_id is None or zone_id is None:
         return []
     names = []
-    for area in lookup.areas.values():
-        if area.map != map_id or not area.name:
+    for area_id in allowed_area_ids:
+        area = lookup.areas.get(area_id)
+        if area is None or area.map != map_id or not area.name or area.id == zone_id:
             continue
         zone = lookup.zone_of(area)
         if zone is not None and zone.id == zone_id and area.name not in names:
@@ -197,16 +201,87 @@ def _known_subzones(
     return sorted(names)[:40]
 
 
-def _known_zones(lookup: AreaLookup | None, map_id: int | None) -> list[dict]:
+def _discovered_zone_locations(
+    lookup: AreaLookup | None,
+    map_id: int | None,
+    allowed_zone_ids: set[int],
+    world_frame: WorldMapArea | None = None,
+) -> list[dict]:
     if lookup is None or map_id is None:
         return []
     zones = []
-    for (frame_map, area_id), _frame in sorted(lookup.frames.items()):
-        if frame_map != map_id or not area_id:
+    for (frame_map, area_id), frame in sorted(lookup.frames.items()):
+        if frame_map != map_id or not area_id or area_id not in allowed_zone_ids:
             continue
         area = lookup.areas.get(area_id)
-        zones.append({"zone_id": area_id, "name": area.name if area else str(area_id)})
+        entry = {"zone_id": area_id, "name": area.name if area else str(area_id)}
+        if world_frame is not None:
+            projected = _project(
+                world_frame,
+                {
+                    "x": (frame.top + frame.bottom) / 2,
+                    "y": (frame.left + frame.right) / 2,
+                    "z": 0.0,
+                },
+            )
+            if projected is not None:
+                entry["percent"] = projected["percent"]
+        zones.append(entry)
     return zones[:60]
+
+
+def _subzone_locations(
+    lookup: AreaLookup | None,
+    map_id: int | None,
+    zone_id: int | None,
+    zone_frame: WorldMapArea | None,
+    allowed_area_ids: set[int],
+) -> list[dict]:
+    if lookup is None or map_id is None or zone_id is None or zone_frame is None:
+        return []
+    data = lookup.zone_map(map_id, zone_id)
+    if data is None:
+        return []
+    runs = list(zip(data["cells"][::2], data["cells"][1::2], strict=True))
+    if not runs:
+        return []
+    columns, rows = data["columns"], data["rows"]
+    areas = data["areas"]
+    totals: dict[int, list[float]] = {}
+    run_index = 0
+    value, remaining = runs[0]
+    for row in range(rows):
+        for column in range(columns):
+            while remaining == 0:
+                run_index += 1
+                value, remaining = runs[run_index]
+            if value:
+                area = areas[value - 1]
+                area_id = int(area["id"])
+                if (
+                    area.get("inside")
+                    and area_id != zone_id
+                    and area_id in allowed_area_ids
+                    and area.get("name")
+                ):
+                    totals.setdefault(area_id, [0.0, 0.0, 0.0])
+                    totals[area_id][0] += (column + 0.5) / columns * 100
+                    totals[area_id][1] += (row + 0.5) / rows * 100
+                    totals[area_id][2] += 1
+            remaining -= 1
+    locations = []
+    for area_id, (total_x, total_y, count) in totals.items():
+        area = lookup.areas.get(area_id)
+        name = area.name if area and area.name else str(area_id)
+        locations.append(
+            {
+                "area_id": area_id,
+                "name": name,
+                "percent": [round(total_x / count, 1), round(total_y / count, 1)],
+                "cells": int(count),
+            }
+        )
+    return sorted(locations, key=lambda item: (item["name"], item["area_id"]))[:40]
 
 
 def build_map_view(
@@ -236,6 +311,23 @@ def build_map_view(
         lookup, map_id, flags
     )
     discovered_zones = _discovered_zones(lookup, map_id, flags)
+    flagged_area_ids = {
+        area.id
+        for flag in flags
+        if (area := lookup.by_flag.get((map_id, flag))) is not None
+    } if lookup is not None and map_id is not None else set()
+    current_area_id = location.get("area_id") if location else None
+    visible_area_ids = set(flagged_area_ids)
+    if current_area_id is not None:
+        visible_area_ids.add(int(current_area_id))
+    discovered_zone_ids = {
+        zone.id
+        for flag in flags
+        if (area := lookup.by_flag.get((map_id, flag))) is not None
+        and (zone := lookup.zone_of(area)) is not None
+    } if lookup is not None and map_id is not None else set()
+    if zone_id is not None:
+        discovered_zone_ids.add(int(zone_id))
 
     zone_map = {
         "available": zone_frame is not None,
@@ -245,7 +337,12 @@ def build_map_view(
         "subzone": location.get("subzone") if location else None,
         "bounds": _frame_bounds(zone_frame),
         "position": _project(zone_frame, position) if zone_frame and position else None,
-        "known_subzones": _known_subzones(lookup, map_id, zone_id),
+        "discovered_subzones": _discovered_subzones(
+            lookup, map_id, zone_id, flagged_area_ids
+        ),
+        "subzones": _subzone_locations(
+            lookup, map_id, zone_id, zone_frame, visible_area_ids
+        ),
         "discovered_areas": discovered_areas,
         "visited_points": _project_points(zone_frame, points),
         "quest_sightings": _project_points(
@@ -263,7 +360,9 @@ def build_map_view(
         "continent": CONTINENT_NAMES.get(map_id, f"Map {map_id}" if map_id is not None else None),
         "bounds": _frame_bounds(world_frame),
         "position": _project(world_frame, position) if world_frame and position else None,
-        "known_zones": _known_zones(lookup, map_id),
+        "discovered_zone_locations": _discovered_zone_locations(
+            lookup, map_id, discovered_zone_ids, world_frame
+        ),
         "discovered_zones": discovered_zones,
         "visited_points": _project_points(world_frame, points),
         "quest_sightings": _project_points(

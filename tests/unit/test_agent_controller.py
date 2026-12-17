@@ -22,6 +22,7 @@ from wowswarm.agent.controller import (
     policy_fingerprint,
     quest_target_summary,
     summarize_events,
+    summarize_situation,
     system_prompt,
 )
 from wowswarm.agent.memory import AgentMemory, MemoryUpdate, SkillDraft
@@ -102,6 +103,8 @@ def test_long_term_reflection_parser_only_allows_research_and_saving():
             {
                 "action": "save_reflection",
                 "summary": "The repeated route never reaches the target.",
+                "diagnosis": "The route returns to the same field after each move.",
+                "next_test": "Move to the nearest unvisited map waypoint instead of repeating.",
                 "memory_updates": [
                     {"kind": "semantic", "text": "The north road loops back"},
                     {"kind": "procedural", "text": "Try the east road"},
@@ -118,6 +121,8 @@ def test_long_term_reflection_parser_only_allows_research_and_saving():
     )
     assert isinstance(reflection, LongTermReflection)
     assert reflection.summary == "The repeated route never reaches the target."
+    assert reflection.diagnosis == "The route returns to the same field after each move."
+    assert reflection.next_test.startswith("Move to the nearest unvisited")
     assert [item.text for item in reflection.memory_updates] == [
         "The north road loops back",
         "Try the east road",
@@ -128,6 +133,7 @@ def test_long_term_reflection_parser_only_allows_research_and_saving():
         '{"action":"run_policy","policy":"async def policy(g): pass"}',
         '{"action":"save_reflection"}',
         '{"action":"save_reflection","summary":"x","strategy":{"plan":"not a list"}}',
+        '{"action":"save_reflection","summary":"x","diagnosis":7}',
     ):
         with pytest.raises(DecisionError):
             parse_long_term_reflection(invalid)
@@ -185,6 +191,146 @@ def test_policy_diagnosis_explains_observed_failures_without_choosing_a_strategy
     assert any("not currently visible" in note for note in notes)
     assert any("not dead" in note for note in notes)
     assert any("attack rejection" in note for note in notes)
+
+
+def test_policy_diagnosis_explains_early_combat_return_and_quest_list_mismatch():
+    alive = diagnose_policy_report(
+        {
+            "result": {"result": "kobold_still_alive"},
+            "progress": {"changed": True, "changes": ["combat"]},
+        }
+    )
+    no_corpse = diagnose_policy_report(
+        {
+            "result": {"result": "failed", "reason": "no_lootable_corpse_observed"},
+            "progress": {"changed": True, "changes": ["combat"]},
+        }
+    )
+    quest = diagnose_policy_report(
+        {
+            "result": {"result": "no_quest_found"},
+            "progress": {"changed": False, "changes": []},
+        }
+    )
+    dialog = diagnose_policy_report(
+        {
+            "result": {"result": "opened", "kind": "quest_details", "quest_id": 783},
+            "progress": {"changed": False, "changes": []},
+        }
+    )
+    observed = diagnose_policy_report(
+        {
+            "result": {"result": "observed", "dialog_kind": "quest_details"},
+            "progress": {"changed": False, "changes": []},
+        }
+    )
+    no_new = diagnose_policy_report(
+        {
+            "result": {"result": "no_new_quest"},
+            "progress": {"changed": False, "changes": []},
+        }
+    )
+    not_in_log = diagnose_policy_report(
+        {
+            "result": None,
+            "progress": {"changed": False, "changes": []},
+            "failed_actions": [{"action": "complete_quest", "reason": "not_in_log"}],
+        }
+    )
+    timed_out = diagnose_policy_report(
+        {
+            "reason": "timeout",
+            "result": None,
+            "progress": {"changed": False, "changes": []},
+        }
+    )
+
+    assert any("target was still alive" in note for note in alive)
+    assert any("No lootable corpse" in note for note in no_corpse)
+    assert any("reply['quests']" in note for note in quest)
+    assert any("does not accept" in note for note in dialog)
+    assert any("observed a quest dialog" in note for note in observed)
+    assert any("no new offer" in note for note in no_new)
+    assert any("not currently in g.quest_log" in note for note in not_in_log)
+    assert any("hit its time limit" in note for note in timed_out)
+
+
+def test_situation_summary_classifies_observed_blockers_without_choosing_a_route():
+    client_state = {
+        "me": {"map": 0},
+        "nearby": [],
+        "visible_quest_givers": [],
+        "current_quest_offers": [],
+    }
+    quest = {
+        "quest_id": 457,
+        "title": "The Balance of Nature",
+        "complete": False,
+        "objective_text": "Kill the required creatures.",
+        "speak_with": [],
+        "kill_targets": [{"creature_id": 2032, "count": 5}],
+        "item_targets": [],
+    }
+    map_view = {
+        "map": 0,
+        "discovered_areas": ["Shadowglen"],
+        "zone_map": {
+            "name": "Teldrassil",
+            "subzone": "Shadowglen",
+            "bounds": {"left": 50.0, "right": -50.0, "top": 50.0, "bottom": -50.0},
+            "position": {"percent": [50.0, 40.0], "world": {"x": 10.0, "y": 10.0}},
+            "visited_points": [],
+            "quest_sightings": [],
+        },
+        "world_map": {"continent": "Kalimdor", "position": {"percent": [40.0, 10.0]}},
+    }
+    details = {"457": {"details": "They live near the road."}}
+
+    unseen = summarize_situation(
+        client_state,
+        [quest],
+        details,
+        map_view,
+        [
+            {
+                "turn": 10,
+                "report": {
+                    "result": {"result": "target_not_observed"},
+                    "progress": {"changed": False, "changes": [], "moved_yards": 0},
+                },
+            }
+        ],
+    )
+    combat = summarize_situation(
+        client_state,
+        [quest],
+        details,
+        map_view,
+        [
+            {
+                "turn": 11,
+                "report": {
+                    "result": {"result": "failed", "reason": "no_lootable_corpse_observed"},
+                    "progress": {"changed": True, "changes": ["combat"], "moved_yards": 0},
+                },
+            }
+        ],
+    )
+    complete = summarize_situation(
+        client_state, [{**quest, "complete": True}], details, map_view, []
+    )
+
+    assert unseen["likely_blocker"] == "target_unseen_and_no_search_movement"
+    assert unseen["active_quests"][0]["objective_text"] == "Kill the required creatures."
+    assert unseen["active_quests"][0]["directions"] == "They live near the road."
+    assert unseen["location"]["zone_frame_edges_yards"] == {
+        "north_yards": 40.0,
+        "south_yards": 60.0,
+        "west_yards": 40.0,
+        "east_yards": 60.0,
+    }
+    assert combat["likely_blocker"] == "combat_not_resolved_before_policy_return"
+    assert complete["likely_blocker"] == "quest_ready_to_turn_in"
 
 
 def test_event_summary_compacts_large_quest_and_dialog_payloads():
@@ -1035,6 +1181,8 @@ def test_runner_periodically_reflects_with_expanded_history_and_retains_memories
                 {
                     "action": "save_reflection",
                     "summary": "Stop repeating the field route and try the east road.",
+                    "diagnosis": "The repeated route stays inside the already-visited field.",
+                    "next_test": "Move to an unvisited map waypoint and re-check sightings.",
                     "memory_updates": [
                         {"kind": "semantic", "text": "The north road loops back"}
                     ],
@@ -1080,8 +1228,11 @@ def test_runner_periodically_reflects_with_expanded_history_and_retains_memories
         assert result.policy_runs == 1 and result.reflections == 1
         reflection_request = backend.requests[1]
         assert "long-term reasoning" in reflection_request[0]["content"]
+        assert "next_test" in reflection_request[0]["content"]
         reflection_context = json.loads(reflection_request[1]["content"])
         assert reflection_context["mode"] == "long_term_reasoning"
+        assert "current_state" in reflection_context and "client_state" not in reflection_context
+        assert "quest_details" in reflection_context
         assert len(reflection_context["episode_history"]) == 12
         assert len(reflection_context["memories"]) == 6
         assert len(reflection_context["long_term_memories"]) == 1
@@ -1096,7 +1247,15 @@ def test_runner_periodically_reflects_with_expanded_history_and_retains_memories
         assert memory.recent_reflections()[0]["summary"] == (
             "Stop repeating the field route and try the east road."
         )
+        assert memory.recent_reflections()[0]["diagnosis"] == (
+            "The repeated route stays inside the already-visited field."
+        )
+        assert memory.recent_reflections()[0]["next_test"] == (
+            "Move to an unvisited map waypoint and re-check sightings."
+        )
         assert memory.recent_reflections()[0]["model_turns"] == 2
+        assert memory.recent_reflections()[0]["strategy_updated"] is True
+        assert memory.recent_reflections()[0]["duration_seconds"] >= 0.0
         assert memory.strategy == {
             "intent": "Take the east road",
             "plan": ["Leave the field", "Follow the east road"],
@@ -1105,10 +1264,30 @@ def test_runner_periodically_reflects_with_expanded_history_and_retains_memories
         assert "The north road loops back" in {
             item["text"] for item in memory.long_term_memories()
         }
-        assert len(client.journal.query(["long_term_reasoning"])) == 1
+        reflected = client.journal.query(["long_term_reasoning"])
+        assert len(reflected) == 1
+        assert reflected[0]["diagnosis"] == (
+            "The repeated route stays inside the already-visited field."
+        )
+        assert reflected[0]["next_test"] == (
+            "Move to an unvisited map waypoint and re-check sightings."
+        )
         next_context = json.loads(backend.requests[3][1]["content"])
         assert next_context["strategy"]["intent"] == "Take the east road"
         assert next_context["long_term_memories"][0]["text"] == "The north road loops back"
+        assert "map_view" in next_context
+        assert next_context["last_reflection"]["turns_ago"] == 0
+        assert next_context["last_reflection"]["next_test"] == (
+            "Move to an unvisited map waypoint and re-check sightings."
+        )
+        assert "last_reflection" in backend.requests[3][0]["content"]
+        assert "already-visited field" in backend.requests[3][0]["content"]
+        assert next_context["host_feedback"]["last_reflection"]["next_test"] == (
+            "Move to an unvisited map waypoint and re-check sightings."
+        )
+        assert client.agent_status["reasoning"][-1]["next_test"] == (
+            "Move to an unvisited map waypoint and re-check sightings."
+        )
         memory.close()
 
     asyncio.run(scenario())

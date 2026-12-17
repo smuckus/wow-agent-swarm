@@ -119,12 +119,33 @@ def test_map_view_projects_zone_and_world_from_client_observations(tmp_path):
         [40.0, 40.0],
     ]
     assert zone["quest_sightings"][0]["percent"] == [75.0, 25.0]
-    assert zone["known_subzones"] == ["Test Subzone", "Test Zone"]
+    assert zone["discovered_subzones"] == ["Test Subzone"]
+    assert zone["subzones"] == [
+        {
+            "area_id": 11,
+            "name": "Test Subzone",
+            "percent": [50.0, 50.0],
+            "cells": 16,
+        }
+    ]
 
     world = view["world_map"]
     assert world["available"] is True and world["continent"] == "Eastern Kingdoms"
     assert world["position"]["percent"] == [49.0, 49.0]
-    assert [item["name"] for item in world["known_zones"]] == ["Test Zone", "Neighbor Zone"]
+    assert [item["name"] for item in world["discovered_zone_locations"]] == [
+        "Test Zone",
+        "Neighbor Zone",
+    ]
+    assert all(
+        item["percent"] == [50.0, 50.0] for item in world["discovered_zone_locations"]
+    )
+
+    state["spatial"]["explored_area_flags"] = []
+    undiscovered = build_map_view(state, route=route, data_dir=data_dir)
+    assert undiscovered["zone_map"]["discovered_subzones"] == []
+    assert [
+        item["name"] for item in undiscovered["world_map"]["discovered_zone_locations"]
+    ] == ["Test Zone"]
 
     zone_url = zone_map_url(state, route=route, data_dir=data_dir)
     world_url = world_map_url(state, route=route, data_dir=data_dir)

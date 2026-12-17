@@ -119,7 +119,13 @@ reason/duration/result, logs and failed actions. Expand **Running policy** to
 read the source currently executing, including the source of a saved skill.
 After execution it stays available under **Last policy**, and an open preview
 stays open. Previews show up to 6,000 characters and may be omitted from large
-telemetry reports. A compact, scrollable **Agent
+telemetry reports. A dedicated, scrollable **Long-term reasoning** journal shows
+each completed reflection turn with its summary, diagnosis, concrete next test,
+model-call count, memory writes, strategy update and duration. The same events
+also appear in the **Agent feed**, and an in-progress reflection is indicated by
+the `long term reasoning` phase badge and journal status. The inspector pane is
+wider on desktop so these logs are easier to read, with independently scrolling
+journal and feed areas. A compact, scrollable **Agent
 feed** contains that character's new goal, plan, status, decision,
 policy-result and communication entries. Repeated one-second snapshots are
 deduplicated; only meaningful changes append a line. Each in-memory history is
