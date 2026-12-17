@@ -9,7 +9,7 @@ from wowswarm.client import packets
 from wowswarm.client.client import HeadlessClient
 from wowswarm.client.loot import LootResponse
 from wowswarm.client.objects import F, Position, WorldObject
-from wowswarm.client.world import parse_body
+from wowswarm.client.world import Packet, parse_body
 from wowswarm.config import ServerSettings
 
 
@@ -59,6 +59,120 @@ def client_with_unit():
     client.position = Position(0, 0, 0)
     client.objects.objects[2] = WorldObject(2, "creature", {F.UNIT_HEALTH: 10})
     return client
+
+
+def parse_client_message(message_type, body):
+    async def parse():
+        reader = asyncio.StreamReader()
+        reader.feed_data(body)
+        reader.feed_eof()
+        message = await message_type.read(reader, len(body))
+        assert reader.at_eof()
+        return message
+
+    return asyncio.run(parse())
+
+
+@pytest.mark.parametrize(
+    ("opcode", "message_type", "counter"),
+    [
+        (0xE8, wm.SMSG_FORCE_MOVE_ROOT, 23),
+        (0xEA, wm.SMSG_FORCE_MOVE_UNROOT, 24),
+    ],
+)
+def test_forced_root_packets_use_the_packed_guid_wire_layout(opcode, message_type, counter):
+    body = packets.pack_guid(0x1234) + struct.pack("<I", counter)
+    packet = asyncio.run(parse_body(opcode, body))
+    assert packet.error is None
+    assert isinstance(packet.message, message_type)
+    assert packet.message.guid == 0x1234 and packet.message.counter == counter
+
+
+def test_spline_root_notification_uses_the_packed_guid_wire_layout():
+    packet = asyncio.run(parse_body(0x31A, packets.pack_guid(0x1234)))
+    assert packet.error is None
+    assert isinstance(packet.message, wm.SMSG_SPLINE_MOVE_ROOT)
+    assert packet.message.guid == 0x1234
+
+
+def test_forced_speed_change_is_applied_and_acknowledged_with_the_wire_state():
+    client = client_with_unit()
+    client._movement_flags = packets.MOVEFLAG_FORWARD
+    sent = []
+
+    class Connection:
+        def send(self, opcode, body):
+            sent.append((opcode, body))
+
+    client.conn = Connection()
+    client._dispatch(
+        Packet(
+            0xE2,
+            b"",
+            wm.SMSG_FORCE_RUN_SPEED_CHANGE(guid=1, move_event=17, speed=10.5),
+        )
+    )
+
+    assert client.run_speed == 10.5
+    assert [opcode for opcode, _ in sent] == [packets.CMSG_FORCE_RUN_SPEED_CHANGE_ACK]
+    opcode, body = sent[0]
+    assert opcode == 0xE3
+    ack = parse_client_message(wm.CMSG_FORCE_RUN_SPEED_CHANGE_ACK, body)
+    assert ack.guid == 1
+    assert ack.counter == 17
+    assert ack.info.flags.value == packets.MOVEFLAG_FORWARD
+    assert ack.new_speed == 10.5
+
+
+def test_forced_root_interrupts_motion_and_both_root_acks_carry_the_right_flags():
+    client = client_with_unit()
+    client._movement_flags = packets.MOVEFLAG_FORWARD
+    sent = []
+
+    class Connection:
+        def send(self, opcode, body):
+            sent.append((opcode, body))
+
+    client.conn = Connection()
+    client._dispatch(Packet(0xE8, b"", wm.SMSG_FORCE_MOVE_ROOT(guid=1, counter=21)))
+
+    assert client._move_interrupted
+    root_opcode, root_body = sent[0]
+    assert root_opcode == packets.CMSG_FORCE_MOVE_ROOT_ACK
+    root = parse_client_message(wm.CMSG_FORCE_MOVE_ROOT_ACK, root_body)
+    assert root.guid == 1 and root.movement_counter == 21
+    assert root.info.flags.value == packets.MOVEFLAG_ROOT
+
+    client._dispatch(Packet(0xEA, b"", wm.SMSG_FORCE_MOVE_UNROOT(guid=1, counter=22)))
+
+    unroot_opcode, unroot_body = sent[1]
+    assert unroot_opcode == packets.CMSG_FORCE_MOVE_UNROOT_ACK
+    unroot = parse_client_message(wm.CMSG_FORCE_MOVE_UNROOT_ACK, unroot_body)
+    assert unroot.guid == 1 and unroot.movement_counter == 22
+    assert unroot.info.flags.value == 0
+
+
+def test_forced_movement_flag_ack_reports_whether_the_client_applied_it():
+    client = client_with_unit()
+    sent = []
+
+    class Connection:
+        def send(self, opcode, body):
+            sent.append((opcode, body))
+
+    client.conn = Connection()
+    client._dispatch(Packet(0xDE, b"", wm.SMSG_MOVE_WATER_WALK(guid=1, counter=23)))
+    client._dispatch(Packet(0xDF, b"", wm.SMSG_MOVE_LAND_WALK(guid=1, counter=24)))
+
+    assert [opcode for opcode, _ in sent] == [0x2D0, 0x2D0]
+    applied = []
+    for _, body in sent:
+        ack = parse_client_message(wm.CMSG_MOVE_WATER_WALK_ACK, body)
+        applied.append((ack.movement_counter, ack.apply, ack.info.flags.value))
+    assert applied == [
+        (23, True, packets.MOVEFLAG_WATERWALKING),
+        (24, False, 0),
+    ]
 
 
 def test_spell_launch_journals_misses_and_learned_spells():

@@ -64,6 +64,7 @@ a time `t`, a `kind`, and data. Current kinds:
 | `raid_target`, `raid_targets` | A raid icon change or full set, filtered to currently visible units |
 | `cinematic_skipped` | A new character's intro cinematic was skipped |
 | `teleported` | The server moved the character |
+| `movement_speed_forced`, `movement_flag_forced` | The server changed movement speed, root, water-walk, hover or fall state |
 | `unparsed`, `client_error` | A message that failed to parse or handle (should not happen) |
 
 `journal.query(kinds, since, until)` filters events; summaries for the model
@@ -107,6 +108,13 @@ measured along the ground; climbing does not slow a runner.
 
 Incoming batched movement messages are unpacked and handled in order, just like
 individual updates. Creature stop messages clear their announced motion.
+
+The server can also force a speed change or a movement state such as root,
+water-walk, hover or slow-fall. The client applies the new state and sends the
+matching acknowledgement with its current movement block. A root interrupts
+local route progress and clears the moving flags, as a real client stops moving
+when rooted. Missing these acknowledgements makes VMaNGOS report the character
+to its movement anticheat.
 
 A new character's first login plays the intro cinematic, during which the
 server shows the player the cinematic's view and nearby players do not see its

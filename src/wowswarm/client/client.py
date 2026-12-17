@@ -90,6 +90,8 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         self.map_id: int | None = None
         self.position: Position | None = None
         self.run_speed = DEFAULT_RUN_SPEED
+        self._forced_movement_flags = 0
+        self._movement_flags = 0
         self.race: int = 1
 
         self._tasks: list[asyncio.Task] = []
@@ -274,6 +276,8 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         self.objects.clear()
         self.position = None
         self.map_id = None
+        self._forced_movement_flags = 0
+        self._movement_flags = 0
         self._last_movement_at = -math.inf
         self._move_interrupted = False
         self._reset_gameplay_observations()
@@ -437,6 +441,107 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
             return
         p = m.info.position
         self.objects.move(m.guid, Position(p.x, p.y, p.z, m.info.orientation))
+
+    def _send_forced_movement_ack(self, opcode: int, counter: int, value=None) -> None:
+        if self.conn is None or self.guid is None or self.position is None:
+            return
+        assert self.conn is not None
+        self._last_movement_at = time.monotonic()
+        self.conn.send(
+            opcode,
+            packets.forced_movement_ack(self.guid, counter, self._movement_info(), value),
+        )
+
+    def _on_forced_speed_change(self, m, opcode: int, *, run: bool = False) -> None:
+        if m.guid != self.guid:
+            return
+        if run:
+            self.run_speed = m.speed
+        self._send_forced_movement_ack(opcode, m.move_event, float(m.speed))
+        self.journal.record("movement_speed_forced", counter=m.move_event, speed=round(m.speed, 3))
+
+    def _on_SMSG_FORCE_RUN_SPEED_CHANGE(self, m) -> None:
+        self._on_forced_speed_change(m, packets.CMSG_FORCE_RUN_SPEED_CHANGE_ACK, run=True)
+
+    def _on_SMSG_FORCE_RUN_BACK_SPEED_CHANGE(self, m) -> None:
+        self._on_forced_speed_change(m, packets.CMSG_FORCE_RUN_BACK_SPEED_CHANGE_ACK)
+
+    def _on_SMSG_FORCE_SWIM_SPEED_CHANGE(self, m) -> None:
+        self._on_forced_speed_change(m, packets.CMSG_FORCE_SWIM_SPEED_CHANGE_ACK)
+
+    def _on_SMSG_FORCE_WALK_SPEED_CHANGE(self, m) -> None:
+        self._on_forced_speed_change(m, packets.CMSG_FORCE_WALK_SPEED_CHANGE_ACK)
+
+    def _on_SMSG_FORCE_SWIM_BACK_SPEED_CHANGE(self, m) -> None:
+        self._on_forced_speed_change(m, packets.CMSG_FORCE_SWIM_BACK_SPEED_CHANGE_ACK)
+
+    def _on_SMSG_FORCE_TURN_RATE_CHANGE(self, m) -> None:
+        self._on_forced_speed_change(m, packets.CMSG_FORCE_TURN_RATE_CHANGE_ACK)
+
+    def _on_forced_movement_flag(
+        self,
+        m,
+        opcode: int,
+        flag: int,
+        apply: bool,
+        *,
+        ack_apply: bool = True,
+    ) -> None:
+        if m.guid != self.guid:
+            return
+        if apply:
+            self._forced_movement_flags |= flag
+        else:
+            self._forced_movement_flags &= ~flag
+        if apply and flag == packets.MOVEFLAG_ROOT:
+            self._move_interrupted = True
+            self._movement_flags &= ~packets.MOVEFLAG_MASK_MOVING
+        self._send_forced_movement_ack(opcode, m.counter, int(apply) if ack_apply else None)
+        self.journal.record("movement_flag_forced", flag=flag, apply=apply, counter=m.counter)
+
+    def _on_SMSG_FORCE_MOVE_ROOT(self, m) -> None:
+        self._on_forced_movement_flag(
+            m,
+            packets.CMSG_FORCE_MOVE_ROOT_ACK,
+            packets.MOVEFLAG_ROOT,
+            True,
+            ack_apply=False,
+        )
+
+    def _on_SMSG_FORCE_MOVE_UNROOT(self, m) -> None:
+        self._on_forced_movement_flag(
+            m,
+            packets.CMSG_FORCE_MOVE_UNROOT_ACK,
+            packets.MOVEFLAG_ROOT,
+            False,
+            ack_apply=False,
+        )
+
+    def _on_SMSG_MOVE_WATER_WALK(self, m) -> None:
+        self._on_forced_movement_flag(
+            m, packets.CMSG_MOVE_WATER_WALK_ACK, packets.MOVEFLAG_WATERWALKING, True
+        )
+
+    def _on_SMSG_MOVE_LAND_WALK(self, m) -> None:
+        self._on_forced_movement_flag(
+            m, packets.CMSG_MOVE_WATER_WALK_ACK, packets.MOVEFLAG_WATERWALKING, False
+        )
+
+    def _on_SMSG_MOVE_FEATHER_FALL(self, m) -> None:
+        self._on_forced_movement_flag(
+            m, packets.CMSG_MOVE_FEATHER_FALL_ACK, packets.MOVEFLAG_SAFE_FALL, True
+        )
+
+    def _on_SMSG_MOVE_NORMAL_FALL(self, m) -> None:
+        self._on_forced_movement_flag(
+            m, packets.CMSG_MOVE_FEATHER_FALL_ACK, packets.MOVEFLAG_SAFE_FALL, False
+        )
+
+    def _on_SMSG_MOVE_SET_HOVER(self, m) -> None:
+        self._on_forced_movement_flag(m, packets.CMSG_MOVE_HOVER_ACK, packets.MOVEFLAG_HOVER, True)
+
+    def _on_SMSG_MOVE_UNSET_HOVER(self, m) -> None:
+        self._on_forced_movement_flag(m, packets.CMSG_MOVE_HOVER_ACK, packets.MOVEFLAG_HOVER, False)
 
     def _on_SMSG_COMPRESSED_MOVES(self, m) -> None:
         # The server batches ordinary movement messages when many units move nearby.
@@ -631,12 +736,20 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         await self.conn.drain()
         self.journal.record("said", message=message)
 
+    def _movement_info(self) -> packets.MovementInfo:
+        """The movement block the client would send in its current state."""
+        assert self.position is not None
+        flags = self._movement_flags | self._forced_movement_flags
+        if flags & packets.MOVEFLAG_ROOT:
+            flags &= ~packets.MOVEFLAG_MASK_MOVING
+        p = self.position
+        return packets.MovementInfo(p.x, p.y, p.z, p.orientation, self._ms(), flags)
+
     def _movement(self, flags: int) -> bytes:
         """The body of a movement message about to be sent."""
-        assert self.position is not None
+        self._movement_flags = flags
         self._last_movement_at = time.monotonic()
-        p = self.position
-        return packets.MovementInfo(p.x, p.y, p.z, p.orientation, self._ms(), flags).pack()
+        return self._movement_info().pack()
 
     async def move_to(self, x: float, y: float, z: float, pathfind: bool = True) -> dict:
         """Run to (x, y, z) the way a real client does: start, a heartbeat every 0.5 s,

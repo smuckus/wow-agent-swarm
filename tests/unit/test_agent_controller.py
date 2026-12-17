@@ -151,6 +151,29 @@ def test_model_context_compacts_world_data_and_refreshes_accepted_quest_objectiv
     asyncio.run(scenario())
 
 
+def test_model_context_waits_for_the_client_object_to_return_after_a_map_change(tmp_path):
+    async def scenario():
+        client = offline_client()
+        me = client.objects.objects.pop(1)
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        runner = AgentRunner(
+            client,
+            ScriptedBackend([]),
+            memory,
+            goal="Continue after entering the instance",
+        )
+
+        task = asyncio.create_task(runner._client_state())
+        await asyncio.sleep(0.05)
+        assert not task.done()
+        client.objects.objects[1] = me
+        state = await asyncio.wait_for(task, 1)
+        assert state["me"]["guid"] == "0x0000000000000001"
+        memory.close()
+
+    asyncio.run(scenario())
+
+
 def test_quest_target_summary_reads_delivery_and_kill_objectives():
     delivery = {
         "objective_text": "Speak with Marshal McBride.",
@@ -375,6 +398,165 @@ def test_disconnect_interrupts_a_running_policy_then_reconnects_before_continuin
         assert episode["report"]["reason"] == "interrupted"
         assert episode["report"]["detail"] == "the game server disconnected"
         assert client.journal.query(["reconnected"])
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_incoming_melee_only_wakes_a_policy_that_is_not_already_fighting(tmp_path):
+    async def scenario():
+        client = offline_client()
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend(
+            [
+                {
+                    "action": "run_policy",
+                    "intent": "Fight until the current target is gone",
+                    "policy": (
+                        "async def policy(g):\n    g.log('fighting')\n    await g.sleep(30)\n"
+                    ),
+                },
+                {"action": "finish", "summary": "The target is gone"},
+            ]
+        )
+        runner = AgentRunner(
+            client,
+            backend,
+            memory,
+            goal="Defeat a creature",
+            limits=AgentLimits(wake_on_low_health=False, attack_wake_cooldown=0.0),
+        )
+        client.attacking = 99
+        task = asyncio.create_task(runner.run(max_model_calls=2))
+        assert await client.wait_until(lambda: client.journal.query(["policy_log"]))
+        hit = {
+            "kind": "melee",
+            "attacker": "0x0000000000000063",
+            "target": "0x0000000000000001",
+        }
+        client.journal.record(**hit)
+        await asyncio.sleep(0.05)
+        assert not task.done()
+
+        client.attacking = None
+        client.journal.record(**hit)
+        result = await asyncio.wait_for(task, 5)
+        assert result.reason == "model_finished"
+        interrupted = memory.recent_episodes()[0]["report"]
+        assert interrupted["reason"] == "interrupted"
+        assert interrupted["detail"] == "this character was attacked"
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_repeated_combat_events_wait_for_the_attention_cooldown(tmp_path):
+    async def scenario():
+        client = offline_client()
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend(
+            [
+                {
+                    "action": "run_policy",
+                    "intent": "Advance until attacked",
+                    "policy": (
+                        "async def policy(g):\n    g.log('advancing')\n    await g.sleep(30)\n"
+                    ),
+                },
+                {
+                    "action": "run_policy",
+                    "intent": "Respond to combat",
+                    "policy": (
+                        "async def policy(g):\n    g.log('responding')\n    await g.sleep(30)\n"
+                    ),
+                },
+                {"action": "finish", "summary": "Combat was handled"},
+            ]
+        )
+        runner = AgentRunner(
+            client,
+            backend,
+            memory,
+            goal="Handle one combat encounter",
+            limits=AgentLimits(
+                wake_on_low_health=False,
+                attack_wake_cooldown=0.5,
+            ),
+        )
+        task = asyncio.create_task(runner.run(max_model_calls=3))
+        assert await client.wait_until(lambda: len(client.journal.query(["policy_log"])) == 1)
+        hit = {
+            "kind": "melee",
+            "attacker": "0x0000000000000063",
+            "target": "0x0000000000000001",
+        }
+        client.journal.record(**hit)
+        assert await client.wait_until(lambda: len(client.journal.query(["policy_log"])) == 2)
+
+        client.journal.record(**hit)
+        await asyncio.sleep(0.01)
+        assert not task.done()
+        await asyncio.sleep(0.51)
+        client.journal.record(**hit)
+
+        result = await asyncio.wait_for(task, 5)
+        assert result.reason == "model_finished"
+        assert [episode["report"]["reason"] for episode in memory.recent_episodes()[-2:]] == [
+            "interrupted",
+            "interrupted",
+        ]
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_a_visible_party_member_being_attacked_wakes_the_policy(tmp_path):
+    async def scenario():
+        client = offline_client()
+        client.objects.objects[2] = WorldObject(
+            2, "player", name="Ragokara", position=Position(5, 0, 0)
+        )
+        client._group = {
+            "group_type": "party",
+            "leader": 1,
+            "members": [
+                {"guid": 1, "name": "Kalore", "online": True, "flags": 0},
+                {"guid": 2, "name": "Ragokara", "online": True, "flags": 0},
+            ],
+        }
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend(
+            [
+                {
+                    "action": "run_policy",
+                    "intent": "Travel with the party",
+                    "policy": (
+                        "async def policy(g):\n    g.log('travelling')\n    await g.sleep(30)\n"
+                    ),
+                },
+                {"action": "finish", "summary": "The party returned to safety"},
+            ]
+        )
+        runner = AgentRunner(
+            client,
+            backend,
+            memory,
+            goal="Travel with the party",
+            limits=AgentLimits(wake_on_low_health=False),
+        )
+        task = asyncio.create_task(runner.run(max_model_calls=2))
+        assert await client.wait_until(lambda: client.journal.query(["policy_log"]))
+        client.journal.record(
+            "melee",
+            attacker="0x0000000000000063",
+            target="0x0000000000000002",
+        )
+        result = await asyncio.wait_for(task, 5)
+
+        assert result.reason == "model_finished"
+        interrupted = memory.recent_episodes()[0]["report"]
+        assert interrupted["reason"] == "interrupted"
+        assert interrupted["detail"] == "a nearby party member was attacked"
         memory.close()
 
     asyncio.run(scenario())

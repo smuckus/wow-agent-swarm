@@ -128,6 +128,13 @@ The leader can invite only player objects currently visible within 25 yards; the
 four other agents wait through their own clients and accept. VMaNGOS then shows
 one group containing all five characters and the configured leader.
 
+`tests/server/test_m5_dungeon.py` uses the same supervisor for a party in
+Ragefire Chasm. GM setup places the disposable, already-grouped characters in
+the dungeon; navigation and combat still run through the normal client and
+policy API. The test captures the shared instance from saved server state while
+the characters are connected and requires every client to observe the same
+Oggleflint GUID at zero health.
+
 ## What one model call sees
 
 At the start of every call the controller builds a detached, client-only view:
@@ -163,9 +170,11 @@ There is no API that lists another agent's directory or memories (R11).
 The model writes `async def policy(g): ...` source. It runs in the existing
 sandboxed process, with only `GameAPI` and the safe imports available. The
 controller interrupts a running policy when the client hears nearby `/say`,
-receives mail, gets a nearby party invite, is attacked, falls below 35% health,
-dies, or disconnects. The next model call receives the interrupt reason and the
-observations that caused it (R25-R27).
+receives mail, gets a nearby party invite, is attacked, sees a party member
+within 25 yards attacked, falls below 35% health, dies, or disconnects. Combat
+attention is debounced for 10 seconds so one pull does not repeatedly interrupt
+the policy already responding to it. The next model call receives the interrupt
+reason and the observations that caused it (R25-R27).
 
 If the inference server is temporarily unavailable, the agent records a pause,
 keeps the client and memory intact, backs off, and resumes when a model reply
