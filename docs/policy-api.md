@@ -26,7 +26,7 @@ Movement always uses pathfinding. Combat, loot, quest, gossip and mail controls
 have the signatures and structured results documented in `headless-client.md`.
 Only explicitly allowlisted actions are forwarded; connection management,
 credentials, raw packets, GM tools and arbitrary client methods are not API
-controls. Item use is not implemented by this facade yet.
+controls.
 
 Parties follow the in-person rule (REQUIREMENTS.md R5a):
 
@@ -54,6 +54,29 @@ enters the journal. `party` always has `group_type`, `leader`, `members` and
 `invitation`. Members outside visibility retain only membership/status fields;
 their `position`, `health` and `zone` are omitted until the client sees them
 again. `raid_targets` likewise contains icons only for currently visible units.
+
+Items are selected from `g.inventory`, which returns detached observations with
+`guid`, `entry`, `type` and observed stack `count`. The client resolves an item
+GUID to its current bag and slot from its own player and container update
+fields; policies cannot supply a raw slot:
+
+```python
+item = next(item for item in g.inventory if item["entry"] == 117)
+result = await g.use_item(int(item["guid"], 16))
+print(result)  # launched/started, or failed with the server's reason
+
+unit = g.nearest(type="player", radius=30)
+if unit and item["count"]:
+    await g.use_item(int(item["guid"], 16), target=int(unit["guid"], 16))
+```
+
+An explicit target must be a currently visible unit; unseen GUIDs return
+`not_visible` without sending anything. `use_item` returns when the server
+starts or launches the item spell, or when it reports an inventory or spell
+failure. Item charges, cooldowns and spell effects may complete later. A timeout
+is an unknown outcome; the next inventory and journal observations show what the
+server actually did. `spell_index` defaults to zero and selects one of the item's
+five on-use spell slots when needed.
 
 `GameAPI` itself is not a Python sandbox: agent-written policies run through the
 policy runtime below, which never gives them the facade or the client object.

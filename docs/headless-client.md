@@ -54,6 +54,7 @@ a time `t`, a `kind`, and data. Current kinds:
 | `unit_changed`, `attack_started`, `attack_stopped`, `melee` | Health/resources/flags and melee combat observed nearby |
 | `cast_started`, `spell_launched`, `spell_damage` | Casting, hits/misses and spell damage observed nearby |
 | `loot_opened`, `loot_removed`, `loot_closed`, `money_looted`, `item_received` | Loot windows, removed slots and received items/money |
+| `item_changed`, `item_use_result` | Inventory stack/charge/durability changes and server-accepted item use |
 | `dialog`, `dialog_closed`, `npc_text`, `questgiver_status`, `quest_info` | NPC dialogue, gossip options and quest text received |
 | `quest_log`, `quest_accepted`, `quest_abandoned` | This character's quest log and confirmed changes |
 | `quest_kill`, `quest_item`, `quest_complete`, `quest_failed`, `quest_rewarded`, `xp_gained` | Objective credit, completion, failures and rewards |
@@ -264,6 +265,28 @@ DBC text support and currently return `template_text_unavailable`.
 Mail text, subjects and observed sender names are retained in the journal.
 Test characters and postage obey the economy-neutral setup rule (R28).
 
+## Items (M2)
+
+`client.inventory` lists the item and container objects this client received,
+with their entry, type and observed stack count. The server does not send a
+bag/slot pair on the item itself: the client derives it from the item GUIDs in
+the player's equipment, backpack and bag-slot fields, then from the slot fields
+of each observed container. `CMSG_USE_ITEM` is built from that derived position.
+
+`await client.use_item(guid, target=None, spell_index=0)` accepts only an item
+currently found at one of those positions. An optional target must currently
+be a visible unit. The client waits for the first concrete server outcome:
+`SMSG_SPELL_START` or `SMSG_SPELL_GO` from this character, an inventory failure,
+or a spell failure with its reason. A successful call has not necessarily waited
+for a cast or the spell's effect; stack and charge changes arrive later through
+ordinary item updates and appear as `item_changed` events plus the next
+`client.inventory` snapshot.
+
+Bag and slot constants follow the 1.12 protocol: bag 255 is the equipment or
+backpack directly on the player, bag slots 19 through 22 identify equipped
+containers, and items in a container use that bag slot plus the container's own
+zero-based slot. The policy API exposes GUIDs and counts rather than raw slots.
+
 ## Parties and raid targets (M2)
 
 The client implements the in-person party rule (REQUIREMENTS.md R5a) on top of
@@ -310,7 +333,8 @@ way: an update or full set survives only for units currently in the object set.
 
 `tests/unit/client/` covers message layouts, parsing, objects and the journal.
 `tests/server/test_m1_client.py`, `test_m2_navigation.py`, `test_m2_combat.py`,
-`test_m2_quests.py`, `test_m2_mail.py` and `test_m2_parties.py` run real clients
+`test_m2_quests.py`, `test_m2_mail.py`, `test_m2_parties.py` and
+`test_m2_item_use.py` run real clients
 against the server and check the results in the server's databases, or with a
 second client as an observer (R21):
 
@@ -338,6 +362,8 @@ second client as an observer (R21):
 - an in-range invitation and acceptance producing a party in the character database
 - a remote invitation being declined without reaching the recipient's journal
 - party stats and raid icons for an out-of-sight member being received and filtered
+- a starting food item being consumed through its spell, with the saved stack
+  count checked in the database and an unusable item returning the server reason
 
 The `world` fixture in `tests/conftest.py` gives each scenario fresh accounts
 and characters, and removes them afterwards.

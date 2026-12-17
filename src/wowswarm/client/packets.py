@@ -30,6 +30,7 @@ CMSG_PING = 0x1DC
 CMSG_AUTH_SESSION = 0x1ED
 CMSG_SET_ACTIVE_MOVER = 0x26A
 CMSG_COMPLETE_CINEMATIC = 0x0FC
+CMSG_USE_ITEM = 0x0AB
 CMSG_GROUP_INVITE = 0x06E
 CMSG_GROUP_ACCEPT = 0x072
 CMSG_GROUP_DECLINE = 0x073
@@ -131,6 +132,15 @@ def guid_body(guid: int) -> bytes:
 def cast_spell(spell: int, target: int | None = None) -> bytes:
     # Vanilla has no cast counter; UNIT targets use a packed GUID and a u16 mask.
     return struct.pack("<IH", spell, 0 if target is None else 2) + (
+        b"" if target is None else pack_guid(target)
+    )
+
+
+def use_item(
+    bag_index: int, bag_slot: int, spell_index: int = 0, target: int | None = None
+) -> bytes:
+    # Vanilla has no cast counter. Unit targets use a packed GUID and a u16 mask.
+    return struct.pack("<BBBH", bag_index, bag_slot, spell_index, 0 if target is None else 2) + (
         b"" if target is None else pack_guid(target)
     )
 

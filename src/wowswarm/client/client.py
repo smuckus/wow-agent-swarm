@@ -28,6 +28,7 @@ import wow_world_messages.vanilla as wm
 from wowswarm.client import packets
 from wowswarm.client.auth import LoginSession, login
 from wowswarm.client.gameplay import GameplayMixin
+from wowswarm.client.items import ItemMixin
 from wowswarm.client.journal import Journal
 from wowswarm.client.mail import MailMixin
 from wowswarm.client.objects import (
@@ -67,7 +68,7 @@ class ClientError(Exception):
     pass
 
 
-class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin):
+class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin):
     def __init__(
         self,
         settings: ServerSettings,
@@ -351,6 +352,8 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin):
                     }
                     if changed.keys() & keys:
                         self.journal.record("unit_changed", guid=f"0x{obj.guid:016X}", **stats)
+                if obj is not None and obj.kind in ("item", "container"):
+                    self._observe_item_update(obj, changed)
             elif t == wm.UpdateType.MOVEMENT:
                 pos = position_from_block(update.movement1)
                 if pos is not None:
