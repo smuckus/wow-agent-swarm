@@ -130,26 +130,25 @@ def test_reclaim_corpse_honors_the_server_reclaim_delay():
 def test_spirit_heal_requires_a_visible_healer_and_waits_for_resurrection():
     async def scenario():
         client = dead_client()
-        client.conn = Connection()
+        connection = Connection()
+        client.conn = connection
         client.objects.objects[2] = WorldObject(2, "creature", name="Spirit Healer")
-        confirmation = Packet(0x222, b"", wm.SMSG_SPIRIT_HEALER_CONFIRM(guid=2))
-
-        async def game_request(action, opcode, body, predicate):
-            assert action == "spirit_heal"
-            assert opcode == packets.CMSG_SPIRIT_HEALER_ACTIVATE
-            assert body == struct.pack("<Q", 2) and predicate(confirmation)
-            return confirmation
 
         async def wait_until(condition, timeout=10.0):
             client.objects.get(1).fields[F.UNIT_HEALTH] = 20
             return condition()
 
-        client._game_request = game_request
         client.wait_until = wait_until
         assert await client.spirit_heal(2) == {
             "result": "resurrected",
             "source": "spirit_healer",
         }
+        assert connection.sent == [
+            (
+                packets.CMSG_SPIRIT_HEALER_ACTIVATE,
+                struct.pack("<Q", 2),
+            )
+        ]
         assert (await client.spirit_heal(999))["reason"] == "not_visible"
 
     asyncio.run(scenario())

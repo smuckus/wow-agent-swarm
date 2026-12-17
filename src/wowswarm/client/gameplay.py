@@ -161,19 +161,14 @@ class GameplayMixin:
                 return self._failure("spirit_heal", "not_visible")
             if not self.dead:
                 return {"result": "alive"}
-            packet = await self._game_request(
-                "spirit_heal",
-                packets.CMSG_SPIRIT_HEALER_ACTIVATE,
-                packets.guid_body(guid),
-                lambda packet: (
-                    packet.name == "SMSG_SPIRIT_HEALER_CONFIRM" and packet.message.guid == guid
-                ),
-            )
-            if packet is None:
-                return self._failure("spirit_heal", "timeout")
+            if self.conn is None:
+                return self._failure("spirit_heal", "not_connected")
+            self.conn.send(packets.CMSG_SPIRIT_HEALER_ACTIVATE, packets.guid_body(guid))
+            await self.conn.drain()
+            self.journal.record("spirit_heal_requested", guid=guid)
             if await self.wait_until(
                 lambda: self.me is not None and self.me.fields.get(F.UNIT_HEALTH, 1) > 0,
-                timeout=5.0,
+                timeout=15.0,
             ):
                 self.journal.record("resurrected", source="spirit_healer", guid=guid)
                 self.corpse_reclaim_ready_at = 0.0
