@@ -35,7 +35,9 @@ services:
       WOWSWARM_INFERENCE_TIMEOUT: ${WOWSWARM_INFERENCE_TIMEOUT:-180}
       WOWSWARM_MODEL_TEMPERATURE: ${WOWSWARM_MODEL_TEMPERATURE:-0.2}
       WOWSWARM_MODEL_MAX_TOKENS: ${WOWSWARM_MODEL_MAX_TOKENS:-4096}
+      WOWSWARM_MODEL_MAP_IMAGE: ${WOWSWARM_MODEL_MAP_IMAGE:-0}
       WOWSWARM_MODEL_REASONING_EFFORT: ${WOWSWARM_MODEL_REASONING_EFFORT:-}
+      WOWSWARM_DATA_DIR: /map-data
       TZ: ${TZ:-Etc/UTC}
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -43,6 +45,11 @@ services:
       - ${WOWSWARM_CLIENT_DIR:?set WOWSWARM_CLIENT_DIR to the private client directory}:/game-client:ro
       - ${WOWSWARM_AGENT_CONFIG:?set WOWSWARM_AGENT_CONFIG to the swarm JSON file}:/config/agents.json:ro
       - ${WOWSWARM_AGENT_DATA_DIR:?set WOWSWARM_AGENT_DATA_DIR outside the repository}:/data
+      # Read-only map metadata and optional client art for minimap/zone/world views.
+      - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/mangosd/extracted-data/maps:/map-data/mangosd/extracted-data/maps:ro
+      - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/mangosd/extracted-data/5875/dbc/AreaTable.dbc:/map-data/mangosd/extracted-data/5875/dbc/AreaTable.dbc:ro
+      - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/mangosd/extracted-data/5875/dbc/WorldMapArea.dbc:/map-data/mangosd/extracted-data/5875/dbc/WorldMapArea.dbc:ro
+      - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/dashboard/zone-art:/map-data/dashboard/zone-art:ro
     user: "${WOWSWARM_UID:-1000}:${WOWSWARM_GID:-1000}"
     read_only: true
     tmpfs:

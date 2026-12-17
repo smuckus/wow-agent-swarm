@@ -29,6 +29,26 @@ def test_agent_container_uses_internal_game_hosts_and_a_swappable_inference_url(
     assert "WOWSWARM_INFERENCE_URL: ${WOWSWARM_AGENT_INFERENCE_URL:?" in overlay
 
 
+def test_agent_overlay_supplies_read_only_map_data_and_the_image_flag():
+    overlay = (ROOT / "server" / "compose.agents.yaml").read_text()
+
+    assert "WOWSWARM_MODEL_MAP_IMAGE: ${WOWSWARM_MODEL_MAP_IMAGE:-0}" in overlay
+    assert "WOWSWARM_DATA_DIR: /map-data" in overlay
+    assert "/mangosd/extracted-data/maps:/map-data/mangosd/extracted-data/maps:ro" in overlay
+    for dbc in ("AreaTable.dbc", "WorldMapArea.dbc"):
+        assert (
+            f"/5875/dbc/{dbc}:/map-data/mangosd/extracted-data/5875/dbc/{dbc}:ro" in overlay
+        )
+    assert "/dashboard/zone-art:/map-data/dashboard/zone-art:ro" in overlay
+
+
+def test_local_inference_launcher_sets_a_configurable_context_length():
+    script = (ROOT / "scripts" / "inference").read_text()
+
+    assert 'context_length="${WOWSWARM_OLLAMA_CONTEXT_LENGTH:-32768}"' in script
+    assert 'OLLAMA_CONTEXT_LENGTH="$context_length"' in script
+
+
 def test_server_launcher_can_select_the_agent_compose_overlay():
     script = (ROOT / "scripts" / "server").read_text()
     assert 'agents)  compose -f "$repo/server/compose.agents.yaml" "$@" ;;' in script

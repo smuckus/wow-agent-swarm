@@ -28,6 +28,7 @@ AGENT_PHASES = frozenset(
     {
         "starting",
         "thinking",
+        "long_term_reasoning",
         "running_policy",
         "paused_game",
         "paused_inference",

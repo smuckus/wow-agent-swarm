@@ -14,6 +14,7 @@ command="${1:-status}"
 ollama_bin="${WOWSWARM_OLLAMA_BIN:-$(command -v ollama || true)}"
 host="${WOWSWARM_OLLAMA_HOST:-127.0.0.1:11434}"
 model="${WOWSWARM_MODEL:-qwen2.5-coder:14b}"
+context_length="${WOWSWARM_OLLAMA_CONTEXT_LENGTH:-32768}"
 state_dir="${XDG_RUNTIME_DIR:-/tmp}/wowswarm-$(id -u)"
 pid_file="$state_dir/ollama.pid"
 log_file="$state_dir/ollama.log"
@@ -40,7 +41,8 @@ case "$command" in
     else
       [[ -n "$ollama_bin" ]] || { echo "Ollama is not installed or not on PATH." >&2; exit 1; }
       echo "Starting local inference with $model on the host GPU ..."
-      OLLAMA_HOST="$host" nohup "$ollama_bin" serve >"$log_file" 2>&1 </dev/null &
+      OLLAMA_HOST="$host" OLLAMA_CONTEXT_LENGTH="$context_length" \
+        nohup "$ollama_bin" serve >"$log_file" 2>&1 </dev/null &
       echo $! >"$pid_file"
       wait_healthy 120 || {
         echo "Ollama did not become healthy. See $log_file" >&2

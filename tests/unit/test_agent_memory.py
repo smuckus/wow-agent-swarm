@@ -71,6 +71,57 @@ def test_two_agents_cannot_see_each_others_memory(tmp_path):
     second.close()
 
 
+def test_long_term_memories_and_reflections_persist_without_duplicates(tmp_path):
+    memory = AgentMemory(tmp_path, agent_id="Kalore")
+    memory.save_strategy(
+        intent="Old plan",
+        plan=["Keep trying"],
+        expectation="Something changes",
+        cursor=50.0,
+    )
+    turn = memory.record_reflection(
+        summary="The route loops back to the same field.",
+        context_stats={"episodes": 12},
+        model_turns=3,
+        strategy={
+            "intent": "Search the east road",
+            "plan": ["Leave the field", "Follow the east road"],
+            "expectation": "A new quest giver appears",
+        },
+    )
+    first = memory.add_long_term_memories(
+        [
+            MemoryUpdate("semantic", "The north road loops back to the same field"),
+            MemoryUpdate("procedural", "Check the east road when the field is empty"),
+            MemoryUpdate("invalid", "ignored"),
+        ]
+    )
+    repeated = memory.add_long_term_memories(
+        [MemoryUpdate("semantic", "The north road loops back to the same field")]
+    )
+    memory.close()
+
+    reopened = AgentMemory(tmp_path, agent_id="Kalore")
+    assert reopened.turn == turn == 2
+    assert reopened.journal_cursor == 50.0
+    assert reopened.strategy == {
+        "intent": "Search the east road",
+        "plan": ["Leave the field", "Follow the east road"],
+        "expectation": "A new quest giver appears",
+    }
+    assert len(first) == 2 and repeated == [first[0]]
+    assert {item["text"] for item in reopened.long_term_memories()} == {
+        "The north road loops back to the same field",
+        "Check the east road when the field is empty",
+    }
+    reflection = reopened.recent_reflections()[0]
+    assert reflection["turn"] == 2 and reflection["model_turns"] == 3
+    assert reflection["summary"] == "The route loops back to the same field."
+    assert reflection["strategy"]["intent"] == "Search the east road"
+    assert reflection["context_stats"] == {"episodes": 12}
+    reopened.close()
+
+
 def test_journal_cursor_can_advance_without_replaying_old_observations(tmp_path):
     memory = AgentMemory(tmp_path, agent_id="Kalore")
     memory.advance_journal_cursor(100.0)

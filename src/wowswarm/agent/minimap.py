@@ -18,8 +18,19 @@ def _area_lookup(data_dir: str) -> AreaLookup:
     return AreaLookup(root / "mangosd/extracted-data")
 
 
-def discovery_names(map_id: int | None, flags: list[int] | None) -> list[str]:
-    data_dir = os.environ.get("WOWSWARM_DATA_DIR")
+def _data_dir(value: str | Path | None) -> str | None:
+    if value is not None:
+        return os.path.expanduser(os.fspath(value))
+    return os.environ.get("WOWSWARM_DATA_DIR")
+
+
+def discovery_names(
+    map_id: int | None,
+    flags: list[int] | None,
+    *,
+    data_dir: str | Path | None = None,
+) -> list[str]:
+    data_dir = _data_dir(data_dir)
     if not (data_dir and flags is not None):
         return []
     areas = _area_lookup(data_dir).by_flag
@@ -28,7 +39,9 @@ def discovery_names(map_id: int | None, flags: list[int] | None) -> list[str]:
     ]
 
 
-def minimap_url(client_state: dict) -> str | None:
+def minimap_url(
+    client_state: dict, *, data_dir: str | Path | None = None
+) -> str | None:
     me = client_state.get("me") or {}
     origin = me.get("position")
     if origin is None:
@@ -47,7 +60,7 @@ def minimap_url(client_state: dict) -> str | None:
     image = Image.new("RGB", (size, size), "#16202a")
     draw = ImageDraw.Draw(image)
     flags = spatial.get("explored_area_flags")
-    data_dir = os.environ.get("WOWSWARM_DATA_DIR")
+    data_dir = _data_dir(data_dir)
     if data_dir and flags is not None and isinstance(me.get("map"), int):
         lookup = _area_lookup(data_dir)
         discovered = set(flags)

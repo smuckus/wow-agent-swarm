@@ -129,6 +129,23 @@ class AgentMemory:
                 last_used REAL,
                 last_reason TEXT
             );
+            CREATE TABLE IF NOT EXISTS long_term_memories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created REAL NOT NULL,
+                updated REAL NOT NULL,
+                turn INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                text TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS reflections (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created REAL NOT NULL,
+                turn INTEGER NOT NULL,
+                summary TEXT NOT NULL,
+                strategy TEXT NOT NULL,
+                context_stats TEXT NOT NULL,
+                model_turns INTEGER NOT NULL
+            );
             """
         )
         columns = {row["name"] for row in self._connection.execute("PRAGMA table_info(episodes)")}
@@ -252,6 +269,97 @@ class AgentMemory:
             (max(0, limit),),
         ).fetchall()
         return [dict(row) for row in reversed(rows)]
+
+    def add_long_term_memories(self, updates: list[MemoryUpdate]) -> list[int]:
+        """Upsert distilled reflection lessons without duplicating exact entries."""
+        ids = []
+        now = time.time()
+        turn = self.turn
+        for update in updates:
+            text = update.text.strip()
+            if update.kind not in MEMORY_KINDS or not text:
+                continue
+            existing = self._connection.execute(
+                "SELECT id FROM long_term_memories WHERE kind = ? AND text = ?",
+                (update.kind, text),
+            ).fetchone()
+            if existing is not None:
+                self._connection.execute(
+                    "UPDATE long_term_memories SET updated = ?, turn = ? WHERE id = ?",
+                    (now, turn, existing["id"]),
+                )
+                ids.append(int(existing["id"]))
+                continue
+            cursor = self._connection.execute(
+                "INSERT INTO long_term_memories(created, updated, turn, kind, text) "
+                "VALUES(?, ?, ?, ?, ?)",
+                (now, now, turn, update.kind, text),
+            )
+            ids.append(cursor.lastrowid)
+        self._connection.commit()
+        return ids
+
+    def long_term_memories(self, limit: int = 50) -> list[dict]:
+        rows = self._connection.execute(
+            "SELECT id, created, updated, turn, kind, text FROM long_term_memories "
+            "ORDER BY updated DESC, id DESC LIMIT ?",
+            (max(0, limit),),
+        ).fetchall()
+        return [dict(row) for row in reversed(rows)]
+
+    def record_reflection(
+        self,
+        *,
+        summary: str,
+        context_stats: dict | None = None,
+        model_turns: int = 1,
+        strategy: dict | None = None,
+    ) -> int:
+        """Persist one long-term reasoning turn and optionally revise the strategy."""
+        turn = self.turn + 1
+        current = self.strategy
+        if strategy is not None:
+            plan = strategy.get("plan", current.get("plan", []))
+            current = {
+                "intent": str(strategy.get("intent", current.get("intent", "")))[:1000],
+                "plan": [str(step)[:500] for step in plan][:20],
+                "expectation": str(
+                    strategy.get("expectation", current.get("expectation", ""))
+                )[:1000],
+            }
+            self._set("strategy", current)
+        self._set("turn", turn)
+        self._connection.execute(
+            "INSERT INTO reflections(created, turn, summary, strategy, context_stats, model_turns) "
+            "VALUES(?, ?, ?, ?, ?, ?)",
+            (
+                time.time(),
+                turn,
+                summary.strip(),
+                json.dumps(current, ensure_ascii=False),
+                json.dumps(context_stats or {}, ensure_ascii=False),
+                max(1, int(model_turns)),
+            ),
+        )
+        self._connection.commit()
+        return turn
+
+    def recent_reflections(self, limit: int = 5) -> list[dict]:
+        rows = self._connection.execute(
+            "SELECT id, created, turn, summary, strategy, context_stats, model_turns "
+            "FROM reflections ORDER BY id DESC LIMIT ?",
+            (max(0, limit),),
+        ).fetchall()
+        result = []
+        for row in reversed(rows):
+            result.append(
+                {
+                    **dict(row),
+                    "strategy": json.loads(row["strategy"]),
+                    "context_stats": json.loads(row["context_stats"]),
+                }
+            )
+        return result
 
     def record_episode(
         self,

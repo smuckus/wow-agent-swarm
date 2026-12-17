@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 from wowswarm.agent.activity import build_activity
 from wowswarm.agent.backend import InferenceError, InferenceUnavailable, ModelBackend
+from wowswarm.agent.map_views import build_map_view, world_map_url, zone_map_url
 from wowswarm.agent.memory import AgentMemory, MemoryUpdate, SkillDraft, validate_skill
 from wowswarm.agent.minimap import discovery_names, minimap_url
 from wowswarm.agent.quest_guidance import quest_guidance
@@ -188,6 +189,9 @@ OBSERVATIONS
   accepted quests and current offers.
 - context.initial_position is the map and x/y/z where this client first observed
   the character in the world. It is a waypoint if you want to revisit the area.
+- context.long_term_memories contains durable lessons distilled during periodic
+  long-term reasoning. Use them as prior experience, while checking every claim
+  against the current client observations.
 - context.last_quest_giver is the most recent quest giver position this client
   observed. The same waypoint is available as g.last_quest_giver, or None.
   Match its name and map before using it to find a particular NPC.
@@ -396,6 +400,74 @@ results, and make one useful step per policy.
 
 """
 
+LONG_TERM_REASONING_PROMPT = """You are one World of Warcraft 1.12.1 player taking a periodic
+long-term reasoning turn. Gameplay is paused while you review experience, identify
+why progress is slow, and turn lessons into durable guidance for future turns.
+Use only client-observed information from this agent's own context and tools.
+
+Reply with exactly one JSON object and no prose, under 1,200 tokens. You may make
+up to __MAX_TURNS__ model calls in this session, including the final save_reflection.
+
+1. Inspect a detailed slice of this client's historical journal:
+{
+  "action": "query_journal",
+  "kinds": ["quest_accepted", "action_failed"],
+  "since": 0,
+  "until": 0,
+  "limit": 50,
+  "reason": "what pattern this checks"
+}
+Only nearby /say chat is available. Omit kinds for all allowed events.
+
+2. Inspect one saved skill's source before judging or revising that procedure:
+{"action": "inspect_skill", "name": "skill_name"}
+
+3. Save the reflection and return to play:
+{
+  "action": "save_reflection",
+  "summary": "concise diagnosis and revised approach",
+  "memory_updates": [
+    {"kind": "semantic", "text": "durable lesson supported by observed outcomes"}
+  ],
+  "strategy": {
+    "intent": "the next concrete outcome",
+    "plan": ["specific step grounded in observed names, ids or positions"],
+    "expectation": "what the client should observe if the plan works"
+  }
+}
+
+LONG-TERM REASONING RULES
+- Ground every conclusion in episode_history, history_summary,
+  observations.summary or current client_state. Do not invent facts, coordinates,
+  quest ids or success that the client did not observe.
+- Use map_view.zone_map and map_view.world_map, plus client_state.spatial, to
+  compare where this character has walked, discovered areas and prior quest
+  sightings. The zone view uses the current zone's map frame; the world view
+  places it on the continent map. When map images are attached (north-up
+  minimap, zone map and world map), use all three together with their exact
+  coordinates to identify routes or directions already tried and spatial
+  patterns behind a slump.
+- Look for patterns across many turns: repeated policy fingerprints, oscillation,
+  unchanged quest objectives, recurring failed actions and false assumptions.
+  If an approach keeps failing, propose a materially different approach rather
+  than repeating the same intent with different wording.
+- memory_updates are written to this agent's persistent long-term memory and
+  included in future normal turns and reflections. Store short, reusable lessons
+  or corrections, not raw event logs. Use [] when there is no new lesson.
+- strategy is optional. Include it only when the broader evidence calls for
+  changing the current intent, plan or expectation. Merge omitted fields with
+  the current strategy. Keep every step achievable with the existing Policy API.
+- Use query_journal or inspect_skill first when the summary is ambiguous. Do not
+  use saved skill code you have not inspected when deciding whether to replace it.
+- Never finish or run a policy during this turn. Save the reflection, then return
+  to the normal play loop, where the revised strategy and memories will be used.
+"""
+
+
+def long_term_reasoning_prompt(*, max_turns: int = 4) -> str:
+    """Build the reflection prompt with an explicit bound on model calls."""
+    return LONG_TERM_REASONING_PROMPT.replace("__MAX_TURNS__", str(max(1, max_turns)))
+
 
 def system_prompt() -> str:
     """Build the prompt from the deployed API so argument guidance cannot drift."""
@@ -426,6 +498,22 @@ class AgentLimits:
     max_inspect_skill_chars: int = 12_000
     memory_context: int = 8
     memory_chars: int = 300
+    long_term_memory_context: int = 12
+    long_term_memory_chars: int = 300
+    long_term_reasoning_interval: float | None = 300.0
+    long_term_reasoning_max_turns: int = 4
+    long_term_reasoning_episodes: int = 24
+    long_term_reasoning_memories: int = 24
+    long_term_reasoning_memory_chars: int = 400
+    long_term_reasoning_long_term_memories: int = 40
+    long_term_reasoning_skills: int = 16
+    long_term_reasoning_reflections: int = 5
+    long_term_reasoning_policy_episodes: int = 3
+    long_term_reasoning_policy_chars: int = 2_000
+    long_term_reasoning_journal_lookback: float = 1_800.0
+    long_term_reasoning_journal_events: int = 40
+    long_term_reasoning_journal_say: int = 30
+    long_term_reasoning_memory_updates: int = 12
     skill_context: int = 8
     skill_description_chars: int = 240
     episode_context: int = 5
@@ -472,11 +560,19 @@ class AgentDecision:
     revises_turn: int | None = None
 
 
+@dataclass(frozen=True)
+class LongTermReflection:
+    summary: str
+    memory_updates: tuple[MemoryUpdate, ...] = ()
+    strategy: dict | None = None
+
+
 @dataclass
 class AgentResult:
     reason: str
     model_calls: int = 0
     policy_runs: int = 0
+    reflections: int = 0
     last_report: dict | None = None
     strategy: dict | None = None
 
@@ -659,6 +755,69 @@ def parse_decision(text: str, *, last_policy: dict | None = None) -> AgentDecisi
     )
 
 
+def parse_long_term_reflection(
+    text: str, *, max_memory_updates: int = 12
+) -> AgentDecision | LongTermReflection:
+    """Parse one reflection model reply without allowing it to execute a policy."""
+    data = extract_json_object(text)
+    action = data.get("action")
+    if action in ("query_journal", "inspect_skill"):
+        return parse_decision(text)
+    if action != "save_reflection":
+        raise DecisionError(
+            "long-term reasoning action must be query_journal, inspect_skill or save_reflection"
+        )
+
+    summary = data.get("summary")
+    if not isinstance(summary, str) or not summary.strip():
+        raise DecisionError("save_reflection requires a non-empty summary")
+    raw_updates = data.get("memory_updates", [])
+    if not isinstance(raw_updates, list):
+        raise DecisionError("memory_updates must be a list")
+    updates = []
+    for raw in raw_updates[: max(0, int(max_memory_updates))]:
+        if not isinstance(raw, dict):
+            continue
+        kind, memory_text = raw.get("kind"), raw.get("text")
+        if isinstance(kind, str) and isinstance(memory_text, str) and memory_text.strip():
+            updates.append(
+                MemoryUpdate(
+                    kind=kind.strip().lower(),
+                    text=memory_text.strip()[:1000],
+                )
+            )
+
+    raw_strategy = data.get("strategy")
+    strategy = None
+    if raw_strategy is not None:
+        if not isinstance(raw_strategy, dict):
+            raise DecisionError("save_reflection strategy must be an object")
+        strategy = {}
+        if "intent" in raw_strategy:
+            intent = raw_strategy["intent"]
+            if not isinstance(intent, str):
+                raise DecisionError("save_reflection strategy.intent must be a string")
+            strategy["intent"] = intent[:1000]
+        if "plan" in raw_strategy:
+            plan = raw_strategy["plan"]
+            if not isinstance(plan, list) or any(not isinstance(step, str) for step in plan):
+                raise DecisionError("save_reflection strategy.plan must be a list of strings")
+            strategy["plan"] = [step[:500] for step in plan[:20]]
+        if "expectation" in raw_strategy:
+            expectation = raw_strategy["expectation"]
+            if not isinstance(expectation, str):
+                raise DecisionError("save_reflection strategy.expectation must be a string")
+            strategy["expectation"] = expectation[:1000]
+        if not strategy:
+            strategy = None
+
+    return LongTermReflection(
+        summary=summary.strip()[:2000],
+        memory_updates=tuple(updates),
+        strategy=strategy,
+    )
+
+
 def _clip_text(value: object, limit: int) -> str:
     text = str(value)
     return text if len(text) <= limit else text[: max(0, limit - 1)] + "…"
@@ -747,6 +906,46 @@ def summarize_events(events: list[dict], *, limit: int = 40) -> dict:
         "notable_events": notable,
         "omitted_notable_events": omitted,
     }
+
+
+def _recent_route_points(events: list[dict], map_id: int | None, *, limit: int = 32) -> list[dict]:
+    """Project this client's recent movement into a bounded chronological route."""
+    if map_id is None or limit <= 0:
+        return []
+    current_map = map_id
+    last_cell = None
+    route = []
+    for event in events:
+        kind = event.get("kind")
+        if kind in ("entered_world", "teleported"):
+            current_map = event.get("map")
+            last_cell = None
+        elif kind not in ("move_finished", "move_sample", "move_interrupted", "move_cancelled"):
+            continue
+        if current_map != map_id:
+            continue
+        position = event.get("position")
+        if not isinstance(position, dict) or not all(
+            isinstance(position.get(axis), (int, float)) for axis in ("x", "y", "z")
+        ):
+            continue
+        x, y, z = (float(position[axis]) for axis in ("x", "y", "z"))
+        if not all(math.isfinite(value) for value in (x, y, z)):
+            continue
+        cell = (round(x / 8), round(y / 8))
+        if cell == last_cell:
+            continue
+        last_cell = cell
+        route.append(
+            {
+                "map": map_id,
+                "x": round(x, 2),
+                "y": round(y, 2),
+                "z": round(z, 2),
+                "t": event.get("t"),
+            }
+        )
+    return route[-limit:]
 
 
 def _policy_succeeded(report: dict) -> bool:
@@ -1176,6 +1375,81 @@ def _compact_episode_observation(summary: object) -> dict | None:
     }
 
 
+def _bounded_memory_context(
+    items: list[dict], *, limit: int, chars: int
+) -> list[dict]:
+    """Keep the most recent unique memories within the fixed context budget."""
+    if limit <= 0 or chars <= 0:
+        return []
+    memories = []
+    seen = set()
+    for item in reversed(items):
+        text = _clip_text(item.get("text", ""), chars)
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        memories.append({**item, "text": text})
+        if len(memories) >= limit:
+            break
+    memories.reverse()
+    return memories
+
+
+def summarize_episode_history(episodes: list[dict]) -> dict:
+    """Deterministic long-horizon statistics for periodic reflection."""
+    progress_changes = Counter()
+    failures: dict[tuple[str, str], dict] = {}
+    fingerprints = Counter()
+    with_progress = 0
+    without_progress = 0
+    unknown_progress = 0
+    for episode in episodes:
+        changed = _episode_progress_changed(episode)
+        if changed is True:
+            with_progress += 1
+        elif changed is False:
+            without_progress += 1
+        else:
+            unknown_progress += 1
+        report = episode.get("report") if isinstance(episode.get("report"), dict) else {}
+        progress = report.get("progress") if isinstance(report.get("progress"), dict) else {}
+        for change in progress.get("changes") or []:
+            if isinstance(change, str):
+                progress_changes[change] += 1
+        for failure in report.get("failed_actions") or []:
+            if not isinstance(failure, dict):
+                continue
+            action = _clip_text(failure.get("action", ""), 64)
+            reason = _clip_text(failure.get("reason", ""), 160)
+            key = (action, reason)
+            entry = failures.setdefault(
+                key, {"action": action, "reason": reason, "count": 0}
+            )
+            entry["count"] += 1
+        fingerprint = str(episode.get("policy_fingerprint") or "")
+        if fingerprint:
+            fingerprints[fingerprint[:12]] += 1
+
+    repeated = [
+        {"fingerprint": fingerprint, "count": count}
+        for fingerprint, count in fingerprints.most_common()
+        if count > 1
+    ][:5]
+    return {
+        "episode_count": len(episodes),
+        "first_turn": episodes[0].get("turn") if episodes else None,
+        "last_turn": episodes[-1].get("turn") if episodes else None,
+        "episodes_with_progress": with_progress,
+        "episodes_without_progress": without_progress,
+        "episodes_without_progress_data": unknown_progress,
+        "progress_change_counts": dict(progress_changes.most_common()),
+        "top_failure_reasons": sorted(
+            failures.values(), key=lambda item: (-item["count"], item["action"])
+        )[:8],
+        "repeated_policies": repeated,
+    }
+
+
 def active_quest_summaries(client_state: dict) -> list[dict]:
     quest_log = client_state.get("quest_log") or {}
     targets = client_state.get("quest_targets") or {}
@@ -1286,6 +1560,7 @@ class AgentRunner:
         *,
         goal: str,
         limits: AgentLimits | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if not goal.strip():
             raise ValueError("an agent goal is required")
@@ -1295,6 +1570,11 @@ class AgentRunner:
         self.memory = memory
         self.goal = goal
         self.limits = limits or AgentLimits()
+        self._clock = clock
+        interval = self.limits.long_term_reasoning_interval
+        self._next_long_term_reasoning_at = (
+            math.inf if interval is None or interval <= 0 else clock() + interval
+        )
         self.memory.ensure_goal(goal)
         episodes = self.memory.recent_episodes(1)
         self.last_report: dict | None = episodes[-1]["report"] if episodes else None
@@ -1302,6 +1582,22 @@ class AgentRunner:
         self._attack_wake_ready_at = 0.0
         self._visibility_refresh_ready_at = 0.0
         self._set_activity("starting")
+
+    def _long_term_reasoning_due(self) -> bool:
+        if self._clock() < self._next_long_term_reasoning_at:
+            return False
+        if self.client.dead:
+            return False
+        return not (
+            isinstance(self.last_report, dict)
+            and self.last_report.get("reason") == "interrupted"
+        )
+
+    def _schedule_next_long_term_reasoning(self) -> None:
+        interval = self.limits.long_term_reasoning_interval
+        self._next_long_term_reasoning_at = (
+            math.inf if interval is None or interval <= 0 else self._clock() + interval
+        )
 
     def _set_activity(self, phase: str, *, decision: AgentDecision | None = None) -> None:
         self.client.agent_status = build_activity(
@@ -1625,7 +1921,9 @@ class AgentRunner:
         active_quests = active_quest_summaries(client_state)
         spatial = client_state["spatial"]
         spatial["discovered_areas"] = discovery_names(
-            self.client.map_id, spatial["explored_area_flags"]
+            self.client.map_id,
+            spatial["explored_area_flags"],
+            data_dir=self.client.settings.data_dir,
         )
         quest_sightings = {}
         for quest in active_quests:
@@ -1667,17 +1965,16 @@ class AgentRunner:
             fallback_intent=self.memory.strategy.get("intent", ""),
             active_objective=bool(active_quests),
         )
-        memories = []
-        seen_memories = set()
-        for item in reversed(self.memory.recent_memories(self.limits.memory_context * 3)):
-            text = _clip_text(item.get("text", ""), self.limits.memory_chars)
-            if not text or text in seen_memories:
-                continue
-            seen_memories.add(text)
-            memories.append({**item, "text": text})
-            if len(memories) >= self.limits.memory_context:
-                break
-        memories.reverse()
+        memories = _bounded_memory_context(
+            self.memory.recent_memories(self.limits.memory_context * 3),
+            limit=self.limits.memory_context,
+            chars=self.limits.memory_chars,
+        )
+        long_term_memories = _bounded_memory_context(
+            self.memory.long_term_memories(self.limits.long_term_memory_context * 3),
+            limit=self.limits.long_term_memory_context,
+            chars=self.limits.long_term_memory_chars,
+        )
         skills = [
             {
                 "name": skill.get("name", ""),
@@ -1712,6 +2009,7 @@ class AgentRunner:
             "active_quests": active_quests,
             "strategy": self.memory.strategy,
             "memories": memories,
+            "long_term_memories": long_term_memories,
             "skills": skills,
             "recent_episodes": recent_episodes,
             "stuck_analysis": stuck,
@@ -1733,6 +2031,284 @@ class AgentRunner:
             "previous_model_error": _clip_text(model_error, 600) or None,
         }
         return context, since, until, summary
+
+    async def _long_term_context(self) -> tuple[dict, float, float, dict, list[dict]]:
+        """Build a bounded, long-horizon view for periodic reflection."""
+        client_state = await self._client_state()
+        self._remember_journal_locations()
+        active_quests = active_quest_summaries(client_state)
+        spatial = client_state["spatial"]
+        spatial["discovered_areas"] = discovery_names(
+            self.client.map_id,
+            spatial["explored_area_flags"],
+            data_dir=self.client.settings.data_dir,
+        )
+        quest_sightings = {}
+        for quest in active_quests:
+            entries = [target["creature_id"] for target in quest["kill_targets"]]
+            names = quest["speak_with"]
+            sightings = []
+            if entries and not quest["complete"]:
+                sightings.extend(self.api.sightings(entry=entries, limit=3))
+            if names:
+                sightings.extend(self.api.sightings(name=names, limit=2))
+            if sightings:
+                quest_sightings[quest["quest_id"]] = sightings
+        spatial["quest_sightings"] = quest_sightings
+
+        until = time.time()
+        lookback = max(0.0, float(self.limits.long_term_reasoning_journal_lookback))
+        since = max(0.0, until - lookback)
+        events = self.api.journal(since=since, until=until)
+        route = _recent_route_points(events, self.client.map_id)
+        journal_history = summarize_events(
+            events,
+            limit=max(0, self.limits.long_term_reasoning_journal_events),
+        )
+        say_limit = max(0, self.limits.long_term_reasoning_journal_say)
+        if len(journal_history["say"]) > say_limit:
+            omitted_say = len(journal_history["say"]) - say_limit
+            journal_history["say"] = journal_history["say"][-say_limit:] if say_limit else []
+            journal_history["omitted_say_messages"] = omitted_say
+
+        raw_episodes = self.memory.recent_episodes(
+            max(1, self.limits.long_term_reasoning_episodes)
+        )
+        policy_episode_start = max(
+            0, len(raw_episodes) - max(0, self.limits.long_term_reasoning_policy_episodes)
+        )
+        episode_history = []
+        for index, episode in enumerate(raw_episodes):
+            item = {
+                "id": episode.get("id"),
+                "turn": episode.get("turn"),
+                "created": round(float(episode.get("created") or 0.0), 3),
+                "intent": _clip_text(episode.get("intent", ""), 200),
+                "observation": _compact_episode_observation(episode.get("summary")),
+                "report": compact_policy_report(episode.get("report")),
+                "policy_fingerprint": str(episode.get("policy_fingerprint") or "")[:12],
+            }
+            source = str(episode.get("policy") or "")
+            if index >= policy_episode_start and source:
+                item["policy"] = _clip_text(
+                    source, self.limits.long_term_reasoning_policy_chars
+                )
+                if len(source) > self.limits.long_term_reasoning_policy_chars:
+                    item["policy_truncated"] = True
+            episode_history.append(item)
+
+        stuck = analyze_stuck_episodes(
+            raw_episodes,
+            no_progress_runs=self.limits.stuck_no_progress_runs,
+            repeated_policy_runs=self.limits.stuck_repeated_policy_runs,
+            objective_stall_runs=self.limits.objective_stall_runs,
+            fallback_intent=self.memory.strategy.get("intent", ""),
+            active_objective=bool(active_quests),
+        )
+        memories = _bounded_memory_context(
+            self.memory.recent_memories(self.limits.long_term_reasoning_memories * 3),
+            limit=self.limits.long_term_reasoning_memories,
+            chars=self.limits.long_term_reasoning_memory_chars,
+        )
+        long_term_memories = _bounded_memory_context(
+            self.memory.long_term_memories(
+                self.limits.long_term_reasoning_long_term_memories * 3
+            ),
+            limit=self.limits.long_term_reasoning_long_term_memories,
+            chars=self.limits.long_term_reasoning_memory_chars,
+        )
+        skills = [
+            {
+                "name": skill.get("name", ""),
+                "description": _clip_text(
+                    skill.get("description", ""), self.limits.skill_description_chars
+                ),
+                "parameters": skill.get("parameters", []),
+                "successes": skill.get("successes", 0),
+                "failures": skill.get("failures", 0),
+                "last_used": skill.get("last_used"),
+                "last_reason": _clip_text(skill.get("last_reason") or "", 160),
+            }
+            for skill in self.memory.list_skills(self.limits.long_term_reasoning_skills)
+        ]
+        skills = [skill for skill in skills if skill.get("last_reason") != "invalid_source"]
+        prior_reflections = [
+            {
+                "turn": item.get("turn"),
+                "summary": _clip_text(item.get("summary", ""), 1000),
+                "strategy": item.get("strategy"),
+                "memory_updates": int(
+                    (item.get("context_stats") or {}).get("memory_updates", 0)
+                ),
+                "model_turns": item.get("model_turns", 1),
+            }
+            for item in self.memory.recent_reflections(
+                self.limits.long_term_reasoning_reflections
+            )
+        ]
+        map_view = build_map_view(
+            client_state, route=route, data_dir=self.client.settings.data_dir
+        )
+        context = {
+            "mode": "long_term_reasoning",
+            "reason": "periodic long-term reasoning; gameplay is paused",
+            "goal": self.goal,
+            "turn": self.memory.turn + 1,
+            "character": self.client.character.name if self.client.character is not None else None,
+            "strategy": self.memory.strategy,
+            "active_quests": active_quests,
+            "stuck_analysis": stuck,
+            "history_summary": summarize_episode_history(raw_episodes),
+            "episode_history": episode_history,
+            "memories": memories,
+            "long_term_memories": long_term_memories,
+            "previous_reflections": prior_reflections,
+            "skills": skills,
+            "map_view": map_view,
+            "observations": {
+                "since": since,
+                "until": until,
+                "summary": journal_history,
+            },
+            "client_state": client_state,
+            "initial_position": self.memory.initial_position,
+            "last_quest_giver": self.memory.last_quest_giver,
+            "last_policy_report": compact_policy_report(self.last_report),
+            "previous_model_error": _clip_text(self.memory.last_model_error or "", 600) or None,
+        }
+        stats = {
+            "episodes": len(episode_history),
+            "memories": len(memories),
+            "long_term_memories": len(long_term_memories),
+            "skills": len(skills),
+            "journal_events": int(journal_history.get("event_count") or 0),
+            "map_route_points": len(route),
+        }
+        return context, since, until, stats, route
+
+    def _model_content(
+        self,
+        context: dict,
+        client_state: dict,
+        *,
+        minimap_note: str = "",
+        map_route: list[dict] | None = None,
+        overview_maps: bool = False,
+    ) -> str | list[dict]:
+        content = json.dumps(context, ensure_ascii=False)
+        if not getattr(self.backend, "map_image", False):
+            return content
+        images = []
+        data_dir = self.client.settings.data_dir
+        if url := minimap_url(client_state, data_dir=data_dir):
+            images.append(("minimap", url))
+        if overview_maps:
+            if url := zone_map_url(client_state, route=map_route, data_dir=data_dir):
+                images.append(("zone_map", url))
+            if url := world_map_url(client_state, route=map_route, data_dir=data_dir):
+                images.append(("world_map", url))
+        if images:
+            if overview_maps:
+                descriptions = {
+                    "minimap": "north-up local minimap centered on the character",
+                    "zone_map": "current zone map projected through its zone frame",
+                    "world_map": (
+                        "world map of both continents projected through the continent frame"
+                    ),
+                }
+                labels = "; ".join(
+                    f"{name} ({descriptions.get(name, 'map view')})"
+                    for name, _url in images
+                )
+                note = (
+                    minimap_note
+                    or "The attached maps use only this client's observations and local map data. "
+                )
+                note += (
+                    f" Attached map images, in order: {labels}. The zone and world maps mark the "
+                    "character, recent visited route and quest sightings. Use them together with "
+                    "map_view for exact coordinates."
+                )
+            else:
+                note = minimap_note or (
+                    "The image is north-up. Gold markers are numbered in "
+                    "quest_sightings order. Green shading is game map discovery; blue "
+                    "markers are places this character actually visited."
+                )
+            content = [
+                {"type": "text", "text": content + "\n" + note}
+            ] + [
+                {"type": "image_url", "image_url": {"url": url}}
+                for _name, url in images
+            ]
+        return content
+
+    async def _long_term_reasoning_exchange(
+        self,
+    ) -> tuple[LongTermReflection, int, dict]:
+        context, since, until, stats, map_route = await self._long_term_context()
+        client_state = context.get("client_state") or {}
+        max_turns = max(1, int(self.limits.long_term_reasoning_max_turns))
+        messages = [
+            {
+                "role": "system",
+                "content": long_term_reasoning_prompt(max_turns=max_turns),
+            },
+            {
+                "role": "user",
+                "content": self._model_content(
+                    context,
+                    client_state,
+                    minimap_note="The attached maps use only this client's observations.",
+                    map_route=map_route,
+                    overview_maps=True,
+                ),
+            },
+        ]
+        for model_turn in range(1, max_turns + 1):
+            reply = await self.backend.complete(messages)
+            if reply.finish_reason == "length":
+                raise DecisionError(
+                    "long-term reasoning reply hit the output token limit. Return a shorter "
+                    "JSON object with every bracket and quote closed."
+                )
+            try:
+                parsed = parse_long_term_reflection(
+                    reply.content,
+                    max_memory_updates=self.limits.long_term_reasoning_memory_updates,
+                )
+            except DecisionError as exc:
+                raise DecisionError(
+                    _clip_text(f"{exc}; raw reply: {reply.content}", 900)
+                ) from exc
+            if isinstance(parsed, LongTermReflection):
+                return parsed, model_turn, stats
+            if parsed.action == "query_journal":
+                tool_name = "journal_query"
+                result = self._query_journal(parsed.query, since, until)
+            else:
+                tool_name = "skill_inspection"
+                skill = self.memory.get_skill(parsed.skill_name)
+                if skill is None:
+                    result = {"found": False, "name": parsed.skill_name}
+                else:
+                    source = str(skill.get("source", ""))
+                    result = {
+                        "found": True,
+                        **skill,
+                        "source": _clip_text(source, self.limits.max_inspect_skill_chars),
+                    }
+                    if len(source) > self.limits.max_inspect_skill_chars:
+                        result["source_truncated"] = True
+            messages.extend(
+                [
+                    {"role": "assistant", "content": reply.content},
+                    {"role": "user", "content": json.dumps({tool_name: result})},
+                ]
+            )
+        raise DecisionError(
+            f"long-term reasoning exceeded its {max_turns}-turn limit without save_reflection"
+        )
 
     def _query_journal(self, query: dict, since: float, until: float) -> dict:
         requested_since = query.get("since")
@@ -1864,19 +2440,7 @@ class AgentRunner:
                 + "\nCorrect the reported error explicitly. Use the suggestions and latest "
                 "client observations to adapt."
             )
-        content = json.dumps(context, ensure_ascii=False)
-        if getattr(self.backend, "map_image", False) and (url := minimap_url(client_state)):
-            content = [
-                {
-                    "type": "text",
-                    "text": (
-                        content + "\nThe image is north-up. Gold markers are numbered in "
-                        "quest_sightings order. Green shading is game map discovery; blue "
-                        "markers are places this character actually visited."
-                    ),
-                },
-                {"type": "image_url", "image_url": {"url": url}},
-            ]
+        content = self._model_content(context, client_state)
         messages = [
             {"role": "system", "content": system},
             {"role": "user", "content": content},
@@ -2161,6 +2725,7 @@ class AgentRunner:
     ) -> AgentResult:
         calls = 0
         policy_runs = 0
+        reflections = 0
         retry = self.limits.inference_retry_initial
         paused = False
         while max_model_calls is None or calls < max_model_calls:
@@ -2172,6 +2737,7 @@ class AgentRunner:
                     reason="game_unavailable",
                     model_calls=calls,
                     policy_runs=policy_runs,
+                    reflections=reflections,
                     last_report=self.last_report,
                     strategy=self.memory.strategy,
                 )
@@ -2184,9 +2750,86 @@ class AgentRunner:
                     reason="stop_condition",
                     model_calls=calls,
                     policy_runs=policy_runs,
+                    reflections=reflections,
                     last_report=self.last_report,
                     strategy=self.memory.strategy,
                 )
+            if self._long_term_reasoning_due():
+                self._set_activity("long_term_reasoning")
+                started = self._clock()
+                try:
+                    reflection, model_turns, reflection_stats = (
+                        await self._long_term_reasoning_exchange()
+                    )
+                except InferenceUnavailable as exc:
+                    if not paused:
+                        self.client.journal.record(
+                            "agent_paused", reason=str(exc), source="inference"
+                        )
+                        paused = True
+                    self._set_activity("paused_inference")
+                    await asyncio.sleep(retry)
+                    retry = min(retry * 2, self.limits.inference_retry_max)
+                    continue
+                except InferenceError as exc:
+                    self._set_activity("stopped")
+                    return AgentResult(
+                        reason="inference_error",
+                        model_calls=calls,
+                        policy_runs=policy_runs,
+                        reflections=reflections,
+                        last_report=self.last_report,
+                        strategy={**self.memory.strategy, "error": str(exc)},
+                    )
+                except DecisionError as exc:
+                    calls += 1
+                    self._schedule_next_long_term_reasoning()
+                    self.client.journal.record(
+                        "long_term_reasoning_rejected",
+                        reason=_clip_text(str(exc), 240),
+                    )
+                    self._set_activity("thinking")
+                    continue
+                except (ClientError, ConnectionError, TimeoutError, RuntimeError) as exc:
+                    self._set_activity("paused_world")
+                    self.client.journal.record(
+                        "agent_waiting_for_world",
+                        error=_clip_text(f"{type(exc).__name__}: {exc}", 240),
+                    )
+                    await asyncio.sleep(retry)
+                    retry = min(retry * 2, self.limits.inference_retry_max)
+                    continue
+
+                calls += 1
+                reflections += 1
+                retry = self.limits.inference_retry_initial
+                if paused:
+                    self.client.journal.record("agent_resumed", source="inference")
+                    paused = False
+                turn = self.memory.record_reflection(
+                    summary=reflection.summary,
+                    context_stats={
+                        **reflection_stats,
+                        "memory_updates": len(reflection.memory_updates),
+                    },
+                    model_turns=model_turns,
+                    strategy=reflection.strategy,
+                )
+                memory_ids = self.memory.add_long_term_memories(
+                    list(reflection.memory_updates)
+                )
+                self._schedule_next_long_term_reasoning()
+                self.client.journal.record(
+                    "long_term_reasoning",
+                    turn=turn,
+                    summary=_clip_text(reflection.summary, 240),
+                    memory_updates=len(memory_ids),
+                    strategy_updated=reflection.strategy is not None,
+                    model_turns=model_turns,
+                    duration_seconds=round(max(0.0, self._clock() - started), 3),
+                )
+                self._set_activity("thinking")
+                continue
             self._set_activity("thinking")
             try:
                 exchange = await self._model_exchange()
@@ -2204,6 +2847,7 @@ class AgentRunner:
                     reason="inference_error",
                     model_calls=calls,
                     policy_runs=policy_runs,
+                    reflections=reflections,
                     last_report=self.last_report,
                     strategy={**self.memory.strategy, "error": str(exc)},
                 )
@@ -2252,6 +2896,7 @@ class AgentRunner:
                     reason="model_finished",
                     model_calls=calls,
                     policy_runs=policy_runs,
+                    reflections=reflections,
                     last_report=self.last_report,
                     strategy=self.memory.strategy,
                 )
@@ -2392,6 +3037,7 @@ class AgentRunner:
             reason="max_model_calls",
             model_calls=calls,
             policy_runs=policy_runs,
+            reflections=reflections,
             last_report=self.last_report,
             strategy=strategy,
         )

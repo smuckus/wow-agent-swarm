@@ -191,6 +191,16 @@ def test_agent_activity_is_validated_and_only_sent_in_character_detail():
     assert store.read("42")["agent"]["policy_preview"] == policy
 
 
+def test_dashboard_accepts_the_long_term_reasoning_phase():
+    store = Store()
+    character = report()
+    character["agent"] = {**agent_activity(), "phase": "long_term_reasoning"}
+
+    store.put(character)
+
+    assert store.read("42")["agent"]["phase"] == "long_term_reasoning"
+
+
 @pytest.mark.parametrize(
     "change",
     [

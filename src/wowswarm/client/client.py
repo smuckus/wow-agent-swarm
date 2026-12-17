@@ -679,7 +679,7 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
             self._named("creature", lambda o: o.entry == entry, m.name1)
 
     def _on_SMSG_EXPLORATION_EXPERIENCE(self, m) -> None:
-        self.journal.record("area_discovered", area=int(m.area), experience=m.experience)
+        self.journal.record("area_discovered", area=int(m.area.value), experience=m.experience)
 
     def _on_SMSG_GAMEOBJECT_QUERY_RESPONSE(self, m) -> None:
         entry = m.entry_id & 0x7FFFFFFF

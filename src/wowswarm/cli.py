@@ -189,6 +189,7 @@ async def _run_agent(
                     "reason": result.reason,
                     "model_calls": result.model_calls,
                     "policy_runs": result.policy_runs,
+                    "reflections": result.reflections,
                     "strategy": result.strategy,
                     "last_report": result.last_report,
                 },
@@ -307,6 +308,7 @@ async def _run_swarm(
                     "reason": result.reason,
                     "model_calls": result.model_calls,
                     "policy_runs": result.policy_runs,
+                    "reflections": result.reflections,
                     "strategy": result.strategy,
                     "last_report": result.last_report,
                 }

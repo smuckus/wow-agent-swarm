@@ -11,11 +11,14 @@ from wowswarm.agent.controller import (
     AgentLimits,
     AgentRunner,
     DecisionError,
+    LongTermReflection,
     _event_progress_changes,
+    _recent_route_points,
     analyze_stuck_episodes,
     compact_dialog,
     diagnose_policy_report,
     parse_decision,
+    parse_long_term_reflection,
     policy_fingerprint,
     quest_target_summary,
     summarize_events,
@@ -41,6 +44,18 @@ class ScriptedBackend:
         if isinstance(response, BaseException):
             raise response
         return response if isinstance(response, ModelReply) else ModelReply(json.dumps(response))
+
+
+class ClockedBackend(ScriptedBackend):
+    def __init__(self, responses, clock, *, step):
+        super().__init__(responses)
+        self.clock = clock
+        self.step = step
+
+    async def complete(self, messages):
+        reply = await super().complete(messages)
+        self.clock[0] += self.step
+        return reply
 
 
 def offline_client():
@@ -76,6 +91,48 @@ def test_decision_parser_handles_fences_and_clamps_policy_limits():
         )
 
 
+def test_long_term_reflection_parser_only_allows_research_and_saving():
+    query = parse_long_term_reflection(
+        '{"action":"query_journal","kinds":["chat"],"limit":5}'
+    )
+    assert query.action == "query_journal"
+
+    reflection = parse_long_term_reflection(
+        json.dumps(
+            {
+                "action": "save_reflection",
+                "summary": "The repeated route never reaches the target.",
+                "memory_updates": [
+                    {"kind": "semantic", "text": "The north road loops back"},
+                    {"kind": "procedural", "text": "Try the east road"},
+                    {"kind": "semantic", "text": "overflow"},
+                ],
+                "strategy": {
+                    "intent": "Take the east road",
+                    "plan": ["Leave the field"],
+                    "expectation": "The target appears",
+                },
+            }
+        ),
+        max_memory_updates=2,
+    )
+    assert isinstance(reflection, LongTermReflection)
+    assert reflection.summary == "The repeated route never reaches the target."
+    assert [item.text for item in reflection.memory_updates] == [
+        "The north road loops back",
+        "Try the east road",
+    ]
+    assert reflection.strategy["intent"] == "Take the east road"
+
+    for invalid in (
+        '{"action":"run_policy","policy":"async def policy(g): pass"}',
+        '{"action":"save_reflection"}',
+        '{"action":"save_reflection","summary":"x","strategy":{"plan":"not a list"}}',
+    ):
+        with pytest.raises(DecisionError):
+            parse_long_term_reflection(invalid)
+
+
 def test_summary_keeps_say_verbatim_and_separates_failures():
     events = [
         {"kind": "chat", "chat_type": "say", "message": "Keep this exact sentence"},
@@ -98,6 +155,20 @@ def test_reconnect_quest_log_refresh_is_not_objective_progress():
     ]
     assert _event_progress_changes(reconnect) == []
     assert _event_progress_changes([{"kind": "quest_kill"}]) == ["quest_log"]
+
+
+def test_recent_route_points_are_bounded_chronological_and_map_scoped():
+    events = [
+        {"kind": "entered_world", "map": 0, "position": {"x": 0, "y": 0, "z": 0}},
+        {"kind": "move_sample", "position": {"x": 3, "y": 0, "z": 0}},
+        {"kind": "move_finished", "position": {"x": 20, "y": 0, "z": 0}},
+        {"kind": "teleported", "map": 1, "position": {"x": 50, "y": 50, "z": 0}},
+        {"kind": "move_finished", "position": {"x": 70, "y": 50, "z": 0}},
+    ]
+
+    assert [point["x"] for point in _recent_route_points(events, 0)] == [0.0, 20.0]
+    assert [point["x"] for point in _recent_route_points(events, 1)] == [50.0, 70.0]
+    assert len(_recent_route_points(events, 1, limit=1)) == 1
 
 
 def test_policy_diagnosis_explains_observed_failures_without_choosing_a_strategy():
@@ -914,6 +985,240 @@ def test_runner_exposes_goal_strategy_and_final_policy_report_for_observation(tm
         }
         assert activity["last_report"]["reason"] == "finished"
         assert activity["last_report"]["result"] == '{"result":"arrived"}'
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_runner_periodically_reflects_with_expanded_history_and_retains_memories(tmp_path):
+    async def scenario():
+        client = offline_client()
+        client.journal.record("chat", chat_type="say", message="still stuck near the field")
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        for index in range(18):
+            progressed = index >= 12
+            memory.record_episode(
+                summary={"event_count": index + 1, "counts": {"chat": index}},
+                report={
+                    "reason": "finished",
+                    "result": {"result": "arrived" if progressed else "no_path"},
+                    "progress": {
+                        "changed": progressed,
+                        "changes": ["position"] if progressed else [],
+                        "moved_yards": 10.0 if progressed else 0.0,
+                    },
+                },
+                policy=f"async def policy(g):\n    return {index}\n",
+                policy_fingerprint=f"fingerprint-{index:02d}",
+                intent=f"Old intent {index}",
+            )
+        memory.add_memories(
+            [MemoryUpdate("semantic", f"recent lesson {index}") for index in range(18)]
+        )
+        memory.add_long_term_memories(
+            [MemoryUpdate("semantic", "Earlier durable lesson")]
+        )
+        now = [1000.0]
+        backend = ClockedBackend(
+            [
+                {
+                    "action": "run_policy",
+                    "intent": "First action",
+                    "policy": "async def policy(g):\n    return {'result':'ok'}\n",
+                },
+                {
+                    "action": "query_journal",
+                    "kinds": ["chat"],
+                    "limit": 10,
+                    "reason": "check what was said while looping",
+                },
+                {
+                    "action": "save_reflection",
+                    "summary": "Stop repeating the field route and try the east road.",
+                    "memory_updates": [
+                        {"kind": "semantic", "text": "The north road loops back"}
+                    ],
+                    "strategy": {
+                        "intent": "Take the east road",
+                        "plan": ["Leave the field", "Follow the east road"],
+                        "expectation": "A new quest giver appears",
+                    },
+                },
+                {"action": "finish", "summary": "done"},
+            ],
+            now,
+            step=301.0,
+        )
+        runner = AgentRunner(
+            client,
+            backend,
+            memory,
+            goal="Complete a quest",
+            limits=AgentLimits(
+                wake_on_say=False,
+                wake_on_mail=False,
+                wake_on_party_invite=False,
+                wake_on_attack=False,
+                wake_on_low_health=False,
+                episode_context=2,
+                memory_context=2,
+                long_term_memory_context=1,
+                long_term_reasoning_interval=300.0,
+                long_term_reasoning_max_turns=3,
+                long_term_reasoning_episodes=12,
+                long_term_reasoning_memories=6,
+                long_term_reasoning_long_term_memories=4,
+                long_term_reasoning_journal_lookback=120.0,
+            ),
+            clock=lambda: now[0],
+        )
+
+        result = await runner.run(max_model_calls=4)
+
+        assert result.reason == "model_finished"
+        assert result.model_calls == 3
+        assert result.policy_runs == 1 and result.reflections == 1
+        reflection_request = backend.requests[1]
+        assert "long-term reasoning" in reflection_request[0]["content"]
+        reflection_context = json.loads(reflection_request[1]["content"])
+        assert reflection_context["mode"] == "long_term_reasoning"
+        assert len(reflection_context["episode_history"]) == 12
+        assert len(reflection_context["memories"]) == 6
+        assert len(reflection_context["long_term_memories"]) == 1
+        assert reflection_context["history_summary"]["episode_count"] == 12
+        assert reflection_context["history_summary"]["episodes_without_progress"] == 6
+        assert reflection_context["history_summary"]["episodes_with_progress"] == 6
+        assert {"zone_map", "world_map", "minimap"} <= set(reflection_context["map_view"])
+        assert memory.journal_cursor < reflection_context["observations"]["until"]
+
+        tool_result = json.loads(backend.requests[2][-1]["content"])
+        assert "still stuck near the field" in json.dumps(tool_result)
+        assert memory.recent_reflections()[0]["summary"] == (
+            "Stop repeating the field route and try the east road."
+        )
+        assert memory.recent_reflections()[0]["model_turns"] == 2
+        assert memory.strategy == {
+            "intent": "Take the east road",
+            "plan": ["Leave the field", "Follow the east road"],
+            "expectation": "A new quest giver appears",
+        }
+        assert "The north road loops back" in {
+            item["text"] for item in memory.long_term_memories()
+        }
+        assert len(client.journal.query(["long_term_reasoning"])) == 1
+        next_context = json.loads(backend.requests[3][1]["content"])
+        assert next_context["strategy"]["intent"] == "Take the east road"
+        assert next_context["long_term_memories"][0]["text"] == "The north road loops back"
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_runner_attaches_minimap_zone_and_world_images_to_reflection(tmp_path, monkeypatch):
+    async def scenario():
+        monkeypatch.setattr(
+            "wowswarm.agent.controller.minimap_url",
+            lambda _state, data_dir=None: "data:image/png;base64,bWluaQ==",
+        )
+        monkeypatch.setattr(
+            "wowswarm.agent.controller.zone_map_url",
+            lambda _state, route=None, data_dir=None: "data:image/png;base64,em9uZQ==",
+        )
+        monkeypatch.setattr(
+            "wowswarm.agent.controller.world_map_url",
+            lambda _state, route=None, data_dir=None: "data:image/png;base64,d29ybGQ=",
+        )
+        client = offline_client()
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        now = [0.0]
+        backend = ClockedBackend(
+            [
+                {
+                    "action": "run_policy",
+                    "policy": "async def policy(g):\n    return 'ok'\n",
+                },
+                {"action": "save_reflection", "summary": "Try a new area"},
+                {"action": "finish", "summary": "done"},
+            ],
+            now,
+            step=301.0,
+        )
+        backend.map_image = True
+        runner = AgentRunner(
+            client,
+            backend,
+            memory,
+            goal="Complete a quest",
+            limits=AgentLimits(
+                wake_on_say=False,
+                wake_on_mail=False,
+                wake_on_party_invite=False,
+                wake_on_attack=False,
+                wake_on_low_health=False,
+                long_term_reasoning_interval=300.0,
+            ),
+            clock=lambda: now[0],
+        )
+
+        result = await runner.run(max_model_calls=3)
+
+        assert result.reason == "model_finished" and result.reflections == 1
+        content = backend.requests[1][1]["content"]
+        assert isinstance(content, list) and len(content) == 4
+        text = content[0]["text"]
+        assert "minimap" in text and "zone_map" in text and "world_map" in text
+        assert [part["image_url"]["url"] for part in content[1:]] == [
+            "data:image/png;base64,bWluaQ==",
+            "data:image/png;base64,em9uZQ==",
+            "data:image/png;base64,d29ybGQ=",
+        ]
+        context = json.JSONDecoder().raw_decode(text)[0]
+        assert context["map_view"]["zone_map"] is not None
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_rejected_long_term_reasoning_is_logged_and_play_continues(tmp_path):
+    async def scenario():
+        client = offline_client()
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        now = [0.0]
+        backend = ClockedBackend(
+            [
+                {
+                    "action": "run_policy",
+                    "policy": "async def policy(g):\n    return 'ok'\n",
+                },
+                {"action": "finish", "summary": "reflection cannot finish play"},
+                {"action": "finish", "summary": "done"},
+            ],
+            now,
+            step=301.0,
+        )
+        runner = AgentRunner(
+            client,
+            backend,
+            memory,
+            goal="Complete a quest",
+            limits=AgentLimits(
+                wake_on_say=False,
+                wake_on_mail=False,
+                wake_on_party_invite=False,
+                wake_on_attack=False,
+                wake_on_low_health=False,
+                long_term_reasoning_interval=300.0,
+            ),
+            clock=lambda: now[0],
+        )
+
+        result = await runner.run(max_model_calls=3)
+
+        assert result.reason == "model_finished"
+        assert result.model_calls == 3 and result.policy_runs == 1
+        assert result.reflections == 0 and memory.recent_reflections() == []
+        rejected = client.journal.query(["long_term_reasoning_rejected"])
+        assert len(rejected) == 1 and "save_reflection" in rejected[0]["reason"]
         memory.close()
 
     asyncio.run(scenario())

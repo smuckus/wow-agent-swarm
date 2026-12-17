@@ -26,6 +26,18 @@ def test_cast_packet_round_trips_with_the_protocol_reader():
     asyncio.run(scenario())
 
 
+def test_exploration_experience_records_the_area_enum_value():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+
+    client._on_SMSG_EXPLORATION_EXPERIENCE(
+        wm.SMSG_EXPLORATION_EXPERIENCE(area=wm.Area.DUN_MOROGH, experience=42)
+    )
+
+    event = client.journal.query(["area_discovered"])[0]
+    assert event["area"] == wm.Area.DUN_MOROGH.value
+    assert event["experience"] == 42
+
+
 def test_loot_parser_preserves_multiple_items_and_signed_random_property():
     body = struct.pack("<QBIB", 123, 1, 7, 2)
     body += struct.pack("<BIIIIiB", 0, 117, 2, 100, 0, -7, 0)
