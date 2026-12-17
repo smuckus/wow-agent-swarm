@@ -380,3 +380,11 @@ def test_quest_list_offers_are_exposed_under_the_stable_quests_key():
     assert g.dialog["quests"] == offers and g.dialog["quest_items"] == offers
     opened["quests"][0]["title"] = "changed"
     assert offers[0]["title"] == "Coldridge Valley Mail Delivery"
+
+    client.dialog = {
+        "kind": "quest_details",
+        "guid": 4,
+        "quest_id": 783,
+        "title": "A Threat Within",
+    }
+    assert g.dialog["quests"] == [{"quest_id": 783, "title": "A Threat Within"}]

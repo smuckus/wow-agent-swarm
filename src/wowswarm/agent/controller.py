@@ -254,10 +254,12 @@ QUEST PLAYBOOK
 - To accept a quest: move to a yellow_exclamation giver and call
   talk_to(npc). The result may be gossip with a quests list, quest_details with
   quest_id, or quest_list. For kind="quest_list", offers are in reply["quests"]
-  (the same list as raw reply["quest_items"]). Choose an offered id not in
-  g.quest_log and call accept_quest(npc, quest_id). Never accept a quest already
-  in g.quest_log. After accept_quest returns accepted, do not try to accept that
-  same id again; hold it in g.quest_log and advance or turn in its objective.
+  (the same list as raw reply["quest_items"]). A quest_details reply exposes its
+  id at reply["quest_id"] and also as a one-item reply["quests"] list. Check both
+  keys, choose an offered id not in g.quest_log and call
+  accept_quest(npc, quest_id). Never accept a quest already in g.quest_log.
+  After accept_quest returns accepted, do not try to accept that same id again;
+  hold it in g.quest_log and advance or turn in its objective.
 - Exact results: move_to="arrived"; talk_to="opened" and kind gossip or
   quest_details or quest_list; accept_quest="accepted"; complete_quest kind
   "offer_reward" or "request_items" with result="opened"; choose_reward="rewarded".
@@ -1084,7 +1086,9 @@ def diagnose_policy_report(report: dict | None) -> list[str]:
             notes.append(
                 "The dialog produced no new offer for this policy. Check active_quests and "
                 "g.quest_log: an already accepted quest needs to be advanced or turned in, and "
-                "the dialog may need a different interaction branch."
+                "the dialog may need a different interaction branch. If talk_to returned "
+                "quest_details, read reply['quest_id'] or reply['quests']; do not look for a "
+                "reply['quest_details'] list."
             )
         if result.get("dialog_kind") in ("quest_details", "quest_list") and not changed:
             notes.append(
@@ -2797,6 +2801,16 @@ class AgentRunner:
             and (last_report.get("progress") or {}).get("changed") is False
         ):
             feedback.setdefault("active_quest_objectives", active_objectives)
+            feedback.setdefault(
+                "active_quest_ids_in_log",
+                [quest["quest_id"] for quest in active_objectives],
+            )
+            feedback.setdefault(
+                "quest_state_note",
+                "These quests are already accepted in g.quest_log. Do not call accept_quest "
+                "for these ids again; write a policy that advances or turns in one of their "
+                "current objectives.",
+            )
             if situation.get("likely_blocker"):
                 feedback.setdefault("likely_blocker", situation["likely_blocker"])
         last_reflection = context.get("last_reflection")

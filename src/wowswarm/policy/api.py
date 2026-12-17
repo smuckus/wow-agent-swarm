@@ -116,6 +116,15 @@ def _normalize_dialog_observation(value):
         offers = value.get("quest_items")
         if isinstance(offers, list) and "quests" not in value:
             value["quests"] = offers
+        if (
+            value.get("kind") == "quest_details"
+            and value.get("quest_id") is not None
+            and "quests" not in value
+        ):
+            offer = {"quest_id": value["quest_id"]}
+            if isinstance(value.get("title"), str):
+                offer["title"] = value["title"]
+            value["quests"] = [offer]
     return value
 
 

@@ -333,6 +333,68 @@ def test_situation_summary_classifies_observed_blockers_without_choosing_a_route
     assert complete["likely_blocker"] == "quest_ready_to_turn_in"
 
 
+def test_runner_tells_the_model_not_to_reaccept_quests_already_in_the_log(tmp_path):
+    async def scenario():
+        client = offline_client()
+        me = client.objects.get(1)
+        me.fields[QUEST_LOG_START] = 7
+        me.fields[QUEST_LOG_START + 1] = 0
+        me.fields[QUEST_LOG_START + 2] = 0
+        client.quests[7] = {
+            "quest_id": 7,
+            "quest_method": 2,
+            "title": "Kobold Camp Cleanup",
+            "objective_text": "Kill 10 Kobold Vermin.",
+            "objectives": [
+                {
+                    "creature_id": 6,
+                    "kill_count": 10,
+                    "required_item_id": 0,
+                    "required_item_count": 0,
+                }
+            ],
+            "objective_texts": [""],
+        }
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend(
+            [
+                {
+                    "action": "run_policy",
+                    "intent": "Accept quest from Deputy Willem",
+                    "policy": "async def policy(g):\n    return 'no progress'\n",
+                },
+                {"action": "finish", "summary": "done"},
+            ]
+        )
+        runner = AgentRunner(
+            client,
+            backend,
+            memory,
+            goal="Complete a quest",
+            limits=AgentLimits(
+                wake_on_say=False,
+                wake_on_mail=False,
+                wake_on_party_invite=False,
+                wake_on_attack=False,
+                wake_on_low_health=False,
+            ),
+        )
+
+        result = await runner.run(max_model_calls=2)
+
+        assert result.reason == "model_finished"
+        context = json.loads(backend.requests[1][1]["content"])
+        feedback = context["host_feedback"]
+        assert feedback["active_quest_ids_in_log"] == [7]
+        assert "already accepted" in feedback["quest_state_note"]
+        assert feedback["active_quest_objectives"][0]["objective_text"] == (
+            "Kill 10 Kobold Vermin."
+        )
+        memory.close()
+
+    asyncio.run(scenario())
+
+
 def test_event_summary_compacts_large_quest_and_dialog_payloads():
     events = [
         {
