@@ -60,8 +60,8 @@ class GameplayMixin:
         self.journal.record("action_failed", action=action, reason=reason, **details)
         return {"result": "failed", "reason": reason, **details}
 
-    async def _game_request(self, action, opcode, body, predicate, timeout=10.0):
-        self.journal.record("action_sent", action=action)
+    async def _game_request(self, action, opcode, body, predicate, timeout=10.0, **details):
+        self.journal.record("action_sent", action=action, **details)
         try:
             return await self._request(opcode, body, predicate, timeout)
         except TimeoutError:
@@ -178,8 +178,12 @@ class GameplayMixin:
     async def attack(self, guid: int) -> dict:
         """Start autoattack. Swing errors (range/facing) arrive later in the journal."""
         async with self._actions:
-            if not self._visible_unit(guid):
+            obj = self.objects.get(guid)
+            if obj is None or not obj.is_unit:
                 return self._failure("attack", "not_visible")
+            target = guid_text(guid)
+            if obj.fields.get(F.UNIT_HEALTH) == 0:
+                return self._failure("attack", "target_dead", target=target)
             if self.attacking == guid:
                 return {"result": "started"}
             p = await self._game_request(
@@ -194,11 +198,14 @@ class GameplayMixin:
                     )
                     or (p.name == "SMSG_ATTACKSTOP" and p.message.player == self.guid)
                 ),
+                target=target,
             )
             if p is None:
-                return self._failure("attack", "timeout")
+                return self._failure("attack", "timeout", target=target)
             if p.name == "SMSG_ATTACKSTOP":
-                return self._failure("attack", "server_rejected")
+                if obj.fields.get(F.UNIT_HEALTH) == 0:
+                    return {"result": "target_died", "target": target}
+                return self._failure("attack", "server_rejected", target=target)
             return {"result": "started"}
 
     async def stop_attack(self) -> dict:
@@ -244,6 +251,8 @@ class GameplayMixin:
                     )
                 ),
                 timeout,
+                spell=spell,
+                target=guid_text(guid) if guid is not None else None,
             )
             if p is None:
                 return self._failure("cast", "timeout", spell=spell)
@@ -260,8 +269,11 @@ class GameplayMixin:
     async def loot(self, guid: int) -> dict:
         """Open a visible corpse's loot window. Taking items/money is explicit."""
         async with self._actions:
-            if not self._visible_unit(guid):
+            obj = self.objects.get(guid)
+            if obj is None or not obj.is_unit:
                 return self._failure("loot", "not_visible")
+            if obj.fields.get(F.UNIT_HEALTH, 0) > 0:
+                return self._failure("loot", "target_alive", target=guid_text(guid))
             p = await self._game_request(
                 "loot",
                 packets.CMSG_LOOT,

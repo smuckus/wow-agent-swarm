@@ -102,6 +102,12 @@ def test_quest_dialog_rewards_keep_display_ids_and_correct_trailing_fields(offer
     assert m.item_rewards[0].item == 102 and m.item_rewards[0].item_count == 3
     assert m.flags == (0x20 if offer else 0)
     assert asyncio.run(parse_body(opcode, body[:-1])).error
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    objectives = [{"creature_id": 6, "kill_count": 10}]
+    client.quests[7] = {"objectives": objectives}
+    client._set_dialog("offer_reward" if offer else "quest_details", m)
+    assert client.dialog["objectives"] == ("" if offer else "Objectives")
+    assert client.quests[7]["objectives"] == objectives
 
 
 def test_quest_and_gossip_requests_round_trip_with_protocol_readers():

@@ -275,6 +275,7 @@ def test_nearby_and_nearest_filter_only_detached_client_observations():
     ]
     assert g.nearest(npc_flags=2)["name"] == "Giver"
     assert g.nearest(name="Guard")["name"] == "Guard"
+    assert g.nearest(name=["GiverShopkeeper", "Guard"])["name"] == "Guard"
     assert [unit["name"] for unit in g.nearby(name=["Giver", "Guard"])] == [
         "Giver",
         "Guard",
@@ -282,3 +283,25 @@ def test_nearby_and_nearest_filter_only_detached_client_observations():
     snapshot = g.nearby(npc_flags=2)
     snapshot[0]["name"] = "changed"
     assert g.nearest(npc_flags=2)["name"] == "Giver"
+
+
+def test_observe_refreshes_the_same_target_as_it_becomes_lootable():
+    from wowswarm.client.objects import UNIT_DYNFLAG_LOOTABLE, F, Position, WorldObject
+
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.position = Position(0, 0, 0)
+    target = WorldObject(2, "creature", {F.UNIT_HEALTH: 7}, position=Position(5, 0, 0))
+    client.objects.objects[2] = target
+    g = GameAPI(client)
+    snapshot = g.nearest(type="creature", alive=True)
+    assert snapshot["alive"] and not snapshot["lootable"]
+
+    target.fields.update({F.UNIT_HEALTH: 0, F.UNIT_DYNAMIC_FLAGS: UNIT_DYNFLAG_LOOTABLE})
+    refreshed = g.observe(snapshot)
+    assert snapshot["alive"]
+    assert not refreshed["alive"] and refreshed["lootable"]
+    assert g.nearest(alive=True) is None
+    assert g.nearest(lootable=True) == refreshed
+
+    del client.objects.objects[2]
+    assert g.observe(snapshot) is None

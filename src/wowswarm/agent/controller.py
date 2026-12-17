@@ -106,7 +106,7 @@ PRIORITY RULES
   Choose target names, ids and targets from context.client_state.quest_targets,
   context.client_state.quests or g.quest_info and put them as policy literals.
 - Policy code cannot read the JSON context. There is no g.context,
-  g.client_state, g.active_quests or g.last_quest_giver. Inside a policy use only the g API,
+  g.client_state or g.active_quests. Inside a policy use only the g API,
   g.quest_log, g.quests, g.dialog, g.inventory and g.nearby().
 - With no active quests, use a visible yellow_exclamation quest giver:
   g.nearby(npc_flags=2, quest_marker="yellow_exclamation"). Gameobject quest
@@ -138,7 +138,11 @@ OBSERVATIONS
 - g.nearby(radius, **filters) and g.nearest(...) are synchronous. npc_flags
   filters are bitmasks, so npc_flags=2 finds quest giver bit 2 even when other
   flags are set. Other filters accept an exact value or a list of allowed
-  values. Positions are {"x", "y", "z", "o"}.
+  values. Use alive=True for live targets and lootable=True for corpses
+  marked for looting by the server. g.observe(target) refreshes the same GUID or
+  returns None outside view. A target dict from an earlier call never updates.
+  g.me["attacking"] is the current autoattack target GUID, or None.
+  Positions are {"x", "y", "z", "o"}. World +x is north and +y is west.
 - g.inventory is a list of dictionaries with guid, numeric entry, type and
   count. Compare the numeric entry; the client does not provide display names.
 - context.client_state.visible_quest_givers includes quest_status and
@@ -151,7 +155,8 @@ OBSERVATIONS
   the character in the world. If no active quests and no quest giver is visible,
   move back to those coordinates as policy literals before exploring elsewhere.
 - context.last_quest_giver is the most recent quest giver position this client
-  observed. Prefer it over initial_position when returning to find quests.
+  observed. The same waypoint is available as g.last_quest_giver, or None.
+  Match its name and map before using it to find a particular NPC.
 - observations.summary.counts reports what the client actually observed during
   this interval, including attack, cast, loot, item and quest events. A count
   that is absent means that event did not happen; use that evidence when
@@ -183,12 +188,18 @@ QUEST PLAYBOOK
   accept_quest(npc, quest_id). Never accept a quest already in g.quest_log.
 - Exact results: move_to="arrived"; talk_to="opened" and kind gossip or
   quest_details or quest_list; accept_quest="accepted"; complete_quest kind
-  "offer_reward" or "request_items"; choose_reward="rewarded".
+  "offer_reward" or "request_items" with result="opened"; choose_reward="rewarded".
+  For request_items with completable=true, call request_reward to open the offer.
+  If g.dialog already has an offer_reward for the quest and NPC, choose directly.
 - g.attack returns "started" immediately; it does not wait for the creature to
   die. g.cast returns "launched" before the spell's impact. If a later action
   depends on an outcome, inspect g.nearby and g.journal in the same policy and
   continue only after the client has observed that outcome. A visible corpse
   can disappear, so inspect it and decide promptly whether to take its loot.
+- g.loot(corpse) returns "opened" and an items list. To gain an item, call
+  g.loot_item(item["slot"]); it returns "stored". A loot window alone does
+  not award items. Slots come from the opened window; item ids come from
+  its item entries and can be compared to the quest requirements.
 - A policy runs while no model is present, and the next model turn can take
   tens of seconds when five agents share one GPU. Short-lived state such as a
   corpse, loot window or edge of view may change before that next turn. If your
@@ -203,17 +214,70 @@ POLICY TEMPLATES
 These show API control flow only. Replace every PLACEHOLDER from current client
 observations. Do not reuse a previous character's names, ids or route.
 
-Move to an observed target and take one action:
-async def policy(g):
-    target = g.nearest(name="PLACEHOLDER_OBSERVED_TARGET", radius=150)
+Turn in a completed quest. Choose a step (dx, dy) only when the quest directions
+support it, or reuse a client-observed waypoint for the same NPC.
+async def policy(g, name, quest_id, choice=0, dx=0, dy=0):
+    npc = g.nearest(name=name, radius=150)
+    if npc is None:
+        known = g.last_quest_giver
+        if known and known["name"] == name and known["map"] == g.me["map"]:
+            moved = await g.move_to(known["x"], known["y"], known["z"])
+        else:
+            p = g.me["position"]
+            moved = await g.move_to(p["x"] + dx, p["y"] + dy, p["z"])
+        if moved["result"] != "arrived":
+            return moved
+        npc = g.nearest(name=name, radius=150)
+        if npc is None:
+            return {"result": "searched_waypoint", "position": g.me["position"]}
+    p = npc["position"]
+    moved = await g.move_to(p["x"], p["y"], p["z"])
+    if moved["result"] != "arrived":
+        return moved
+    reply = await g.complete_quest(npc, quest_id)
+    if reply.get("kind") == "request_items" and reply.get("completable"):
+        reply = await g.request_reward(npc, quest_id)
+    if reply.get("kind") == "offer_reward":
+        return await g.choose_reward(npc, quest_id, choice)
+    return reply
+
+Refresh a target after moving and wait for its death. Choose a useful known
+spell from the spellbook when appropriate, such as an affordable ranged
+opener or an attack ability when you have the required resource. Use the
+observed spell id in await g.cast(spell_id, target); use autoattack as needed.
+For a next-swing ability, start autoattack before casting it.
+async def policy(g, spell_id=None, self_cast=False):
+    target = g.nearest(name="PLACEHOLDER_OBSERVED_TARGET", radius=150, alive=True)
     if target is None:
         return {"result": "target_not_observed"}
     p = target["position"]
     moved = await g.move_to(p["x"], p["y"], p["z"])
     if moved["result"] != "arrived":
         return moved
+    current = g.observe(target)
+    if current is None or not current["alive"]:
+        return {"result": "live_target_lost"}
     await g.face(target)
-    return await g.attack(target)
+    started = await g.attack(target)
+    if spell_id is not None and started["result"] == "started":
+        await g.cast(spell_id, None if self_cast else current)
+    for _ in range(20):
+        corpse = g.observe(target)
+        if corpse is None:
+            return {"result": "target_not_observed"}
+        if corpse.get("lootable"):
+            opened = await g.loot(corpse)
+            if opened["result"] != "opened":
+                return opened
+            stored = []
+            for item in opened["items"]:
+                stored.append(await g.loot_item(item["slot"]))
+            await g.release_loot()
+            return {"result": "loot_checked", "items": stored}
+        if corpse["alive"] and started["result"] == "failed":
+            return started
+        await g.sleep(1)
+    return {"result": "failed", "reason": "no_lootable_corpse_observed"}
 
 Observe the outcome before deciding a follow-up action:
 async def policy(g):
@@ -599,11 +663,16 @@ def _policy_succeeded(report: dict) -> bool:
     if report.get("reason") != "finished" or report.get("failed_actions"):
         return False
     result = report.get("result")
-    return not (isinstance(result, dict) and result.get("result") in ("failed", "no_path"))
+    return not (
+        isinstance(result, dict)
+        and (result.get("result") in ("failed", "no_path") or result.get("kind") == "offer_reward")
+    )
 
 
 def _skill_outcome_reason(report: dict) -> str:
     result = report.get("result")
+    if isinstance(result, dict) and result.get("kind") == "offer_reward":
+        return "reward_offer_pending"
     if isinstance(result, dict) and isinstance(result.get("reason"), str):
         return result["reason"]
     if report.get("reason") == "finished" and report.get("failed_actions"):
@@ -617,6 +686,11 @@ def diagnose_policy_report(report: dict | None) -> list[str]:
         return []
     notes = []
     result = report.get("result")
+    if isinstance(result, dict) and result.get("kind") == "offer_reward":
+        notes.append(
+            "The policy stopped at a reward offer. The response has result='opened' and "
+            "kind='offer_reward'. Call choose_reward with the offered quest id and choice index."
+        )
     result_text = json.dumps(result, ensure_ascii=False, default=str).lower()
     progress = report.get("progress")
     changed = bool(progress.get("changed")) if isinstance(progress, dict) else False
@@ -634,15 +708,15 @@ def diagnose_policy_report(report: dict | None) -> list[str]:
             continue
         action = str(failure.get("action") or "")
         reason = str(failure.get("reason") or "")
-        if action == "loot" and reason == "didnt_kill":
+        if action == "loot" and reason in ("didnt_kill", "target_alive"):
             notes.append(
-                "The client observed that loot was rejected because the target was not dead "
-                "when loot was requested. Check its current health before the next action."
+                "The target was not dead when loot was requested. Use g.observe(target) to "
+                "refresh the same target and check lootable before opening its loot."
             )
-        elif action == "attack" and reason == "server_rejected":
+        elif action == "attack" and reason in ("server_rejected", "target_dead"):
             notes.append(
-                "The client observed an attack rejection. The target may have moved out of "
-                "range or already died; inspect its current position and health before acting."
+                "After an attack rejection, select a live target with alive=True. After moving, "
+                "refresh it with g.observe(target) and face its current position before attacking."
             )
         elif reason in ("no_path", "end is off the mesh"):
             notes.append(
@@ -898,6 +972,12 @@ def compact_dialog(dialog: object) -> dict | None:
     for key in ("text", "objectives"):
         if isinstance(dialog.get(key), str):
             compact[key] = _clip_text(dialog[key], 1_000)
+    choices = dialog.get("choice_item_rewards")
+    if isinstance(choices, list):
+        compact["choice_item_rewards"] = [
+            {"index": index, "item": choice.get("item"), "item_count": choice.get("item_count")}
+            for index, choice in enumerate(choices)
+        ]
     options = dialog.get("options")
     if isinstance(options, list):
         compact["options"] = [
@@ -1130,13 +1210,14 @@ class AgentRunner:
         if not goal.strip():
             raise ValueError("an agent goal is required")
         self.client = client
-        self.api = GameAPI(client)
+        self.api = GameAPI(client, last_quest_giver=lambda: memory.last_quest_giver)
         self.backend = backend
         self.memory = memory
         self.goal = goal
         self.limits = limits or AgentLimits()
         self.memory.ensure_goal(goal)
-        self.last_report: dict | None = None
+        episodes = self.memory.recent_episodes(1)
+        self.last_report: dict | None = episodes[-1]["report"] if episodes else None
         self._attack_wake_ready_at = 0.0
         self._visibility_refresh_ready_at = 0.0
         self._set_activity("starting")
@@ -1363,6 +1444,8 @@ class AgentRunner:
             "level",
             "health",
             "max_health",
+            "alive",
+            "lootable",
             "npc_flags",
             "gameobject_type",
             "quest_status",
@@ -1528,7 +1611,7 @@ class AgentRunner:
         if active_quests:
             blocked_skill_reasons.add("active_quest_priority")
         if any(quest.get("complete") for quest in active_quests):
-            blocked_skill_reasons.add("turn_in_required")
+            blocked_skill_reasons.update(("turn_in_required", "reward_offer_pending"))
         if self._close_available_quest_giver() is not None:
             blocked_skill_reasons.add("quest_giver_interaction_required")
         blocked_skill_reasons.add("invalid_source")
@@ -1601,7 +1684,7 @@ class AgentRunner:
         if context.get("previous_model_error") and not dead:
             feedback["previous_model_error"] = context["previous_model_error"]
         last_report = context.get("last_policy_report") or {}
-        diagnosis = diagnose_policy_report(last_report)
+        diagnosis = diagnose_policy_report(self.last_report)
         if not dead and diagnosis:
             feedback["diagnosis"] = diagnosis
         if feedback:
@@ -1722,40 +1805,78 @@ class AgentRunner:
             system += "\n".join(lines)
             completed = [quest for quest in active if quest.get("complete")]
             if completed:
+                dialog = client_state.get("dialog") or {}
                 turn_in_lines = [
                     "\n\nTURN IN REQUIRED:",
-                    "The following accepted quest objectives are complete. Traveling to the "
-                    "named turn-in NPC is part of the hand-in; continue moving or searching if "
-                    "the NPC is outside current view. Do not stop at combat, looting or unrelated "
-                    "quests first:",
+                    "Use the turn-in template with a fresh run_policy if the prior one "
+                    "returned without a reward. Allow time for travel. Within "
+                    "interaction range, call complete_quest(npc, quest_id) unless the reward "
+                    "offer is already open. Branch on reply.get('kind'): for 'request_items' "
+                    "with completable=true, call request_reward(npc, quest_id); for "
+                    "'offer_reward', call choose_reward(npc, quest_id, choice_index). "
+                    "The offer's result is 'opened'. The hand-in succeeds on 'rewarded'.",
                 ]
-                for quest in completed:
-                    names = ", ".join(quest.get("speak_with") or []) or "the quest turn-in NPC"
-                    turn_in_lines.append(
-                        f"- Quest {quest['quest_id']} {quest.get('title', '')}: "
-                        f"speak with {names}, call complete_quest, then choose_reward when offered."
-                    )
-                system += "\n".join(turn_in_lines)
                 visible_names = {
-                    unit.get("name")
-                    for unit in client_state.get("visible_quest_givers", [])
-                    if isinstance(unit, dict)
+                    unit.get("name") for unit in client_state.get("visible_quest_givers", [])
                 }
-                if (
-                    isinstance(last_giver, dict)
-                    and last_giver.get("name") not in visible_names
-                    and last_giver.get("map") == current_map
-                    and all(
-                        isinstance(last_giver.get(axis), (int, float)) for axis in ("x", "y", "z")
+                for quest in completed:
+                    targets = quest.get("speak_with") or []
+                    names = ", ".join(targets) or "the quest turn-in NPC"
+                    quest_id = quest["quest_id"]
+                    turn_in_lines.append(
+                        f"- Quest {quest_id} {quest.get('title', '')}: speak with {names}."
                     )
-                ):
-                    system += (
-                        "\n\nOUT-OF-VIEW TURN-IN TARGET:\n"
-                        f"This client previously observed {last_giver.get('name')} at "
-                        f"({last_giver['x']}, {last_giver['y']}, {last_giver['z']}), but that NPC "
-                        "is not in current view. Use the remembered coordinates to travel there, "
-                        "then talk and finish the hand-in."
-                    )
+                    if dialog.get("kind") == "offer_reward" and dialog.get("quest_id") == quest_id:
+                        turn_in_lines.append(
+                            "  A reward offer is already open. Select a choice and issue a fresh "
+                            "run_policy with:\n"
+                            "async def policy(g, choice=0):\n"
+                            "    return await g.choose_reward("
+                            f"{dialog['guid']}, {quest_id}, choice)"
+                        )
+                    elif targets and not visible_names.intersection(targets):
+                        if (
+                            isinstance(last_giver, dict)
+                            and last_giver.get("name") in targets
+                            and last_giver.get("map") == current_map
+                            and all(
+                                isinstance(last_giver.get(axis), (int, float))
+                                for axis in ("x", "y", "z")
+                            )
+                        ):
+                            turn_in_lines.append(
+                                "  OUT-OF-VIEW TURN-IN TARGET. If g.nearest returns None, first "
+                                f"move with await g.move_to({last_giver['x']}, {last_giver['y']}, "
+                                f"{last_giver['z']}) and then look again."
+                            )
+                        else:
+                            info = client_state.get("quests", {}).get(quest_id, {})
+                            detail = info.get("details") or quest.get("objective_text") or ""
+                            turn_in_lines.append(
+                                "  Turn-in NPC outside view. Choose a waypoint following the "
+                                "quest directions and move there before searching again. "
+                                "For a direction with no landmark visible, take a bounded "
+                                "step from g.me['position'] (+x north, +y west). "
+                                f"Quest directions: {detail}"
+                            )
+                system += "\n".join(turn_in_lines)
+            else:
+                ranked = [
+                    {key: spell[key] for key in ("id", "name", "description") if key in spell}
+                    for spell in me.get("spellbook", [])
+                    if str(spell.get("rank", "")).startswith("Rank") and not spell.get("passive")
+                ]
+                system += (
+                    "\n\nFor combat objectives, use alive=True and refresh the same GUID "
+                    "during the fight. If a known spell could help, include its actual "
+                    "spell_id in params and a g.cast call inside the combat policy. "
+                    "Choose a hostile target for damage and None for self buffs. "
+                    "Try affordable combat abilities and keep attacking if a cast fails. "
+                    "For gathering, open loot on the freshly observed corpse and store "
+                    "the item by slot in this policy."
+                )
+                if ranked:
+                    system += f"\nKnown active ranks: {json.dumps(ranked[:12])}"
         else:
             available_visible = [
                 unit
@@ -2282,6 +2403,29 @@ class AgentRunner:
             latest_fingerprint = (
                 latest_episodes[-1].get("policy_fingerprint", "") if latest_episodes else ""
             )
+            last_result = (self.last_report or {}).get("result")
+            dialog = self.api.dialog or {}
+            if (
+                latest_fingerprint
+                and latest_fingerprint == fingerprint
+                and isinstance(last_result, dict)
+                and last_result.get("kind") == "offer_reward"
+                and dialog.get("kind") == "offer_reward"
+                and dialog.get("quest_id") == last_result.get("quest_id")
+            ):
+                self.memory.set_model_error(
+                    "This policy already opened the reward dialog. Write a fresh policy "
+                    "that calls choose_reward for the open offer."
+                )
+                if skill is not None:
+                    self.memory.record_skill_result(
+                        skill["name"], reason="reward_offer_pending", success=False
+                    )
+                self.client.journal.record(
+                    "reward_offer_pending", quest_id=last_result.get("quest_id")
+                )
+                self.memory.advance_journal_cursor(exchange.until)
+                continue
             if (
                 (
                     exchange.stuck_analysis.get("stuck")

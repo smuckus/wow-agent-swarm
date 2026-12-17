@@ -478,7 +478,14 @@ class QuestMixin:
         data = {key: value for key, value in self.dialog.items() if key != "kind"}
         quest = data.get("quest_id")
         if quest:
-            self.quests.setdefault(quest, {}).update(data)
+            cached = self.quests.setdefault(quest, {})
+            # Dialog packets can carry prose under the same key as query counters.
+            # Keep the structured objectives used to derive quest completion.
+            if isinstance(cached.get("objectives"), list) and not isinstance(
+                data.get("objectives"), list
+            ):
+                data.pop("objectives", None)
+            cached.update(data)
         for q in data.get("quests", data.get("quest_items", [])):
             self.quests.setdefault(q["quest_id"], {}).update(q)
         self.journal.record("dialog", dialog=copy.deepcopy(self.dialog))

@@ -112,8 +112,9 @@ def _objectives_satisfied(status: dict, info: dict, inventory: list[dict]) -> bo
 class GameAPI:
     """Construct in trusted host code, then pass the facade to handwritten policies."""
 
-    def __init__(self, client: HeadlessClient):
+    def __init__(self, client: HeadlessClient, *, last_quest_giver=None):
         self._client = client
+        self._last_quest_giver = last_quest_giver
 
     @property
     def me(self):
@@ -128,6 +129,7 @@ class GameAPI:
         data["xp"] = obj.fields.get(F.PLAYER_XP, 0)
         data["next_level_xp"] = obj.fields.get(F.PLAYER_NEXT_LEVEL_XP, 0)
         data["dead"] = self._client.dead
+        data["attacking"] = f"0x{c.attacking:016X}" if c.attacking is not None else None
         data["spells"] = sorted(c.spells)
         data["spellbook"] = describe_spells(data["spells"])
         return copy.deepcopy(data)
@@ -152,15 +154,16 @@ class GameAPI:
         return copy.deepcopy(observations)
 
     def nearest(self, *, name=None, type=None, radius=50.0, **filters):
-        return next(
-            (
-                o
-                for o in self.nearby(radius, **filters)
-                if (name is None or o.get("name") == name)
-                and (type is None or o.get("type") == type)
-            ),
-            None,
-        )
+        if name is not None:
+            filters["name"] = name
+        if type is not None:
+            filters["type"] = type
+        return next(iter(self.nearby(radius, **filters)), None)
+
+    def observe(self, target):
+        """Refresh a target by GUID while it remains visible to this client."""
+        guid = _observed_guid(target)
+        return copy.deepcopy(self._client.observe(guid)) if isinstance(guid, int) else None
 
     @property
     def quest_log(self):
@@ -196,6 +199,12 @@ class GameAPI:
     @property
     def dialog(self):
         return copy.deepcopy(self._client.dialog)
+
+    @property
+    def last_quest_giver(self):
+        if self._last_quest_giver is None:
+            return None
+        return copy.deepcopy(self._last_quest_giver())
 
     @property
     def mails(self):
@@ -308,6 +317,7 @@ SNAPSHOTS = frozenset(
         "quest_targets",
         "quest_log",
         "dialog",
+        "last_quest_giver",
         "mails",
         "party",
         "raid_targets",
@@ -316,5 +326,5 @@ SNAPSHOTS = frozenset(
     ]
 )
 METHODS = ACTIONS | frozenset(
-    ["nearby", "nearest", "journal", "log", "sleep", "move_to", "say", "invite"]
+    ["nearby", "nearest", "observe", "journal", "log", "sleep", "move_to", "say", "invite"]
 )

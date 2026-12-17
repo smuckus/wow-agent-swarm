@@ -32,6 +32,7 @@ from wowswarm.client.items import ItemMixin
 from wowswarm.client.journal import Journal
 from wowswarm.client.mail import MailMixin
 from wowswarm.client.objects import (
+    WORLD_KINDS,
     ObjectManager,
     Position,
     Spline,
@@ -709,13 +710,22 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
             return []
         observations = []
         for obj in self.objects.nearby(self.position, radius, exclude=self.guid):
-            observation = obj.describe(self.position)
-            if obj.guid in self.questgiver_statuses:
-                status = self.questgiver_statuses[obj.guid]
-                observation["quest_status"] = status
-                observation["quest_marker"] = questgiver_marker(status)
-            observations.append(observation)
+            observations.append(self._describe_nearby(obj))
         return observations
+
+    def observe(self, guid: int) -> dict | None:
+        obj = self.objects.get(guid)
+        if obj is None or obj.kind not in WORLD_KINDS:
+            return None
+        return self._describe_nearby(obj)
+
+    def _describe_nearby(self, obj: WorldObject) -> dict:
+        observation = obj.describe(self.position)
+        if obj.guid in self.questgiver_statuses:
+            status = self.questgiver_statuses[obj.guid]
+            observation["quest_status"] = status
+            observation["quest_marker"] = questgiver_marker(status)
+        return observation
 
     async def sync(self, timeout: float = 10.0) -> None:
         """Wait until the server has handled this client's earlier chat, queries and
