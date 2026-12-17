@@ -766,6 +766,42 @@ def test_runner_rejects_an_identical_no_progress_policy_after_stuck_analysis(tmp
     asyncio.run(scenario())
 
 
+def test_stuck_run_skill_is_hidden_after_rejection(tmp_path):
+    async def scenario():
+        client = offline_client()
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        memory.save_skill(
+            SkillDraft(
+                name="stuck_skill",
+                description="A skill that returns without changing the world",
+                parameters=(),
+                source="async def policy(g):\n    return 'nothing'\n",
+            )
+        )
+        reuse = {
+            "action": "run_skill",
+            "name": "stuck_skill",
+            "params": {},
+            "intent": "Talk to the nearby quest giver",
+        }
+        backend = ScriptedBackend([reuse, reuse, reuse, reuse, {"action": "finish"}])
+        runner = AgentRunner(client, backend, memory, goal="Quest")
+
+        result = await runner.run(max_model_calls=5)
+
+        assert result.policy_runs == 3
+        rejected = client.journal.query(["policy_stuck_rejected"])
+        assert len(rejected) == 1 and rejected[0]["skill"] == "stuck_skill"
+        skill = memory.get_skill("stuck_skill")
+        assert skill["failures"] == 1 and skill["last_reason"] == "stuck_no_progress"
+        context = json.loads(backend.requests[4][1]["content"])
+        assert context["stuck_analysis"]["stuck"] is True
+        assert "stuck_skill" not in {item["name"] for item in context["skills"]}
+        memory.close()
+
+    asyncio.run(scenario())
+
+
 def test_invalid_model_reply_advances_the_cursor_and_stays_compact(tmp_path):
     async def scenario():
         client = offline_client()
