@@ -5,7 +5,8 @@ import json
 
 import pytest
 
-from wowswarm.agent import AgentLimits, AgentMemory, AgentRunner, ModelReply
+from wowswarm.agent import AgentLimits, AgentMemory, AgentRunner, InferenceSettings, ModelReply
+from wowswarm.evaluation import EvaluationConfig, evaluate_starting_quest
 
 pytestmark = pytest.mark.server
 
@@ -20,6 +21,22 @@ class ScriptedBackend:
     async def complete(self, messages):
         self.calls += 1
         return ModelReply(json.dumps(self.decision))
+
+
+class EvaluationBackend:
+    async def complete(self, messages):
+        if "single word ready" in messages[-1]["content"]:
+            return ModelReply("ready")
+        return ModelReply(
+            json.dumps(
+                {
+                    "action": "run_policy",
+                    "intent": "Complete a short delivery quest in Northshire",
+                    "policy": DELIVERY_QUEST,
+                    "timeout": 120,
+                }
+            )
+        )
 
 
 DELIVERY_QUEST = """
@@ -120,6 +137,36 @@ def test_agent_loop_runs_a_policy_and_completes_a_starting_quest(world, tmp_path
         memory.close()
 
     world(scenario, timeout=180)
+
+
+def test_evaluation_records_server_verified_success_and_removes_its_account(
+    settings, tmp_path, query
+):
+    before = {
+        row["username"]
+        for row in query("realmd", "SELECT username FROM account WHERE username LIKE %s", "EV%")
+    }
+
+    report = asyncio.run(
+        evaluate_starting_quest(
+            settings,
+            InferenceSettings(),
+            EvaluationConfig(trials=1, max_model_calls=2, data_dir=tmp_path),
+            backend=EvaluationBackend(),
+        )
+    )
+
+    assert report["summary"]["success_rate"] == 1.0
+    trial = report["trials"][0]
+    assert trial["success"] is True
+    assert trial["quest_rewarded"] is True and trial["experience"] > 0
+    assert trial["account_removed"] is True
+    assert not trial["anticheat_findings"]
+    after = {
+        row["username"]
+        for row in query("realmd", "SELECT username FROM account WHERE username LIKE %s", "EV%")
+    }
+    assert after == before
 
 
 def test_agent_reconnects_after_the_game_connection_drops(world, tmp_path):

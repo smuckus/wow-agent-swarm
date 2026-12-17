@@ -234,10 +234,12 @@ decision on the live server: its policy accepts and completes Northshire's
 delivery quest, and the test checks the rewarded flag and XP in the character
 database. Model claims never stand in for that evidence.
 
-The real local-model path is checked separately with
-`uv run wowswarm inference`, which sends a prompt through the configured backend
-and shows the model name and reply. `tests/model/test_m3_starting_quest.py` is
-the server-verified Tier 2 check. Enable it explicitly:
+The real local-model path is checked separately with `uv run wowswarm inference`,
+which sends a prompt through the configured backend and shows the model name
+and reply. `wowswarm eval starting-quest` runs bounded, server-verified trials
+and emits structured success, duration, behavior and token metrics; see
+[evaluations.md](evaluations.md). `tests/model/test_m3_starting_quest.py` uses
+that evaluator as its Tier 2 check. Enable it explicitly:
 
 ```bash
 WOWSWARM_RUN_MODEL_EVALS=1 uv run pytest tests/model/test_m3_starting_quest.py -q -n 0

@@ -21,8 +21,14 @@ from wowswarm.agent import (
     Swarm,
     SwarmConfig,
 )
-from wowswarm.client.client import HeadlessClient
+from wowswarm.client.client import ClientError, HeadlessClient
 from wowswarm.config import ServerSettings, load_env
+from wowswarm.evaluation import (
+    EvaluationConfig,
+    EvaluationError,
+    evaluate_starting_quest,
+    write_report,
+)
 from wowswarm.gm import GMCommandError, GMError, SoapGM
 from wowswarm.server.console import send_console_line
 
@@ -263,6 +269,53 @@ def cmd_swarm_run(args: argparse.Namespace) -> int:
         return 130
 
 
+async def _run_evaluation(
+    args: argparse.Namespace,
+    env: dict[str, str],
+    inference: InferenceSettings,
+) -> int:
+    report = await evaluate_starting_quest(
+        ServerSettings.from_env(env),
+        inference,
+        EvaluationConfig(
+            trials=args.trials,
+            max_model_calls=args.max_model_calls,
+            data_dir=Path(args.data_dir).expanduser() if args.data_dir else None,
+        ),
+    )
+    rendered = json.dumps(report, indent=2, ensure_ascii=False)
+    print(rendered)
+    if args.output:
+        write_report(report, args.output)
+    return 0 if report["summary"]["success_rate"] >= args.min_success_rate else 1
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    if args.trials < 1:
+        print("--trials must be positive", file=sys.stderr)
+        return 2
+    if args.max_model_calls < 1:
+        print("--max-model-calls must be positive", file=sys.stderr)
+        return 2
+    if not 0 <= args.min_success_rate <= 1:
+        print("--min-success-rate must be between 0 and 1", file=sys.stderr)
+        return 2
+    env = load_env()
+    inference = InferenceSettings.from_env(env)
+    if args.url:
+        inference = replace(inference, base_url=args.url.rstrip("/"))
+    if args.model:
+        inference = replace(inference, model=args.model)
+    try:
+        return asyncio.run(_run_evaluation(args, env, inference))
+    except (EvaluationError, ClientError, GMError) as exc:
+        print(f"Evaluation failed: {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("Evaluation interrupted; disposable accounts were cleaned up.", file=sys.stderr)
+        return 130
+
+
 def _wait_for_soap(gm: SoapGM, timeout: float = 30) -> bool:
     deadline = time.monotonic() + timeout
     while True:
@@ -327,6 +380,17 @@ def main(argv: list[str] | None = None) -> int:
     p_swarm_run.add_argument("--model", help="override WOWSWARM_MODEL")
     p_swarm_run.add_argument("--max-model-calls", type=int, help="stop each agent after this many")
     p_swarm_run.set_defaults(func=cmd_swarm_run)
+
+    p_eval = sub.add_parser("eval", help="run bounded, server-verified real-model evaluations")
+    p_eval.add_argument("scenario", choices=["starting-quest"])
+    p_eval.add_argument("--trials", type=int, default=1)
+    p_eval.add_argument("--max-model-calls", type=int, default=30)
+    p_eval.add_argument("--data-dir", help="keep journals and memory under this directory")
+    p_eval.add_argument("--output", help="also write the JSON report to this file")
+    p_eval.add_argument("--min-success-rate", type=float, default=0.0)
+    p_eval.add_argument("--url", help="override WOWSWARM_INFERENCE_URL")
+    p_eval.add_argument("--model", help="override WOWSWARM_MODEL")
+    p_eval.set_defaults(func=cmd_eval)
 
     args = parser.parse_args(argv)
     return args.func(args)
