@@ -129,9 +129,7 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
             raise ClientError("the login server lists no realms")
         host, port = self.session.realms[0].host_port
         # The realm list gives the address clients outside Docker use; keep our host.
-        self.conn = await WorldConnection.open(
-            s.host if host in ("127.0.0.1", "localhost") else host, port, self.session
-        )
+        self.conn = await WorldConnection.open(s.world_host_for(host), port, self.session)
         self.journal.record("connected", account=self.session.username)
 
     async def _request(

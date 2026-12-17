@@ -23,3 +23,20 @@ def test_settings_from_env():
         }
     )
     assert (s.host, s.soap_port, s.admin_account) == ("127.0.0.1", 17878, "ADMIN")
+
+
+def test_world_host_override_keeps_public_realm_advertisement_independent():
+    settings = ServerSettings.from_env(
+        {
+            "WOWSWARM_HOST": "realmd",
+            "WOWSWARM_WORLD_HOST": "mangosd",
+        }
+    )
+
+    assert settings.host == "realmd"
+    assert settings.world_host_for("play.example.com") == "mangosd"
+    assert settings.world_host_for("127.0.0.1") == "mangosd"
+
+    local = ServerSettings.from_env({})
+    assert local.world_host_for("127.0.0.1") == "127.0.0.1"
+    assert local.world_host_for("play.example.com") == "play.example.com"

@@ -5,8 +5,8 @@
 # Compose through `scripts/server` so it finds that file. Game data lives under
 # `WOWSWARM_DATA_DIR`, outside the repository (REQUIREMENTS.md R24).
 #
-# Every published port binds to `WOWSWARM_BIND_ADDRESS` (default 127.0.0.1),
-# so nothing is reachable from other machines unless you change that.
+# Game ports bind to `WOWSWARM_BIND_ADDRESS`; administrative services bind to
+# `WOWSWARM_ADMIN_BIND_ADDRESS`. Both default to loopback through scripts/server.
 
 name: wowswarm
 
@@ -30,7 +30,7 @@ services:
       retries: 5
       start_period: 24h
     ports:
-      - ${WOWSWARM_BIND_ADDRESS:-127.0.0.1}:${WOWSWARM_DB_PORT:-3306}:3306
+      - ${WOWSWARM_ADMIN_BIND_ADDRESS:?run through scripts/server}:${WOWSWARM_DB_PORT:-3306}:3306
     volumes:
       - database:/var/lib/mysql
     environment:
@@ -88,7 +88,7 @@ services:
       start_period: 5m
     ports:
       - ${WOWSWARM_BIND_ADDRESS:-127.0.0.1}:8085:8085
-      - ${WOWSWARM_BIND_ADDRESS:-127.0.0.1}:${WOWSWARM_SOAP_PORT:-7878}:7878
+      - ${WOWSWARM_ADMIN_BIND_ADDRESS:?run through scripts/server}:${WOWSWARM_SOAP_PORT:-7878}:7878
     volumes:
       - ./config/mangosd.conf:/opt/vmangos/config/mangosd.conf:ro
       - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/mangosd/extracted-data:/opt/vmangos/storage/data:ro
@@ -103,7 +103,7 @@ services:
     image: wowswarm-navigation:local
     restart: unless-stopped
     ports:
-      - ${WOWSWARM_BIND_ADDRESS:-127.0.0.1}:${WOWSWARM_NAV_PORT:-8090}:8090
+      - ${WOWSWARM_ADMIN_BIND_ADDRESS:?run through scripts/server}:${WOWSWARM_NAV_PORT:-8090}:8090
     volumes:
       - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/mangosd/extracted-data:/data:ro
 
@@ -131,7 +131,7 @@ services:
     cpus: 0.25
     pids_limit: 32
     ports:
-      - ${WOWSWARM_BIND_ADDRESS:-127.0.0.1}:${WOWSWARM_DASHBOARD_PORT:-8091}:8091
+      - ${WOWSWARM_ADMIN_BIND_ADDRESS:?run through scripts/server}:${WOWSWARM_DASHBOARD_PORT:-8091}:8091
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/healthz', timeout=2).close()"]
       interval: 15s

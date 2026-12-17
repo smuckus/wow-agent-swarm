@@ -7,6 +7,9 @@ Status: M2, M3, M4 and M5 complete. Persistent local-model agents write and debu
 [docs/headless-client.md](docs/headless-client.md) for the game client, and
 [docs/policy-api.md](docs/policy-api.md) for policies and their runtime, and
 [docs/evaluations.md](docs/evaluations.md) for repeatable local-model metrics.
+[docs/cloud-deployment.md](docs/cloud-deployment.md) describes the
+provider-neutral Linux/cloud Compose deployment, including the containerized
+agent supervisor.
 The [player agent](docs/agent.md) runs one persistent character with a local
 OpenAI-compatible model, memory and sandboxed policies.
 The [character dashboard](docs/dashboard.md) shows client observations at

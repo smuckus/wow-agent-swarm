@@ -61,6 +61,7 @@ class ServerSettings:
     data_dir: str | None = None  # the server's data and logs (scripts/server)
     navigation_url: str | None = "http://127.0.0.1:8090"
     dashboard_url: str | None = "http://127.0.0.1:8091"
+    world_host: str | None = None
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> ServerSettings:
@@ -79,4 +80,17 @@ class ServerSettings:
             else None,
             dashboard_url=env.get("WOWSWARM_DASHBOARD_URL", "http://127.0.0.1:8091") or None,
             navigation_url=env.get("WOWSWARM_NAV_URL", "http://127.0.0.1:8090") or None,
+            world_host=env.get("WOWSWARM_WORLD_HOST") or None,
         )
+
+    def world_host_for(self, advertised_host: str) -> str:
+        """Resolve the world endpoint for a realm-list address.
+
+        A cloud deployment can advertise its reachable address to players while
+        clients inside the Compose network connect directly to `mangosd`.
+        """
+        if self.world_host:
+            return self.world_host
+        if advertised_host in ("127.0.0.1", "localhost"):
+            return self.host
+        return advertised_host
