@@ -47,6 +47,33 @@ ACTIONS = frozenset(
     ]
 )
 
+GUID_ARGUMENT_NAMES = frozenset(["guid", "target", "item"])
+
+
+def _observed_guid(value):
+    """Accept a raw int or the detached observation shape policies already have."""
+    if isinstance(value, dict) and "guid" in value:
+        value = value["guid"]
+    if isinstance(value, str) and value.lower().startswith("0x"):
+        try:
+            return int(value, 16)
+        except ValueError:
+            return value
+    return value
+
+
+def _coerce_guid_arguments(function, args, kwargs):
+    """Normalize GUID-like values without broadening any method's signature."""
+    signature = inspect.signature(function)
+    signature = signature.replace(parameters=list(signature.parameters.values())[1:])
+    try:
+        bound = signature.bind_partial(*args, **kwargs)
+    except TypeError:
+        return args, kwargs
+    for name in GUID_ARGUMENT_NAMES & bound.arguments.keys():
+        bound.arguments[name] = _observed_guid(bound.arguments[name])
+    return bound.args, bound.kwargs
+
 
 class GameAPI:
     """Construct in trusted host code, then pass the facade to handwritten policies."""
@@ -182,8 +209,11 @@ class GameAPI:
 
 
 def _action(name):
-    @wraps(getattr(HeadlessClient, name))
+    original = getattr(HeadlessClient, name)
+
+    @wraps(original)
     async def action(self, *args, **kwargs):
+        args, kwargs = _coerce_guid_arguments(original, args, kwargs)
         return copy.deepcopy(await getattr(self._client, name)(*args, **kwargs))
 
     action.__name__ = name

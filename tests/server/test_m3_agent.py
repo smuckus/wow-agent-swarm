@@ -1,0 +1,122 @@
+"""Tier 1: the M3 agent loop drives the real client and sandboxed policies."""
+
+import asyncio
+import json
+
+import pytest
+
+from wowswarm.agent import AgentLimits, AgentMemory, AgentRunner, ModelReply
+
+pytestmark = pytest.mark.server
+
+
+class ScriptedBackend:
+    """Replace only the LLM here; everything below the model is the real agent."""
+
+    def __init__(self, decision):
+        self.decision = decision
+        self.calls = 0
+
+    async def complete(self, messages):
+        self.calls += 1
+        return ModelReply(json.dumps(self.decision))
+
+
+DELIVERY_QUEST = """
+async def policy(g):
+    willem = g.nearest(name="Deputy Willem", radius=150)
+    if willem is None:
+        return {"result": "waiting", "target": "Deputy Willem"}
+    p = willem["position"]
+    moved = await g.move_to(p["x"], p["y"], p["z"])
+    if moved["result"] != "arrived":
+        return moved
+    willem_guid = int(willem["guid"], 16)
+    await g.talk_to(willem_guid)
+    accepted = await g.accept_quest(willem_guid, 783)
+    if accepted["result"] != "accepted":
+        return accepted
+
+    mcbride = g.nearest(name="Marshal McBride", radius=150)
+    if mcbride is None:
+        return {"result": "waiting", "target": "Marshal McBride"}
+    p = mcbride["position"]
+    moved = await g.move_to(p["x"], p["y"], p["z"])
+    if moved["result"] != "arrived":
+        return moved
+    mcbride_guid = int(mcbride["guid"], 16)
+    offer = await g.complete_quest(mcbride_guid, 783)
+    if offer.get("kind") == "request_items":
+        offer = await g.request_reward(mcbride_guid, 783)
+    if offer.get("kind") != "offer_reward":
+        return offer
+    return await g.choose_reward(mcbride_guid, 783, 0)
+"""
+
+
+def test_agent_loop_runs_a_policy_and_completes_a_starting_quest(world, tmp_path, gm, eventually):
+    async def scenario(new_client):
+        client = await new_client()
+        memory = AgentMemory(tmp_path, agent_id=client.character.name)
+        backend = ScriptedBackend(
+            {
+                "action": "run_policy",
+                "intent": "Complete a short delivery quest in Northshire",
+                "plan": [
+                    "Ask Deputy Willem for work",
+                    "Bring his report to Marshal McBride",
+                    "Choose the quest reward",
+                ],
+                "expectation": "Quest 783 disappears and the server records its reward",
+                "policy": DELIVERY_QUEST,
+                "timeout": 120,
+                "memory_updates": [
+                    {
+                        "kind": "semantic",
+                        "text": (
+                            "Deputy Willem gives the Northshire delivery quest to Marshal McBride"
+                        ),
+                    }
+                ],
+            }
+        )
+        runner = AgentRunner(
+            client,
+            backend,
+            memory,
+            goal="Complete a quest in your starting zone",
+            # Other parallel server tests may be speaking at the shared starting
+            # point. Built-in wake-ups have dedicated unit coverage; this scenario
+            # verifies the policy/controller path without that cross-test noise.
+            limits=AgentLimits(
+                wake_on_say=False,
+                wake_on_mail=False,
+                wake_on_party_invite=False,
+                wake_on_attack=False,
+                wake_on_low_health=False,
+            ),
+        )
+        result = await runner.run(max_model_calls=1)
+        assert result.reason == "max_model_calls" and result.policy_runs == 1
+        assert result.last_report["reason"] == "finished", result.last_report
+        assert result.last_report["result"]["result"] == "rewarded"
+        reward = result.last_report["result"]["experience_reward"]
+        assert reward > 0
+
+        # The model's completion claim is not the result: the database proves it.
+        rows = await asyncio.to_thread(
+            eventually,
+            "characters",
+            "SELECT qs.rewarded, c.xp FROM character_queststatus qs "
+            "JOIN characters c ON c.guid = qs.guid WHERE c.name = %s AND qs.quest = 783",
+            client.character.name,
+            check=lambda rows: bool(rows) and rows[0]["rewarded"] == 1 and rows[0]["xp"] >= reward,
+            before=lambda: gm.execute("saveall"),
+        )
+        assert rows[0]["rewarded"] == 1
+        assert "Deputy Willem" in memory.recent_memories()[0]["text"]
+        assert memory.recent_episodes()[0]["report"]["reason"] == "finished"
+        assert not client.journal.query(["unparsed", "client_error"])
+        memory.close()
+
+    world(scenario, timeout=180)

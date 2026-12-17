@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Manage the local Ollama server used by player agents on the host's GPU.
+set -euo pipefail
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -f "$repo/.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$repo/.env"
+  set +a
+fi
+
+command="${1:-status}"
+ollama_bin="${WOWSWARM_OLLAMA_BIN:-$(command -v ollama || true)}"
+host="${WOWSWARM_OLLAMA_HOST:-127.0.0.1:11434}"
+model="${WOWSWARM_MODEL:-qwen2.5-coder:7b}"
+state_dir="${XDG_RUNTIME_DIR:-/tmp}/wowswarm-$(id -u)"
+pid_file="$state_dir/ollama.pid"
+log_file="$state_dir/ollama.log"
+base_url="http://$host"
+mkdir -p "$state_dir"
+
+healthy() {
+  curl -fsS --max-time 2 "$base_url/api/tags" >/dev/null 2>&1
+}
+
+wait_healthy() {
+  local tries="${1:-120}"
+  for ((i = 0; i < tries; i++)); do
+    healthy && return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+case "$command" in
+  start)
+    if healthy; then
+      echo "Local inference is already running at $base_url."
+    else
+      [[ -n "$ollama_bin" ]] || { echo "Ollama is not installed or not on PATH." >&2; exit 1; }
+      echo "Starting local inference with $model on the host GPU ..."
+      OLLAMA_HOST="$host" nohup "$ollama_bin" serve >"$log_file" 2>&1 </dev/null &
+      echo $! >"$pid_file"
+      wait_healthy 120 || {
+        echo "Ollama did not become healthy. See $log_file" >&2
+        exit 1
+      }
+    fi
+    if ! curl -fsS --max-time 5 "$base_url/api/tags" | grep -Fq "\"name\":\"$model\""; then
+      echo "Model $model is not installed. Run: $ollama_bin pull $model" >&2
+      exit 1
+    fi
+    echo "Inference is ready at $base_url (model $model)."
+    ;;
+  status)
+    if healthy; then
+      echo "Local inference is running at $base_url."
+      curl -fsS --max-time 5 "$base_url/api/ps"
+      echo
+    else
+      echo "Local inference is not running."
+      exit 1
+    fi
+    ;;
+  stop)
+    if [[ -f "$pid_file" ]]; then
+      pid="$(cat "$pid_file")"
+      if kill -0 "$pid" 2>/dev/null; then
+        kill "$pid"
+        for _ in $(seq 1 20); do
+          kill -0 "$pid" 2>/dev/null || break
+          sleep 0.25
+        done
+      fi
+      rm -f "$pid_file"
+      echo "Stopped the inference server started by scripts/inference."
+    else
+      echo "No inference process started by scripts/inference is recorded."
+    fi
+    ;;
+  *)
+    sed -n '2,3p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    echo "Usage: scripts/inference {start|status|stop}"
+    ;;
+esac
