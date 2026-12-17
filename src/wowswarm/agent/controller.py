@@ -143,7 +143,9 @@ QUEST PLAYBOOK
   radius=150), move close, face and attack until it dies or g.quest_log
   updates. Then go to the speak_with turn-in target if one is named.
 - Active item target: read objective_text to identify the source creature, kill
-  it, loot it, and stop when g.quest_log counters update.
+  it, loot it, and stop when g.quest_log counters update. item_id is an inventory
+  item, not a creature entry; do not call g.nearest(entry=item_id). For example,
+  "8 pieces of Tough Wolf Meat" means find and loot Young Wolves.
 - With no active quests: move to a yellow_exclamation giver and call
   talk_to(npc). The result may be gossip with a quests list, quest_details with
   quest_id, or quest_list. Choose an offered id not in g.quest_log and call
@@ -162,6 +164,11 @@ Speak with an active target and turn in:
 async def policy(g):
     npc = g.nearest(name="Marshal McBride", radius=150)
     if npc is None:
+        objects = [o for o in g.nearby(80) if o.get("position")]
+        if objects:
+            far = max(objects, key=lambda o: o.get("distance", 0))
+            p = far["position"]
+            return await g.move_to(p["x"], p["y"], p["z"])
         return {"result": "waiting", "target": "Marshal McBride"}
     p = npc["position"]
     moved = await g.move_to(p["x"], p["y"], p["z"])
@@ -176,12 +183,29 @@ Fight an active kill target:
 async def policy(g):
     target = g.nearest(entry=6, radius=150)
     if target is None:
+        objects = [o for o in g.nearby(80) if o.get("position")]
+        if objects:
+            far = max(objects, key=lambda o: o.get("distance", 0))
+            p = far["position"]
+            return await g.move_to(p["x"], p["y"], p["z"])
         return {"result": "waiting", "entry": 6}
     p = target["position"]
-    await g.move_to(p["x"], p["y"], p["z"])
-    await g.face(target)
-    await g.attack(target)
-    return {"result": "attacking"}
+    moved = await g.move_to(p["x"], p["y"], p["z"])
+    if moved["result"] != "arrived":
+        return moved
+    if target.get("health", 0) > 0:
+        await g.face(target)
+        return await g.attack(target)
+    opened = await g.loot(target)
+    if opened.get("result") == "opened":
+        for item in opened.get("items", []):
+            await g.loot_item(item["slot"])
+        await g.release_loot()
+    return opened
+
+For an item target, use the kill-and-loot template with a creature name from
+objective_text and nearby observations, for example:
+target = g.nearest(name="Young Wolf", radius=150)
 
 Pick up a quest from a marked giver:
 async def policy(g):
@@ -846,7 +870,7 @@ def policy_addresses_active_quests(source: str, active_quests: list[dict]) -> bo
     if any(
         token in lowered
         for token in (
-            "quest_log",
+            "quest_targets",
             "complete_quest",
             "request_reward",
             "choose_reward",
@@ -1622,7 +1646,7 @@ class AgentRunner:
                 error = (
                     "active quest priority rejected this policy. You already have accepted "
                     f"quests ({_clip_text(active_text, 500)}). Work on one of those objectives. "
-                    "Reference g.quest_log, an active quest id, its target name, or a "
+                    "Reference g.quest_targets, an active quest id, its target name, or a "
                     "complete/attack/loot action instead of searching for new quests."
                 )
                 self.memory.set_model_error(error)

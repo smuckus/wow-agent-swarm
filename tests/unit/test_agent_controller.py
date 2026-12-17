@@ -418,8 +418,10 @@ def test_active_quest_priority_rejects_a_quest_discovery_policy(tmp_path):
                     "intent": "Find another yellow exclamation quest",
                     "policy": (
                         "async def policy(g):\n"
-                        "    return g.nearby(npc_flags=2, "
+                        "    givers = g.nearby(npc_flags=2, "
                         "quest_marker='yellow_exclamation')\n"
+                        "    return [item['name'] for item in givers "
+                        "if 'x' not in g.quest_log]\n"
                     ),
                 },
                 {"action": "finish", "summary": "stopped"},
