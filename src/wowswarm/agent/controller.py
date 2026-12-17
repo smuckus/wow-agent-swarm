@@ -635,11 +635,18 @@ def policy_fingerprint(decision: AgentDecision, source: str) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _episode_progress_changed(episode: dict) -> bool | None:
+def _episode_progress_changed(episode: dict, *, active_objective: bool = False) -> bool | None:
     report = episode.get("report")
     progress = report.get("progress") if isinstance(report, dict) else None
     changed = progress.get("changed") if isinstance(progress, dict) else None
-    return changed if isinstance(changed, bool) else None
+    if not isinstance(changed, bool):
+        return None
+    if not changed:
+        return False
+    if active_objective:
+        changes = set(progress.get("changes") or [])
+        return bool(changes & {"map", "quest_log", "xp", "inventory"})
+    return True
 
 
 def analyze_stuck_episodes(
@@ -648,6 +655,7 @@ def analyze_stuck_episodes(
     no_progress_runs: int = 4,
     repeated_policy_runs: int = 3,
     fallback_intent: str = "",
+    active_objective: bool = False,
 ) -> dict:
     """Summarize ineffective policy loops from this agent's own episode history."""
     episodes = list(episodes)
@@ -656,7 +664,7 @@ def analyze_stuck_episodes(
 
     consecutive_no_progress = 0
     for episode in reversed(episodes):
-        if _episode_progress_changed(episode) is not False:
+        if _episode_progress_changed(episode, active_objective=active_objective) is not False:
             break
         consecutive_no_progress += 1
 
@@ -666,7 +674,7 @@ def analyze_stuck_episodes(
         for episode in reversed(episodes):
             if episode.get("policy_fingerprint") != latest_fingerprint:
                 break
-            if _episode_progress_changed(episode) is not False:
+            if _episode_progress_changed(episode, active_objective=active_objective) is not False:
                 break
             repetitions += 1
 
@@ -693,6 +701,11 @@ def analyze_stuck_episodes(
             suggestions.append(
                 "Your last movement returned to a recently visited location; choose a "
                 "different destination or work on an accepted quest objective."
+            )
+        elif active_objective:
+            suggestions.append(
+                "Movement alone has not advanced your active quests. Use g.quest_targets or the "
+                "objective text to target the required creature or NPC instead of only moving."
             )
         suggestions.append(
             "Verify the new policy by its report.progress changes: map, position, quest_log, xp "
@@ -1224,6 +1237,7 @@ class AgentRunner:
             no_progress_runs=self.limits.stuck_no_progress_runs,
             repeated_policy_runs=self.limits.stuck_repeated_policy_runs,
             fallback_intent=self.memory.strategy.get("intent", ""),
+            active_objective=bool(active_quests),
         )
         memories = []
         seen_memories = set()

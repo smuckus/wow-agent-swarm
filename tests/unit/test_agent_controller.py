@@ -725,6 +725,18 @@ def test_stuck_analysis_detects_repeated_failures_and_resets_after_progress():
     assert not analysis["stuck"]
     assert analysis["consecutive_no_progress"] == 0 and not analysis["repeated_policy"]
 
+    movement = {
+        "intent": "Keep moving",
+        "policy_fingerprint": "move-only",
+        "report": {
+            "reason": "finished",
+            "progress": {"changed": True, "changes": ["position"]},
+        },
+    }
+    assert not analyze_stuck_episodes([movement] * 3)["stuck"]
+    active_analysis = analyze_stuck_episodes([movement] * 3, active_objective=True)
+    assert active_analysis["stuck"] and active_analysis["repeated_policy"]
+
 
 def test_policy_fingerprint_ignores_comments_and_whitespace():
     first = AgentDecision(
