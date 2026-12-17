@@ -14,7 +14,7 @@ from dataclasses import asdict
 import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
-from wowswarm.client.objects import F
+from wowswarm.client.objects import PLAYER_FLAGS_GHOST, F
 
 
 def guid_text(guid: int) -> str:
@@ -40,9 +40,14 @@ class GameplayMixin:
         self.attacking = None
 
     @property
+    def ghost(self) -> bool:
+        me = self.me
+        return me is not None and bool(me.fields.get(F.PLAYER_FLAGS, 0) & PLAYER_FLAGS_GHOST)
+
+    @property
     def dead(self) -> bool:
         me = self.me
-        return me is not None and me.fields.get(F.UNIT_HEALTH, 1) == 0
+        return me is not None and (me.fields.get(F.UNIT_HEALTH, 1) == 0 or self.ghost)
 
     def _visible_unit(self, guid: int) -> bool:
         obj = self.objects.get(guid)
@@ -89,6 +94,8 @@ class GameplayMixin:
         async with self._actions:
             if not self.dead:
                 return {"result": "alive"}
+            if self.ghost:
+                return {"result": "already_ghost"}
             if self.conn is None:
                 return self._failure("release_spirit", "not_connected")
             self.conn.send(packets.CMSG_REPOP_REQUEST, b"")

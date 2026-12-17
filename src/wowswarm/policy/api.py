@@ -98,7 +98,7 @@ class GameAPI:
         data["money"] = obj.fields.get(F.PLAYER_FIELD_COINAGE, 0)
         data["xp"] = obj.fields.get(F.PLAYER_XP, 0)
         data["next_level_xp"] = obj.fields.get(F.PLAYER_NEXT_LEVEL_XP, 0)
-        data["dead"] = obj.fields.get(F.UNIT_HEALTH, 1) == 0
+        data["dead"] = self._client.dead
         data["spells"] = sorted(c.spells)
         return copy.deepcopy(data)
 

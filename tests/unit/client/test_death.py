@@ -6,7 +6,7 @@ import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
 from wowswarm.client.client import HeadlessClient
-from wowswarm.client.objects import F, Position, WorldObject
+from wowswarm.client.objects import PLAYER_FLAGS_GHOST, F, Position, WorldObject
 from wowswarm.client.world import Packet
 from wowswarm.config import ServerSettings
 
@@ -44,6 +44,17 @@ def test_release_spirit_sends_repop_when_dead():
         assert len(connection.sent) == 1
 
     asyncio.run(scenario())
+
+
+def test_ghost_player_flag_counts_as_dead_with_positive_health():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.guid = 1
+    client.objects.objects[1] = WorldObject(
+        1,
+        "player",
+        {F.UNIT_HEALTH: 1, F.UNIT_MAXHEALTH: 51, F.PLAYER_FLAGS: PLAYER_FLAGS_GHOST},
+    )
+    assert client.dead is True
 
 
 def test_corpse_query_returns_the_received_corpse_position():
