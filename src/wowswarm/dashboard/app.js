@@ -167,7 +167,7 @@ function feedItem(event) {
   return item;
 }
 
-function agentActivity(agent, history, name) {
+function agentActivity(agent, history, name, stale) {
   const fragment = document.createDocumentFragment();
   const heading = node("div", undefined, "section-heading");
   heading.append(node("h3", "Agent activity"), node("span", agent.phase.replace("_", " "), "badge"));
@@ -176,6 +176,21 @@ function agentActivity(agent, history, name) {
     heading,
     node("p", agent.goal, "agent-goal"),
   );
+  if (agent.policy_preview) {
+    const previous = $("policy-preview");
+    const preview = node("details", undefined, "policy-preview");
+    preview.id = "policy-preview";
+    preview.dataset.turn = agent.turn;
+    const label = agent.phase === "running_policy" && !stale ? "Running policy" : "Last policy";
+    preview.append(node("summary", label));
+    const source = node("pre", undefined, "activity-result");
+    source.append(node("code", agent.policy_preview.source));
+    preview.append(source);
+    if (agent.policy_preview.truncated)
+      preview.append(node("p", "Source preview truncated.", "hint"));
+    if (previous?.dataset.turn === preview.dataset.turn) preview.open = previous.open;
+    fragment.append(preview);
+  }
   if (history.length) {
     const feedHeading = node("div", undefined, "row");
     feedHeading.append(node("h4", "Agent feed"), node("span", `${history.length} events`, "badge"));
@@ -274,8 +289,13 @@ function detail(character) {
   }
   fragment.append(metrics);
   const agentPanel = $("agent-panel");
+  const policyScroll = $("policy-preview")?.querySelector("pre").scrollTop || 0;
   if (character.agent) {
-    agentPanel.replaceChildren(agentActivity(character.agent, character.activity_history || [], character.name));
+    agentPanel.replaceChildren(
+      agentActivity(character.agent, character.activity_history || [], character.name, character.stale),
+    );
+    const policySource = $("policy-preview")?.querySelector("pre");
+    if (policySource) policySource.scrollTop = policyScroll;
     agentPanel.hidden = false;
   } else {
     agentPanel.replaceChildren();

@@ -1573,16 +1573,18 @@ def test_cancelling_the_controller_stops_the_running_game_action(tmp_path):
         memory = AgentMemory(tmp_path, agent_id="Kalore")
         try:
             runner = AgentRunner(client, ScriptedBackend([]), memory, goal="Explore")
-            decision = AgentDecision(
-                action="run_policy",
-                policy="async def policy(g):\n    return await g.move_to(1, 2, 3)\n",
-            )
-            task = asyncio.create_task(runner._run_policy(decision))
+            decision = AgentDecision(action="run_skill", skill_name="travel")
+            source = "async def policy(g):\n    return await g.move_to(1, 2, 3)\n"
+            task = asyncio.create_task(runner._run_policy(decision, source=source))
             await asyncio.wait_for(entered.wait(), timeout=2)
+            assert client.agent_status["phase"] == "running_policy"
+            assert client.agent_status["policy_preview"] == {"source": source, "truncated": False}
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(task, timeout=2)
             assert stopped.is_set()
+            assert client.agent_status["phase"] == "thinking"
+            assert client.agent_status["policy_preview"]["source"] == source
         finally:
             memory.close()
 

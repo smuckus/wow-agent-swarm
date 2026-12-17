@@ -1219,6 +1219,7 @@ class AgentRunner:
         self.memory.ensure_goal(goal)
         episodes = self.memory.recent_episodes(1)
         self.last_report: dict | None = episodes[-1]["report"] if episodes else None
+        self._last_policy_source: str | None = None
         self._attack_wake_ready_at = 0.0
         self._visibility_refresh_ready_at = 0.0
         self._set_activity("starting")
@@ -1232,6 +1233,7 @@ class AgentRunner:
             phase=phase,
             last_report=self.last_report,
             decision=decision,
+            policy_source=self._last_policy_source,
         )
 
     @staticmethod
@@ -1952,6 +1954,7 @@ class AgentRunner:
             await self.client.sync(timeout=2.0)
 
     async def _run_policy(self, decision: AgentDecision, *, source: str | None = None) -> dict:
+        policy_source = source or decision.policy
         watcher = _AttentionWatcher(
             self.client,
             self.limits,
@@ -1960,13 +1963,15 @@ class AgentRunner:
         try:
             run = await start_policy(
                 self.api,
-                source or decision.policy,
+                policy_source,
                 params=decision.params or {},
                 limits=Limits(timeout=decision.timeout),
             )
             report_task = asyncio.create_task(run.wait())
             wake_task = watcher.wait()
             try:
+                self._last_policy_source = policy_source
+                self._set_activity("running_policy", decision=decision)
                 done, _ = await asyncio.wait(
                     {report_task, wake_task}, return_when=asyncio.FIRST_COMPLETED
                 )
@@ -1984,6 +1989,7 @@ class AgentRunner:
                 await run.wait()
                 raise
             finally:
+                self._set_activity("thinking", decision=decision)
                 wake_task.cancel()
                 await asyncio.gather(report_task, wake_task, return_exceptions=True)
         finally:
@@ -2180,7 +2186,6 @@ class AgentRunner:
                 cursor=exchange.until,
             )
             self.memory.add_memories(list(decision.memory_updates))
-            self._set_activity("running_policy", decision=decision)
             before = self._progress_snapshot()
             report = await self._run_policy(decision, source=executed_source)
             await self._settle_after_policy()

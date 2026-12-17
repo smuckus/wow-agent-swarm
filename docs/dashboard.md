@@ -88,7 +88,11 @@ most 320 columns, ~55 KB for The Barrens).
 When the selected character is controlled by `AgentRunner`, the inspector also
 shows bounded agent activity below the zone map: its goal, current turn and
 phase, plan and expectation, the latest decision, the last policy's exit
-reason/duration/result, logs and failed actions. A compact, scrollable **Agent
+reason/duration/result, logs and failed actions. Expand **Running policy** to
+read the source currently executing, including the source of a saved skill.
+After execution it stays available under **Last policy**, and an open preview
+stays open. Previews show up to 6,000 characters and may be omitted from large
+telemetry reports. A compact, scrollable **Agent
 feed** contains that character's new goal, plan, status, decision,
 policy-result and communication entries. Repeated one-second snapshots are
 deduplicated; only meaningful changes append a line. Each in-memory history is

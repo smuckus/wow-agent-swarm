@@ -81,7 +81,9 @@ def main():
 
 
 def run_browser(base):
-    def send(index, map_id=0, x=-10, o=0):
+    source = "async def policy(g):\n    return '<example>'\n"
+
+    def send(index, map_id=0, x=-10, o=0, *, running=True):
         report = {
             "guid": str(index),
             "name": f"Synthetic{index:03}",
@@ -109,7 +111,7 @@ def run_browser(base):
             report["agent"] = {
                 "goal": "Find the tower",
                 "turn": 4,
-                "phase": "thinking",
+                "phase": "running_policy" if running else "thinking",
                 "updated_at": 1,
                 "strategy": {
                     "intent": "Ask the nearby guard",
@@ -140,6 +142,7 @@ def run_browser(base):
                     }
                 ],
             }
+            report["agent"]["policy_preview"] = {"source": source, "truncated": False}
         request = urllib.request.Request(
             base + "/api/telemetry",
             data=json.dumps(report).encode(),
@@ -213,12 +216,22 @@ def run_browser(base):
                 == "auto"
             )
             assert page.locator("#activity-feed").count() == 0
+            policy = page.locator("#policy-preview")
+            expect(policy.locator("code")).to_be_hidden()
+            policy.locator("summary").click()
+            expect(policy.locator("code")).to_have_text(source)
+            assert policy.locator("code").text_content() == source
             pixels = "() => document.getElementById('zone-map').toDataURL()"
             still = page.evaluate(pixels)
             send(99, x=-150, o=1.5)
             expect(caption).to_have_text("Test Zone · Test Village · 1.9, 42.2")
+            expect(policy.locator("code")).to_be_visible()
             page.wait_for_timeout(1200)  # let the cursor finish gliding
             assert page.evaluate(pixels) != still, "cursor should move on the zone map"
+            send(99, x=-150, o=1.5, running=False)
+            expect(policy.locator("summary")).to_have_text("Last policy")
+            expect(policy.locator("code")).to_be_visible()
+            assert policy.locator("code").text_content() == source
             page.get_by_role("button", name="Whole zone").click()
             expect(page.get_by_role("button", name="Follow")).to_be_visible()
             assert details

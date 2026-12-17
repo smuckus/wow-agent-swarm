@@ -10,6 +10,7 @@ MAX_TEXT = 500
 MAX_MESSAGES = 12
 MAX_LOGS = 8
 MAX_FAILURES = 8
+MAX_POLICY_PREVIEW = 6000
 
 
 def _text(value, limit: int = MAX_TEXT) -> str:
@@ -108,6 +109,7 @@ def build_activity(
     phase: str,
     last_report: dict | None,
     decision=None,
+    policy_source: str | None = None,
 ) -> dict:
     """Return the fixed dashboard schema for one agent's current activity."""
     plan = strategy.get("plan") if isinstance(strategy, dict) else []
@@ -121,7 +123,7 @@ def build_activity(
             "summary": _text(decision.summary, MAX_TEXT),
             "skill": _text(decision.skill_name, 64),
         }
-    return {
+    activity = {
         "goal": _text(goal, MAX_GOAL),
         "turn": max(0, int(turn)),
         "phase": phase,
@@ -135,3 +137,9 @@ def build_activity(
         "last_report": summarize_policy_report(last_report),
         "messages": _recent_messages(client),
     }
+    if policy_source:
+        activity["policy_preview"] = {
+            "source": policy_source[:MAX_POLICY_PREVIEW],
+            "truncated": len(policy_source) > MAX_POLICY_PREVIEW,
+        }
+    return activity

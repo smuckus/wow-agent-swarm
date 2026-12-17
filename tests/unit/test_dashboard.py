@@ -179,6 +179,17 @@ def test_agent_activity_is_validated_and_only_sent_in_character_detail():
     assert detail["agent"]["messages"][0]["text"] == "Meet at the tower"
     assert "agent" not in store.read()[0]
 
+    policy = {"source": "async def policy(g):\n    await g.sleep(10)\n", "truncated": False}
+    with_agent["agent"]["running_policy"] = policy
+    store.put(with_agent)
+    detail = store.read("42")
+    assert detail["agent"]["policy_preview"] == policy
+    assert all(policy["source"] not in event["text"] for event in detail["activity_history"])
+
+    with_agent["agent"] = {**agent_activity(), "phase": "thinking", "policy_preview": policy}
+    store.put(with_agent)
+    assert store.read("42")["agent"]["policy_preview"] == policy
+
 
 @pytest.mark.parametrize(
     "change",
@@ -190,6 +201,8 @@ def test_agent_activity_is_validated_and_only_sent_in_character_detail():
         lambda data: data["last_report"].update(logs=["line"] * 9),
         lambda data: data["messages"][0].update(text="x" * 301),
         lambda data: data["messages"][0].update(extra="rejected"),
+        lambda data: data.update(policy_preview={"source": "x" * 6001, "truncated": True}),
+        lambda data: data.update(policy_preview={"source": "x", "truncated": "false"}),
     ],
 )
 def test_invalid_agent_activity_does_not_replace_last_good_state(change):

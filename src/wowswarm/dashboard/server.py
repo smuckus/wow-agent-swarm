@@ -21,6 +21,7 @@ MAX_BODY = 32768
 MAX_ART = 4 << 20  # a 1002x668 zone JPEG is ~250 KiB
 MAX_CHARACTERS = 1000
 MAX_ACTIVITY_PER_CHARACTER = 100
+MAX_POLICY_PREVIEW = 6000
 STALE_AFTER = 5
 EXPIRE_AFTER = 120
 AGENT_PHASES = frozenset(
@@ -45,7 +46,7 @@ def _bounded_string(value, name: str, maximum: int, *, empty: bool = True) -> st
 def validate_agent_activity(value) -> dict | None:
     if value is None:
         return None
-    if not isinstance(value, dict) or set(value) != {
+    if not isinstance(value, dict) or value.keys() - {"policy_preview", "running_policy"} != {
         "goal",
         "turn",
         "phase",
@@ -64,6 +65,20 @@ def validate_agent_activity(value) -> dict | None:
         raise ValueError("invalid agent updated_at")
     if not isinstance(value["phase"], str) or value["phase"] not in AGENT_PHASES:
         raise ValueError("invalid agent phase")
+
+    policy_fields = value.keys() & {"policy_preview", "running_policy"}
+    policy = None
+    if policy_fields:
+        if len(policy_fields) != 1:
+            raise ValueError("invalid policy preview")
+        policy = value[next(iter(policy_fields))]
+        if (
+            not isinstance(policy, dict)
+            or set(policy) != {"source", "truncated"}
+            or type(policy["truncated"]) is not bool
+        ):
+            raise ValueError("invalid policy preview")
+        _bounded_string(policy["source"], "policy source", MAX_POLICY_PREVIEW, empty=False)
 
     strategy = value["strategy"]
     if not isinstance(strategy, dict) or set(strategy) != {"intent", "plan", "expectation"}:
@@ -149,6 +164,7 @@ def validate_agent_activity(value) -> dict | None:
         "decision": copy.deepcopy(decision),
         "last_report": copy.deepcopy(report),
         "messages": copy.deepcopy(messages),
+        **({"policy_preview": policy.copy()} if policy is not None else {}),
     }
 
 

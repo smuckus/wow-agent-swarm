@@ -50,6 +50,13 @@ async def publish(url: str, report: dict) -> None:
     if endpoint.scheme != "http" or not endpoint.hostname or endpoint.username:
         raise ValueError("telemetry URL must be an http:// host without credentials")
     body = json.dumps(report, allow_nan=False, separators=(",", ":")).encode()
+    agent = report.get("agent")
+    if len(body) > 32768 and isinstance(agent, dict) and "policy_preview" in agent:
+        # Keep character telemetry flowing when the source preview cannot fit.
+        agent = {key: value for key, value in agent.items() if key != "policy_preview"}
+        body = json.dumps(
+            {**report, "agent": agent}, allow_nan=False, separators=(",", ":")
+        ).encode()
     if len(body) > 32768:
         raise ValueError("telemetry report exceeds 32 KiB")
     async with asyncio.timeout(0.5):

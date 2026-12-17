@@ -90,6 +90,9 @@ article { border-top: 1px solid var(--line); padding: 19px 0 5px; }
 .quest > .row { align-items: start; font-size: 12px; }
 .quest small { display: block; color: var(--muted); font-size: 11px; margin-top: 7px; }
 .agent-goal { font-size: 13px; margin: 12px 0 4px; }
+.policy-preview { margin: 13px 0; }
+.policy-preview summary { cursor: pointer; color: var(--accent); font-size: 12px; }
+.policy-preview pre { max-height: 280px; overflow: auto; }
 .activity-block { margin: 13px 0; }
 .activity-block h4 { font-size: 11px; margin: 0 0 6px; color: var(--accent); }
 .plan-list { margin: 7px 0; padding-left: 21px; color: var(--muted); font-size: 12px; }
