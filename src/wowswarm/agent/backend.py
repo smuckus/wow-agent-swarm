@@ -27,7 +27,7 @@ class InferenceSettings:
     api_key: str = ""
     timeout: float = 180.0
     temperature: float = 0.2
-    max_tokens: int = 4096
+    max_tokens: int = 2048
     json_mode: bool = True
     reasoning_effort: str | None = None
 
@@ -53,6 +53,7 @@ class ModelReply:
     content: str
     model: str | None = None
     usage: dict = field(default_factory=dict)
+    finish_reason: str | None = None
 
 
 class ModelBackend(Protocol):
@@ -129,6 +130,11 @@ class OpenAICompatibleBackend:
             content=content,
             model=payload.get("model"),
             usage=payload.get("usage") if isinstance(payload.get("usage"), dict) else {},
+            finish_reason=(
+                choice.get("finish_reason")
+                if isinstance(choice.get("finish_reason"), str)
+                else None
+            ),
         )
 
     async def complete(self, messages: list[dict]) -> ModelReply:

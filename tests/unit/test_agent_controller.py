@@ -144,6 +144,7 @@ def test_system_prompt_is_generated_from_the_actual_policy_surface():
     assert "yellow_exclamation" in prompt
     assert "stuck_analysis" in prompt
     assert "Marshal McBride" in prompt
+    assert "Do not use random numbers" in prompt
 
 
 def test_model_context_compacts_world_data_and_refreshes_accepted_quest_objectives(tmp_path):
@@ -333,6 +334,54 @@ def test_model_context_reuses_cached_quest_text_and_omits_unrelated_quests(tmp_p
         assert state["quests"][783]["details"].endswith("inside the abbey.")
         assert "rewards" not in state["quests"][783]
         assert state["quest_targets"][783]["speak_with"] == ["Marshal McBride"]
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_active_quests_are_repeated_as_a_high_priority_system_instruction(tmp_path):
+    async def scenario():
+        client = offline_client()
+        me = client.objects.get(1)
+        me.fields[QUEST_LOG_START] = 783
+        client.quests[783] = {
+            "quest_id": 783,
+            "quest_method": 2,
+            "title": "A Threat Within",
+            "objective_text": "Speak with Marshal McBride.",
+            "details": "Speak with Marshal McBride in the abbey.",
+            "objectives": [
+                {
+                    "creature_id": 0,
+                    "kill_count": 0,
+                    "required_item_id": 0,
+                    "required_item_count": 0,
+                }
+            ],
+            "objective_texts": ["", "", "", ""],
+        }
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend([{"action": "finish", "summary": "done"}])
+        runner = AgentRunner(client, backend, memory, goal="Quest")
+
+        await runner.run(max_model_calls=1)
+
+        context = json.loads(backend.requests[0][1]["content"])
+        assert context["active_quests"] == [
+            {
+                "quest_id": 783,
+                "title": "A Threat Within",
+                "objective_text": "Speak with Marshal McBride.",
+                "complete": False,
+                "speak_with": ["Marshal McBride"],
+                "kill_targets": [],
+                "item_targets": [],
+            }
+        ]
+        system = backend.requests[0][0]["content"]
+        assert "ACTIVE QUEST PRIORITY" in system
+        assert "Quest 783 A Threat Within: Speak with Marshal McBride." in system
+        assert "before searching for yellow_exclamation" in system
         memory.close()
 
     asyncio.run(scenario())
@@ -739,6 +788,29 @@ def test_invalid_model_reply_advances_the_cursor_and_stays_compact(tmp_path):
         assert "old observation" not in backend.requests[1][1]["content"]
         context = json.loads(backend.requests[1][1]["content"])
         assert len(context["previous_model_error"]) <= 600
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_output_limit_reply_is_rejected_before_parsing(tmp_path):
+    async def scenario():
+        client = offline_client()
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend(
+            [
+                ModelReply('{"action":"run_policy","policy":"broken', finish_reason="length"),
+                {"action": "finish", "summary": "stopped"},
+            ]
+        )
+        runner = AgentRunner(client, backend, memory, goal="Quest")
+
+        result = await runner.run(max_model_calls=2)
+
+        assert result.reason == "model_finished"
+        rejected = client.journal.query(["model_reply_rejected"])
+        assert len(rejected) == 1
+        assert "output token limit" in rejected[0]["reason"]
         memory.close()
 
     asyncio.run(scenario())

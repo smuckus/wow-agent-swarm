@@ -55,6 +55,8 @@ since your previous call. You may query the underlying journal before deciding.
 Reply with one JSON object and no prose. Use one of these forms.
 Keep the entire reply under 1,200 tokens and write short policies (normally under
 6,000 characters). If a policy needs more, do less in this run and continue later.
+Before returning a policy, make sure every bracket and quote is closed. Prefer a
+few simple steps and plain string logs over nested f-strings.
 
 1. Inspect the journal since the previous model call:
 {
@@ -159,10 +161,11 @@ Snapshot values:
   choose next(iter(g.quests)) as the current offer. Use the quests list in the
   dialog returned by the latest talk_to.
 - If g.quest_log is non-empty, work on an active quest objective before accepting
-  more quests or exploring. Use quest_targets and the objective text to pick the
-  required NPC, creature or item. For a named item such as wolf meat, find the
-  nearby creature described by the objective, kill it, loot it, and stop when
-  g.quest_log shows progress.
+  more quests or searching for yellow_exclamation markers. context.active_quests
+  repeats the accepted objective and targets at the top level for priority. Use
+  quest_targets and the objective text to pick the required NPC, creature or
+  item. For a named item such as wolf meat, find the nearby creature described
+  by the objective, kill it, loot it, and stop when g.quest_log shows progress.
 - context.stuck_analysis summarizes recent policy runs using only this client's
   observations. A policy report of finished means the code returned; it does not
   prove game progress. Check report.progress.changed and report.progress.changes
@@ -183,6 +186,9 @@ g.nearby(npc_flags=2) matches the quest-giver flag bit even when other NPC flags
 are also set; g.nearby(npc_flags=2, quest_marker="yellow_exclamation") selects
 visible quest givers with an available quest. Gameobject quest givers use
 gameobject_type == 2.
+For exploration, move to a position copied from an observed nearby object or a
+valid position already observed in context. Do not use random numbers or invent
+coordinates; a no_path or end is off the mesh means that destination is invalid.
 For example:
 
     npc = g.nearest(name="Deputy Willem", radius=100)
@@ -889,6 +895,31 @@ def _compact_episode_observation(summary: object) -> dict | None:
     }
 
 
+def active_quest_summaries(client_state: dict) -> list[dict]:
+    quest_log = client_state.get("quest_log") or {}
+    targets = client_state.get("quest_targets") or {}
+    quests = client_state.get("quests") or {}
+    active = []
+    for raw_quest_id, status in quest_log.items():
+        quest_id = int(raw_quest_id)
+        target = targets.get(quest_id) or targets.get(str(quest_id)) or {}
+        info = quests.get(quest_id) or quests.get(str(quest_id)) or {}
+        active.append(
+            {
+                "quest_id": quest_id,
+                "title": _clip_text(info.get("title", ""), 160),
+                "objective_text": _clip_text(
+                    target.get("objective_text") or info.get("objective_text") or "", 300
+                ),
+                "complete": bool(status.get("complete")),
+                "speak_with": target.get("speak_with", [])[:5],
+                "kill_targets": target.get("kill_targets", [])[:4],
+                "item_targets": target.get("item_targets", [])[:4],
+            }
+        )
+    return active
+
+
 class _AttentionWatcher:
     def __init__(
         self,
@@ -1133,6 +1164,7 @@ class AgentRunner:
 
     async def _context(self) -> tuple[dict, float, float, dict]:
         client_state = await self._client_state()
+        active_quests = active_quest_summaries(client_state)
         until = time.time()
         since = self.memory.journal_cursor or 0.0
         events = self.api.journal(since=since, until=until)
@@ -1182,6 +1214,7 @@ class AgentRunner:
             "goal": self.goal,
             "turn": self.memory.turn + 1,
             "character": self.client.character.name if self.client.character is not None else None,
+            "active_quests": active_quests,
             "strategy": self.memory.strategy,
             "memories": memories,
             "skills": skills,
@@ -1235,12 +1268,48 @@ class AgentRunner:
                 + "\nDo not choose the same policy or intent. Re-read the current quest objective "
                 "and choose a different observed target or exploration move."
             )
+        active = context.get("active_quests") or []
+        if active:
+            lines = [
+                "\n\nACTIVE QUEST PRIORITY:",
+                "You already have accepted quests. Work on these objectives before searching "
+                "for yellow_exclamation quest givers or accepting more work:",
+            ]
+            for quest in active[:10]:
+                line = f"- Quest {quest['quest_id']} "
+                if quest.get("title"):
+                    line += f"{quest['title']}: "
+                line += quest.get("objective_text") or "Read g.quest_info for the objective."
+                if quest.get("complete"):
+                    line += " [objectives complete; turn in]"
+                if quest.get("speak_with"):
+                    line += f" Speak with: {', '.join(quest['speak_with'])}."
+                if quest.get("kill_targets"):
+                    ids = ", ".join(
+                        f"{target['creature_id']} x{target['count']}"
+                        for target in quest["kill_targets"]
+                    )
+                    line += f" Kill creature entries: {ids}."
+                if quest.get("item_targets"):
+                    ids = ", ".join(
+                        f"{target['item_id']} x{target['count']}"
+                        for target in quest["item_targets"]
+                    )
+                    line += f" Required item entries: {ids}."
+                lines.append(line)
+            system += "\n".join(lines)
         messages = [
             {"role": "system", "content": system},
             {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
         ]
         for _ in range(self.limits.max_queries_per_call + 1):
             reply = await self.backend.complete(messages)
+            if reply.finish_reason == "length":
+                raise DecisionError(
+                    "model reply hit the output token limit. Return a shorter JSON object and "
+                    "a simpler policy with every bracket and quote closed.",
+                    journal_until=until,
+                )
             try:
                 decision = parse_decision(reply.content)
             except DecisionError as exc:

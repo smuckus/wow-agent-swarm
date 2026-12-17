@@ -41,7 +41,7 @@ def inference_server():
     Handler.status = 200
     Handler.response = {
         "model": "served-model",
-        "choices": [{"message": {"content": '{"action":"finish"}'}}],
+        "choices": [{"message": {"content": '{"action":"finish"}'}, "finish_reason": "stop"}],
         "usage": {"prompt_tokens": 12, "completion_tokens": 3},
     }
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -76,6 +76,7 @@ def test_openai_compatible_backend_posts_messages_and_returns_content(inference_
     )
     assert reply.content == '{"action":"finish"}' and reply.model == "served-model"
     assert reply.usage == {"prompt_tokens": 12, "completion_tokens": 3}
+    assert reply.finish_reason == "stop"
     request = Handler.requests[0]
     assert request["path"] == "/v1/chat/completions"
     assert request["authorization"] == "Bearer private-token"
