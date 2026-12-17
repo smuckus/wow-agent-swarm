@@ -16,6 +16,7 @@ from wowswarm.agent.controller import (
     compact_dialog,
     diagnose_policy_report,
     parse_decision,
+    policy_addresses_active_quests,
     policy_fingerprint,
     quest_target_summary,
     summarize_events,
@@ -523,6 +524,11 @@ def test_active_quests_are_repeated_as_a_high_priority_system_instruction(tmp_pa
         memory.close()
 
     asyncio.run(scenario())
+
+
+def test_active_quest_priority_allows_a_combat_spell():
+    policy = "async def policy(g):\n    return await g.cast(168)\n"
+    assert policy_addresses_active_quests(policy, [{"quest_id": 783}])
 
 
 def test_active_quest_priority_rejects_a_quest_discovery_policy(tmp_path):

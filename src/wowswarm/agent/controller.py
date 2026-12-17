@@ -1113,6 +1113,8 @@ def policy_addresses_active_quests(source: str, active_quests: list[dict]) -> bo
             "choose_reward",
             "attack(",
             ".attack",
+            "cast(",
+            ".cast",
             "loot(",
             ".loot",
         )
@@ -2390,7 +2392,7 @@ class AgentRunner:
                     "active quest priority rejected this policy. You already have accepted "
                     f"quests ({_clip_text(active_text, 500)}). Work on one of those objectives. "
                     "Reference g.quest_targets, an active quest id, its target name, or a "
-                    "complete/attack/loot action instead of searching for new quests."
+                    "complete, attack, cast or loot action instead of searching for new quests."
                 )
                 self.memory.set_model_error(error)
                 if skill is not None:
