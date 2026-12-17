@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -382,6 +383,103 @@ def test_active_quests_are_repeated_as_a_high_priority_system_instruction(tmp_pa
         assert "ACTIVE QUEST PRIORITY" in system
         assert "Quest 783 A Threat Within: Speak with Marshal McBride." in system
         assert "before searching for yellow_exclamation" in system
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_active_quest_priority_rejects_a_quest_discovery_policy(tmp_path):
+    async def scenario():
+        client = offline_client()
+        me = client.objects.get(1)
+        me.fields[QUEST_LOG_START] = 783
+        client.quests[783] = {
+            "quest_id": 783,
+            "quest_method": 2,
+            "title": "A Threat Within",
+            "objective_text": "Speak with Marshal McBride.",
+            "details": "Speak with Marshal McBride in the abbey.",
+            "objectives": [
+                {
+                    "creature_id": 0,
+                    "kill_count": 0,
+                    "required_item_id": 0,
+                    "required_item_count": 0,
+                }
+            ],
+            "objective_texts": ["", "", "", ""],
+        }
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend(
+            [
+                {
+                    "action": "run_policy",
+                    "intent": "Find another yellow exclamation quest",
+                    "policy": (
+                        "async def policy(g):\n"
+                        "    return g.nearby(npc_flags=2, "
+                        "quest_marker='yellow_exclamation')\n"
+                    ),
+                },
+                {"action": "finish", "summary": "stopped"},
+            ]
+        )
+        runner = AgentRunner(client, backend, memory, goal="Quest")
+
+        result = await runner.run(max_model_calls=2)
+
+        assert result.policy_runs == 0
+        rejected = client.journal.query(["policy_quest_priority_rejected"])
+        assert len(rejected) == 1 and rejected[0]["active_quest_ids"] == [783]
+        second = json.loads(backend.requests[1][1]["content"])
+        assert "active quest priority rejected" in second["previous_model_error"]
+        assert "Marshal McBride" in second["previous_model_error"]
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_active_quest_priority_allows_a_policy_that_names_the_target(tmp_path):
+    async def scenario():
+        client = offline_client()
+        me = client.objects.get(1)
+        me.fields[QUEST_LOG_START] = 783
+        client.quests[783] = {
+            "quest_id": 783,
+            "quest_method": 2,
+            "title": "A Threat Within",
+            "objective_text": "Speak with Marshal McBride.",
+            "details": "Speak with Marshal McBride in the abbey.",
+            "objectives": [
+                {
+                    "creature_id": 0,
+                    "kill_count": 0,
+                    "required_item_id": 0,
+                    "required_item_count": 0,
+                }
+            ],
+            "objective_texts": ["", "", "", ""],
+        }
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend(
+            [
+                {
+                    "action": "run_policy",
+                    "intent": "Find Marshal McBride",
+                    "policy": (
+                        "async def policy(g):\n"
+                        "    return g.nearest(name='Marshal McBride', radius=150)\n"
+                    ),
+                },
+                {"action": "finish", "summary": "stopped"},
+            ]
+        )
+        runner = AgentRunner(client, backend, memory, goal="Quest")
+
+        result = await runner.run(max_model_calls=2)
+
+        assert result.policy_runs == 1
+        assert not client.journal.query(["policy_quest_priority_rejected"])
         memory.close()
 
     asyncio.run(scenario())
@@ -798,6 +896,53 @@ def test_stuck_run_skill_is_hidden_after_rejection(tmp_path):
         assert context["stuck_analysis"]["stuck"] is True
         assert "stuck_skill" not in {item["name"] for item in context["skills"]}
         memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_legacy_saved_skill_with_mismatched_signature_is_rejected(tmp_path):
+    async def scenario():
+        client = offline_client()
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        memory.save_skill(
+            SkillDraft(
+                name="complete_speak_with",
+                description="Speak with a named target",
+                parameters=("npc_name",),
+                source="async def policy(g, npc_name):\n    return npc_name\n",
+            )
+        )
+        memory.close()
+        connection = sqlite3.connect(memory.path)
+        connection.execute(
+            "UPDATE skills SET source=? WHERE name=?",
+            ("async def policy(g):\n    return g.me\n", "complete_speak_with"),
+        )
+        connection.commit()
+        connection.close()
+
+        reopened = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend(
+            [
+                {
+                    "action": "run_skill",
+                    "name": "complete_speak_with",
+                    "params": {"npc_name": "Marshal McBride"},
+                    "intent": "Speak with Marshal McBride",
+                },
+                {"action": "finish", "summary": "stopped"},
+            ]
+        )
+        runner = AgentRunner(client, backend, reopened, goal="Quest")
+
+        result = await runner.run(max_model_calls=2)
+
+        assert result.policy_runs == 0
+        rejected = client.journal.query(["skill_rejected"])
+        assert "signature" in rejected[0]["reason"]
+        skill = reopened.get_skill("complete_speak_with")
+        assert skill["failures"] == 1 and skill["last_reason"] == "invalid_source"
+        reopened.close()
 
     asyncio.run(scenario())
 

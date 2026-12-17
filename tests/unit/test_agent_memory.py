@@ -156,6 +156,8 @@ def test_skills_persist_with_source_parameters_and_usage_stats(tmp_path):
         SkillDraft("valid_name", "description", ("g",), "async def policy(g): pass"),
         SkillDraft("valid_name", "description", ("x", "x"), "async def policy(g): pass"),
         SkillDraft("valid_name", "description", (), "def policy(g): pass"),
+        SkillDraft("valid_name", "description", ("arg",), "async def policy(g): pass"),
+        SkillDraft("valid_name", "description", (), "async def policy(g):\n    if True:\n"),
     ],
 )
 def test_invalid_skills_are_rejected(tmp_path, skill):

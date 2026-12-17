@@ -257,6 +257,7 @@ class _Exchange:
     summary: dict
     decision: AgentDecision
     stuck_analysis: dict
+    active_quests: list[dict]
 
 
 def extract_json_object(text: str) -> dict:
@@ -822,6 +823,33 @@ def active_quest_summaries(client_state: dict) -> list[dict]:
     return active
 
 
+def policy_addresses_active_quests(source: str, active_quests: list[dict]) -> bool:
+    """Allow exploration only when the policy names an accepted objective target."""
+    if not active_quests:
+        return True
+    lowered = source.lower()
+    if any(
+        token in lowered
+        for token in (
+            "quest_log",
+            "complete_quest",
+            "request_reward",
+            "choose_reward",
+            "attack(",
+            ".attack",
+            "loot(",
+            ".loot",
+        )
+    ):
+        return True
+    for quest in active_quests:
+        if re.search(rf"\b{int(quest['quest_id'])}\b", source):
+            return True
+        if any(str(name).lower() in lowered for name in quest.get("speak_with", [])):
+            return True
+    return False
+
+
 class _AttentionWatcher:
     def __init__(
         self,
@@ -1228,6 +1256,7 @@ class AgentRunner:
                     summary,
                     decision,
                     context.get("stuck_analysis") or {},
+                    context.get("active_quests") or [],
                 )
             if decision.action == "query_journal":
                 tool_name = "journal_query"
@@ -1543,10 +1572,57 @@ class AgentRunner:
                     )
                     self.memory.advance_journal_cursor(exchange.until)
                     continue
-                executed_source = skill["source"]
+                try:
+                    validated_skill = validate_skill(
+                        SkillDraft(
+                            name=skill["name"],
+                            description=skill["description"],
+                            parameters=tuple(skill["parameters"]),
+                            source=skill["source"],
+                        )
+                    )
+                except ValueError as exc:
+                    error = f"skill {decision.skill_name} is invalid: {exc}"
+                    self.memory.set_model_error(error)
+                    self.memory.record_skill_result(
+                        decision.skill_name, reason="invalid_source", success=False
+                    )
+                    self.client.journal.record(
+                        "skill_rejected", name=decision.skill_name, reason=error
+                    )
+                    self.memory.advance_journal_cursor(exchange.until)
+                    continue
+                executed_source = validated_skill.source
 
             policy_source = executed_source or decision.policy
             fingerprint = policy_fingerprint(decision, policy_source)
+            if exchange.active_quests and not policy_addresses_active_quests(
+                policy_source, exchange.active_quests
+            ):
+                active_text = "; ".join(
+                    f"{quest['quest_id']} {quest.get('title', '')}: "
+                    f"{quest.get('objective_text', '')}"
+                    for quest in exchange.active_quests[:5]
+                )
+                error = (
+                    "active quest priority rejected this policy. You already have accepted "
+                    f"quests ({_clip_text(active_text, 500)}). Work on one of those objectives. "
+                    "Reference g.quest_log, an active quest id, its target name, or a "
+                    "complete/attack/loot action instead of searching for new quests."
+                )
+                self.memory.set_model_error(error)
+                if skill is not None:
+                    self.memory.record_skill_result(
+                        skill["name"], reason="active_quest_priority", success=False
+                    )
+                self.client.journal.record(
+                    "policy_quest_priority_rejected",
+                    intent=decision.intent,
+                    active_quest_ids=[quest["quest_id"] for quest in exchange.active_quests],
+                    skill=skill["name"] if skill is not None else None,
+                )
+                self.memory.advance_journal_cursor(exchange.until)
+                continue
             latest_episodes = self.memory.recent_episodes(1)
             latest_fingerprint = (
                 latest_episodes[-1].get("policy_fingerprint", "") if latest_episodes else ""

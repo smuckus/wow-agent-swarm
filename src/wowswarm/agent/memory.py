@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import keyword
 import re
@@ -50,6 +51,35 @@ def validate_skill(skill: SkillDraft) -> SkillDraft:
     source = skill.source.strip()
     if "async def policy" not in source or len(source) > 100_000:
         raise ValueError("skill source must define async def policy and fit the source limit")
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        raise ValueError(f"skill source is not valid Python: {exc.msg}") from exc
+    policies = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "policy"
+    ]
+    if len(policies) != 1:
+        raise ValueError("skill source must define exactly one top-level async def policy")
+    policy = policies[0]
+    arguments = policy.args
+    if (
+        arguments.posonlyargs
+        or arguments.kwonlyargs
+        or arguments.vararg
+        or arguments.kwarg
+        or arguments.defaults
+        or arguments.kw_defaults
+    ):
+        raise ValueError("skill policy must use plain positional parameters")
+    actual = tuple(argument.arg for argument in arguments.args)
+    expected = ("g", *parameters)
+    if actual != expected:
+        raise ValueError(
+            f"skill policy signature is policy({', '.join(actual)}), expected "
+            f"policy({', '.join(expected)})"
+        )
     return SkillDraft(name, description, parameters, source + "\n")
 
 
