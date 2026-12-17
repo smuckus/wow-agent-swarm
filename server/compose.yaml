@@ -121,6 +121,8 @@ services:
       - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/mangosd/extracted-data/5875/dbc/WorldMapArea.dbc:/data/5875/dbc/WorldMapArea.dbc:ro
       # Optional zone art from `scripts/server zone-art`; empty until then.
       - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/dashboard/zone-art:/data/zone-art:ro
+      # Optional item icons from `scripts/server item-icons`; empty until then.
+      - ${WOWSWARM_DATA_DIR:?set WOWSWARM_DATA_DIR in .env}/dashboard/item-icons:/data/item-icons:ro
     restart: unless-stopped
     init: true
     read_only: true

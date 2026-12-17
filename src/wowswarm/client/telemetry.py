@@ -38,10 +38,30 @@ def snapshot(client) -> dict:
         "xp": fields.get(F.PLAYER_XP),
         "next_level_xp": fields.get(F.PLAYER_NEXT_LEVEL_XP),
         "quests": quests,
+        "inventory": client.inventory_view,
     }
     if isinstance(getattr(client, "agent_status", None), dict):
         data["agent"] = copy.deepcopy(client.agent_status)
     return data
+
+
+def _encode(report: dict) -> bytes:
+    return json.dumps(report, allow_nan=False, separators=(",", ":")).encode()
+
+
+def _compact_inventory(inventory: dict) -> dict:
+    items = {}
+    for entry, info in inventory.get("items", {}).items():
+        if isinstance(info, dict):
+            items[entry] = {
+                **info,
+                "name": str(info.get("name", ""))[:32],
+                "category": str(info.get("category", ""))[:16],
+                "subtype": str(info.get("subtype", ""))[:24],
+            }
+        else:
+            items[entry] = info
+    return {**inventory, "items": items}
 
 
 async def publish(url: str, report: dict) -> None:
@@ -49,14 +69,19 @@ async def publish(url: str, report: dict) -> None:
     endpoint = urlsplit(url)
     if endpoint.scheme != "http" or not endpoint.hostname or endpoint.username:
         raise ValueError("telemetry URL must be an http:// host without credentials")
-    body = json.dumps(report, allow_nan=False, separators=(",", ":")).encode()
-    agent = report.get("agent")
+    outgoing = dict(report)
+    body = _encode(outgoing)
+    agent = outgoing.get("agent")
     if len(body) > 32768 and isinstance(agent, dict) and "policy_preview" in agent:
         # Keep character telemetry flowing when the source preview cannot fit.
-        agent = {key: value for key, value in agent.items() if key != "policy_preview"}
-        body = json.dumps(
-            {**report, "agent": agent}, allow_nan=False, separators=(",", ":")
-        ).encode()
+        outgoing["agent"] = {key: value for key, value in agent.items() if key != "policy_preview"}
+        body = _encode(outgoing)
+    if len(body) > 32768 and isinstance(outgoing.get("inventory"), dict):
+        outgoing["inventory"] = _compact_inventory(outgoing["inventory"])
+        body = _encode(outgoing)
+    if len(body) > 32768 and outgoing.get("inventory") is not None:
+        outgoing["inventory"] = None
+        body = _encode(outgoing)
     if len(body) > 32768:
         raise ValueError("telemetry report exceeds 32 KiB")
     async with asyncio.timeout(0.5):

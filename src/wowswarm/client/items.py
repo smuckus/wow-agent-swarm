@@ -16,11 +16,35 @@ from wowswarm.client.objects import F
 MAIN_BAG = 255
 PLAYER_INVENTORY_FIELD = int(F.PLAYER_FIELD_INV_HEAD)  # GUID pairs through slot 38
 INVENTORY_SLOTS = 39
+EQUIPMENT_SLOT_COUNT = 19
+EQUIPMENT_SLOTS = range(EQUIPMENT_SLOT_COUNT)
 BAG_SLOTS = range(19, 23)
+BACKPACK_SLOTS = range(23, 39)
 CONTAINER_NUM_SLOTS = int(F.CONTAINER_NUM_SLOTS)
 CONTAINER_FIRST_SLOT = int(F.CONTAINER_SLOT_1)
 MAX_BAG_SLOTS = 64
 MAX_ITEM_SPELL_SLOTS = 5
+ITEM_QUALITIES = frozenset(
+    {"poor", "normal", "uncommon", "rare", "epic", "legendary", "artifact"}
+)
+ITEM_CLASSES = {
+    0: "Consumable",
+    1: "Bag",
+    2: "Weapon",
+    3: "Gem",
+    4: "Armor",
+    5: "Reagent",
+    6: "Projectile",
+    7: "Trade goods",
+    8: "Generic",
+    9: "Recipe",
+    10: "Money",
+    11: "Quiver",
+    12: "Quest item",
+    13: "Key",
+    14: "Permanent",
+    15: "Miscellaneous",
+}
 
 ITEM_CHANGE_FIELDS = {
     int(F.ITEM_STACK_COUNT),
@@ -34,7 +58,31 @@ ITEM_CHANGE_FIELDS = {
 }
 
 
+def _unsigned(value) -> int:
+    return int(value) & 0xFFFFFFFF if isinstance(value, int) and value >= 0 else 0
+
+
+def _item_type(value) -> tuple[str, str]:
+    if value is None:
+        return "", ""
+    raw = getattr(value, "value", 0)
+    class_id = int(raw) & 0xFFFFFFFF if isinstance(raw, int) else 0
+    category = ITEM_CLASSES.get(class_id, "")
+    subtype = str(getattr(value, "name", "")).replace("_OBSOLETE", "").replace("_", " ")
+    subtype = (
+        subtype.title()
+        .replace("One Handed", "One-handed")
+        .replace("Two Handed", "Two-handed")
+    )
+    if subtype.casefold() == category.casefold():
+        subtype = ""
+    return category[:24], subtype[:40]
+
+
 class ItemMixin:
+    def _init_items(self) -> None:
+        self._item_info: dict[int, dict] = {}
+
     def _item_field_guid(self, item: int, field: int) -> int:
         return (item.fields.get(field, 0) & 0xFFFFFFFF) | (
             (item.fields.get(field + 1, 0) & 0xFFFFFFFF) << 32
@@ -84,6 +132,118 @@ class ItemMixin:
             )
         items.sort(key=lambda item: item["guid"])
         return items
+
+    def _identify_item(self, obj) -> None:
+        info = self._item_info.get(obj.entry)
+        if info is not None:
+            obj.name = info.get("name") or None
+            return
+        if obj.entry:
+            self._query(
+                "item",
+                obj.entry,
+                packets.CMSG_ITEM_QUERY_SINGLE,
+                packets.item_query(obj.entry, obj.guid),
+            )
+
+    def _on_SMSG_ITEM_QUERY_SINGLE_RESPONSE(self, m) -> None:
+        entry = int(m.item or 0) & 0x7FFFFFFF
+        self._pending_queries.discard(("item", entry))
+        if not entry or not m.name1:
+            return
+        quality = m.quality.name.lower() if m.quality is not None else ""
+        category, subtype = _item_type(m.class_and_sub_class)
+        info = {
+            "name": str(m.name1)[:64],
+            "quality": quality if quality in ITEM_QUALITIES else "",
+            "category": category,
+            "subtype": subtype,
+            "display_id": _unsigned(m.display_id),
+            "item_level": _unsigned(m.item_level),
+            "required_level": _unsigned(m.required_level),
+            "container_slots": min(_unsigned(m.container_slots), MAX_BAG_SLOTS),
+        }
+        self._item_info[entry] = info
+        for obj in self.objects.objects.values():
+            if obj.kind in ("item", "container") and obj.entry == entry:
+                obj.name = info["name"]
+
+    def _slot_item(self, item_guid: int) -> dict | None:
+        obj = self.objects.get(item_guid)
+        if obj is None or obj.kind not in ("item", "container") or not obj.entry:
+            return None
+        count = obj.fields.get(int(F.ITEM_STACK_COUNT), 0) or 1
+        return {
+            "entry": _unsigned(obj.entry),
+            "count": min(max(int(count), 1), 0xFFFFFFFF),
+        }
+
+    def _item_metadata(self, entry: int) -> dict:
+        info = self._item_info.get(entry, {})
+        return {
+            "name": str(info.get("name", ""))[:64],
+            "quality": info.get("quality", ""),
+            "category": str(info.get("category", ""))[:24],
+            "subtype": str(info.get("subtype", ""))[:40],
+            "display_id": int(info.get("display_id", 0)),
+            "item_level": int(info.get("item_level", 0)),
+            "required_level": int(info.get("required_level", 0)),
+        }
+
+    @property
+    def inventory_view(self) -> dict:
+        """Observed equipment and bag grids for the read-only dashboard view."""
+        me = self.me
+        equipment: list[dict | None] = [None] * EQUIPMENT_SLOT_COUNT
+        backpack: list[dict | None] = [None] * 16
+        bags: list[dict] = [{"name": "Backpack", "bag_entry": 0, "slots": backpack}]
+        entries: set[int] = set()
+
+        def note(item: dict | None) -> None:
+            if item is not None:
+                entries.add(item["entry"])
+
+        if me is not None:
+            for slot in EQUIPMENT_SLOTS:
+                item = self._slot_item(
+                    self._item_field_guid(me, PLAYER_INVENTORY_FIELD + slot * 2)
+                )
+                equipment[slot] = item
+                note(item)
+            for index, slot in enumerate(BACKPACK_SLOTS):
+                item = self._slot_item(
+                    self._item_field_guid(me, PLAYER_INVENTORY_FIELD + slot * 2)
+                )
+                backpack[index] = item
+                note(item)
+            for bag_number, slot in enumerate(BAG_SLOTS, start=1):
+                bag_guid = self._item_field_guid(me, PLAYER_INVENTORY_FIELD + slot * 2)
+                bag = self.objects.get(bag_guid)
+                if bag is None or bag.kind != "container" or not bag.entry:
+                    continue
+                info = self._item_info.get(bag.entry, {})
+                count = bag.fields.get(CONTAINER_NUM_SLOTS, 0) or info.get("container_slots", 0)
+                count = min(max(int(count), 0), MAX_BAG_SLOTS)
+                slots = []
+                for index in range(count):
+                    field = CONTAINER_FIRST_SLOT + index * 2
+                    item = self._slot_item(self._item_field_guid(bag, field))
+                    slots.append(item)
+                    note(item)
+                bags.append(
+                    {
+                        "name": (info.get("name") or f"Equipped bag {bag_number}")[:64],
+                        "bag_entry": int(bag.entry),
+                        "slots": slots,
+                    }
+                )
+                entries.add(int(bag.entry))
+
+        return {
+            "items": {str(entry): self._item_metadata(entry) for entry in sorted(entries)},
+            "equipment": equipment,
+            "bags": bags,
+        }
 
     def _observe_item_update(self, obj, changed: dict[int, int]) -> None:
         if not changed.keys() & ITEM_CHANGE_FIELDS:

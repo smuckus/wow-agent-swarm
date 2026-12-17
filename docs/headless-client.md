@@ -306,6 +306,13 @@ backpack directly on the player, bag slots 19 through 22 identify equipped
 containers, and items in a container use that bag slot plus the container's own
 zero-based slot. The policy API exposes GUIDs and counts rather than raw slots.
 
+When an item or container object appears, the client also sends the normal
+`CMSG_ITEM_QUERY_SINGLE` request once per item entry and caches the server's
+name, quality, type, level requirements and display ID. This metadata is derived
+only from server replies (R4). `client.inventory_view` arranges the observed
+equipment, backpack and equipped-bag slots for dashboard telemetry; the policy
+API's `g.inventory` list and item GUIDs remain unchanged.
+
 ## Parties and raid targets (M2)
 
 The client implements the in-person party rule (REQUIREMENTS.md R5a) on top of

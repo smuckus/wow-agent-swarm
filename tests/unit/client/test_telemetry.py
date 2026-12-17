@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import json
 from types import SimpleNamespace
 
 from wowswarm.client.client import HeadlessClient
@@ -7,6 +8,11 @@ from wowswarm.client.objects import F, Position, WorldObject
 from wowswarm.client.telemetry import publish, report_loop, snapshot
 from wowswarm.config import ServerSettings
 from wowswarm.dashboard.server import Dashboard
+
+
+def set_guid(fields, field, guid):
+    fields[field] = guid & 0xFFFFFFFF
+    fields[field + 1] = guid >> 32
 
 
 def reporting_client():
@@ -79,6 +85,108 @@ def test_snapshot_uses_current_player_fields_without_secrets_or_nearby_objects()
     assert "SECRET" not in str(data) and "SomeoneElse" not in str(data)
     client.objects.clear()
     assert snapshot(client)["quests"] == []
+    assert data["inventory"]["bags"][0] == {
+        "name": "Backpack",
+        "bag_entry": 0,
+        "slots": [None] * 16,
+    }
+
+
+def test_snapshot_reports_observed_bag_layout_and_item_metadata():
+    client = reporting_client()
+    me = client.objects.get(42)
+    item_guid = 0x4000000000000010
+    set_guid(me.fields, int(F.PLAYER_FIELD_INV_HEAD) + 24 * 2, item_guid)
+    client.objects.objects[item_guid] = WorldObject(
+        item_guid, "item", {F.OBJECT_ENTRY: 117, F.ITEM_STACK_COUNT: 3}
+    )
+    client._item_info[117] = {
+        "name": "Tough Jerky",
+        "quality": "normal",
+        "category": "Consumable",
+        "subtype": "Cheese Or Bread",
+        "display_id": 9002,
+        "item_level": 5,
+        "required_level": 1,
+        "container_slots": 0,
+    }
+
+    inventory = snapshot(client)["inventory"]
+
+    assert inventory["bags"][0]["slots"] == [None, {"entry": 117, "count": 3}] + [None] * 14
+    assert inventory["items"]["117"]["name"] == "Tough Jerky"
+    assert inventory["items"]["117"]["display_id"] == 9002
+
+
+def test_publish_compacts_oversized_inventory_metadata_within_the_32_kib_bound():
+    async def scenario():
+        captured = []
+
+        async def capture(reader, writer):
+            head = await reader.readuntil(b"\r\n\r\n")
+            length = next(
+                int(line.split(b":", 1)[1])
+                for line in head.split(b"\r\n")
+                if line.lower().startswith(b"content-length:")
+            )
+            captured.append(await reader.readexactly(length))
+            writer.write(b"HTTP/1.1 204 No Content\r\n\r\n")
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        server = await asyncio.start_server(capture, "127.0.0.1", 0)
+        async with server:
+            url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+            report = snapshot(reporting_client())
+            report["inventory"] = {
+                "items": {
+                    str(entry): {
+                        "name": "N" * 64,
+                        "quality": "rare",
+                        "category": "C" * 24,
+                        "subtype": "S" * 40,
+                        "display_id": entry,
+                        "item_level": 60,
+                        "required_level": 60,
+                    }
+                    for entry in range(1, 129)
+                },
+                "equipment": [None] * 19,
+                "bags": [{"name": "Backpack", "bag_entry": 0, "slots": [None] * 16}],
+            }
+            report["agent"] = {
+                "goal": "G" * 500,
+                "turn": 1,
+                "phase": "thinking",
+                "updated_at": 1.0,
+                "strategy": {
+                    "intent": "I" * 500,
+                    "plan": ["P" * 500] * 10,
+                    "expectation": "E" * 500,
+                },
+                "decision": None,
+                "last_report": None,
+                "messages": [],
+            }
+            assert len(json.dumps(report, separators=(",", ":")).encode()) > 32768
+
+            await publish(url, report)
+
+        body = captured[0]
+        assert len(body) <= 32768
+        inventory = json.loads(body)["inventory"]
+        assert inventory["items"]["1"] == {
+            "name": "N" * 32,
+            "quality": "rare",
+            "category": "C" * 16,
+            "subtype": "S" * 24,
+            "display_id": 1,
+            "item_level": 60,
+            "required_level": 60,
+        }
+
+    asyncio.run(scenario())
 
 
 def test_client_report_reaches_real_http_handler_and_close_cancels_reporting():

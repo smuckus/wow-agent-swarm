@@ -15,6 +15,7 @@ import threading
 import urllib.request
 from pathlib import Path
 
+from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
 from wowswarm.dashboard.areas import AreaLookup
@@ -61,6 +62,12 @@ def main():
         fixture_data(root)
         app = Dashboard()
         app.store.areas = AreaLookup(root)
+        icons = root / "item-icons"
+        icons.mkdir()
+        Image.new("RGBA", (64, 64), (170, 125, 55, 255)).save(icons / "jerky.png")
+        (icons / "manifest.json").write_text(json.dumps({"9002": "jerky.png"}))
+        app.icon_dir = icons
+        app.icon_manifest = app._load_icon_manifest()
 
         async def serve():
             server = await asyncio.start_server(app.handle, "127.0.0.1", 0, limit=8192)
@@ -143,6 +150,50 @@ def run_browser(base):
                 ],
             }
             report["agent"]["policy_preview"] = {"source": source, "truncated": False}
+            report["inventory"] = {
+                "items": {
+                    "25": {
+                        "name": "Worn Shortsword",
+                        "quality": "poor",
+                        "category": "Weapon",
+                        "subtype": "One-handed sword",
+                        "display_id": 9004,
+                        "item_level": 2,
+                        "required_level": 1,
+                    },
+                    "117": {
+                        "name": "Tough Jerky",
+                        "quality": "normal",
+                        "category": "Consumable",
+                        "subtype": "Cheese Or Bread",
+                        "display_id": 9002,
+                        "item_level": 5,
+                        "required_level": 1,
+                    },
+                    "4500": {
+                        "name": "Linen Bag",
+                        "quality": "normal",
+                        "category": "Bag",
+                        "subtype": "",
+                        "display_id": 9003,
+                        "item_level": 5,
+                        "required_level": 0,
+                    },
+                },
+                "equipment": [{"entry": 25, "count": 1}] + [None] * 18,
+                "bags": [
+                    {
+                        "name": "Backpack",
+                        "bag_entry": 0,
+                        "slots": [{"entry": 117, "count": 3}] + [None] * 15,
+                    },
+                    {
+                        "name": "Linen Bag",
+                        "bag_entry": 4500,
+                        "slots": [None, {"entry": 117, "count": 5}, None, None],
+                    },
+                ],
+            }
         request = urllib.request.Request(
             base + "/api/telemetry",
             data=json.dumps(report).encode(),
@@ -204,6 +255,33 @@ def run_browser(base):
             expect(caption).to_have_text("Test Zone · Test Village · 1.9, 2.8")
             expect(page.locator("#zone-map")).to_be_visible()
             expect(page.locator("#quests")).to_contain_text("A known quest")
+            inventory = page.locator("#inventory-panel")
+            expect(inventory).to_be_visible()
+            expect(inventory.locator(".equipment-grid .item-slot.occupied")).to_have_count(1)
+            expect(inventory.locator(".bag-grid").first.locator(".item-slot.occupied")).to_have_count(1)
+            expect(inventory.locator(".bag-grid").first.locator(".item-count")).to_have_text("3")
+            expect(inventory.locator(".bag-grid").nth(1).locator(".item-slot.occupied")).to_have_count(1)
+            real_icon = inventory.locator(".bag-grid img.item-icon").first
+            expect(real_icon).to_be_visible()
+            assert real_icon.evaluate("img => img.complete && img.naturalWidth > 0")
+            expect(inventory.locator(".equipment-grid .item-fallback")).to_be_visible()
+            occupied = inventory.locator(".bag-grid .item-slot.occupied").first
+            occupied.hover()
+            tooltip = page.locator("#item-tooltip")
+            expect(tooltip).to_be_visible()
+            expect(tooltip).to_contain_text("Tough Jerky")
+            expect(tooltip).to_contain_text("Consumable · Cheese Or Bread")
+            expect(tooltip).to_contain_text("Common quality")
+            expect(tooltip).to_contain_text("Quantity")
+            expect(tooltip).to_contain_text("Item ID")
+            page.screenshot(path="/tmp/wowswarm-inventory-tooltip.png", full_page=True)
+            page.mouse.move(4, 4)
+            expect(tooltip).to_be_hidden()
+            occupied.focus()
+            expect(tooltip).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(tooltip).to_be_hidden()
+            expect(page.locator("#inspector")).to_be_visible()
             expect(page.locator("#agent-panel")).to_contain_text("Find the tower")
             expect(page.locator("#agent-panel")).to_contain_text("talk_to: out_of_range")
             expect(page.locator("#selected-agent-feed")).to_be_visible()
@@ -274,8 +352,8 @@ def run_browser(base):
             assert not errors, errors
             print(
                 "Browser checks passed: artwork, map projection, clustering, bounded groups, "
-                "Ctrl+F, off-map search, selection, zone/subzone, zone map cursor, zoom, mobile, "
-                "stale state."
+                "Ctrl+F, off-map search, selection, inventory grid, icons, tooltips, "
+                "zone/subzone, zone map cursor, zoom, mobile, stale state."
             )
         finally:
             browser.close()

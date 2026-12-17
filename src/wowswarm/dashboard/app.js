@@ -4,8 +4,31 @@ import { ZoneMap } from "/zonemap.js";
 const $ = id => document.getElementById(id);
 const show = value => value === null || value === undefined ? "—" : String(value);
 let characters = [], selected = null, grouped = [], pendingDetail = false;
+let inventorySignature = null, tooltipAnchor = null;
 let scale = 1, offset = { x: 0, y: 0 }, fitted = false, dragging = null;
 const zoneMap = new ZoneMap({ canvas: $("zone-map"), caption: $("zone-caption"), status: $("zone-status"), toggle: $("zone-toggle"), note: $("zone-note") });
+
+const EQUIPMENT_LABELS = [
+  "Head", "Neck", "Shoulders", "Shirt", "Chest", "Waist", "Legs", "Feet", "Wrists",
+  "Hands", "Ring 1", "Ring 2", "Trinket 1", "Trinket 2", "Back", "Main hand",
+  "Off hand", "Ranged", "Tabard",
+];
+const QUALITY_LABELS = {
+  poor: "Poor", normal: "Common", uncommon: "Uncommon", rare: "Rare", epic: "Epic",
+  legendary: "Legendary", artifact: "Artifact",
+};
+const ITEM_ICON_PATHS = {
+  consumable: ["M9 3h6v3l-1 2v7a2 2 0 0 1-2 2h-.2a2 2 0 0 1-2-2v-7L9 6z", "M9 12h6"],
+  bag: ["M7 8h10l2 5-2 6H7l-2-6z", "M9 8V6a3 3 0 0 1 6 0v2"],
+  weapon: ["M4 20l1-4L16 5l3-2 2 2-2 3L9 19z", "M14 6l4 4", "M4 20l3-1"],
+  armor: ["M12 2l8 3v6c0 5-3.5 8.5-8 11-4.5-2.5-8-6-8-11V5z", "M12 5v14"],
+  gem: ["M7 4h10l4 5-9 11L3 9z", "M3 9h18", "M9 4l3 16 3-16"],
+  recipe: ["M5 4h12a2 2 0 0 1 2 2v14H7a2 2 0 0 1-2-2z", "M5 17h14", "M9 8h6"],
+  quest: ["M6 3h12v18H6z", "M9 8h6", "M9 12h6", "M9 16h4"],
+  key: ["M8 12a3 3 0 1 1 0-6 3 3 0 0 1 0 6z", "M10.5 10.5L20 20", "M17 17l2-2", "M15 15l2-2"],
+  trade: ["M5 19c1-8 6-13 14-14-1 8-6 13-14 14z", "M5 19l7-7"],
+  misc: ["M12 3l8 4.5v9L12 21l-8-4.5v-9z", "M4 7.5l8 4.5 8-4.5", "M12 12v9"],
+};
 
 function node(tag, text, className) {
   const element = document.createElement(tag);
@@ -46,6 +69,10 @@ function renderGroup() {
 }
 function select(character) {
   selected = character.guid;
+  inventorySignature = null;
+  hideItemTooltip();
+  $("inventory-panel").hidden = true;
+  $("inventory-panel").replaceChildren();
   $("inspector").hidden = false;
   $("detail").replaceChildren(node("h2", character.name), node("p", "Loading observations…", "hint"));
   $("quests").replaceChildren();
@@ -68,8 +95,12 @@ function select(character) {
 }
 function deselect() {
   selected = null;
+  inventorySignature = null;
+  hideItemTooltip();
   $("inspector").hidden = true;
   $("detail").replaceChildren();
+  $("inventory-panel").replaceChildren();
+  $("inventory-panel").hidden = true;
   $("quests").replaceChildren();
   $("agent-panel").replaceChildren();
   $("agent-panel").hidden = true;
@@ -245,6 +276,218 @@ function agentActivity(agent, history, name, stale) {
   return fragment;
 }
 
+function fallbackIcon(category) {
+  const value = (category || "").toLowerCase();
+  let kind = "misc";
+  if (value.includes("consumable")) kind = "consumable";
+  else if (value.includes("bag") || value.includes("quiver")) kind = "bag";
+  else if (value.includes("weapon") || value.includes("projectile")) kind = "weapon";
+  else if (value.includes("armor") || value.includes("shield")) kind = "armor";
+  else if (value.includes("gem")) kind = "gem";
+  else if (value.includes("recipe") || value.includes("book")) kind = "recipe";
+  else if (value.includes("quest")) kind = "quest";
+  else if (value.includes("key")) kind = "key";
+  else if (value.includes("reagent") || value.includes("trade")) kind = "trade";
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "item-fallback");
+  svg.setAttribute("aria-hidden", "true");
+  for (const pathData of ITEM_ICON_PATHS[kind]) {
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", pathData);
+    svg.append(path);
+  }
+  return svg;
+}
+
+function itemIcon(metadata) {
+  const displayId = Number(metadata?.display_id) || 0;
+  if (displayId > 0) {
+    const image = node("img", undefined, "item-icon");
+    image.alt = "";
+    image.draggable = false;
+    image.addEventListener("error", () => image.replaceWith(fallbackIcon(metadata.category)), { once: true });
+    image.src = `/api/item-icons/${displayId}`;
+    return image;
+  }
+  return fallbackIcon(metadata?.category);
+}
+
+function hideItemTooltip() {
+  const tooltip = $("item-tooltip");
+  if (tooltip.hidden) return;
+  tooltip.hidden = true;
+  tooltipAnchor = null;
+}
+
+function positionItemTooltip(anchor) {
+  const tooltip = $("item-tooltip");
+  const point = anchor.getBoundingClientRect();
+  const box = tooltip.getBoundingClientRect();
+  let left = point.right + 10;
+  if (left + box.width > window.innerWidth - 8) left = point.left - box.width - 10;
+  left = Math.max(8, Math.min(left, window.innerWidth - box.width - 8));
+  let top = point.top + point.height / 2 - box.height / 2;
+  top = Math.max(8, Math.min(top, window.innerHeight - box.height - 8));
+  tooltip.style.left = `${left}px`;
+  tooltip.style.top = `${top}px`;
+}
+
+function showItemTooltip(anchor, item, metadata, slotName) {
+  const tooltip = $("item-tooltip");
+  const quality = QUALITY_LABELS[metadata.quality] ? metadata.quality : "unknown";
+  const name = metadata.name || `Item #${item.entry}`;
+  const category = metadata.category || "";
+  const subtype = metadata.subtype && metadata.subtype !== category ? metadata.subtype : "";
+  const kind = [category, subtype].filter(Boolean).join(" · ") || "Item details pending";
+  tooltip.className = `item-tooltip quality-${quality}`;
+  tooltip.replaceChildren(node("strong", name, "tooltip-name"), node("div", kind, "tooltip-type"));
+  tooltip.append(node("div", `${QUALITY_LABELS[quality] || "Unknown"} quality`, "tooltip-quality"));
+  const facts = node("dl", undefined, "tooltip-facts");
+  const fact = (label, value) => {
+    const row = node("div", undefined, "tooltip-fact");
+    row.append(node("dt", label), node("dd", value));
+    facts.append(row);
+  };
+  fact("Slot", slotName);
+  if (item.count > 1) fact("Quantity", item.count);
+  if (metadata.item_level > 0) fact("Item level", metadata.item_level);
+  if (metadata.required_level > 0) fact("Required level", metadata.required_level);
+  fact("Item ID", item.entry);
+  tooltip.append(facts);
+  tooltip.hidden = false;
+  tooltipAnchor = anchor;
+  positionItemTooltip(anchor);
+}
+
+function bindItemTooltip(slot, item, metadata, slotName) {
+  const open = () => showItemTooltip(slot, item, metadata, slotName);
+  slot.addEventListener("pointerenter", open);
+  slot.addEventListener("pointerleave", hideItemTooltip);
+  slot.addEventListener("focus", open);
+  slot.addEventListener("blur", hideItemTooltip);
+}
+
+function emptySlot(slotName, placeholder = "") {
+  const slot = node("div", undefined, "item-slot empty");
+  slot.title = `${slotName} (empty)`;
+  if (placeholder) {
+    slot.setAttribute("role", "img");
+    slot.setAttribute("aria-label", `${slotName} (empty)`);
+    slot.append(node("span", placeholder, "slot-placeholder"));
+  } else {
+    slot.setAttribute("aria-hidden", "true");
+  }
+  return slot;
+}
+
+function occupiedSlot(item, metadata, slotName) {
+  const quality = QUALITY_LABELS[metadata.quality] ? metadata.quality : "unknown";
+  const name = metadata.name || `Item #${item.entry}`;
+  const category = metadata.category || "item";
+  const slot = node("button", undefined, `item-slot occupied quality-${quality}`);
+  slot.type = "button";
+  slot.setAttribute(
+    "aria-label",
+    `${name}, ${category}, ${item.count > 1 ? `quantity ${item.count}, ` : ""}${slotName}`,
+  );
+  slot.append(itemIcon(metadata));
+  if (item.count > 1) slot.append(node("span", String(item.count), "item-count"));
+  bindItemTooltip(slot, item, metadata, slotName);
+  return slot;
+}
+
+function slotGrid(slots, items, names, className, placeholders = false) {
+  const grid = node("div", undefined, `slot-grid ${className}`);
+  slots.forEach((item, index) => {
+    const name = names[index] || `Slot ${index + 1}`;
+    grid.append(
+      item
+        ? occupiedSlot(item, items[String(item.entry)] || {}, name)
+        : emptySlot(name, placeholders ? names[index] : ""),
+    );
+  });
+  return grid;
+}
+
+function inventoryGroup(title, slots, items, names, className, placeholders = false) {
+  const group = node("section", undefined, "inventory-group");
+  const heading = node("div", undefined, "row inventory-group-heading");
+  heading.append(
+    node("h4", title),
+    node("span", `${slots.filter(Boolean).length} / ${slots.length}`, "inventory-count"),
+  );
+  group.append(heading, slotGrid(slots, items, names, className, placeholders));
+  return group;
+}
+
+function renderInventory(character) {
+  const panel = $("inventory-panel");
+  const inventory = character.inventory;
+  if (!inventory) {
+    if (inventorySignature !== "missing") {
+      hideItemTooltip();
+      const fragment = document.createDocumentFragment();
+      const heading = node("div", undefined, "row");
+      heading.append(node("h3", "Inventory"), node("span", "Unavailable", "badge stale"));
+      fragment.append(
+        heading,
+        node("p", "Inventory slots appear after this client restarts and sends a new observation.", "hint"),
+      );
+      panel.replaceChildren(fragment);
+      inventorySignature = "missing";
+    }
+    panel.hidden = false;
+    return;
+  }
+  const signature = JSON.stringify(inventory);
+  if (signature === inventorySignature) return;
+  hideItemTooltip();
+  inventorySignature = signature;
+
+  const items = inventory.items || {};
+  const equipment = Array.from(
+    { length: EQUIPMENT_LABELS.length },
+    (_, index) => inventory.equipment?.[index] || null,
+  );
+  const bags = Array.isArray(inventory.bags) ? inventory.bags : [];
+  const bagSlots = bags.flatMap(bag => bag.slots || []);
+  const used = bagSlots.filter(Boolean).length;
+  const fragment = document.createDocumentFragment();
+  const heading = node("div", undefined, "row");
+  heading.append(
+    node("h3", "Inventory"),
+    node("span", `${used} / ${bagSlots.length} bag slots`, "badge"),
+  );
+  fragment.append(heading);
+  fragment.append(
+    inventoryGroup("Equipped", equipment, items, EQUIPMENT_LABELS, "equipment-grid", true),
+  );
+  for (const bag of bags) {
+    const slots = Array.isArray(bag.slots) ? bag.slots : [];
+    const names = slots.map((_, index) => `${bag.name} · slot ${index + 1}`);
+    const group = inventoryGroup(bag.name, slots, items, names, "bag-grid");
+    const bagEntry = Number(bag.bag_entry) || 0;
+    if (bagEntry && items[String(bagEntry)]) {
+      const title = group.querySelector("h4");
+      const icon = node("span", undefined, "bag-icon");
+      icon.append(itemIcon(items[String(bagEntry)]));
+      icon.setAttribute("aria-hidden", "true");
+      title.prepend(icon);
+    }
+    fragment.append(group);
+  }
+  fragment.append(
+    node(
+      "p",
+      "Shows only slots and item metadata observed by this client. Hover or focus a slot for details.",
+      "hint",
+    ),
+  );
+  panel.replaceChildren(fragment);
+  panel.hidden = false;
+}
+
 function detail(character) {
   const oldFeed = document.getElementById("selected-agent-feed");
   const followFeed = !oldFeed || oldFeed.scrollHeight - oldFeed.scrollTop - oldFeed.clientHeight < 24;
@@ -302,6 +545,7 @@ function detail(character) {
     agentPanel.hidden = true;
   }
   $("detail").replaceChildren(fragment);
+  renderInventory(character);
   zoneMap.update(character);
   const quests = node("article");
   quests.append(node("h3", "Quest log"));
@@ -396,13 +640,17 @@ document.addEventListener("keydown", event => {
     event.preventDefault(); $("search").focus(); $("search").select();
   }
   if (event.key === "Escape") {
+    if (!$("item-tooltip").hidden) { hideItemTooltip(); return; }
     $("roster").hidden = true; $("group").hidden = true; $("search").blur();
     if (selected) deselect();
   }
 });
 document.addEventListener("pointerdown", event => {
   if (!event.target.closest(".search-box")) $("roster").hidden = true;
+  if (!event.target.closest(".item-slot")) hideItemTooltip();
 });
+document.addEventListener("scroll", hideItemTooltip, true);
+window.addEventListener("resize", hideItemTooltip);
 $("viewport").addEventListener("wheel", event => {
   if (event.target.closest(".group-panel")) return;
   event.preventDefault();

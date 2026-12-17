@@ -19,11 +19,22 @@ from wowswarm.dashboard.areas import AreaLookup
 
 MAX_BODY = 32768
 MAX_ART = 4 << 20  # a 1002x668 zone JPEG is ~250 KiB
+MAX_ICON = 128 << 10
+MAX_ICON_MANIFEST = 4 << 20
+MAX_ICON_MANIFEST_ENTRIES = 50000
 MAX_CHARACTERS = 1000
 MAX_ACTIVITY_PER_CHARACTER = 100
 MAX_POLICY_PREVIEW = 6000
+# 19 equipment slots, a 16-slot backpack, four <=64-slot bags, and the bag items.
+MAX_INVENTORY_ITEMS = 320
+MAX_INVENTORY_SLOTS = 64
+MAX_INVENTORY_BAGS = 5
+EQUIPMENT_SLOT_COUNT = 19
 STALE_AFTER = 5
 EXPIRE_AFTER = 120
+ITEM_QUALITIES = frozenset(
+    {"", "poor", "normal", "uncommon", "rare", "epic", "legendary", "artifact"}
+)
 AGENT_PHASES = frozenset(
     {
         "starting",
@@ -167,6 +178,113 @@ def validate_agent_activity(value) -> dict | None:
         "messages": copy.deepcopy(messages),
         **({"policy_preview": policy.copy()} if policy is not None else {}),
     }
+
+
+def _valid_icon_filename(value) -> bool:
+    return (
+        isinstance(value, str)
+        and 5 <= len(value) <= 128
+        and value.endswith((".png", ".webp"))
+        and ".." not in value
+        and not value.startswith(".")
+        and all(
+            character.isascii() and (character.isalnum() or character in "._-")
+            for character in value
+        )
+    )
+
+
+def validate_inventory(value) -> dict | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {"items", "equipment", "bags"}:
+        raise ValueError("invalid inventory")
+    raw_items = value["items"]
+    if not isinstance(raw_items, dict) or len(raw_items) > MAX_INVENTORY_ITEMS:
+        raise ValueError("invalid inventory items")
+
+    items = {}
+    for key, info in raw_items.items():
+        if (
+            not isinstance(key, str)
+            or not key.isascii()
+            or not key.isdigit()
+            or key.startswith("0")
+            or len(key) > 10
+        ):
+            raise ValueError("invalid inventory item entry")
+        entry = int(key)
+        if not 0 < entry < 2**32:
+            raise ValueError("invalid inventory item entry")
+        if not isinstance(info, dict) or set(info) != {
+            "name",
+            "quality",
+            "category",
+            "subtype",
+            "display_id",
+            "item_level",
+            "required_level",
+        }:
+            raise ValueError("invalid inventory item metadata")
+        if (
+            not isinstance(info["name"], str)
+            or len(info["name"]) > 64
+            or not isinstance(info["category"], str)
+            or len(info["category"]) > 24
+            or not isinstance(info["subtype"], str)
+            or len(info["subtype"]) > 40
+            or not isinstance(info["quality"], str)
+            or info["quality"] not in ITEM_QUALITIES
+        ):
+            raise ValueError("invalid inventory item metadata")
+        for field in ("display_id", "item_level", "required_level"):
+            if type(info[field]) is not int or not 0 <= info[field] < 2**32:
+                raise ValueError("invalid inventory item metadata")
+        items[str(entry)] = copy.deepcopy(info)
+
+    def normalize_slot(item):
+        if item is None:
+            return None
+        if not isinstance(item, dict) or set(item) != {"entry", "count"}:
+            raise ValueError("invalid inventory slot")
+        entry, count = item["entry"], item["count"]
+        if type(entry) is not int or str(entry) not in items:
+            raise ValueError("invalid inventory slot entry")
+        if type(count) is not int or not 1 <= count < 2**32:
+            raise ValueError("invalid inventory stack count")
+        return {"entry": entry, "count": count}
+
+    equipment = value["equipment"]
+    if not isinstance(equipment, list) or len(equipment) != EQUIPMENT_SLOT_COUNT:
+        raise ValueError("invalid equipment")
+    normalized_equipment = [normalize_slot(item) for item in equipment]
+
+    bags = value["bags"]
+    if not isinstance(bags, list) or len(bags) > MAX_INVENTORY_BAGS:
+        raise ValueError("invalid bags")
+    normalized_bags = []
+    for bag in bags:
+        if not isinstance(bag, dict) or set(bag) != {"name", "bag_entry", "slots"}:
+            raise ValueError("invalid bag")
+        if not isinstance(bag["name"], str) or not 1 <= len(bag["name"]) <= 64:
+            raise ValueError("invalid bag name")
+        bag_entry = bag["bag_entry"]
+        if (
+            type(bag_entry) is not int
+            or not 0 <= bag_entry < 2**32
+            or (bag_entry and str(bag_entry) not in items)
+        ):
+            raise ValueError("invalid bag entry")
+        if not isinstance(bag["slots"], list) or len(bag["slots"]) > MAX_INVENTORY_SLOTS:
+            raise ValueError("invalid bag slots")
+        normalized_bags.append(
+            {
+                "name": bag["name"],
+                "bag_entry": bag_entry,
+                "slots": [normalize_slot(item) for item in bag["slots"]],
+            }
+        )
+    return {"items": items, "equipment": normalized_equipment, "bags": normalized_bags}
 
 
 def _clip_feed(text: str) -> str:
@@ -324,7 +442,12 @@ def validate(report: object) -> dict:
             "observed_at",
             "position",
         )
-    } | {"guid": str(int(guid)), "stats": stats, "quests": normalized_quests}
+    } | {
+        "guid": str(int(guid)),
+        "stats": stats,
+        "quests": normalized_quests,
+        "inventory": validate_inventory(report.get("inventory")),
+    }
     data["agent"] = validate_agent_activity(report.get("agent"))
     return data
 
@@ -381,7 +504,13 @@ class Store:
             if guid is not None:
                 row["activity_history"] = copy.deepcopy(self.activity_history.get(guid, []))
                 return row
-            rows.append({k: v for k, v in row.items() if k not in ("quests", "stats", "agent")})
+            rows.append(
+                {
+                    k: v
+                    for k, v in row.items()
+                    if k not in ("quests", "stats", "agent", "inventory")
+                }
+            )
         return None if guid is not None else sorted(rows, key=lambda r: r["name"].lower())
 
 
@@ -394,6 +523,11 @@ class Dashboard:
         if not art_dir and data_dir:
             art_dir = str(Path(data_dir) / "zone-art")
         self.art_dir = Path(art_dir) if art_dir else None
+        icon_dir = os.environ.get("WOWSWARM_DASHBOARD_ICON_DIR")
+        if not icon_dir and data_dir:
+            icon_dir = str(Path(data_dir) / "item-icons")
+        self.icon_dir = Path(icon_dir) if icon_dir else None
+        self.icon_manifest = self._load_icon_manifest()
         self.active = 0
         root = Path(__file__).parent
         self.assets = {
@@ -414,10 +548,16 @@ class Dashboard:
             writer.close()
             return
         self.active += 1
+        cache = "no-store"
         try:
             async with asyncio.timeout(3):
                 try:
-                    status, mime, body = await self.route(reader)
+                    result = await self.route(reader)
+                    if len(result) == 4:
+                        status, mime, body, cache = result
+                    else:
+                        status, mime, body = result
+                        cache = "no-store"
                 except (
                     ValueError,
                     KeyError,
@@ -432,7 +572,7 @@ class Dashboard:
                     (
                         f"HTTP/1.1 {status} Response\r\nContent-Type: {mime}\r\n"
                         f"Content-Length: {len(body)}\r\nConnection: close\r\n"
-                        "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
+                        f"Cache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\n"
                         "Content-Security-Policy: default-src 'self'; "
                         "frame-ancestors 'none'\r\n\r\n"
                     ).encode()
@@ -507,6 +647,13 @@ class Dashboard:
                     if area == 0 and self.zone_art(f"{frame.map}-0.jpg") is not None
                 ]
                 return 200, "application/json", json.dumps(continents).encode()
+            if path.startswith("/api/item-icons/"):
+                raw = path.removeprefix("/api/item-icons/")
+                if raw.isascii() and raw.isdigit() and len(raw) <= 10:
+                    icon = self.item_icon(str(int(raw)))
+                    if icon is not None:
+                        mime, body = icon
+                        return 200, mime, body, "private, max-age=86400"
             if path.startswith("/zone-art/"):
                 art = self.zone_art(path.removeprefix("/zone-art/"))
                 if art is not None:
@@ -531,6 +678,52 @@ class Dashboard:
         except OSError:
             return None
         return data if len(data) <= MAX_ART and data.startswith(b"\xff\xd8") else None
+
+    def _load_icon_manifest(self) -> dict[str, str]:
+        if self.icon_dir is None:
+            return {}
+        try:
+            with (self.icon_dir / "manifest.json").open("rb") as file:
+                raw = file.read(MAX_ICON_MANIFEST + 1)
+        except OSError:
+            return {}
+        if len(raw) > MAX_ICON_MANIFEST:
+            return {}
+        try:
+            data = json.loads(raw)
+        except (UnicodeError, ValueError):
+            return {}
+        if not isinstance(data, dict) or len(data) > MAX_ICON_MANIFEST_ENTRIES:
+            return {}
+        icons = {}
+        for key, name in data.items():
+            if (
+                isinstance(key, str)
+                and key.isascii()
+                and key.isdigit()
+                and len(key) <= 10
+                and 0 <= int(key) < 2**32
+                and _valid_icon_filename(name)
+            ):
+                icons[str(int(key))] = name
+        return icons
+
+    def item_icon(self, display_id: str) -> tuple[str, bytes] | None:
+        name = self.icon_manifest.get(display_id)
+        if self.icon_dir is None or name is None:
+            return None
+        try:
+            with (self.icon_dir / name).open("rb") as file:
+                data = file.read(MAX_ICON + 1)
+        except OSError:
+            return None
+        if len(data) > MAX_ICON:
+            return None
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            return "image/png", data
+        if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            return "image/webp", data
+        return None
 
 
 async def serve():

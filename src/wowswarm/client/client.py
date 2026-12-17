@@ -111,6 +111,7 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         self._move_interrupted = False
         self.closed = asyncio.Event()
         self._init_gameplay()
+        self._init_items()
         self._init_quests()
         self._init_mail()
         self._init_party()
@@ -395,7 +396,9 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
                     if obj.position is not None:
                         self.position = obj.position
                     continue
-                if obj.kind in ("creature", "player", "gameobject", "corpse", "dynamicobject"):
+                if obj.kind in ("item", "container"):
+                    self._identify_item(obj)
+                elif obj.kind in ("creature", "player", "gameobject", "corpse", "dynamicobject"):
                     self._identify(obj)
                     self.journal.record("appeared", **obj.describe(self.position))
             elif t == wm.UpdateType.VALUES:

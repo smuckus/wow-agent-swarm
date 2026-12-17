@@ -62,6 +62,53 @@ def agent_activity():
     }
 
 
+def inventory():
+    return {
+        "items": {
+            "25": {
+                "name": "Worn Shortsword",
+                "quality": "poor",
+                "category": "Weapon",
+                "subtype": "One-handed sword",
+                "display_id": 9001,
+                "item_level": 2,
+                "required_level": 1,
+            },
+            "117": {
+                "name": "Tough Jerky",
+                "quality": "normal",
+                "category": "Consumable",
+                "subtype": "Cheese or bread",
+                "display_id": 9002,
+                "item_level": 5,
+                "required_level": 1,
+            },
+            "4500": {
+                "name": "Linen Bag",
+                "quality": "normal",
+                "category": "Bag",
+                "subtype": "",
+                "display_id": 9003,
+                "item_level": 5,
+                "required_level": 0,
+            },
+        },
+        "equipment": [{"entry": 25, "count": 1}] + [None] * 18,
+        "bags": [
+            {
+                "name": "Backpack",
+                "bag_entry": 0,
+                "slots": [{"entry": 117, "count": 3}] + [None] * 15,
+            },
+            {
+                "name": "Linen Bag",
+                "bag_entry": 4500,
+                "slots": [None, None, {"entry": 117, "count": 5}, None],
+            },
+        ],
+    }
+
+
 def test_freshness_expiry_and_capacity_are_bounded_by_receipt_clock(monkeypatch):
     now = [1000.0]
     monkeypatch.setattr("wowswarm.dashboard.server.time.monotonic", lambda: now[0])
@@ -163,6 +210,7 @@ def test_http_ingestion_assets_validation_and_unknown_routes():
             assert (await request("/api/zones/0/12"))[0] == 404
             assert (await request("/api/continents")) == (200, b"[]")
             assert (await request("/zone-art/0-12.jpg"))[0] == 404
+            assert (await request("/api/item-icons/123"))[0] == 404
 
     asyncio.run(scenario())
 
@@ -199,6 +247,94 @@ def test_dashboard_accepts_the_long_term_reasoning_phase():
     store.put(character)
 
     assert store.read("42")["agent"]["phase"] == "long_term_reasoning"
+
+
+def test_inventory_is_validated_and_only_sent_in_character_detail():
+    store = Store()
+    character = report()
+    character["inventory"] = inventory()
+
+    store.put(character)
+
+    assert store.read("42")["inventory"] == inventory()
+    assert "inventory" not in store.read()[0]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda data: data.update(extra={}),
+        lambda data: data["items"]["117"].update(quality="mythic"),
+        lambda data: data["items"]["117"].update(quality=[]),
+        lambda data: data["items"]["117"].update(name="x" * 65),
+        lambda data: data["items"]["117"].update(display_id=True),
+        lambda data: data["equipment"].pop(),
+        lambda data: data["bags"][0].update(slots=[None] * 65),
+        lambda data: data["bags"][0]["slots"].__setitem__(0, {"entry": 999, "count": 1}),
+        lambda data: data["bags"][0]["slots"][0].update(count=0),
+        lambda data: data["bags"][1].update(bag_entry=999),
+        lambda data: data.update(bags=data["bags"] * 3),
+    ],
+)
+def test_invalid_inventory_does_not_replace_last_good_state(change):
+    store = Store()
+    good = report()
+    good["inventory"] = inventory()
+    store.put(good)
+    bad = copy.deepcopy(good)
+    change(bad["inventory"])
+
+    with pytest.raises(ValueError):
+        store.put(bad)
+
+    assert store.read("42")["inventory"] == inventory()
+
+
+def test_item_icon_manifest_is_filtered_and_served_with_cache_header(tmp_path, monkeypatch):
+    png = b"\x89PNG\r\n\x1a\n" + b"fixture"
+    (tmp_path / "boots.png").write_bytes(png)
+    (tmp_path / "fake.png").write_bytes(b"not an image")
+    (tmp_path / "manifest.json").write_text(
+        json.dumps(
+            {
+                "123": "boots.png",
+                "124": "fake.png",
+                "125": "missing.png",
+                "126": "../secret.png",
+                "not-a-number": "boots.png",
+            }
+        )
+    )
+    monkeypatch.setenv("WOWSWARM_DASHBOARD_ICON_DIR", str(tmp_path))
+    app = Dashboard()
+    assert app.icon_manifest == {"123": "boots.png", "124": "fake.png", "125": "missing.png"}
+
+    async def scenario():
+        server = await asyncio.start_server(app.handle, "127.0.0.1", 0, limit=8192)
+        async with server:
+            port = server.sockets[0].getsockname()[1]
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.write(b"GET /api/item-icons/123 HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            await writer.drain()
+            response = await reader.read()
+            writer.close()
+            await writer.wait_closed()
+            head, content = response.split(b"\r\n\r\n", 1)
+            assert b"200 Response" in head
+            assert b"Content-Type: image/png" in head
+            assert b"Cache-Control: private, max-age=86400" in head
+            assert content == png
+
+            for path in ("/api/item-icons/124", "/api/item-icons/126", "/api/item-icons/999"):
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                writer.write(f"GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n".encode())
+                await writer.drain()
+                response = await reader.read()
+                writer.close()
+                await writer.wait_closed()
+                assert response.startswith(b"HTTP/1.1 404 ")
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize(

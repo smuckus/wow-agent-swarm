@@ -17,6 +17,7 @@ CMSG_CHAR_DELETE = 0x038
 CMSG_PLAYER_LOGIN = 0x03D
 CMSG_LOGOUT_REQUEST = 0x04B
 CMSG_NAME_QUERY = 0x050
+CMSG_ITEM_QUERY_SINGLE = 0x056
 CMSG_GAMEOBJECT_QUERY = 0x05E
 CMSG_CREATURE_QUERY = 0x060
 CMSG_MESSAGECHAT = 0x095
@@ -198,6 +199,10 @@ def send_mail(
 
 
 def creature_query(entry: int, guid: int) -> bytes:
+    return struct.pack("<IQ", entry, guid)
+
+
+def item_query(entry: int, guid: int) -> bytes:
     return struct.pack("<IQ", entry, guid)
 
 

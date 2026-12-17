@@ -57,12 +57,39 @@ requests, Node/npm packages, frontend build steps, or browser rendering inside
 the container. JavaScript runs in the viewer's browser.
 
 Select a character to see race, class, gender, level, health/resources, experience,
-a zone map with the character's cursor, and the 20-slot quest log. Quest
-IDs, packed objective counters, completion/failure flags and raw expiry values come from update fields
-already received by the client. Item totals and objective descriptions are not
-inferred. Titles appear only if a quest-capable client has already learned them;
-the dashboard never requests quest data from the server. Zero active quests is
-shown as an empty log.
+a zone map with the character's cursor, an inventory view, and the 20-slot quest
+log. Quest IDs, packed objective counters, completion/failure flags and raw
+expiry values come from update fields already received by the client. Item
+totals and objective descriptions are not inferred. Titles appear only if a
+quest-capable client has already learned them; the dashboard never requests quest
+data from the server. Zero active quests is shown as an empty log.
+
+## Inventory and item icons
+
+The inspector shows a bag-style grid for the equipped items, the 16-slot
+backpack, and each equipped bag observed in slots 19–22. Occupancy comes from the
+client's player and container update fields; stack counts come from each item's
+observed stack field. The client resolves an observed item's name, quality, item
+type, level requirements and display ID with the normal
+`CMSG_ITEM_QUERY_SINGLE` request and caches the server's response. The dashboard
+itself makes no game-server requests. Hovering or focusing an occupied slot opens
+a tooltip with its name, quality, type, location, quantity, levels when nonzero,
+and item ID.
+
+Real 64×64 item icons can be extracted from the user's own 1.12.1 client:
+
+```bash
+scripts/server item-icons
+```
+
+This reads `ItemDisplayInfo.dbc` and the stock BLP icons from the same private
+MPQ copies used by `scripts/server zone-art`, writing WebP files and a
+display-ID manifest (about 2,200 icons, ~9 MB, ~25 seconds) to
+`$WOWSWARM_DATA_DIR/dashboard/item-icons`. These are client assets: they stay
+outside the repository, are mounted read-only, and are never published
+(REQUIREMENTS.md R24). The dashboard serves only display IDs present in the
+manifest. Without extracted icons, or for the few stock icon names absent from
+the client archives, the UI draws a compact category icon instead.
 
 ## Zone map
 
@@ -105,7 +132,10 @@ remains unobstructed.
 ## Cadence and load
 
 - Clients send one full snapshot per second, bounded to 32 KiB. This includes the
-  small quest log, avoiding delta resynchronization after dropped reports/restarts.
+  small quest log and observed inventory layout, avoiding delta resynchronization
+  after dropped reports/restarts. If long item metadata would exceed 32 KiB, the
+  publisher shortens display labels first and keeps slot structure, quality and
+  icon display IDs intact.
 - Reporting uses asynchronous I/O and a 0.5s total timeout. Failures are dropped;
   there is no retry backlog, worker thread, or gameplay dependency on the service.
 - Visible browser tabs poll the cached roster and selected character once per
@@ -142,6 +172,7 @@ only to the dashboard. Game credentials and nearby objects are never reported.
 | `WOWSWARM_DASHBOARD_URL` | `http://127.0.0.1:8091` | Base URL used by headless clients; empty disables telemetry |
 | `WOWSWARM_DASHBOARD_DATA_DIR` | unset outside Compose; `/data` in container | Extracted data root for zone labels |
 | `WOWSWARM_DASHBOARD_ART_DIR` | `<data dir>/zone-art` | Map art from `scripts/server zone-art` |
+| `WOWSWARM_DASHBOARD_ICON_DIR` | `<data dir>/item-icons` | Item icons from `scripts/server item-icons` |
 | `WOWSWARM_BIND_ADDRESS` | `127.0.0.1` | Bind address shared with the other Compose services |
 
 Clients running inside the Compose network can use `http://dashboard:8091`.
@@ -157,7 +188,7 @@ The container runs without root privileges, filesystem writes, or writable data 
 
 ```bash
 uv run python -m wowswarm.dashboard
-uv run pytest tests/unit/test_dashboard.py tests/unit/client/test_telemetry.py -n 0
+uv run pytest tests/unit/test_dashboard.py tests/unit/client/test_telemetry.py tests/unit/client/test_items.py -n 0
 ```
 
 These tests use synthetic client state and ephemeral HTTP ports. They never log

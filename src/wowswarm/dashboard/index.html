@@ -40,6 +40,7 @@
     <aside id="inspector" aria-label="Selected character" hidden>
       <button id="close-detail" class="close" aria-label="Close character details">×</button>
       <section id="detail" aria-label="Character observation"></section>
+      <article id="inventory-panel" aria-label="Inventory" hidden></article>
       <article id="zone-panel">
         <div class="row"><h3>Location</h3><button id="zone-toggle" type="button" aria-pressed="false">Whole zone</button></div>
         <canvas id="zone-map" role="img"></canvas>
@@ -51,6 +52,7 @@
       <section id="quests" aria-label="Quest log"></section>
     </aside>
   </main>
+  <div id="item-tooltip" class="item-tooltip" role="tooltip" hidden></div>
   <footer>
     <span>Client reports · 1s cadence · Stale after 5s</span>
     <span id="map-credit">Maps by Syrio · <a href="https://commons.wikimedia.org/wiki/File:Kalimdor_english.svg" target="_blank" rel="noreferrer">Kalimdor</a> / <a href="https://commons.wikimedia.org/wiki/File:Eastern_Kingdoms.svg" target="_blank" rel="noreferrer">Eastern Kingdoms</a> · <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noreferrer">CC BY-SA 4.0</a></span>

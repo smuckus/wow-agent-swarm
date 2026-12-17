@@ -74,6 +74,71 @@ def test_inventory_observations_and_positions_cover_backpack_bag_and_equipment()
     snapshot[0]["count"] = 99
     assert g.inventory[0]["count"] == 3
 
+    view = client.inventory_view
+    assert view["equipment"][0] == {"entry": 25, "count": 1}
+    assert view["equipment"][1:] == [None] * 18
+    assert view["bags"][0]["name"] == "Backpack"
+    assert view["bags"][0]["bag_entry"] == 0
+    assert view["bags"][0]["slots"] == [None, {"entry": 117, "count": 3}] + [None] * 14
+    assert view["bags"][1] == {
+        "name": "Equipped bag 1",
+        "bag_entry": 4500,
+        "slots": [None, None, {"entry": 159, "count": 5}, None],
+    }
+    assert set(view["items"]) == {"25", "117", "159", "4500"}
+    assert view["items"]["117"] == {
+        "name": "",
+        "quality": "",
+        "category": "",
+        "subtype": "",
+        "display_id": 0,
+        "item_level": 0,
+        "required_level": 0,
+    }
+
+
+def test_item_queries_add_names_quality_and_display_ids_to_the_inventory_view():
+    client, backpack, _, _ = item_client()
+    sent = []
+    client.conn = SimpleNamespace(send=lambda opcode, body: sent.append((opcode, body)))
+    jerky = client.objects.get(backpack)
+
+    client._identify_item(jerky)
+    client._identify_item(jerky)
+    assert sent == [(packets.CMSG_ITEM_QUERY_SINGLE, packets.item_query(117, backpack))]
+    assert ("item", 117) in client._pending_queries
+
+    client._on_SMSG_ITEM_QUERY_SINGLE_RESPONSE(
+        SimpleNamespace(
+            item=117,
+            name1="Tough Jerky",
+            quality=wm.ItemQuality.NORMAL,
+            class_and_sub_class=wm.ItemClassAndSubClass.CHEESE_OR_BREAD_OBSOLETE,
+            display_id=9002,
+            item_level=5,
+            required_level=1,
+            container_slots=0,
+        )
+    )
+
+    assert jerky.name == "Tough Jerky"
+    assert ("item", 117) not in client._pending_queries
+    assert client.inventory_view["items"]["117"] == {
+        "name": "Tough Jerky",
+        "quality": "normal",
+        "category": "Consumable",
+        "subtype": "Cheese Or Bread",
+        "display_id": 9002,
+        "item_level": 5,
+        "required_level": 1,
+    }
+
+    another = WorldObject(0x4000000000000099, "item", {F.OBJECT_ENTRY: 117})
+    client.objects.objects[another.guid] = another
+    client._identify_item(another)
+    assert another.name == "Tough Jerky"
+    assert len(sent) == 1
+
 
 def test_use_item_resolves_the_observed_guid_and_waits_for_the_spell_launch():
     async def scenario():
