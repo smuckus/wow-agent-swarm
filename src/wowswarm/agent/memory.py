@@ -288,6 +288,33 @@ class AgentMemory:
             )
         return result
 
+    def augment_latest_episode_progress(self, changes: list[str]) -> None:
+        """Attach progress events that arrived just after the last policy returned."""
+        row = self._connection.execute(
+            "SELECT id, report FROM episodes ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return
+        report = json.loads(row["report"])
+        progress = report.get("progress") if isinstance(report, dict) else None
+        if not isinstance(progress, dict):
+            return
+        order = {"map": 0, "position": 1, "quest_log": 2, "xp": 3, "inventory": 4}
+        existing = list(progress.get("changes") or [])
+        combined = sorted(
+            dict.fromkeys([*existing, *changes]),
+            key=lambda change: order.get(change, 99),
+        )
+        if combined == existing:
+            return
+        progress["changes"] = combined
+        progress["changed"] = bool(combined)
+        self._connection.execute(
+            "UPDATE episodes SET report=? WHERE id=?",
+            (json.dumps(report, ensure_ascii=False), row["id"]),
+        )
+        self._connection.commit()
+
     def save_skill(self, skill: SkillDraft) -> None:
         skill = validate_skill(skill)
         now = time.time()

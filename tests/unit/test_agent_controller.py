@@ -861,6 +861,49 @@ def test_returning_to_a_recent_position_is_oscillation_not_progress(tmp_path):
     asyncio.run(scenario())
 
 
+def test_late_kill_xp_event_prevents_false_stuck_on_the_previous_episode(tmp_path):
+    async def scenario():
+        client = offline_client()
+        me = client.objects.get(1)
+        me.fields[QUEST_LOG_START] = 783
+        client.quests[783] = {
+            "quest_id": 783,
+            "quest_method": 2,
+            "title": "A Threat Within",
+            "objective_text": "Speak with Marshal McBride.",
+            "objectives": [
+                {
+                    "creature_id": 0,
+                    "kill_count": 0,
+                    "required_item_id": 0,
+                    "required_item_count": 0,
+                }
+            ],
+            "objective_texts": ["", "", "", ""],
+        }
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        for _ in range(3):
+            memory.record_episode(
+                summary={},
+                report={
+                    "reason": "finished",
+                    "progress": {"changed": True, "changes": ["position"]},
+                },
+                policy_fingerprint="use",
+            )
+        client.journal.record("xp_gained", total_exp=50)
+        runner = AgentRunner(client, ScriptedBackend([]), memory, goal="Quest")
+
+        context, _, _, _ = await runner._context()
+
+        assert context["stuck_analysis"]["stuck"] is False
+        latest = memory.recent_episodes()[-1]
+        assert latest["report"]["progress"]["changes"] == ["position", "xp"]
+        memory.close()
+
+    asyncio.run(scenario())
+
+
 def test_runner_feeds_repeated_no_progress_analysis_into_the_next_model_call(tmp_path):
     async def scenario():
         client = offline_client()

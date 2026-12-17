@@ -95,6 +95,28 @@ def test_memory_persists_the_first_observed_position(tmp_path):
     reopened.close()
 
 
+def test_late_progress_events_augment_the_latest_episode(tmp_path):
+    memory = AgentMemory(tmp_path, agent_id="Kalore")
+    memory.record_episode(
+        summary={},
+        report={
+            "reason": "finished",
+            "progress": {"changed": True, "changes": ["position"], "moved_yards": 3.0},
+        },
+        policy_fingerprint="move",
+    )
+    memory.augment_latest_episode_progress(["xp", "quest_log"])
+    memory.augment_latest_episode_progress(["xp"])
+    memory.close()
+
+    reopened = AgentMemory(tmp_path, agent_id="Kalore")
+    progress = reopened.recent_episodes()[0]["report"]["progress"]
+    assert progress["changed"] is True
+    assert progress["changes"] == ["position", "quest_log", "xp"]
+    assert progress["moved_yards"] == 3.0
+    reopened.close()
+
+
 def test_memory_migrates_existing_episodes_for_stuck_metadata(tmp_path):
     directory = tmp_path / "Kalore"
     directory.mkdir()

@@ -635,6 +635,28 @@ def policy_fingerprint(decision: AgentDecision, source: str) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _event_progress_changes(events: list[dict]) -> list[str]:
+    changes = set()
+    for event in events:
+        kind = event.get("kind")
+        if kind in (
+            "quest_log",
+            "quest_accepted",
+            "quest_complete",
+            "quest_kill",
+            "quest_item",
+            "quest_rewarded",
+        ):
+            changes.add("quest_log")
+        if kind == "xp_gained" or (
+            kind == "quest_rewarded" and int(event.get("experience_reward") or 0) > 0
+        ):
+            changes.add("xp")
+        if kind == "item_changed":
+            changes.add("inventory")
+    return [name for name in ("quest_log", "xp", "inventory") if name in changes]
+
+
 def _episode_progress_changed(episode: dict, *, active_objective: bool = False) -> bool | None:
     report = episode.get("report")
     progress = report.get("progress") if isinstance(report, dict) else None
@@ -1222,6 +1244,9 @@ class AgentRunner:
         since = self.memory.journal_cursor or 0.0
         events = self.api.journal(since=since, until=until)
         summary = summarize_events(events, limit=self.limits.context_notable_events)
+        late_progress = _event_progress_changes(events)
+        if late_progress:
+            self.memory.augment_latest_episode_progress(late_progress)
         episodes = self.memory.recent_episodes(self.limits.episode_context)
         recent_episodes = [
             {
@@ -1512,21 +1537,9 @@ class AgentRunner:
         if before["inventory"] != after["inventory"]:
             changes.append("inventory")
         observed = self._events_after_marker(before["journal_marker"])
-        event_kinds = {event.get("kind") for event in observed}
-        quest_progress = bool(
-            event_kinds
-            & {"quest_log", "quest_accepted", "quest_complete", "quest_kill", "quest_item"}
-        )
-        rewarded_xp = any(
-            event.get("kind") == "quest_rewarded" and int(event.get("experience_reward") or 0) > 0
-            for event in observed
-        )
-        if (quest_progress or event_kinds & {"quest_rewarded"}) and "quest_log" not in changes:
-            changes.append("quest_log")
-        if ("xp_gained" in event_kinds or rewarded_xp) and "xp" not in changes:
-            changes.append("xp")
-        if "item_changed" in event_kinds and "inventory" not in changes:
-            changes.append("inventory")
+        for change in _event_progress_changes(observed):
+            if change not in changes:
+                changes.append(change)
         return {
             "changed": bool(changes),
             "changes": changes,
