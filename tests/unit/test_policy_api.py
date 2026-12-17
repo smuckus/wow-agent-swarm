@@ -72,6 +72,26 @@ def test_dispatch_preserves_action_failures_and_does_not_return_client_reference
     asyncio.run(scenario())
 
 
+def test_move_to_forwards_the_attack_sensitive_route_option():
+    import asyncio
+
+    async def scenario():
+        client = HeadlessClient(ServerSettings(), "test", "test")
+        calls = []
+
+        async def move_to(x, y, z, *, pathfind=True, stop_on_attack=False):
+            calls.append((x, y, z, pathfind, stop_on_attack))
+            return {"result": "interrupted"}
+
+        client.move_to = move_to
+        g = GameAPI(client)
+        result = await g.move_to(10, 20, 30, stop_on_attack=True)
+        assert result == {"result": "interrupted"}
+        assert calls == [(10, 20, 30, True, True)]
+
+    asyncio.run(scenario())
+
+
 def test_policy_actions_accept_observed_guid_shapes_without_changing_visibility_checks():
     import asyncio
 

@@ -1,4 +1,4 @@
-"""Tier 1 M5: five agents share an instance and clear its first boss."""
+"""Tier 1 M5: five agents clear Ragefire Chasm in one shared instance."""
 
 import asyncio
 import json
@@ -17,6 +17,13 @@ from wowswarm.client.client import HeadlessClient
 from wowswarm.client.journal import Journal
 
 pytestmark = pytest.mark.server
+
+BOSSES = (
+    ("Oggleflint", -147.548, 38.7127, -38.8039),
+    ("Taragaman the Hungerer", -244.743, 150.085, -18.7494),
+    ("Jergosh the Invoker", -376.811, 209.224, -21.801),
+    ("Bazzalan", -384.867, 146.045, 7.82184),
+)
 
 
 FORM_GROUP = """
@@ -59,7 +66,19 @@ async def policy(g):
 
 FIGHT_NEAREST = """
 async def policy(g, boss_name):
+    rejected = set()
     for _ in range(160):
+        boss_guid = None
+        for event in g.journal(["identified", "unit_changed"]):
+            if event.get("name") == boss_name:
+                boss_guid = event.get("guid")
+            if (
+                boss_guid is not None
+                and event.get("kind") == "unit_changed"
+                and event.get("guid") == boss_guid
+                and event.get("health") == 0
+            ):
+                return {"boss": boss_name, "killed": True, "guid": boss_guid}
         if g.me["health"] == 0:
             return {"result": "failed", "reason": "dead"}
         boss = g.nearest(name=boss_name, radius=50)
@@ -68,6 +87,8 @@ async def policy(g, boss_name):
         live = [
             unit for unit in g.nearby(type="creature", radius=12)
             if unit.get("health", 0) > 0
+            and unit.get("npc_flags", 0) & 2 == 0
+            and unit["guid"] not in rejected
         ]
         if not live:
             return {"cleared": True}
@@ -78,28 +99,12 @@ async def policy(g, boss_name):
         if distance > 3 and g.me.get("flags", 0) & 0x40000 == 0:
             await g.move_to(pos["x"], pos["y"], pos["z"])
         await g.face(target)
-        await g.attack(target)
+        started = await g.attack(target)
+        if started.get("result") == "failed" and started.get("reason") == "server_rejected":
+            rejected.add(target["guid"])
+            continue
         await g.sleep(0.2)
     return {"result": "failed", "reason": "target_timeout"}
-"""
-
-
-WATCH_BOSS = """
-async def policy(g, boss_name):
-    boss_guid = None
-    for _ in range(240):
-        for event in g.journal(["identified", "unit_changed"]):
-            if event.get("name") == boss_name:
-                boss_guid = event["guid"]
-            if (
-                boss_guid is not None
-                and event.get("kind") == "unit_changed"
-                and event.get("guid") == boss_guid
-                and event.get("health") == 0
-            ):
-                return {"boss": boss_name, "killed": True, "guid": boss_guid}
-        await g.sleep(0.5)
-    return {"result": "failed", "reason": "boss_timeout"}
 """
 
 
@@ -113,21 +118,22 @@ async def policy(g, boss_x, boss_y, boss_z):
             await g.sleep(0.25)
             continue
         live = [
-            unit for unit in g.nearby(type="creature", radius=30)
-            if unit.get("health", 0) > 0
+            unit for unit in g.nearby(type="creature", radius=12)
+            if unit.get("health", 0) > 0 and unit.get("npc_flags", 0) & 2 == 0
         ]
         if live:
             return {"advanced": "blocked"}
-        result = await g.move_to(boss_x, boss_y, boss_z)
+        result = await g.move_to(boss_x, boss_y, boss_z, stop_on_attack=True)
         return {"advanced": result["result"], "map": g.me["map"]}
     return {"result": "failed", "reason": "group_timeout"}
 """
 
 
 class DungeonBackend:
-    def __init__(self, index, boss):
+    def __init__(self, index, bosses):
         self.index = index
-        self.boss = boss
+        self.bosses = bosses
+        self.boss_index = 0
         self.calls = 0
 
     async def complete(self, messages):
@@ -148,19 +154,20 @@ class DungeonBackend:
         context = json.loads(messages[-1]["content"])
         last = context.get("last_policy_report") or {}
         result = last.get("result")
-        if isinstance(result, dict) and result.get("boss") == "Oggleflint" and result.get("killed"):
-            return ModelReply(json.dumps({"action": "finish", "summary": "Oggleflint died"}))
+        if isinstance(result, dict) and result.get("killed"):
+            expected, *_ = self.bosses[self.boss_index]
+            if result.get("boss") == expected:
+                self.boss_index += 1
+        if self.boss_index >= len(self.bosses):
+            return ModelReply(
+                json.dumps({"action": "finish", "summary": "Ragefire Chasm was cleared"})
+            )
+
+        boss_name, boss_x, boss_y, boss_z = self.bosses[self.boss_index]
 
         state = context["client_state"]
         if state["me"]["health"] == 0:
-            decision = {
-                "action": "run_policy",
-                "intent": "Wait for the party to finish the boss while observing",
-                "policy": WATCH_BOSS,
-                "params": {"boss_name": "Oggleflint"},
-                "timeout": 120,
-            }
-            return ModelReply(json.dumps(decision))
+            return ModelReply(json.dumps({"action": "finish", "summary": "The character died"}))
         if state["me"]["map"] != 389:
             decision = {
                 "action": "run_policy",
@@ -170,20 +177,24 @@ class DungeonBackend:
             }
         else:
             nearby = state["nearby"]
-            boss = next((unit for unit in nearby if unit.get("name") == "Oggleflint"), None)
+            boss = next((unit for unit in nearby if unit.get("name") == boss_name), None)
             if boss is not None and boss.get("health") == 0:
-                return ModelReply(
-                    json.dumps(
-                        {
-                            "action": "finish",
-                            "summary": "The client saw Oggleflint at zero health",
-                        }
+                self.boss_index += 1
+                if self.boss_index >= len(self.bosses):
+                    return ModelReply(
+                        json.dumps(
+                            {
+                                "action": "finish",
+                                "summary": "The client saw every boss at zero health",
+                            }
+                        )
                     )
-                )
+                boss_name, boss_x, boss_y, boss_z = self.bosses[self.boss_index]
             hostile = any(
                 unit.get("type") == "creature"
                 and unit.get("health", 0) > 0
-                and unit.get("distance", 100) <= 15
+                and unit.get("npc_flags", 0) & 2 == 0
+                and unit.get("distance", 100) <= 12
                 for unit in nearby
             )
             if hostile:
@@ -191,25 +202,25 @@ class DungeonBackend:
                     "action": "run_policy",
                     "intent": "Fight the creature that interrupted travel",
                     "policy": FIGHT_NEAREST,
-                    "params": {"boss_name": "Oggleflint"},
+                    "params": {"boss_name": boss_name},
                     "timeout": 60,
                 }
             else:
                 decision = {
                     "action": "run_policy",
-                    "intent": "Advance through the cleared corridor toward Oggleflint",
+                    "intent": f"Advance through the dungeon toward {boss_name}",
                     "policy": ADVANCE_TO_BOSS,
                     "params": {
-                        "boss_x": self.boss[0],
-                        "boss_y": self.boss[1],
-                        "boss_z": self.boss[2],
+                        "boss_x": boss_x,
+                        "boss_y": boss_y,
+                        "boss_z": boss_z,
                     },
                     "timeout": 120,
                 }
         return ModelReply(json.dumps(decision))
 
 
-def test_five_agent_group_shares_an_instance_and_kills_oggleflint(
+def test_five_agent_group_clears_ragefire_chasm(
     settings, temp_account, tmp_path, query, gm, eventually
 ):
     accounts = [temp_account() for _ in range(5)]
@@ -224,12 +235,12 @@ def test_five_agent_group_shares_an_instance_and_kills_oggleflint(
             account=account,
             character=name,
             password_env=password_env,
-            goal="Form a party, enter Ragefire Chasm and kill Oggleflint",
+            goal="Form a party, enter Ragefire Chasm and defeat its bosses",
             race="orc",
             class_="warrior",
         )
         agents.append(agent)
-        backends[account] = DungeonBackend(index, (-147.548, 38.7127, -38.8039))
+        backends[account] = DungeonBackend(index, BOSSES)
 
     async def scenario():
         # First login creates the starter inventory and skills. The disposable
@@ -253,6 +264,7 @@ def test_five_agent_group_shares_an_instance_and_kills_oggleflint(
                 await client.close()
 
         await asyncio.gather(*(initialize(agent) for agent in agents))
+        character_guids = {}
         for agent in agents:
             await asyncio.to_thread(
                 eventually,
@@ -267,6 +279,7 @@ def test_five_agent_group_shares_an_instance_and_kills_oggleflint(
                 "SELECT guid FROM characters WHERE name=%s",
                 agent.character,
             )[0]
+            character_guids[agent.agent_id] = row["guid"]
             gear = {
                 item["slot"]: item["item_guid"]
                 for item in query(
@@ -338,7 +351,7 @@ def test_five_agent_group_shares_an_instance_and_kills_oggleflint(
             ),
             backend_factory=lambda spec, _: backends[spec.account],
         )
-        swarm_task = asyncio.create_task(swarm.run(max_model_calls=60))
+        swarm_task = asyncio.create_task(swarm.run(max_model_calls=400))
         instance_task: asyncio.Task | None = None
         try:
             names = [agent.character for agent in agents]
@@ -383,7 +396,7 @@ def test_five_agent_group_shares_an_instance_and_kills_oggleflint(
 
             instance_task = asyncio.create_task(observe_shared_instance())
             results, instance_rows = await asyncio.wait_for(
-                asyncio.gather(swarm_task, instance_task), 300
+                asyncio.gather(swarm_task, instance_task), 600
             )
         except BaseException:
             swarm_task.cancel()
@@ -395,24 +408,36 @@ def test_five_agent_group_shares_an_instance_and_kills_oggleflint(
                 await swarm_task
             raise
 
-        boss_guids = set()
+        boss_guids = {name: set() for name, *_ in BOSSES}
         for agent in agents:
             result = results[agent.agent_id]
             assert result.reason == "model_finished" and result.policy_runs >= 3
-            assert result.last_report["reason"] == "finished", result.last_report
-            outcome = result.last_report["result"]
-            assert outcome["boss"] == "Oggleflint" and outcome["killed"] is True
-            boss_guids.add(outcome["guid"])
+            assert backends[agent.account].boss_index == len(BOSSES)
 
             events = Journal.load(tmp_path / agent.agent_id / "journal.jsonl")
             assert any(event["kind"] == "teleported" and event["map"] == 389 for event in events)
-            assert any(
+            own_guid = f"0x{character_guids[agent.agent_id]:016X}"
+            assert not any(
                 event["kind"] == "unit_changed"
-                and event.get("guid") == outcome["guid"]
+                and event.get("guid") == own_guid
                 and event.get("health") == 0
                 for event in events
             )
-        assert len(boss_guids) == 1  # every agent fought the same instance NPC
+            for boss_name, *_ in BOSSES:
+                identified = next(
+                    event
+                    for event in events
+                    if event["kind"] == "identified" and event.get("name") == boss_name
+                )
+                guid = identified["guid"]
+                assert any(
+                    event["kind"] == "unit_changed"
+                    and event.get("guid") == guid
+                    and event.get("health") == 0
+                    for event in events
+                )
+                boss_guids[boss_name].add(guid)
+        assert all(len(guids) == 1 for guids in boss_guids.values())
 
         assert instance_rows == [
             {"map": 389, "instance": instance_rows[0]["instance"], "members": 5}

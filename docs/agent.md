@@ -131,9 +131,11 @@ one group containing all five characters and the configured leader.
 `tests/server/test_m5_dungeon.py` uses the same supervisor for a party in
 Ragefire Chasm. GM setup places the disposable, already-grouped characters in
 the dungeon; navigation and combat still run through the normal client and
-policy API. The test captures the shared instance from saved server state while
-the characters are connected and requires every client to observe the same
-Oggleflint GUID at zero health.
+policy API. The policy stops its route when an attack reaches the character or
+a visible party member, fights that pull, and then resumes travel. The test
+captures the shared instance from saved server state while the characters are
+connected and requires all five clients to remain alive, observe the same GUID
+for every boss, and see each boss at zero health.
 
 ## What one model call sees
 

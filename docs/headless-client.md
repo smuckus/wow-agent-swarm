@@ -106,6 +106,13 @@ character by moving it along its facing at run speed until the next update, so
 these must agree with that, or the character jumps on their screens. Speed is
 measured along the ground; climbing does not slow a runner.
 
+`move_to(..., stop_on_attack=True)` lets a policy make a route sensitive to
+combat. A server-reported attack on this character or a visible party member
+within 25 yards stops the route with `MSG_MOVE_STOP` and returns
+`{"result": "interrupted"}`. The policy can then fight the pull and start the
+route again. Without the option, movement continues until it finishes or the
+server interrupts it, preserving the normal primitive behavior.
+
 Incoming batched movement messages are unpacked and handled in order, just like
 individual updates. Creature stop messages clear their announced motion.
 
