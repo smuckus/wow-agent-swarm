@@ -1127,6 +1127,16 @@ def required_goal_level(goal: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def quest_waypoint_hint(details: str) -> str:
+    """Translate an explicit direction in the quest text to world axes."""
+    match = re.search(r"\bto the (north|south|east|west)\b", details, re.IGNORECASE)
+    if not match:
+        return ""
+    direction = match.group(1).lower()
+    delta = {"north": "(25, 0)", "south": "(-25, 0)", "east": "(0, -25)", "west": "(0, 25)"}
+    return f" A step {direction} from your current position uses (dx, dy) = {delta[direction]}."
+
+
 class _AttentionWatcher:
     def __init__(
         self,
@@ -1795,6 +1805,12 @@ class AgentRunner:
                         for target in quest["kill_targets"]
                     )
                     line += f" Kill creature entries: {ids}."
+                    if not quest.get("complete"):
+                        entries = [target["creature_id"] for target in quest["kill_targets"]]
+                        line += f" Use g.nearest(entry={entries}, alive=True, radius=150)."
+                        info = client_state.get("quests", {}).get(quest["quest_id"], {})
+                        if details := info.get("details"):
+                            line += f" Quest directions: {details}{quest_waypoint_hint(details)}"
                 if quest.get("item_targets"):
                     ids = ", ".join(
                         f"{target['item_id']} x{target['count']}"
@@ -1857,7 +1873,7 @@ class AgentRunner:
                                 "quest directions and move there before searching again. "
                                 "For a direction with no landmark visible, take a bounded "
                                 "step from g.me['position'] (+x north, +y west). "
-                                f"Quest directions: {detail}"
+                                f"Quest directions: {detail}{quest_waypoint_hint(detail)}"
                             )
                 system += "\n".join(turn_in_lines)
             else:
@@ -1872,6 +1888,10 @@ class AgentRunner:
                     "spell_id in params and a g.cast call inside the combat policy. "
                     "Choose a hostile target for damage and None for self buffs. "
                     "Try affordable combat abilities and keep attacking if a cast fails. "
+                    "For a ranged damage spell, consider opening from spell range before "
+                    "moving into melee, then use the combat outcome to decide what to do next. "
+                    "If the target search is empty, move towards the objective directions "
+                    "and try again within the same policy. "
                     "For gathering, open loot on the freshly observed corpse and store "
                     "the item by slot in this policy."
                 )
