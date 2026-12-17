@@ -106,7 +106,7 @@ PRIORITY RULES
   Choose target names, ids and targets from context.client_state.quest_targets,
   context.client_state.quests or g.quest_info and put them as policy literals.
 - Policy code cannot read the JSON context. There is no g.context,
-  g.client_state or g.active_quests. Inside a policy use only the g API,
+  g.client_state, g.active_quests or g.last_quest_giver. Inside a policy use only the g API,
   g.quest_log, g.quests, g.dialog, g.inventory and g.nearby().
 - With no active quests, use a visible yellow_exclamation quest giver:
   g.nearby(npc_flags=2, quest_marker="yellow_exclamation"). Gameobject quest
@@ -1590,10 +1590,11 @@ class AgentRunner:
                 lines.append(line)
             system += "\n".join(lines)
         else:
-            available_visible = any(
-                unit.get("quest_marker") == "yellow_exclamation"
+            available_visible = [
+                unit
                 for unit in client_state.get("visible_quest_givers", [])
-            )
+                if unit.get("quest_marker") == "yellow_exclamation"
+            ]
             current_map = (client_state.get("me") or {}).get("map")
             fallback = None
             description = ""
@@ -1609,7 +1610,16 @@ class AgentRunner:
             elif isinstance(initial, dict) and initial.get("map") == current_map:
                 fallback = initial
                 description = "observed starting position"
-            if not available_visible and fallback is not None:
+            if available_visible:
+                giver = min(available_visible, key=lambda unit: unit.get("distance", math.inf))
+                system += (
+                    "\n\nAVAILABLE QUEST GIVER:\n"
+                    f"{giver.get('name', 'A quest giver')} is visible with yellow_exclamation, "
+                    "and g.me['dead'] is false. Do not run death recovery. Use the quest pickup "
+                    "template: move to this giver, call talk_to(npc), inspect the returned "
+                    "quests list or quest_id, and accept an unaccepted quest."
+                )
+            elif fallback is not None:
                 system += (
                     "\n\nNO QUEST GIVER VISIBLE:\n"
                     "No active quest or yellow_exclamation giver is visible. Return to your "

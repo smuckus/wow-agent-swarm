@@ -596,6 +596,36 @@ def test_no_visible_quest_giver_prefers_the_last_observed_giver(tmp_path):
     asyncio.run(scenario())
 
 
+def test_visible_available_quest_giver_is_called_out_to_the_model(tmp_path):
+    async def scenario():
+        client = offline_client()
+        client.conn = object()
+        client.objects.objects[2] = WorldObject(
+            2,
+            "creature",
+            fields={F.UNIT_NPC_FLAGS: 2},
+            position=Position(5, 0, 0),
+            name="Deputy Willem",
+        )
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend([{"action": "finish", "summary": "stopped"}])
+        runner = AgentRunner(client, backend, memory, goal="Find quests")
+
+        async def quest_status(observation):
+            return {"result": "read", "status": "available", "marker": "yellow_exclamation"}
+
+        runner.api.quest_status = quest_status
+        await runner.run(max_model_calls=1)
+
+        system = backend.requests[0][0]["content"]
+        assert "AVAILABLE QUEST GIVER:" in system
+        assert "Deputy Willem is visible with yellow_exclamation" in system
+        assert "Do not run death recovery" in system
+        memory.close()
+
+    asyncio.run(scenario())
+
+
 def test_stale_visibility_at_a_remembered_giver_triggers_one_relog(tmp_path):
     async def scenario():
         client = offline_client()
