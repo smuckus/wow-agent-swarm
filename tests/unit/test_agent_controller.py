@@ -626,6 +626,47 @@ def test_visible_available_quest_giver_is_called_out_to_the_model(tmp_path):
     asyncio.run(scenario())
 
 
+def test_close_available_giver_rejects_a_move_only_policy(tmp_path):
+    async def scenario():
+        client = offline_client()
+        client.conn = object()
+        client.objects.objects[2] = WorldObject(
+            2,
+            "creature",
+            fields={F.UNIT_NPC_FLAGS: 2},
+            position=Position(5, 0, 0),
+            name="Deputy Willem",
+        )
+        client.questgiver_statuses[2] = "available"
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend(
+            [
+                {
+                    "action": "run_policy",
+                    "intent": "Walk to the giver",
+                    "policy": ("async def policy(g):\n    return await g.move_to(5, 0, 0)\n"),
+                },
+                {"action": "finish", "summary": "stopped"},
+            ]
+        )
+        runner = AgentRunner(client, backend, memory, goal="Find quests")
+
+        async def quest_status(observation):
+            return {"result": "read", "status": "available", "marker": "yellow_exclamation"}
+
+        runner.api.quest_status = quest_status
+        result = await runner.run(max_model_calls=2)
+
+        assert result.policy_runs == 0
+        rejected = client.journal.query(["quest_giver_interaction_rejected"])
+        assert len(rejected) == 1 and rejected[0]["giver"] == "Deputy Willem"
+        second = json.loads(backend.requests[1][1]["content"])
+        assert "must call g.talk_to" in second["previous_model_error"]
+        memory.close()
+
+    asyncio.run(scenario())
+
+
 def test_stale_visibility_at_a_remembered_giver_triggers_one_relog(tmp_path):
     async def scenario():
         client = offline_client()

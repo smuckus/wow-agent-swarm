@@ -1249,6 +1249,19 @@ class AgentRunner:
         )
         return True
 
+    def _close_available_quest_giver(self) -> dict | None:
+        if self.client.dead or self.client.quest_log:
+            return None
+        givers = [
+            unit
+            for unit in self.client.nearby(40)
+            if unit.get("quest_marker") == "yellow_exclamation"
+        ]
+        if not givers:
+            return None
+        closest = min(givers, key=lambda unit: unit.get("distance", math.inf))
+        return closest if closest.get("distance", math.inf) <= 10.0 else None
+
     async def _discover_quest_givers(self, nearby: list[dict]) -> dict[str, dict]:
         """Refresh quest markers through this client's normal server query."""
         if self.client.conn is None or self.client.closed.is_set():
@@ -1988,6 +2001,29 @@ class AgentRunner:
 
             policy_source = executed_source or decision.policy
             fingerprint = policy_fingerprint(decision, policy_source)
+            close_giver = self._close_available_quest_giver()
+            if close_giver is not None and not any(
+                token in policy_source for token in ("talk_to", "accept_quest")
+            ):
+                error = (
+                    "You are alive and within 10 yards of available quest giver "
+                    f"{close_giver.get('name', 'unknown')}. This policy must call g.talk_to(giver) "
+                    "and then accept an offered quest not in g.quest_log; do not only move or "
+                    "run death recovery."
+                )
+                self.memory.set_model_error(error)
+                if skill is not None:
+                    self.memory.record_skill_result(
+                        skill["name"], reason="quest_giver_interaction_required", success=False
+                    )
+                self.client.journal.record(
+                    "quest_giver_interaction_rejected",
+                    intent=decision.intent,
+                    giver=close_giver.get("name", ""),
+                    skill=skill["name"] if skill is not None else None,
+                )
+                self.memory.advance_journal_cursor(exchange.until)
+                continue
             if (
                 not self.client.dead
                 and exchange.active_quests
