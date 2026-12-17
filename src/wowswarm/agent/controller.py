@@ -290,13 +290,14 @@ class AgentLimits:
     max_queries_per_call: int = 4
     max_query_events: int = 60
     max_inspect_skill_chars: int = 12_000
-    memory_context: int = 12
-    memory_chars: int = 500
-    skill_context: int = 12
-    skill_description_chars: int = 300
-    episode_context: int = 6
-    context_notable_events: int = 40
-    quest_detail_chars: int = 1_500
+    memory_context: int = 8
+    memory_chars: int = 300
+    skill_context: int = 8
+    skill_description_chars: int = 240
+    episode_context: int = 5
+    context_notable_events: int = 25
+    nearby_context: int = 30
+    quest_detail_chars: int = 1_000
     health_attention_ratio: float = 0.35
     inference_retry_initial: float = 2.0
     inference_retry_max: float = 60.0
@@ -792,6 +793,53 @@ def compact_quest_info(info: dict, *, detail_chars: int = 1_500) -> dict:
     return compact
 
 
+def compact_dialog(dialog: object) -> dict | None:
+    if not isinstance(dialog, dict):
+        return None
+    compact = {}
+    for key in (
+        "kind",
+        "guid",
+        "quest_id",
+        "title",
+        "complete",
+        "completable",
+        "money_reward",
+    ):
+        if key in dialog:
+            compact[key] = dialog[key]
+    for key in ("text", "objectives"):
+        if isinstance(dialog.get(key), str):
+            compact[key] = _clip_text(dialog[key], 1_000)
+    options = dialog.get("options")
+    if isinstance(options, list):
+        compact["options"] = [
+            {
+                key: _clip_text(option.get(key), 160)
+                if isinstance(option.get(key), str)
+                else option.get(key)
+                for key in ("id", "icon", "coded", "message")
+                if key in option
+            }
+            for option in options[:10]
+            if isinstance(option, dict)
+        ]
+    quests = dialog.get("quests") or dialog.get("quest_items")
+    if isinstance(quests, list):
+        compact["quests"] = [
+            {
+                key: _clip_text(quest.get(key), 160)
+                if isinstance(quest.get(key), str)
+                else quest.get(key)
+                for key in ("quest_id", "title", "level", "quest_icon")
+                if key in quest
+            }
+            for quest in quests[:10]
+            if isinstance(quest, dict)
+        ]
+    return compact
+
+
 def compact_policy_report(report: dict | None) -> dict | None:
     if not isinstance(report, dict):
         return None
@@ -995,9 +1043,14 @@ class AgentRunner:
         for unit in nearby_all:
             if unit.get("guid") in statuses:
                 unit.update(statuses[unit["guid"]])
+        selected_nearby = nearby_all[: self.limits.nearby_context]
+        selected_guids = {unit.get("guid") for unit in selected_nearby}
+        for unit in nearby_all[self.limits.nearby_context :]:
+            if is_quest_giver_candidate(unit) and unit.get("guid") not in selected_guids:
+                selected_nearby.append(unit)
         nearby = [
             {key: value for key, value in unit.items() if key in compact_fields}
-            for unit in nearby_all
+            for unit in selected_nearby
         ]
         quest_givers = [
             {
@@ -1062,7 +1115,7 @@ class AgentRunner:
         mails = sorted(
             self.api.mails.values(),
             key=lambda letter: letter.get("t", 0) if isinstance(letter, dict) else 0,
-        )[-10:]
+        )[-5:]
         return {
             "me": me,
             "nearby": nearby,
@@ -1074,7 +1127,7 @@ class AgentRunner:
             "inventory": self.api.inventory,
             "party": self.api.party,
             "raid_targets": self.api.raid_targets,
-            "dialog": dialog,
+            "dialog": compact_dialog(dialog),
             "mails": mails,
         }
 

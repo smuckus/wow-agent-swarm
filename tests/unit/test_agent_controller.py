@@ -11,6 +11,7 @@ from wowswarm.agent.controller import (
     AgentRunner,
     DecisionError,
     analyze_stuck_episodes,
+    compact_dialog,
     parse_decision,
     policy_fingerprint,
     quest_target_summary,
@@ -115,6 +116,21 @@ def test_event_summary_compacts_large_quest_and_dialog_payloads():
     assert dialog["dialog_kind"] == "gossip" and dialog["quest_ids"] == [783]
     assert "texts" not in dialog
     assert len(json.dumps(summary)) < 2_000
+
+
+def test_context_dialog_keeps_options_and_quests_without_large_texts():
+    compact = compact_dialog(
+        {
+            "kind": "gossip",
+            "guid": 42,
+            "texts": ["x" * 10_000],
+            "options": [{"id": 0, "message": "m" * 1_000, "coded": False}],
+            "quests": [{"quest_id": 783, "title": "A Threat Within", "level": 1}],
+        }
+    )
+    assert compact["kind"] == "gossip" and "texts" not in compact
+    assert len(compact["options"][0]["message"]) <= 160
+    assert compact["quests"] == [{"quest_id": 783, "title": "A Threat Within", "level": 1}]
 
 
 def test_system_prompt_is_generated_from_the_actual_policy_surface():
