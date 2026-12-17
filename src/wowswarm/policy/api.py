@@ -80,6 +80,34 @@ def _coerce_guid_arguments(function, args, kwargs):
     return bound.args, bound.kwargs
 
 
+def _objectives_satisfied(status: dict, info: dict, inventory: list[dict]) -> bool:
+    objectives = info.get("objectives")
+    if not isinstance(objectives, list):
+        return False
+    counts = status.get("counts") or []
+    has_requirement = False
+    for index, objective in enumerate(objectives[:4]):
+        if not isinstance(objective, dict):
+            continue
+        kill_required = int(objective.get("kill_count") or 0)
+        if kill_required > 0:
+            has_requirement = True
+            if index >= len(counts) or int(counts[index] or 0) < kill_required:
+                return False
+        item_required = int(objective.get("required_item_count") or 0)
+        if item_required > 0:
+            has_requirement = True
+            item_id = int(objective.get("required_item_id") or 0)
+            item_count = sum(
+                int(item.get("count") or 0)
+                for item in inventory
+                if item_id and int(item.get("entry") or 0) == item_id
+            )
+            if item_count < item_required:
+                return False
+    return has_requirement
+
+
 class GameAPI:
     """Construct in trusted host code, then pass the facade to handwritten policies."""
 
@@ -131,7 +159,14 @@ class GameAPI:
 
     @property
     def quest_log(self):
-        return copy.deepcopy(self._client.quest_log)
+        log = copy.deepcopy(self._client.quest_log)
+        inventory = self._client.inventory
+        quests = self._client.quests
+        for quest_id, status in log.items():
+            info = quests.get(quest_id)
+            if isinstance(info, dict) and _objectives_satisfied(status, info, inventory):
+                status["complete"] = True
+        return log
 
     @property
     def quests(self):

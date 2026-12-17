@@ -54,6 +54,53 @@ def test_quest_targets_snapshot_is_client_derived_and_detached():
     assert g.quest_targets[783]["speak_with"] == ["Marshal McBride"]
 
 
+def test_quest_log_derives_completion_from_kill_counts_and_inventory():
+    from wowswarm.client.objects import F, WorldObject
+    from wowswarm.client.quests import QUEST_LOG_START
+
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.guid = 1
+    client.objects.objects[1] = WorldObject(
+        1,
+        "player",
+        fields={
+            QUEST_LOG_START: 7,
+            QUEST_LOG_START + 1: 10,
+            QUEST_LOG_START + 2: 0,
+        },
+    )
+    client.quests[7] = {
+        "objectives": [
+            {
+                "creature_id": 6,
+                "kill_count": 10,
+                "required_item_id": 0,
+                "required_item_count": 0,
+            }
+        ]
+    }
+    g = GameAPI(client)
+    assert client.quest_log[7]["complete"] is False
+    assert g.quest_log[7]["complete"] is True
+
+    client.objects.objects[1].fields[QUEST_LOG_START] = 179
+    client.objects.objects[1].fields[QUEST_LOG_START + 1] = 0
+    client.quests[179] = {
+        "objectives": [
+            {
+                "creature_id": 0,
+                "kill_count": 0,
+                "required_item_id": 750,
+                "required_item_count": 8,
+            }
+        ]
+    }
+    client.objects.objects[2] = WorldObject(
+        2, "item", fields={F.OBJECT_ENTRY: 750, F.ITEM_STACK_COUNT: 8}
+    )
+    assert g.quest_log[179]["complete"] is True
+
+
 def test_me_uses_current_position_and_returns_a_detached_snapshot():
     from wowswarm.client.objects import F, Position, WorldObject
 
