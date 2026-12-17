@@ -198,6 +198,17 @@ class AgentMemory:
     def journal_cursor(self) -> float:
         return float(self._get("journal_cursor", 0.0))
 
+    @property
+    def initial_position(self) -> dict | None:
+        value = self._get("initial_position", None)
+        return value if isinstance(value, dict) else None
+
+    def remember_initial_position(self, position: dict) -> None:
+        if self.initial_position is not None:
+            return
+        self._set("initial_position", position)
+        self._connection.commit()
+
     def advance_journal_cursor(self, cursor: float) -> None:
         """Do not replay the same observation interval after a rejected model reply."""
         self._set("journal_cursor", max(self.journal_cursor, float(cursor)))

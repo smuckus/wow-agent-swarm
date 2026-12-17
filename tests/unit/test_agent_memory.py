@@ -83,6 +83,18 @@ def test_journal_cursor_can_advance_without_replaying_old_observations(tmp_path)
     reopened.close()
 
 
+def test_memory_persists_the_first_observed_position(tmp_path):
+    memory = AgentMemory(tmp_path, agent_id="Kalore")
+    assert memory.initial_position is None
+    memory.remember_initial_position({"map": 0, "x": 1.0, "y": 2.0, "z": 3.0})
+    memory.remember_initial_position({"map": 0, "x": 99.0, "y": 2.0, "z": 3.0})
+    memory.close()
+
+    reopened = AgentMemory(tmp_path, agent_id="Kalore")
+    assert reopened.initial_position == {"map": 0, "x": 1.0, "y": 2.0, "z": 3.0}
+    reopened.close()
+
+
 def test_memory_migrates_existing_episodes_for_stuck_metadata(tmp_path):
     directory = tmp_path / "Kalore"
     directory.mkdir()

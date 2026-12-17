@@ -21,6 +21,7 @@ from wowswarm.agent.controller import (
 )
 from wowswarm.agent.memory import AgentMemory, MemoryUpdate, SkillDraft
 from wowswarm.client.client import ClientError, HeadlessClient
+from wowswarm.client.journal import Journal
 from wowswarm.client.objects import GAMEOBJECT_TYPE_ID, F, Position, WorldObject
 from wowswarm.client.quests import QUEST_LOG_START
 from wowswarm.config import ServerSettings
@@ -336,6 +337,37 @@ def test_model_context_reuses_cached_quest_text_and_omits_unrelated_quests(tmp_p
         assert state["quests"][783]["details"].endswith("inside the abbey.")
         assert "rewards" not in state["quests"][783]
         assert state["quest_targets"][783]["speak_with"] == ["Marshal McBride"]
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_model_context_recovers_initial_position_from_the_clients_own_journal(tmp_path):
+    async def scenario():
+        client = offline_client()
+        client.map_id = 1
+        client.position = Position(10391.0, 826.0, 1318.0)
+        journal_path = tmp_path / "journal.jsonl"
+        journal = Journal(journal_path)
+        journal.record(
+            "entered_world",
+            character="Kalore",
+            map=1,
+            position={"x": 10311.3, "y": 831.46, "z": 1326.41, "o": 5.48},
+        )
+        journal.close()
+        client.journal = Journal(journal_path)
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        runner = AgentRunner(client, ScriptedBackend([]), memory, goal="Explore")
+
+        context, _, _, _ = await runner._context()
+        client.position = Position(10000.0, 800.0, 1300.0)
+        await runner._context()
+
+        expected = {"map": 1, "x": 10311.3, "y": 831.46, "z": 1326.41}
+        assert context["initial_position"] == expected
+        assert memory.initial_position == expected
+        assert "context.initial_position" in system_prompt()
         memory.close()
 
     asyncio.run(scenario())

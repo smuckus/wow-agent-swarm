@@ -19,6 +19,7 @@ from wowswarm.agent.activity import build_activity
 from wowswarm.agent.backend import InferenceError, InferenceUnavailable, ModelBackend
 from wowswarm.agent.memory import AgentMemory, MemoryUpdate, SkillDraft, validate_skill
 from wowswarm.client.client import ClientError, HeadlessClient
+from wowswarm.client.journal import Journal
 from wowswarm.client.quests import quest_target_summary
 from wowswarm.policy import GameAPI, Limits, start_policy
 from wowswarm.policy.api import METHODS, SNAPSHOTS
@@ -132,6 +133,9 @@ OBSERVATIONS
 - context.client_state.quest_targets gives objective_text, speak_with names,
   kill_targets and item_targets for accepted quests. The context contains only
   accepted quests and current offers.
+- context.initial_position is the map and x/y/z where this client first observed
+  the character in the world. If no active quests and no quest giver is visible,
+  move back to those coordinates as policy literals before exploring elsewhere.
 
 QUEST PLAYBOOK
 - Active speak_with target: find the observed NPC by name, move to its position,
@@ -1024,6 +1028,41 @@ class AgentRunner:
             decision=decision,
         )
 
+    def _remember_initial_position(self) -> None:
+        if self.memory.initial_position is not None:
+            return
+        candidate = None
+        path = self.client.journal.path
+        if path is not None and path.exists():
+            try:
+                for event in Journal.load(path):
+                    position = event.get("position")
+                    if (
+                        event.get("kind") == "entered_world"
+                        and isinstance(position, dict)
+                        and all(
+                            isinstance(position.get(axis), (int, float)) for axis in ("x", "y", "z")
+                        )
+                    ):
+                        candidate = {
+                            "map": event.get("map"),
+                            "x": round(float(position["x"]), 2),
+                            "y": round(float(position["y"]), 2),
+                            "z": round(float(position["z"]), 2),
+                        }
+                        break
+            except (OSError, ValueError):
+                candidate = None
+        if candidate is None and self.client.position is not None:
+            candidate = {
+                "map": self.client.map_id,
+                "x": round(self.client.position.x, 2),
+                "y": round(self.client.position.y, 2),
+                "z": round(self.client.position.z, 2),
+            }
+        if candidate is not None:
+            self.memory.remember_initial_position(candidate)
+
     async def _discover_quest_givers(self, nearby: list[dict]) -> dict[str, dict]:
         """Refresh quest markers through this client's normal server query."""
         if self.client.conn is None or self.client.closed.is_set():
@@ -1164,6 +1203,7 @@ class AgentRunner:
 
     async def _context(self) -> tuple[dict, float, float, dict]:
         client_state = await self._client_state()
+        self._remember_initial_position()
         active_quests = active_quest_summaries(client_state)
         until = time.time()
         since = self.memory.journal_cursor or 0.0
@@ -1216,6 +1256,7 @@ class AgentRunner:
             "goal": self.goal,
             "turn": self.memory.turn + 1,
             "character": self.client.character.name if self.client.character is not None else None,
+            "initial_position": self.memory.initial_position,
             "active_quests": active_quests,
             "strategy": self.memory.strategy,
             "memories": memories,
