@@ -152,6 +152,15 @@ At the start of every call the controller builds a detached, client-only view:
 - a deterministic summary of journal events since the previous call, including
   all nearby `/say` messages word for word.
 
+Every part of that input is bounded. Episodes carry compact reports and event
+counts rather than their raw packet payloads, journal summaries keep scalar
+event metadata and clip large texts, quest context contains accepted quests and
+current offers with clipped descriptions, and memories and skills are limited
+and deduplicated. An invalid model reply advances the observation cursor so the
+same large interval is not replayed on every retry. The OpenAI-compatible
+backend requests JSON mode and keeps generation bounded; `/say` messages remain
+verbatim.
+
 Before building that context, the controller treats each accepted quest like a
 normal quest log: it requests `quest_info` from this client, places the returned
 objective text in the context and derives `quest_targets` (speak-with names,
@@ -169,8 +178,9 @@ and after the run: map, meaningful position movement, quest log, XP/level and
 inventory. It also counts qualifying client messages received during the run,
 such as quest log changes, kill/item credit, quest rewards, XP gains and item
 changes, so a fast action sequence is not missed if an update field arrives a
-moment after the policy returns. It stores that `progress` summary with the episode and policy
-fingerprint. Three repetitions of the same no-progress policy, or four
+moment after the policy returns. Movement that returns to a recently visited
+position is marked `oscillation` and treated as no progress. It stores that
+`progress` summary with the episode and policy fingerprint. Three repetitions of the same no-progress policy, or four
 consecutive no-progress runs, produce `stuck_analysis.stuck` in the next model
 context with an instruction to change approach. The controller also repeats that
 warning as host feedback in the system prompt and rejects an identical

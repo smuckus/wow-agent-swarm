@@ -71,6 +71,18 @@ def test_two_agents_cannot_see_each_others_memory(tmp_path):
     second.close()
 
 
+def test_journal_cursor_can_advance_without_replaying_old_observations(tmp_path):
+    memory = AgentMemory(tmp_path, agent_id="Kalore")
+    memory.advance_journal_cursor(100.0)
+    memory.advance_journal_cursor(50.0)
+    assert memory.journal_cursor == 100.0
+    memory.close()
+
+    reopened = AgentMemory(tmp_path, agent_id="Kalore")
+    assert reopened.journal_cursor == 100.0
+    reopened.close()
+
+
 def test_memory_migrates_existing_episodes_for_stuck_metadata(tmp_path):
     directory = tmp_path / "Kalore"
     directory.mkdir()

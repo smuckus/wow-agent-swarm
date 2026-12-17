@@ -26,6 +26,7 @@ DEFAULT_POLICY_TIMEOUT = 45.0
 MIN_POLICY_TIMEOUT = 30.0
 MAX_POLICY_TIMEOUT = 120.0
 MAX_POLICY_SOURCE_CHARS = 100_000
+COMPACT_EVENT_TEXT_CHARS = 160
 
 NOISY_EVENT_KINDS = frozenset(
     [
@@ -52,6 +53,7 @@ exit report, logs, failed actions, and a deterministic summary of observations
 since your previous call. You may query the underlying journal before deciding.
 
 Reply with one JSON object and no prose. Use one of these forms:
+Keep every reply concise. Write short policies (normally under 6,000 characters).
 
 1. Inspect the journal since the previous model call:
 {
@@ -148,7 +150,9 @@ Snapshot values:
 - context.client_state.quests is refreshed with quest_info for every accepted
   quest, so its title, details, objective_text, end_text, structured objectives
   and objective_texts are available before writing a policy. Read the actual
-  quest text and objective targets before choosing actions. If an id is already
+  quest text and objective targets before choosing actions. The context includes
+  only accepted quests and current dialogue offers; use g.quests inside a policy
+  for any other previously seen id. If an id is already
   in quest_log, accepting it again is a no-op failure; read its objective and
   work on completion instead. g.quests retains previously seen quests, so do not
   choose next(iter(g.quests)) as the current offer. Use the quests list in the
@@ -156,7 +160,8 @@ Snapshot values:
 - context.stuck_analysis summarizes recent policy runs using only this client's
   observations. A policy report of finished means the code returned; it does not
   prove game progress. Check report.progress.changed and report.progress.changes
-  (map, position, quest_log, xp, inventory). When stuck_analysis.stuck is true,
+  (map, position, quest_log, xp, inventory). Movement that returns to a recently
+  visited position is marked oscillation and is not progress. When stuck_analysis.stuck is true,
   do not repeat the same policy or intent. Re-read the objective text and
   targets, inspect visible_quest_givers and nearby observations, and choose a
   different concrete action such as moving to an objective target, exploring for
@@ -264,7 +269,9 @@ def system_prompt() -> str:
 
 
 class DecisionError(Exception):
-    pass
+    def __init__(self, message: str, *, journal_until: float | None = None) -> None:
+        super().__init__(message)
+        self.journal_until = journal_until
 
 
 @dataclass(frozen=True)
@@ -272,10 +279,15 @@ class AgentLimits:
     default_policy_timeout: float = DEFAULT_POLICY_TIMEOUT
     max_quest_giver_queries: int = 8
     max_queries_per_call: int = 4
-    max_query_events: int = 250
-    memory_context: int = 40
-    skill_context: int = 50
-    episode_context: int = 5
+    max_query_events: int = 60
+    max_inspect_skill_chars: int = 12_000
+    memory_context: int = 12
+    memory_chars: int = 500
+    skill_context: int = 12
+    skill_description_chars: int = 300
+    episode_context: int = 6
+    context_notable_events: int = 40
+    quest_detail_chars: int = 1_500
     health_attention_ratio: float = 0.35
     inference_retry_initial: float = 2.0
     inference_retry_max: float = 60.0
@@ -289,6 +301,8 @@ class AgentLimits:
     attack_wake_cooldown: float = 10.0
     wake_on_low_health: bool = True
     progress_move_yards: float = 2.0
+    oscillation_history: int = 8
+    oscillation_radius_yards: float = 5.0
     stuck_no_progress_runs: int = 4
     stuck_repeated_policy_runs: int = 3
 
@@ -455,14 +469,75 @@ def parse_decision(text: str) -> AgentDecision:
     )
 
 
-def summarize_events(events: list[dict], *, limit: int = 250) -> dict:
+def _clip_text(value: object, limit: int) -> str:
+    text = str(value)
+    return text if len(text) <= limit else text[: max(0, limit - 1)] + "…"
+
+
+def _compact_event(event: dict) -> dict:
+    """Keep event metadata and small scalar fields without nested packet payloads."""
+    kind = str(event.get("kind", ""))
+    compact = {"t": event.get("t"), "kind": kind}
+    if kind == "dialog":
+        dialog = event.get("dialog")
+        if isinstance(dialog, dict):
+            for key in ("kind", "guid", "quest_id", "title"):
+                value = dialog.get(key)
+                if isinstance(value, str):
+                    compact[f"dialog_{key}" if key == "kind" else key] = _clip_text(
+                        value, COMPACT_EVENT_TEXT_CHARS
+                    )
+                elif value is not None and isinstance(value, (int, float, bool)):
+                    compact[f"dialog_{key}" if key == "kind" else key] = value
+            offers = dialog.get("quests") or dialog.get("quest_items") or []
+            quest_ids = [
+                offer.get("quest_id")
+                for offer in offers[:10]
+                if isinstance(offer, dict) and offer.get("quest_id") is not None
+            ]
+            if quest_ids:
+                compact["quest_ids"] = quest_ids
+        return compact
+    if kind == "npc_text":
+        compact["text_id"] = event.get("text_id")
+        return compact
+
+    for key, value in event.items():
+        if key in ("t", "kind"):
+            continue
+        if value is None or isinstance(value, (int, float, bool)):
+            compact[key] = value
+        elif isinstance(value, str):
+            compact[key] = _clip_text(value, COMPACT_EVENT_TEXT_CHARS)
+        elif (
+            isinstance(value, list)
+            and len(value) <= 12
+            and all(isinstance(item, (int, float, bool, str)) for item in value)
+        ):
+            compact[key] = [
+                _clip_text(item, 80) if isinstance(item, str) else item for item in value
+            ]
+        elif isinstance(value, dict):
+            flat = {
+                nested_key: _clip_text(nested_value, 80)
+                if isinstance(nested_value, str)
+                else nested_value
+                for nested_key, nested_value in list(value.items())[:8]
+                if nested_value is None or isinstance(nested_value, (int, float, bool, str))
+            }
+            if flat and len(json.dumps(flat, ensure_ascii=False)) <= 300:
+                compact[key] = flat
+    return compact
+
+
+def summarize_events(events: list[dict], *, limit: int = 40) -> dict:
     """Deterministically compress a journal interval while keeping /say verbatim."""
     counts = Counter(event["kind"] for event in events)
     chat = [
         event for event in events if event["kind"] == "chat" and event.get("chat_type") == "say"
     ]
     notable = [
-        event
+        _compact_event(event)
         for event in events
         if event["kind"] not in NOISY_EVENT_KINDS and event["kind"] != "chat"
     ]
@@ -560,6 +635,7 @@ def analyze_stuck_episodes(
     repeated_policy = repetitions >= max(1, repeated_policy_runs)
     no_progress = consecutive_no_progress >= max(1, no_progress_runs)
     stuck = repeated_policy or no_progress
+    last_progress = latest_report.get("progress")
     suggestions = []
     if stuck:
         if repeated_policy:
@@ -575,12 +651,16 @@ def analyze_stuck_episodes(
             "If no yellow_exclamation quest giver is visible, explore roads or settlements; "
             "otherwise move to the objective target and perform the required interaction."
         )
+        if isinstance(last_progress, dict) and last_progress.get("oscillation"):
+            suggestions.append(
+                "Your last movement returned to a recently visited location; choose a "
+                "different destination or work on an accepted quest objective."
+            )
         suggestions.append(
             "Verify the new policy by its report.progress changes: map, position, quest_log, xp "
             "or inventory."
         )
 
-    last_progress = latest_report.get("progress")
     return {
         "stuck": stuck,
         "consecutive_no_progress": consecutive_no_progress,
@@ -594,7 +674,8 @@ def analyze_stuck_episodes(
 
 
 _SPEAK_WITH = re.compile(
-    r"\b(?:speak with|talk to|return to)\s+([A-Z][A-Za-z' -]+?)(?=[.,;:]|$)",
+    r"\b(?:(?:speak with|talk to|return to)|deliver\s+[^.,;:]+?\s+to)\s+"
+    r"([A-Z][A-Za-z' -]+?)(?=[.,;:]|$)",
     re.IGNORECASE,
 )
 
@@ -647,6 +728,110 @@ def is_quest_giver_candidate(observation: dict) -> bool:
     if kind == "gameobject":
         return observation.get("gameobject_type") == 2
     return False
+
+
+def _is_full_quest_info(info: object) -> bool:
+    return (
+        isinstance(info, dict)
+        and "quest_method" in info
+        and isinstance(info.get("objectives"), list)
+        and "objective_text" in info
+    )
+
+
+def compact_quest_info(info: dict, *, detail_chars: int = 1_500) -> dict:
+    """Keep the quest text needed to reason while dropping packet bookkeeping."""
+    compact = {}
+    for key in (
+        "quest_id",
+        "quest_level",
+        "zone_or_sort",
+        "title",
+        "next_quest_in_chain",
+        "money_reward",
+        "reward_spell",
+    ):
+        if key in info:
+            compact[key] = info[key]
+    for key in ("details", "text"):
+        if isinstance(info.get(key), str):
+            compact[key] = _clip_text(info[key], detail_chars)
+    for key in ("objective_text", "end_text"):
+        if isinstance(info.get(key), str):
+            compact[key] = _clip_text(info[key], 1_000)
+    objectives = info.get("objectives")
+    if isinstance(objectives, list):
+        compact["objectives"] = [
+            {
+                key: objective.get(key, 0)
+                for key in (
+                    "creature_id",
+                    "kill_count",
+                    "required_item_id",
+                    "required_item_count",
+                )
+            }
+            for objective in objectives[:4]
+            if isinstance(objective, dict)
+        ]
+    elif isinstance(objectives, str):
+        compact["objectives"] = _clip_text(objectives, detail_chars)
+    objective_texts = info.get("objective_texts")
+    if isinstance(objective_texts, list):
+        compact["objective_texts"] = [
+            _clip_text(line, 300) for line in objective_texts[:4] if str(line).strip()
+        ]
+    if "position" in info:
+        compact["position"] = info["position"]
+    return compact
+
+
+def compact_policy_report(report: dict | None) -> dict | None:
+    if not isinstance(report, dict):
+        return None
+    result = report.get("result")
+    if isinstance(result, str):
+        compact_result = _clip_text(result, 500)
+    elif result is not None:
+        compact_result = _clip_text(
+            json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str), 500
+        )
+    else:
+        compact_result = None
+    failures = []
+    for failure in list(report.get("failed_actions") or [])[-3:]:
+        if isinstance(failure, dict):
+            failures.append(
+                {
+                    "action": _clip_text(failure.get("action", ""), 64),
+                    "reason": _clip_text(failure.get("reason", ""), 160),
+                }
+            )
+    return {
+        "reason": _clip_text(report.get("reason", ""), 64),
+        "detail": _clip_text(report.get("detail", ""), 240),
+        "result": compact_result,
+        "progress": report.get("progress"),
+        "failed_actions": failures,
+        "logs": [_clip_text(line, 240) for line in list(report.get("logs") or [])[-2:]],
+    }
+
+
+def _compact_episode_observation(summary: object) -> dict | None:
+    if not isinstance(summary, dict):
+        return None
+    counts = summary.get("counts")
+    compact_counts = {
+        str(kind): int(count)
+        for kind, count in list((counts or {}).items())[:20]
+        if isinstance(count, (int, float))
+    }
+    return {
+        "event_count": int(summary.get("event_count") or 0),
+        "counts": compact_counts,
+        "say_count": len(summary.get("say") or []),
+        "notable_event_count": len(summary.get("notable_events") or []),
+    }
 
 
 class _AttentionWatcher:
@@ -827,46 +1012,62 @@ class AgentRunner:
             for unit in nearby
             if is_quest_giver_candidate(unit)
         ]
-        quests = self.api.quests
-        quest_targets = {}
-        for quest_id in self.api.quest_log:
-            info = await self.api.quest_info(quest_id)
-            if info.get("result") == "read":
-                quests[quest_id] = info
-                quest_targets[quest_id] = quest_target_summary(info)
+        quest_log = self.api.quest_log
         dialog = self.api.dialog
         current_offers = []
         if isinstance(dialog, dict):
             if (
                 dialog.get("quest_id") is not None
-                and dialog.get("kind")
-                in (
-                    "quest_details",
-                    "offer_reward",
-                )
-                and dialog["quest_id"] not in self.api.quest_log
+                and dialog.get("kind") in ("quest_details", "offer_reward")
+                and dialog["quest_id"] not in quest_log
             ):
                 current_offers.append(dialog["quest_id"])
             for offer in dialog.get("quests", []):
                 quest_id = offer.get("quest_id") if isinstance(offer, dict) else None
-                if quest_id is not None and quest_id not in self.api.quest_log:
+                if quest_id is not None and quest_id not in quest_log:
                     current_offers.append(quest_id)
+        current_offers = list(dict.fromkeys(current_offers))
+
+        all_quests = self.api.quests
+        quests = {}
+        quest_targets = {}
+        for quest_id in quest_log:
+            cached = all_quests.get(quest_id)
+            if _is_full_quest_info(cached):
+                info = {"result": "read", **cached}
+            else:
+                info = await self.api.quest_info(quest_id)
+            if isinstance(cached, dict):
+                quests[quest_id] = compact_quest_info(
+                    cached, detail_chars=self.limits.quest_detail_chars
+                )
+            if isinstance(info, dict) and info.get("result") == "read":
+                quests[quest_id] = compact_quest_info(
+                    info, detail_chars=self.limits.quest_detail_chars
+                )
+                quest_targets[quest_id] = quest_target_summary(info)
+        for quest_id in current_offers:
+            info = all_quests.get(quest_id)
+            if isinstance(info, dict):
+                quests[quest_id] = compact_quest_info(
+                    info, detail_chars=self.limits.quest_detail_chars
+                )
         mails = sorted(
             self.api.mails.values(),
             key=lambda letter: letter.get("t", 0) if isinstance(letter, dict) else 0,
-        )[-30:]
+        )[-10:]
         return {
             "me": me,
             "nearby": nearby,
             "visible_quest_givers": quest_givers,
-            "current_quest_offers": list(dict.fromkeys(current_offers)),
+            "current_quest_offers": current_offers,
             "quests": quests,
             "quest_targets": quest_targets,
-            "quest_log": self.api.quest_log,
+            "quest_log": quest_log,
             "inventory": self.api.inventory,
             "party": self.api.party,
             "raid_targets": self.api.raid_targets,
-            "dialog": self.api.dialog,
+            "dialog": dialog,
             "mails": mails,
         }
 
@@ -875,15 +1076,14 @@ class AgentRunner:
         until = time.time()
         since = self.memory.journal_cursor or 0.0
         events = self.api.journal(since=since, until=until)
-        summary = summarize_events(events)
+        summary = summarize_events(events, limit=self.limits.context_notable_events)
         episodes = self.memory.recent_episodes(self.limits.episode_context)
         recent_episodes = [
             {
                 "turn": episode["turn"],
-                "intent": episode.get("intent", ""),
-                "policy_fingerprint": episode.get("policy_fingerprint", ""),
-                "summary": episode["summary"],
-                "report": episode["report"],
+                "intent": _clip_text(episode.get("intent", ""), 200),
+                "observation": _compact_episode_observation(episode.get("summary")),
+                "report": compact_policy_report(episode.get("report")),
             }
             for episode in episodes
         ]
@@ -893,19 +1093,44 @@ class AgentRunner:
             repeated_policy_runs=self.limits.stuck_repeated_policy_runs,
             fallback_intent=self.memory.strategy.get("intent", ""),
         )
+        memories = []
+        seen_memories = set()
+        for item in reversed(self.memory.recent_memories(self.limits.memory_context * 3)):
+            text = _clip_text(item.get("text", ""), self.limits.memory_chars)
+            if not text or text in seen_memories:
+                continue
+            seen_memories.add(text)
+            memories.append({**item, "text": text})
+            if len(memories) >= self.limits.memory_context:
+                break
+        memories.reverse()
+        skills = [
+            {
+                "name": skill.get("name", ""),
+                "description": _clip_text(
+                    skill.get("description", ""), self.limits.skill_description_chars
+                ),
+                "parameters": skill.get("parameters", []),
+                "successes": skill.get("successes", 0),
+                "failures": skill.get("failures", 0),
+                "last_used": skill.get("last_used"),
+                "last_reason": _clip_text(skill.get("last_reason") or "", 160),
+            }
+            for skill in self.memory.list_skills(self.limits.skill_context)
+        ]
         context = {
             "goal": self.goal,
             "turn": self.memory.turn + 1,
             "character": self.client.character.name if self.client.character is not None else None,
             "strategy": self.memory.strategy,
-            "memories": self.memory.recent_memories(self.limits.memory_context),
-            "skills": self.memory.list_skills(self.limits.skill_context),
+            "memories": memories,
+            "skills": skills,
             "recent_episodes": recent_episodes,
             "stuck_analysis": stuck,
             "observations": {"since": since, "until": until, "summary": summary},
             "client_state": client_state,
-            "last_policy_report": self.last_report,
-            "previous_model_error": self.memory.last_model_error,
+            "last_policy_report": compact_policy_report(self.last_report),
+            "previous_model_error": _clip_text(self.memory.last_model_error or "", 600) or None,
         }
         return context, since, until, summary
 
@@ -919,6 +1144,10 @@ class AgentRunner:
         events = self.api.journal(kinds=kinds, since=query_since, until=query_until)
         limit = min(query["limit"], self.limits.max_query_events)
         selected = events[-limit:]
+        selected = [
+            event if event.get("kind") in ("chat", "policy_log") else _compact_event(event)
+            for event in selected
+        ]
         return {
             "reason": query.get("reason", ""),
             "since": query_since,
@@ -955,7 +1184,10 @@ class AgentRunner:
             try:
                 decision = parse_decision(reply.content)
             except DecisionError as exc:
-                raise DecisionError(f"{exc}; raw reply: {reply.content[:1000]}") from exc
+                raise DecisionError(
+                    _clip_text(f"{exc}; raw reply: {reply.content}", 900),
+                    journal_until=until,
+                ) from exc
             if decision.action not in ("query_journal", "inspect_skill"):
                 return _Exchange(
                     since,
@@ -970,21 +1202,27 @@ class AgentRunner:
             else:
                 tool_name = "skill_inspection"
                 skill = self.memory.get_skill(decision.skill_name)
-                result = (
-                    {"found": False, "name": decision.skill_name}
-                    if skill is None
-                    else {
+                if skill is None:
+                    result = {"found": False, "name": decision.skill_name}
+                else:
+                    source = str(skill.get("source", ""))
+                    result = {
                         "found": True,
                         **skill,
+                        "source": _clip_text(source, self.limits.max_inspect_skill_chars),
                     }
-                )
+                    if len(source) > self.limits.max_inspect_skill_chars:
+                        result["source_truncated"] = True
             messages.extend(
                 [
                     {"role": "assistant", "content": reply.content},
                     {"role": "user", "content": json.dumps({tool_name: result})},
                 ]
             )
-        raise DecisionError("model exceeded the tool-query limit without choosing a policy")
+        raise DecisionError(
+            "model exceeded the tool-query limit without choosing a policy",
+            journal_until=until,
+        )
 
     def _progress_snapshot(self) -> dict:
         """Capture client-observed state that counts as meaningful game progress."""
@@ -1026,15 +1264,44 @@ class AgentRunner:
                 return events[index + 1 :]
         return events
 
+    def _recent_progress_positions(self) -> list[tuple[object, tuple[float, float, float]]]:
+        positions = []
+        for episode in self.memory.recent_episodes(self.limits.oscillation_history):
+            report = episode.get("report")
+            progress = report.get("progress") if isinstance(report, dict) else None
+            if not isinstance(progress, dict):
+                continue
+            map_id = progress.get("end_map")
+            position = progress.get("end_position")
+            if (
+                map_id is not None
+                and isinstance(position, list)
+                and len(position) == 3
+                and all(isinstance(value, (int, float)) for value in position)
+            ):
+                positions.append((map_id, tuple(float(value) for value in position)))
+        return positions
+
     def _progress_delta(self, before: dict, after: dict) -> dict:
         changes = []
         moved_yards = 0.0
+        oscillation = False
         if before["map"] != after["map"]:
             changes.append("map")
         elif before["position"] is not None and after["position"] is not None:
             moved_yards = math.dist(before["position"], after["position"])
             if moved_yards >= self.limits.progress_move_yards:
                 changes.append("position")
+                recent = self._recent_progress_positions()
+                older = recent[:-1]
+                if any(
+                    map_id == after["map"]
+                    and math.dist(position, after["position"])
+                    <= self.limits.oscillation_radius_yards
+                    for map_id, position in older
+                ):
+                    changes.remove("position")
+                    oscillation = True
         if before["quest_log"] != after["quest_log"]:
             changes.append("quest_log")
         if before["xp"] != after["xp"] or before["level"] != after["level"]:
@@ -1061,6 +1328,13 @@ class AgentRunner:
             "changed": bool(changes),
             "changes": changes,
             "moved_yards": round(moved_yards, 2),
+            "oscillation": oscillation,
+            "end_map": after["map"],
+            "end_position": (
+                [round(value, 2) for value in after["position"]]
+                if after["position"] is not None
+                else None
+            ),
         }
 
     async def _settle_after_policy(self) -> None:
@@ -1189,7 +1463,10 @@ class AgentRunner:
                 )
             except DecisionError as exc:
                 calls += 1
-                self.memory.set_model_error(str(exc))
+                self.memory.set_model_error(_clip_text(str(exc), 900))
+                if exc.journal_until is not None:
+                    self.memory.advance_journal_cursor(exc.journal_until)
+                self.client.journal.record("model_reply_rejected", reason=_clip_text(str(exc), 240))
                 continue
 
             calls += 1
@@ -1218,6 +1495,7 @@ class AgentRunner:
                     self.client.journal.record(
                         "skill_rejected", name=decision.skill_name, reason=error
                     )
+                    self.memory.advance_journal_cursor(exchange.until)
                     continue
                 expected = set(skill["parameters"])
                 supplied = set((decision.params or {}).keys())
@@ -1230,6 +1508,7 @@ class AgentRunner:
                     self.client.journal.record(
                         "skill_rejected", name=decision.skill_name, reason=error
                     )
+                    self.memory.advance_journal_cursor(exchange.until)
                     continue
                 executed_source = skill["source"]
 
@@ -1255,6 +1534,7 @@ class AgentRunner:
                     intent=decision.intent,
                     policy_fingerprint=fingerprint,
                 )
+                self.memory.advance_journal_cursor(exchange.until)
                 continue
             turn = self.memory.save_strategy(
                 intent=decision.intent,

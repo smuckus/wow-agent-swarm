@@ -83,6 +83,7 @@ def test_openai_compatible_backend_posts_messages_and_returns_content(inference_
     assert request["body"]["messages"][0] == {"role": "system", "content": "rules"}
     assert request["body"]["max_tokens"] == 777 and request["body"]["stream"] is False
     assert request["body"]["reasoning_effort"] == "none"
+    assert request["body"]["response_format"] == {"type": "json_object"}
 
 
 def test_backend_accepts_text_parts_and_classifies_http_failures(inference_server):
@@ -112,6 +113,7 @@ def test_inference_settings_are_environment_swappable():
             "WOWSWARM_INFERENCE_TIMEOUT": "42",
             "WOWSWARM_MODEL_TEMPERATURE": "0.3",
             "WOWSWARM_MODEL_MAX_TOKENS": "2048",
+            "WOWSWARM_MODEL_JSON_MODE": "false",
             "WOWSWARM_MODEL_REASONING_EFFORT": "low",
         }
     )
@@ -119,4 +121,5 @@ def test_inference_settings_are_environment_swappable():
     assert settings.model == "another-open-model" and settings.api_key == "secret"
     assert settings.timeout == 42 and settings.temperature == 0.3
     assert settings.max_tokens == 2048
+    assert settings.json_mode is False
     assert settings.reasoning_effort == "low"

@@ -168,6 +168,11 @@ class AgentMemory:
     def journal_cursor(self) -> float:
         return float(self._get("journal_cursor", 0.0))
 
+    def advance_journal_cursor(self, cursor: float) -> None:
+        """Do not replay the same observation interval after a rejected model reply."""
+        self._set("journal_cursor", max(self.journal_cursor, float(cursor)))
+        self._connection.commit()
+
     def set_model_error(self, error: str | None) -> None:
         self._set("last_model_error", error)
         self._connection.commit()

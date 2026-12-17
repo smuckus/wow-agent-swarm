@@ -17,7 +17,7 @@ from wowswarm.agent.controller import (
     summarize_events,
     system_prompt,
 )
-from wowswarm.agent.memory import AgentMemory, SkillDraft
+from wowswarm.agent.memory import AgentMemory, MemoryUpdate, SkillDraft
 from wowswarm.client.client import ClientError, HeadlessClient
 from wowswarm.client.objects import GAMEOBJECT_TYPE_ID, F, Position, WorldObject
 from wowswarm.client.quests import QUEST_LOG_START
@@ -82,6 +82,39 @@ def test_summary_keeps_say_verbatim_and_separates_failures():
     assert summary["say"] == [events[0]]
     assert summary["failed_observations"] == [events[2]]
     assert summary["event_count"] == 4 and summary["counts"]["unit_changed"] == 1
+
+
+def test_event_summary_compacts_large_quest_and_dialog_payloads():
+    events = [
+        {
+            "kind": "quest_info",
+            "quest_id": 783,
+            "title": "A Threat Within",
+            "objective_text": "Speak with Marshal McBride.",
+            "details": "x" * 10_000,
+            "objectives": [{"creature_id": 6, "kill_count": 10}],
+        },
+        {
+            "kind": "dialog",
+            "dialog": {
+                "kind": "gossip",
+                "guid": 123,
+                "texts": ["y" * 10_000],
+                "quests": [{"quest_id": 783, "title": "A Threat Within"}],
+            },
+        },
+        {"kind": "chat", "chat_type": "say", "message": "keep this sentence verbatim"},
+    ]
+    summary = summarize_events(events)
+
+    assert summary["say"][0]["message"] == "keep this sentence verbatim"
+    quest = summary["notable_events"][0]
+    assert quest["quest_id"] == 783 and len(quest["details"]) <= 160
+    assert "objectives" not in quest
+    dialog = summary["notable_events"][1]
+    assert dialog["dialog_kind"] == "gossip" and dialog["quest_ids"] == [783]
+    assert "texts" not in dialog
+    assert len(json.dumps(summary)) < 2_000
 
 
 def test_system_prompt_is_generated_from_the_actual_policy_surface():
@@ -244,6 +277,94 @@ def test_model_context_does_not_query_quest_givers_when_client_is_offline(tmp_pa
     asyncio.run(scenario())
 
 
+def test_model_context_reuses_cached_quest_text_and_omits_unrelated_quests(tmp_path):
+    async def scenario():
+        client = offline_client()
+        me = client.objects.get(1)
+        me.fields[QUEST_LOG_START] = 783
+        client.quests[783] = {
+            "quest_id": 783,
+            "quest_method": 2,
+            "title": "A Threat Within",
+            "objective_text": "Speak with Marshal McBride.",
+            "details": "Speak with Marshal McBride inside the abbey.",
+            "end_text": "",
+            "objectives": [
+                {
+                    "creature_id": 0,
+                    "kill_count": 0,
+                    "required_item_id": 0,
+                    "required_item_count": 0,
+                }
+            ],
+            "objective_texts": ["", "", "", ""],
+            "rewards": [{"item": 1, "item_count": 1}],
+        }
+        client.quests[999] = {"quest_id": 999, "title": "Old irrelevant quest"}
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        runner = AgentRunner(client, ScriptedBackend([]), memory, goal="Quest")
+        queried = []
+
+        async def quest_info(quest_id):
+            queried.append(quest_id)
+            raise AssertionError("cached full quest text should be reused")
+
+        runner.api.quest_info = quest_info
+        state = await runner._client_state()
+
+        assert queried == [] and set(state["quests"]) == {783}
+        assert state["quests"][783]["objective_text"] == "Speak with Marshal McBride."
+        assert state["quests"][783]["details"].endswith("inside the abbey.")
+        assert "rewards" not in state["quests"][783]
+        assert state["quest_targets"][783]["speak_with"] == ["Marshal McBride"]
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_model_context_bounds_old_episode_and_memory_payloads(tmp_path):
+    async def scenario():
+        client = offline_client()
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        memory.record_episode(
+            summary={
+                "event_count": 500,
+                "counts": {"quest_info": 500},
+                "say": [{"message": "old"}],
+                "notable_events": [
+                    {"kind": "quest_info", "details": "x" * 10_000} for _ in range(40)
+                ],
+            },
+            report={
+                "reason": "finished",
+                "result": "y" * 10_000,
+                "logs": ["z" * 10_000],
+                "progress": {"changed": False, "changes": [], "moved_yards": 0.0},
+            },
+            policy_fingerprint="old",
+            intent="i" * 2_000,
+        )
+        for index in range(20):
+            memory.add_memories([MemoryUpdate("semantic", f"lesson {index} " + "m" * 2_000)])
+        runner = AgentRunner(client, ScriptedBackend([]), memory, goal="Quest")
+
+        context, _, _, _ = await runner._context()
+        encoded = json.dumps(context)
+
+        assert len(encoded) < 20_000
+        assert "x" * 1_000 not in encoded
+        assert "summary" not in context["recent_episodes"][0]
+        assert len(context["memories"]) == runner.limits.memory_context
+        assert all(len(item["text"]) <= runner.limits.memory_chars for item in context["memories"])
+        episode = context["recent_episodes"][0]
+        assert len(episode["intent"]) <= 200
+        assert len(episode["report"]["result"]) <= 500
+        assert episode["observation"]["event_count"] == 500
+        memory.close()
+
+    asyncio.run(scenario())
+
+
 def test_model_context_waits_for_the_client_object_to_return_after_a_map_change(tmp_path):
     async def scenario():
         client = offline_client()
@@ -343,6 +464,8 @@ def test_quest_target_summary_reads_delivery_and_kill_objectives():
     assert quest_target_summary(hunt)["kill_creature_ids"] == [6]
     assert quest_target_summary(hunt)["kill_targets"] == [{"creature_id": 6, "count": 10}]
     assert quest_target_summary(hunt)["objective_lines"] == ["Kobold Vermin slain: 0/10"]
+    delivery_quest = {"objective_text": "Deliver the stack of letters to Talin Keeneye."}
+    assert quest_target_summary(delivery_quest)["speak_with"] == ["Talin Keeneye"]
 
 
 def test_stuck_analysis_detects_repeated_failures_and_resets_after_progress():
@@ -414,21 +537,22 @@ def test_progress_detection_tracks_map_movement_quests_xp_and_inventory(tmp_path
         )
         after = runner._progress_snapshot()
         delta = runner._progress_delta(before, after)
-        assert delta == {
-            "changed": True,
-            "changes": ["position", "quest_log", "xp", "inventory"],
-            "moved_yards": 10.0,
-        }
+        assert delta["changed"] is True
+        assert delta["changes"] == ["position", "quest_log", "xp", "inventory"]
+        assert delta["moved_yards"] == 10.0 and delta["oscillation"] is False
+        assert delta["end_map"] == 0 and delta["end_position"] == [10.0, 0.0, 0.0]
 
         before_map = after
         client.map_id = 12
         map_delta = runner._progress_delta(before_map, runner._progress_snapshot())
-        assert map_delta == {"changed": True, "changes": ["map"], "moved_yards": 0.0}
+        assert map_delta["changed"] is True and map_delta["changes"] == ["map"]
+        assert map_delta["moved_yards"] == 0.0
 
         before_small = runner._progress_snapshot()
         client.position = Position(10.5, 0, 0)
         small_delta = runner._progress_delta(before_small, runner._progress_snapshot())
-        assert small_delta == {"changed": False, "changes": [], "moved_yards": 0.5}
+        assert small_delta["changed"] is False and small_delta["changes"] == []
+        assert small_delta["moved_yards"] == 0.5
         memory.close()
 
     asyncio.run(scenario())
@@ -443,16 +567,53 @@ def test_progress_detection_counts_client_server_messages_before_update_fields(t
         before = runner._progress_snapshot()
         client.journal.record("quest_rewarded", quest_id=783, experience_reward=50)
         delta = runner._progress_delta(before, runner._progress_snapshot())
-        assert delta == {
-            "changed": True,
-            "changes": ["quest_log", "xp"],
-            "moved_yards": 0.0,
-        }
+        assert delta["changed"] is True and delta["changes"] == ["quest_log", "xp"]
+        assert delta["moved_yards"] == 0.0
 
         before_noise = runner._progress_snapshot()
         client.journal.record("policy_log", message="trying again")
         noise_delta = runner._progress_delta(before_noise, runner._progress_snapshot())
         assert noise_delta["changed"] is False
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_returning_to_a_recent_position_is_oscillation_not_progress(tmp_path):
+    async def scenario():
+        client = offline_client()
+        client.map_id = 0
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        runner = AgentRunner(client, ScriptedBackend([]), memory, goal="Explore")
+        for end_position in ([1.0, 0.0, 0.0], [24.0, 0.0, 0.0]):
+            memory.record_episode(
+                summary={},
+                report={
+                    "reason": "finished",
+                    "progress": {
+                        "changed": True,
+                        "changes": ["position"],
+                        "moved_yards": 23.16,
+                        "oscillation": False,
+                        "end_map": 0,
+                        "end_position": end_position,
+                    },
+                },
+                policy_fingerprint="same",
+            )
+
+        client.position = Position(24, 0, 0)
+        before = runner._progress_snapshot()
+        client.position = Position(1, 0, 0)
+        oscillation = runner._progress_delta(before, runner._progress_snapshot())
+        assert oscillation["changed"] is False and oscillation["oscillation"] is True
+        assert "position" not in oscillation["changes"]
+
+        before_new = runner._progress_snapshot()
+        client.position = Position(60, 0, 0)
+        new_area = runner._progress_delta(before_new, runner._progress_snapshot())
+        assert new_area["changed"] is True and new_area["oscillation"] is False
+        assert new_area["changes"] == ["position"]
         memory.close()
 
     asyncio.run(scenario())
@@ -477,7 +638,9 @@ def test_runner_feeds_repeated_no_progress_analysis_into_the_next_model_call(tmp
         episodes = memory.recent_episodes()
         assert len(episodes) == 3
         assert all(
-            episode["report"]["progress"] == {"changed": False, "changes": [], "moved_yards": 0.0}
+            episode["report"]["progress"]["changed"] is False
+            and episode["report"]["progress"]["changes"] == []
+            and episode["report"]["progress"]["moved_yards"] == 0.0
             for episode in episodes
         )
         assert len({episode["policy_fingerprint"] for episode in episodes}) == 1
@@ -521,6 +684,33 @@ def test_runner_rejects_an_identical_no_progress_policy_after_stuck_analysis(tmp
         after_rejection = json.loads(backend.requests[4][1]["content"])
         assert "stuck_analysis rejected" in after_rejection["previous_model_error"]
         assert memory.recent_episodes()[-1]["intent"] == "Find Marshal McBride for quest 783"
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_invalid_model_reply_advances_the_cursor_and_stays_compact(tmp_path):
+    async def scenario():
+        client = offline_client()
+        client.journal.record("chat", chat_type="say", message="old observation")
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend(
+            [
+                ModelReply("Here is general advice instead of JSON. " + "x" * 5_000),
+                {"action": "finish"},
+            ]
+        )
+        runner = AgentRunner(client, backend, memory, goal="Quest")
+
+        result = await runner.run(max_model_calls=2)
+
+        assert result.reason == "model_finished"
+        assert memory.journal_cursor > 0
+        rejected = client.journal.query(["model_reply_rejected"])
+        assert len(rejected) == 1 and len(rejected[0]["reason"]) <= 240
+        assert "old observation" not in backend.requests[1][1]["content"]
+        context = json.loads(backend.requests[1][1]["content"])
+        assert len(context["previous_model_error"]) <= 600
         memory.close()
 
     asyncio.run(scenario())
