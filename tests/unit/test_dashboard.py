@@ -25,6 +25,43 @@ def report(guid="42"):
     }
 
 
+def agent_activity():
+    return {
+        "goal": "Inspect the tower",
+        "turn": 3,
+        "phase": "running_policy",
+        "updated_at": 10.0,
+        "strategy": {
+            "intent": "Walk to the tower",
+            "plan": ["Follow the road"],
+            "expectation": "The tower appears",
+        },
+        "decision": {
+            "action": "run_skill",
+            "intent": "Walk north",
+            "summary": "",
+            "skill": "travel",
+        },
+        "last_report": {
+            "reason": "finished",
+            "detail": "",
+            "duration": 1.5,
+            "result": '{"result":"arrived"}',
+            "logs": ["watching"],
+            "failed_actions": [{"action": "move_to", "reason": "no_path"}],
+        },
+        "messages": [
+            {
+                "kind": "say",
+                "from": "Ragokara",
+                "to": "",
+                "subject": "",
+                "text": "Meet at the tower",
+            }
+        ],
+    }
+
+
 def test_freshness_expiry_and_capacity_are_bounded_by_receipt_clock(monkeypatch):
     now = [1000.0]
     monkeypatch.setattr("wowswarm.dashboard.server.time.monotonic", lambda: now[0])
@@ -128,3 +165,97 @@ def test_http_ingestion_assets_validation_and_unknown_routes():
             assert (await request("/zone-art/0-12.jpg"))[0] == 404
 
     asyncio.run(scenario())
+
+
+def test_agent_activity_is_validated_and_only_sent_in_character_detail():
+    store = Store()
+    with_agent = report()
+    with_agent["agent"] = agent_activity()
+
+    store.put(with_agent)
+
+    detail = store.read("42")
+    assert detail["agent"]["goal"] == "Inspect the tower"
+    assert detail["agent"]["messages"][0]["text"] == "Meet at the tower"
+    assert "agent" not in store.read()[0]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda data: data.update(phase="unknown"),
+        lambda data: data["strategy"].update(plan=["x"] * 11),
+        lambda data: data["decision"].update(action=7),
+        lambda data: data["last_report"].update(duration=float("inf")),
+        lambda data: data["last_report"].update(logs=["line"] * 9),
+        lambda data: data["messages"][0].update(text="x" * 301),
+        lambda data: data["messages"][0].update(extra="rejected"),
+    ],
+)
+def test_invalid_agent_activity_does_not_replace_last_good_state(change):
+    store = Store()
+    good = report()
+    good["agent"] = agent_activity()
+    store.put(good)
+    bad = copy.deepcopy(good)
+    change(bad["agent"])
+
+    with pytest.raises(ValueError):
+        store.put(bad)
+
+    assert store.read("42")["agent"]["goal"] == "Inspect the tower"
+
+
+def test_selected_character_history_deduplicates_reports_and_stays_isolated():
+    store = Store()
+    first = report()
+    first["agent"] = agent_activity()
+    store.put(first)
+
+    history = store.read("42")["activity_history"]
+    assert [event["kind"] for event in history] == [
+        "goal",
+        "plan",
+        "decision",
+        "policy",
+        "say",
+    ]
+    assert history[0]["name"] == "Observer"
+    assert "Inspect the tower" in history[0]["text"]
+    store.put(copy.deepcopy(first))
+    assert len(store.read("42")["activity_history"]) == 5
+
+    update = copy.deepcopy(first)
+    update["agent"]["phase"] = "thinking"
+    update["agent"]["strategy"]["intent"] = "Check the notice board"
+    update["agent"]["decision"]["action"] = "run_policy"
+    update["agent"]["decision"]["intent"] = "Read the notice"
+    update["agent"]["last_report"]["result"] = '{"result":"read"}'
+    update["agent"]["messages"].append(
+        {
+            "kind": "mail",
+            "from": "Brenna",
+            "to": "",
+            "subject": "Deadmines",
+            "text": "Meet in Stormwind",
+        }
+    )
+    store.put(update)
+
+    history = store.read("42")["activity_history"]
+    assert [event["kind"] for event in history[5:]] == [
+        "plan",
+        "status",
+        "decision",
+        "policy",
+        "mail",
+    ]
+    assert "Check the notice board" in history[5]["text"]
+    assert "Meet in Stormwind" in history[-1]["text"]
+    assert "activity_history" not in store.read()[0]
+    other = report("43")
+    other["name"] = "SomeoneElse"
+    other["agent"] = agent_activity()
+    store.put(other)
+    assert store.read("43")["activity_history"][0]["name"] == "SomeoneElse"
+    assert len(store.read("42")["activity_history"]) == 10

@@ -85,6 +85,19 @@ short note instead. The browser fetches each zone once
 (`GET /api/zones/<map>/<zone>`); the dashboard caches up to 16 sampled zones (at
 most 320 columns, ~55 KB for The Barrens).
 
+When the selected character is controlled by `AgentRunner`, the inspector also
+shows bounded agent activity below the zone map: its goal, current turn and
+phase, plan and expectation, the latest decision, the last policy's exit
+reason/duration/result, logs and failed actions. A compact, scrollable **Agent
+feed** contains that character's new goal, plan, status, decision,
+policy-result and communication entries. Repeated one-second snapshots are
+deduplicated; only meaningful changes append a line. Each in-memory history is
+bounded to the newest 100 entries, remains isolated by character, and follows
+the bottom while the reader is already at the bottom. This data comes only from
+the agent's own memory and client journal (R4, R13); credentials, other agents'
+memories and host files never enter the payload. The map has no overlay feed and
+remains unobstructed.
+
 ## Cadence and load
 
 - Clients send one full snapshot per second, bounded to 32 KiB. This includes the

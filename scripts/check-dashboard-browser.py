@@ -105,6 +105,41 @@ def run_browser(base):
                 }
             ],
         }
+        if index == 99:
+            report["agent"] = {
+                "goal": "Find the tower",
+                "turn": 4,
+                "phase": "thinking",
+                "updated_at": 1,
+                "strategy": {
+                    "intent": "Ask the nearby guard",
+                    "plan": ["Approach the guard", "Wait for an answer"],
+                    "expectation": "The guard describes the route",
+                },
+                "decision": {
+                    "action": "run_policy",
+                    "intent": "Ask the nearby guard",
+                    "summary": "",
+                    "skill": "",
+                },
+                "last_report": {
+                    "reason": "finished",
+                    "detail": "",
+                    "duration": 1.5,
+                    "result": '{"result":"waiting"}',
+                    "logs": ["watching the road"],
+                    "failed_actions": [{"action": "talk_to", "reason": "out_of_range"}],
+                },
+                "messages": [
+                    {
+                        "kind": "say",
+                        "from": "Synthetic098",
+                        "to": "",
+                        "subject": "",
+                        "text": "Meet at the tower",
+                    }
+                ],
+            }
         request = urllib.request.Request(
             base + "/api/telemetry",
             data=json.dumps(report).encode(),
@@ -166,6 +201,18 @@ def run_browser(base):
             expect(caption).to_have_text("Test Zone · Test Village · 1.9, 2.8")
             expect(page.locator("#zone-map")).to_be_visible()
             expect(page.locator("#quests")).to_contain_text("A known quest")
+            expect(page.locator("#agent-panel")).to_contain_text("Find the tower")
+            expect(page.locator("#agent-panel")).to_contain_text("talk_to: out_of_range")
+            expect(page.locator("#selected-agent-feed")).to_be_visible()
+            expect(page.locator("#selected-agent-feed")).to_contain_text("Goal: Find the tower")
+            expect(page.locator("#selected-agent-feed")).to_contain_text("run_policy")
+            assert (
+                page.locator("#selected-agent-feed").evaluate(
+                    "node => getComputedStyle(node).overflowY"
+                )
+                == "auto"
+            )
+            assert page.locator("#activity-feed").count() == 0
             pixels = "() => document.getElementById('zone-map').toDataURL()"
             still = page.evaluate(pixels)
             send(99, x=-150, o=1.5)

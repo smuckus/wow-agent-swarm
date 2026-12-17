@@ -61,6 +61,13 @@ main { display: flex; min-height: 0; flex: 1; position: relative; }
 .group-panel > .row { margin-bottom: 10px; font-size: 12px; }
 .group-panel .row button { border: 0; background: transparent; font-size: 20px; }
 .group-panel input { font-size: 12px; margin-bottom: 4px; }
+.selected-feed { max-height: 220px; overflow-y: auto; margin: 10px 0 5px; padding: 2px 10px; border: 1px solid var(--line); border-radius: 6px; background: #1b2a20; scrollbar-color: #536d5c transparent; }
+.feed-item { padding: 7px 0; border-bottom: 1px solid #2c3c30; }
+.feed-item:last-child { border-bottom: 0; }
+.feed-meta { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 9px; }
+.feed-meta strong { color: var(--accent); }
+.feed-kind { margin-left: auto; text-transform: uppercase; letter-spacing: .5px; }
+.feed-item p { margin: 3px 0 0; font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
 #inspector { width: 380px; max-width: 100%; position: relative; padding: 24px 22px; overflow: auto; background: #121e17; border-left: 1px solid var(--line); }
 .close { position: absolute; top: 8px; right: 10px; padding: 4px 9px; font-size: 23px; border: 0; background: transparent; z-index: 1; color: var(--muted); }
 .section-heading { display: block; padding-top: 8px; }
@@ -82,6 +89,11 @@ article { border-top: 1px solid var(--line); padding: 19px 0 5px; }
 .quest { padding: 13px 0; border-bottom: 1px solid #2c3c30; }
 .quest > .row { align-items: start; font-size: 12px; }
 .quest small { display: block; color: var(--muted); font-size: 11px; margin-top: 7px; }
+.agent-goal { font-size: 13px; margin: 12px 0 4px; }
+.activity-block { margin: 13px 0; }
+.activity-block h4 { font-size: 11px; margin: 0 0 6px; color: var(--accent); }
+.plan-list { margin: 7px 0; padding-left: 21px; color: var(--muted); font-size: 12px; }
+.activity-result { margin: 6px 0; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; color: #cfdbd2; background: #1b2a20; border: 1px solid #2c3c30; border-radius: 5px; font: 11px/1.5 ui-monospace, monospace; }
 footer { padding: 10px 20px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 10px; }
 a { color: #bbd3bc; text-underline-offset: 2px; }
 .error { color: #edc48a; }

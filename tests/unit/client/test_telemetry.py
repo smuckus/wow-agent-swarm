@@ -48,6 +48,16 @@ def test_snapshot_uses_current_player_fields_without_secrets_or_nearby_objects()
     client = reporting_client()
     client.objects.objects[99] = WorldObject(99, "player", name="SomeoneElse")
     client.quests = {7: {"title": "Learned quest title"}}
+    client.agent_status = {
+        "goal": "Observe the valley",
+        "turn": 2,
+        "phase": "thinking",
+        "updated_at": 1.0,
+        "strategy": {"intent": "Look around", "plan": [], "expectation": "See a creature"},
+        "decision": None,
+        "last_report": None,
+        "messages": [],
+    }
     data = snapshot(client)
     assert data["level"] == 3
     assert data["position"] == {"x": 1, "y": 2, "z": 3, "o": 0.25}
@@ -63,6 +73,9 @@ def test_snapshot_uses_current_player_fields_without_secrets_or_nearby_objects()
     }
     assert data["quests"][1]["slot"] == 19
     assert data["quests"][1]["failed"]
+    assert data["agent"]["goal"] == "Observe the valley"
+    data["agent"]["goal"] = "changed"
+    assert client.agent_status["goal"] == "Observe the valley"
     assert "SECRET" not in str(data) and "SomeoneElse" not in str(data)
     client.objects.clear()
     assert snapshot(client)["quests"] == []
@@ -75,12 +88,23 @@ def test_client_report_reaches_real_http_handler_and_close_cancels_reporting():
         async with server:
             url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
             client = reporting_client()
+            client.agent_status = {
+                "goal": "Observe through telemetry",
+                "turn": 0,
+                "phase": "starting",
+                "updated_at": 1.0,
+                "strategy": {"intent": "", "plan": [], "expectation": ""},
+                "decision": None,
+                "last_report": None,
+                "messages": [],
+            }
             task = asyncio.create_task(report_loop(client, url))
             client._tasks.append(task)
             async with asyncio.timeout(2):
                 while not app.store.read("42"):
                     await asyncio.sleep(0.01)
             assert app.store.read("42")["quests"][0]["quest_id"] == 7
+            assert app.store.read("42")["agent"]["goal"] == "Observe through telemetry"
             await client.close()
             assert task.cancelled() and client.closed.is_set()
 

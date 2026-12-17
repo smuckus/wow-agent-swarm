@@ -49,6 +49,8 @@ function select(character) {
   $("inspector").hidden = false;
   $("detail").replaceChildren(node("h2", character.name), node("p", "Loading observations…", "hint"));
   $("quests").replaceChildren();
+  $("agent-panel").hidden = true;
+  $("agent-panel").replaceChildren();
   zoneMap.clear();
   zoneMap.show("Loading zone map…");
   $("search").value = "";
@@ -69,6 +71,8 @@ function deselect() {
   $("inspector").hidden = true;
   $("detail").replaceChildren();
   $("quests").replaceChildren();
+  $("agent-panel").replaceChildren();
+  $("agent-panel").hidden = true;
   zoneMap.clear();
   renderMap();
 }
@@ -151,7 +155,85 @@ async function loadMaps() {
   // Without extracted client art (or the dashboard), keep the bundled fan maps.
   try { if (useClientArt(await get("/api/continents"))) { drawContinents(); reset(); } } catch (_) {}
 }
+
+function feedItem(event) {
+  const item = node("article", undefined, "feed-item");
+  const meta = node("div", undefined, "feed-meta");
+  const time = new Date(event.received_at * 1000).toLocaleTimeString([], {
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+  meta.append(node("strong", event.name), node("time", time), node("span", event.kind, "feed-kind"));
+  item.append(meta, node("p", event.text));
+  return item;
+}
+
+function agentActivity(agent, history, name) {
+  const fragment = document.createDocumentFragment();
+  const heading = node("div", undefined, "section-heading");
+  heading.append(node("h3", "Agent activity"), node("span", agent.phase.replace("_", " "), "badge"));
+  fragment.append(
+    node("span", "AGENT DECISION", "eyebrow"),
+    heading,
+    node("p", agent.goal, "agent-goal"),
+  );
+  if (history.length) {
+    const feedHeading = node("div", undefined, "row");
+    feedHeading.append(node("h4", "Agent feed"), node("span", `${history.length} events`, "badge"));
+    const feed = node("div", undefined, "selected-feed");
+    feed.id = "selected-agent-feed";
+    feed.setAttribute("role", "log");
+    feed.setAttribute("aria-label", `${name} activity history`);
+    for (const event of history) feed.append(feedItem(event));
+    fragment.append(feedHeading, feed);
+  }
+  const strategy = agent.strategy;
+  if (strategy.intent || strategy.plan.length || strategy.expectation) {
+    const current = node("div", undefined, "activity-block");
+    current.append(node("h4", "Current plan"));
+    if (strategy.intent) current.append(node("p", strategy.intent));
+    if (strategy.plan.length) {
+      const list = node("ol", undefined, "plan-list");
+      for (const step of strategy.plan) list.append(node("li", step));
+      current.append(list);
+    }
+    if (strategy.expectation)
+      current.append(node("small", `Expecting: ${strategy.expectation}`, "hint"));
+    fragment.append(current);
+  }
+  if (agent.decision) {
+    const action = agent.decision.skill
+      ? `${agent.decision.action} · ${agent.decision.skill}`
+      : agent.decision.action;
+    fragment.append(node("p", `Latest decision: ${action}`, "hint"));
+    if (agent.decision.summary)
+      fragment.append(node("p", agent.decision.summary, "activity-block"));
+  }
+  if (agent.last_report) {
+    const report = agent.last_report;
+    const block = node("div", undefined, "activity-block");
+    const title = node("div", undefined, "row");
+    title.append(
+      node("h4", "Last policy report"),
+      node("span", `${report.reason} · ${report.duration.toFixed(2)}s`, "badge"),
+    );
+    block.append(title);
+    if (report.detail) block.append(node("p", report.detail));
+    if (report.result) block.append(node("pre", report.result, "activity-result"));
+    if (report.logs.length) {
+      block.append(node("h4", "Policy logs"));
+      for (const line of report.logs) block.append(node("pre", line, "activity-result"));
+    }
+    for (const failure of report.failed_actions)
+      block.append(node("p", `${failure.action}: ${failure.reason}`, "error"));
+    fragment.append(block);
+  }
+  return fragment;
+}
+
 function detail(character) {
+  const oldFeed = document.getElementById("selected-agent-feed");
+  const followFeed = !oldFeed || oldFeed.scrollHeight - oldFeed.scrollTop - oldFeed.clientHeight < 24;
+  const oldScroll = oldFeed ? oldFeed.scrollTop : 0;
   const fragment = document.createDocumentFragment();
   const heading = node("div", undefined, "section-heading");
   const identity = node("div");
@@ -191,6 +273,14 @@ function detail(character) {
     metrics.append(metric);
   }
   fragment.append(metrics);
+  const agentPanel = $("agent-panel");
+  if (character.agent) {
+    agentPanel.replaceChildren(agentActivity(character.agent, character.activity_history || [], character.name));
+    agentPanel.hidden = false;
+  } else {
+    agentPanel.replaceChildren();
+    agentPanel.hidden = true;
+  }
   $("detail").replaceChildren(fragment);
   zoneMap.update(character);
   const quests = node("article");
@@ -227,6 +317,8 @@ function detail(character) {
     ),
   );
   $("quests").replaceChildren(quests);
+  const feed = document.getElementById("selected-agent-feed");
+  if (feed) feed.scrollTop = followFeed ? feed.scrollHeight : oldScroll;
 }
 async function get(path) {
   const response = await fetch(path, { signal: AbortSignal.timeout(2000) });

@@ -12,6 +12,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from wowswarm.agent.activity import build_activity
 from wowswarm.agent.backend import InferenceError, InferenceUnavailable, ModelBackend
 from wowswarm.agent.memory import AgentMemory, MemoryUpdate, SkillDraft, validate_skill
 from wowswarm.client.client import ClientError, HeadlessClient
@@ -581,6 +582,18 @@ class AgentRunner:
         self.memory.ensure_goal(goal)
         self.last_report: dict | None = None
         self._attack_wake_ready_at = 0.0
+        self._set_activity("starting")
+
+    def _set_activity(self, phase: str, *, decision: AgentDecision | None = None) -> None:
+        self.client.agent_status = build_activity(
+            self.client,
+            goal=self.memory.goal,
+            turn=self.memory.turn,
+            strategy=self.memory.strategy,
+            phase=phase,
+            last_report=self.last_report,
+            decision=decision,
+        )
 
     async def _client_state(self) -> dict:
         me = self.api.me
@@ -811,7 +824,10 @@ class AgentRunner:
         retry = self.limits.inference_retry_initial
         paused = False
         while max_model_calls is None or calls < max_model_calls:
+            if self.client.closed.is_set():
+                self._set_activity("paused_game")
             if not await self._resume_game_server():
+                self._set_activity("stopped")
                 return AgentResult(
                     reason="game_unavailable",
                     model_calls=calls,
@@ -820,6 +836,7 @@ class AgentRunner:
                     strategy=self.memory.strategy,
                 )
             if stop_when is not None and stop_when():
+                self._set_activity("stopped")
                 return AgentResult(
                     reason="stop_condition",
                     model_calls=calls,
@@ -827,16 +844,19 @@ class AgentRunner:
                     last_report=self.last_report,
                     strategy=self.memory.strategy,
                 )
+            self._set_activity("thinking")
             try:
                 exchange = await self._model_exchange()
             except InferenceUnavailable as exc:
                 if not paused:
                     self.client.journal.record("agent_paused", reason=str(exc), source="inference")
                     paused = True
+                self._set_activity("paused_inference")
                 await asyncio.sleep(retry)
                 retry = min(retry * 2, self.limits.inference_retry_max)
                 continue
             except InferenceError as exc:
+                self._set_activity("stopped")
                 return AgentResult(
                     reason="inference_error",
                     model_calls=calls,
@@ -856,6 +876,7 @@ class AgentRunner:
                 paused = False
             decision = exchange.decision
             if decision.action == "finish":
+                self._set_activity("finished", decision=decision)
                 return AgentResult(
                     reason="model_finished",
                     model_calls=calls,
@@ -896,6 +917,7 @@ class AgentRunner:
                 cursor=exchange.until,
             )
             self.memory.add_memories(list(decision.memory_updates))
+            self._set_activity("running_policy", decision=decision)
             report = await self._run_policy(decision, source=executed_source)
             succeeded = _policy_succeeded(report)
             self.memory.record_episode(
@@ -934,10 +956,12 @@ class AgentRunner:
                 policy_reason=report["reason"],
                 skill=skill["name"] if skill is not None else None,
             )
+            self._set_activity("thinking", decision=decision)
 
         strategy = dict(self.memory.strategy)
         if self.memory.last_model_error:
             strategy["error"] = self.memory.last_model_error
+        self._set_activity("stopped")
         return AgentResult(
             reason="max_model_calls",
             model_calls=calls,

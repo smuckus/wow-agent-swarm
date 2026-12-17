@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import json
 import math
 import os
@@ -19,8 +20,222 @@ from wowswarm.dashboard.areas import AreaLookup
 MAX_BODY = 32768
 MAX_ART = 4 << 20  # a 1002x668 zone JPEG is ~250 KiB
 MAX_CHARACTERS = 1000
+MAX_ACTIVITY_PER_CHARACTER = 100
 STALE_AFTER = 5
 EXPIRE_AFTER = 120
+AGENT_PHASES = frozenset(
+    {
+        "starting",
+        "thinking",
+        "running_policy",
+        "paused_game",
+        "paused_inference",
+        "finished",
+        "stopped",
+    }
+)
+
+
+def _bounded_string(value, name: str, maximum: int, *, empty: bool = True) -> str:
+    if not isinstance(value, str) or len(value) > maximum or (not empty and not value):
+        raise ValueError(f"invalid agent {name}")
+    return value
+
+
+def validate_agent_activity(value) -> dict | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {
+        "goal",
+        "turn",
+        "phase",
+        "updated_at",
+        "strategy",
+        "decision",
+        "last_report",
+        "messages",
+    }:
+        raise ValueError("invalid agent activity")
+    turn = value["turn"]
+    updated_at = value["updated_at"]
+    if type(turn) is not int or not 0 <= turn < 2**31:
+        raise ValueError("invalid agent turn")
+    if type(updated_at) not in (int, float) or not math.isfinite(updated_at) or updated_at <= 0:
+        raise ValueError("invalid agent updated_at")
+    if not isinstance(value["phase"], str) or value["phase"] not in AGENT_PHASES:
+        raise ValueError("invalid agent phase")
+
+    strategy = value["strategy"]
+    if not isinstance(strategy, dict) or set(strategy) != {"intent", "plan", "expectation"}:
+        raise ValueError("invalid agent strategy")
+    plan = strategy["plan"]
+    if not isinstance(plan, list) or len(plan) > 10:
+        raise ValueError("invalid agent plan")
+
+    decision = value["decision"]
+    if decision is not None:
+        if not isinstance(decision, dict) or set(decision) != {
+            "action",
+            "intent",
+            "summary",
+            "skill",
+        }:
+            raise ValueError("invalid agent decision")
+        _bounded_string(decision["action"], "decision action", 32, empty=False)
+        _bounded_string(decision["intent"], "decision intent", 500)
+        _bounded_string(decision["summary"], "decision summary", 500)
+        _bounded_string(decision["skill"], "decision skill", 64)
+
+    report = value["last_report"]
+    if report is not None:
+        if not isinstance(report, dict) or set(report) != {
+            "reason",
+            "detail",
+            "duration",
+            "result",
+            "logs",
+            "failed_actions",
+        }:
+            raise ValueError("invalid agent report")
+        _bounded_string(report["reason"], "report reason", 64, empty=False)
+        _bounded_string(report["detail"], "report detail", 500)
+        _bounded_string(report["result"], "report result", 1000)
+        duration = report["duration"]
+        if type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0:
+            raise ValueError("invalid agent report duration")
+        logs = report["logs"]
+        if not isinstance(logs, list) or len(logs) > 8:
+            raise ValueError("invalid agent report logs")
+        for line in logs:
+            _bounded_string(line, "report log", 500)
+        failures = report["failed_actions"]
+        if not isinstance(failures, list) or len(failures) > 8:
+            raise ValueError("invalid agent failures")
+        for failure in failures:
+            if not isinstance(failure, dict) or set(failure) != {"action", "reason"}:
+                raise ValueError("invalid agent failure")
+            _bounded_string(failure["action"], "failure action", 64)
+            _bounded_string(failure["reason"], "failure reason", 200)
+
+    messages = value["messages"]
+    if not isinstance(messages, list) or len(messages) > 12:
+        raise ValueError("invalid agent messages")
+    for message in messages:
+        if not isinstance(message, dict) or set(message) != {
+            "kind",
+            "from",
+            "to",
+            "subject",
+            "text",
+        }:
+            raise ValueError("invalid agent message")
+        if message["kind"] not in ("say", "mail"):
+            raise ValueError("invalid agent message kind")
+        _bounded_string(message["from"], "message sender", 128)
+        _bounded_string(message["to"], "message recipient", 128)
+        _bounded_string(message["subject"], "message subject", 200)
+        _bounded_string(message["text"], "message text", 300)
+
+    return {
+        "goal": _bounded_string(value["goal"], "goal", 500, empty=False),
+        "turn": turn,
+        "phase": value["phase"],
+        "updated_at": updated_at,
+        "strategy": {
+            "intent": _bounded_string(strategy["intent"], "strategy intent", 500),
+            "plan": [_bounded_string(step, "plan step", 500) for step in plan],
+            "expectation": _bounded_string(strategy["expectation"], "strategy expectation", 500),
+        },
+        "decision": copy.deepcopy(decision),
+        "last_report": copy.deepcopy(report),
+        "messages": copy.deepcopy(messages),
+    }
+
+
+def _clip_feed(text: str) -> str:
+    return text[:500]
+
+
+def _overlap(old: list[dict], new: list[dict]) -> int:
+    for size in range(min(len(old), len(new)), 0, -1):
+        if old[-size:] == new[:size]:
+            return size
+    return 0
+
+
+def _activity_changes(previous: dict | None, current: dict) -> list[tuple[str, str]]:
+    agent = current.get("agent")
+    if agent is None:
+        return []
+    old = previous.get("agent") if previous else None
+    changes: list[tuple[str, str]] = []
+    if old is None or old["goal"] != agent["goal"]:
+        changes.append(("goal", _clip_feed(f"Goal: {agent['goal']}")))
+
+    strategy = agent["strategy"]
+    strategy_changed = old is None or (
+        old["strategy"]["intent"],
+        old["strategy"]["plan"],
+        old["strategy"]["expectation"],
+    ) != (strategy["intent"], strategy["plan"], strategy["expectation"])
+    if strategy_changed and (strategy["intent"] or strategy["plan"] or strategy["expectation"]):
+        text = strategy["intent"] or "Plan updated"
+        if strategy["plan"]:
+            text += " · " + " → ".join(strategy["plan"])
+        if strategy["expectation"]:
+            text += f" · expects: {strategy['expectation']}"
+        changes.append(("plan", _clip_feed(text)))
+
+    if old is not None and old["phase"] != agent["phase"]:
+        text = agent["phase"].replace("_", " ")
+        if strategy["intent"]:
+            text += f": {strategy['intent']}"
+        changes.append(("status", _clip_feed(text)))
+
+    decision = agent["decision"]
+    if decision is not None and (old is None or old["decision"] != decision):
+        text = decision["action"]
+        if decision["skill"]:
+            text += f" using {decision['skill']}"
+        if decision["intent"]:
+            text += f": {decision['intent']}"
+        if decision["summary"]:
+            text += f" — {decision['summary']}"
+        changes.append(("decision", _clip_feed(text)))
+
+    report = agent["last_report"]
+    if report is not None and (old is None or old["last_report"] != report):
+        text = f"{report['reason']} in {report['duration']:.2f}s"
+        if report["detail"]:
+            text += f": {report['detail']}"
+        if report["result"]:
+            text += f" → {report['result']}"
+        if report["failed_actions"]:
+            text += " · failures: " + ", ".join(
+                f"{item['action']} ({item['reason']})" for item in report["failed_actions"][-3:]
+            )
+        changes.append(("policy", _clip_feed(text)))
+
+    messages = agent["messages"]
+    if old is None:
+        new_messages = messages[-3:]
+    else:
+        overlap = _overlap(old["messages"], messages)
+        new_messages = (
+            messages[overlap:]
+            if overlap
+            else ([] if old["messages"] == messages else messages[-3:])
+        )
+    for message in new_messages[-6:]:
+        if message["kind"] == "say":
+            text = f"{message['from'] or 'someone'} said: {message['text']}"
+        elif message["to"]:
+            text = f"mail to {message['to']}: {message['subject']} — {message['text']}"
+        else:
+            sender = message["from"] or "someone"
+            text = f"mail from {sender}: {message['subject']} — {message['text']}"
+        changes.append((message["kind"], _clip_feed(text)))
+    return changes
 
 
 def validate(report: object) -> dict:
@@ -78,7 +293,7 @@ def validate(report: object) -> dict:
             {k: quest[k] for k in ("quest_id", "slot", "timer", "counts", "complete", "failed")}
             | {"title": title}
         )
-    return {
+    data = {
         k: report.get(k)
         for k in (
             "name",
@@ -93,26 +308,49 @@ def validate(report: object) -> dict:
             "position",
         )
     } | {"guid": str(int(guid)), "stats": stats, "quests": normalized_quests}
+    data["agent"] = validate_agent_activity(report.get("agent"))
+    return data
 
 
 class Store:
     def __init__(self, areas: AreaLookup | None = None):
         self.areas = areas
         self.entries: dict[str, tuple[float, float, dict]] = {}
+        self.activity_history: dict[str, list[dict]] = {}
+        self._next_feed_id = 1
 
     def prune(self, now: float) -> None:
         for guid, (seen, _, _) in list(self.entries.items()):
             if now - seen >= EXPIRE_AFTER:
                 del self.entries[guid]
+                self.activity_history.pop(guid, None)
 
     def put(self, report: object) -> None:
         data = validate(report)
         data["location"] = self.areas.locate(data["map"], data["position"]) if self.areas else None
         now = time.monotonic()
+        received = time.time()
         self.prune(now)
         if data["guid"] not in self.entries and len(self.entries) >= MAX_CHARACTERS:
             raise OverflowError("character limit reached")
-        self.entries[data["guid"]] = (now, time.time(), data)
+        previous = self.entries.get(data["guid"])
+        for kind, text in _activity_changes(previous[2] if previous else None, data):
+            history = self.activity_history.setdefault(data["guid"], [])
+            history.append(
+                {
+                    "id": self._next_feed_id,
+                    "received_at": received,
+                    "guid": data["guid"],
+                    "name": data["name"],
+                    "kind": kind,
+                    "text": text,
+                }
+            )
+            self._next_feed_id += 1
+        history = self.activity_history.get(data["guid"])
+        if history is not None and len(history) > MAX_ACTIVITY_PER_CHARACTER:
+            del history[:-MAX_ACTIVITY_PER_CHARACTER]
+        self.entries[data["guid"]] = (now, received, data)
 
     def read(self, guid: str | None = None) -> list[dict] | dict | None:
         now = time.monotonic()
@@ -124,8 +362,9 @@ class Store:
             age = round(now - seen, 1)
             row = data | {"age_seconds": age, "stale": age >= STALE_AFTER, "received_at": received}
             if guid is not None:
+                row["activity_history"] = copy.deepcopy(self.activity_history.get(guid, []))
                 return row
-            rows.append({k: v for k, v in row.items() if k not in ("quests", "stats")})
+            rows.append({k: v for k, v in row.items() if k not in ("quests", "stats", "agent")})
         return None if guid is not None else sorted(rows, key=lambda r: r["name"].lower())
 
 

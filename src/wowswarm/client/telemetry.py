@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import json
 import time
 from urllib.parse import urlsplit
@@ -23,7 +24,7 @@ def snapshot(client) -> dict:
         if isinstance(known.get("title"), str):
             quest["title"] = known["title"][:512]
         quests.append(quest)
-    return {
+    data = {
         "guid": str(client.guid),
         "name": character.name,
         "race": character.race.name.lower(),
@@ -38,6 +39,9 @@ def snapshot(client) -> dict:
         "next_level_xp": fields.get(F.PLAYER_NEXT_LEVEL_XP),
         "quests": quests,
     }
+    if isinstance(getattr(client, "agent_status", None), dict):
+        data["agent"] = copy.deepcopy(client.agent_status)
+    return data
 
 
 async def publish(url: str, report: dict) -> None:
