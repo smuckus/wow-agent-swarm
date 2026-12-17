@@ -569,12 +569,21 @@ def test_completed_quest_rejects_more_combat_before_turn_in(tmp_path):
             "objective_texts": ["", "", "", ""],
         }
         memory = AgentMemory(tmp_path, agent_id="Kalore")
+        memory.save_skill(
+            SkillDraft(
+                name="keep_fighting",
+                description="Keep attacking instead of turning in",
+                parameters=(),
+                source="async def policy(g):\n    return await g.attack(999)\n",
+            )
+        )
         backend = ScriptedBackend(
             [
                 {
-                    "action": "run_policy",
+                    "action": "run_skill",
+                    "name": "keep_fighting",
+                    "params": {},
                     "intent": "Keep fighting",
-                    "policy": "async def policy(g):\n    return await g.attack(999)\n",
                 },
                 {"action": "finish", "summary": "stopped"},
             ]
@@ -588,6 +597,8 @@ def test_completed_quest_rejects_more_combat_before_turn_in(tmp_path):
         assert len(rejected) == 1 and rejected[0]["targets"] == ["Marshal McBride"]
         second = json.loads(backend.requests[1][1]["content"])
         assert "Turn it in to Marshal McBride" in second["previous_model_error"]
+        assert "keep_fighting" not in {skill["name"] for skill in second["skills"]}
+        assert memory.get_skill("keep_fighting")["last_reason"] == "turn_in_required"
         memory.close()
 
     asyncio.run(scenario())

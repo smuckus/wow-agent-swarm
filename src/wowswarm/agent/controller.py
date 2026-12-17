@@ -1454,8 +1454,19 @@ class AgentRunner:
             }
             for skill in self.memory.list_skills(self.limits.skill_context)
         ]
+        blocked_skill_reasons = set()
         if stuck.get("stuck"):
-            skills = [skill for skill in skills if skill.get("last_reason") != "stuck_no_progress"]
+            blocked_skill_reasons.add("stuck_no_progress")
+        if active_quests:
+            blocked_skill_reasons.add("active_quest_priority")
+        if any(quest.get("complete") for quest in active_quests):
+            blocked_skill_reasons.add("turn_in_required")
+        if self._close_available_quest_giver() is not None:
+            blocked_skill_reasons.add("quest_giver_interaction_required")
+        if blocked_skill_reasons:
+            skills = [
+                skill for skill in skills if skill.get("last_reason") not in blocked_skill_reasons
+            ]
         context = {
             "goal": self.goal,
             "turn": self.memory.turn + 1,
