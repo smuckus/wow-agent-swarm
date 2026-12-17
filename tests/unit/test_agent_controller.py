@@ -355,6 +355,22 @@ def test_model_context_recovers_initial_position_from_the_clients_own_journal(tm
             map=1,
             position={"x": 10311.3, "y": 831.46, "z": 1326.41, "o": 5.48},
         )
+        giver_guid = 0xF13000081F00B47D
+        journal.record("questgiver_status", guid=giver_guid, status="available")
+        journal.record(
+            "identified",
+            guid=f"0x{giver_guid:016X}",
+            type="creature",
+            name="Conservator Ilthalaine",
+        )
+        journal.record(
+            "appeared",
+            guid=f"0x{giver_guid:016X}",
+            type="creature",
+            entry=2079,
+            position={"x": 10328.9, "y": 826.05, "z": 1326.46, "o": 2.63},
+            distance=7.4,
+        )
         journal.close()
         client.journal = Journal(journal_path)
         memory = AgentMemory(tmp_path, agent_id="Kalore")
@@ -365,8 +381,17 @@ def test_model_context_recovers_initial_position_from_the_clients_own_journal(tm
         await runner._context()
 
         expected = {"map": 1, "x": 10311.3, "y": 831.46, "z": 1326.41}
+        expected_giver = {
+            "map": 1,
+            "name": "Conservator Ilthalaine",
+            "x": 10328.9,
+            "y": 826.05,
+            "z": 1326.46,
+        }
         assert context["initial_position"] == expected
+        assert context["last_quest_giver"] == expected_giver
         assert memory.initial_position == expected
+        assert memory.last_quest_giver == expected_giver
         assert "context.initial_position" in system_prompt()
         memory.close()
 
@@ -535,6 +560,35 @@ def test_no_visible_quest_giver_suggests_the_remembered_starting_position(tmp_pa
         system = backend.requests[0][0]["content"]
         assert "NO QUEST GIVER VISIBLE" in system
         assert "g.move_to(10311.3, 831.46, 1326.41)" in system
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_no_visible_quest_giver_prefers_the_last_observed_giver(tmp_path):
+    async def scenario():
+        client = offline_client()
+        client.map_id = 1
+        client.position = Position(10391.0, 826.0, 1318.0)
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        memory.remember_initial_position({"map": 1, "x": 10311.3, "y": 831.46, "z": 1326.41})
+        memory.remember_quest_giver(
+            {
+                "map": 1,
+                "name": "Conservator Ilthalaine",
+                "x": 10328.9,
+                "y": 826.05,
+                "z": 1326.46,
+            }
+        )
+        backend = ScriptedBackend([{"action": "finish", "summary": "stopped"}])
+        runner = AgentRunner(client, backend, memory, goal="Explore")
+
+        await runner.run(max_model_calls=1)
+
+        system = backend.requests[0][0]["content"]
+        assert "Conservator Ilthalaine" in system
+        assert "g.move_to(10328.9, 826.05, 1326.46)" in system
         memory.close()
 
     asyncio.run(scenario())

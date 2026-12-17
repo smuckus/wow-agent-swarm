@@ -136,6 +136,8 @@ OBSERVATIONS
 - context.initial_position is the map and x/y/z where this client first observed
   the character in the world. If no active quests and no quest giver is visible,
   move back to those coordinates as policy literals before exploring elsewhere.
+- context.last_quest_giver is the most recent quest giver position this client
+  observed. Prefer it over initial_position when returning to find quests.
 
 QUEST PLAYBOOK
 - Active speak_with target: find the observed NPC by name, move to its position,
@@ -755,6 +757,18 @@ def is_quest_giver_candidate(observation: dict) -> bool:
     return False
 
 
+def _guid_key(value: object) -> str:
+    if isinstance(value, int):
+        return f"0x{value:016x}"
+    text = str(value).lower()
+    if text.startswith("0x"):
+        try:
+            return f"0x{int(text, 16):016x}"
+        except ValueError:
+            return text
+    return text
+
+
 def _is_full_quest_info(info: object) -> bool:
     return (
         isinstance(info, dict)
@@ -1063,40 +1077,105 @@ class AgentRunner:
             decision=decision,
         )
 
-    def _remember_initial_position(self) -> None:
-        if self.memory.initial_position is not None:
+    @staticmethod
+    def _event_position(event: dict) -> dict | None:
+        position = event.get("position")
+        if not isinstance(position, dict) or not all(
+            isinstance(position.get(axis), (int, float)) for axis in ("x", "y", "z")
+        ):
+            return None
+        return {
+            "x": round(float(position["x"]), 2),
+            "y": round(float(position["y"]), 2),
+            "z": round(float(position["z"]), 2),
+        }
+
+    def _remember_journal_locations(self) -> None:
+        need_initial = self.memory.initial_position is None
+        need_giver = self.memory.last_quest_giver is None
+        if not (need_initial or need_giver):
             return
-        candidate = None
+        initial = None
         path = self.client.journal.path
         if path is not None and path.exists():
             try:
-                for event in Journal.load(path):
-                    position = event.get("position")
-                    if (
-                        event.get("kind") == "entered_world"
-                        and isinstance(position, dict)
-                        and all(
-                            isinstance(position.get(axis), (int, float)) for axis in ("x", "y", "z")
-                        )
-                    ):
-                        candidate = {
-                            "map": event.get("map"),
-                            "x": round(float(position["x"]), 2),
-                            "y": round(float(position["y"]), 2),
-                            "z": round(float(position["z"]), 2),
-                        }
-                        break
+                events = Journal.load(path)
             except (OSError, ValueError):
-                candidate = None
-        if candidate is None and self.client.position is not None:
-            candidate = {
+                events = []
+            current_map = None
+            names = {}
+            available = set()
+            giver_positions = {}
+            for event in events:
+                kind = event.get("kind")
+                if kind == "entered_world":
+                    current_map = event.get("map")
+                    position = self._event_position(event)
+                    if need_initial and initial is None and position is not None:
+                        initial = {"map": current_map, **position}
+                elif kind == "identified":
+                    guid = _guid_key(event.get("guid", ""))
+                    if guid and isinstance(event.get("name"), str):
+                        names[guid] = event["name"]
+                elif kind == "questgiver_status" and event.get("status") != "none":
+                    available.add(_guid_key(event.get("guid", "")))
+                elif kind in ("appeared", "disappeared"):
+                    guid = _guid_key(event.get("guid", ""))
+                    position = self._event_position(event)
+                    if guid and position is not None and current_map is not None:
+                        giver_positions[guid] = {
+                            "map": current_map,
+                            "name": event.get("name") or names.get(guid, ""),
+                            **position,
+                            "_t": float(event.get("t") or 0.0),
+                        }
+            if need_giver and giver_positions:
+                for guid, giver in giver_positions.items():
+                    if not giver.get("name"):
+                        giver["name"] = names.get(guid, "")
+                available_positions = [
+                    giver for guid, giver in giver_positions.items() if guid in available
+                ]
+                candidates = available_positions or list(giver_positions.values())
+                best = max(candidates, key=lambda giver: giver["_t"])
+                best.pop("_t", None)
+                self.memory.remember_quest_giver(best)
+        if need_initial and initial is None and self.client.position is not None:
+            initial = {
                 "map": self.client.map_id,
                 "x": round(self.client.position.x, 2),
                 "y": round(self.client.position.y, 2),
                 "z": round(self.client.position.z, 2),
             }
-        if candidate is not None:
-            self.memory.remember_initial_position(candidate)
+        if initial is not None:
+            self.memory.remember_initial_position(initial)
+
+    def _remember_visible_quest_giver(self, quest_givers: list[dict]) -> None:
+        if not quest_givers:
+            return
+        available = [
+            giver for giver in quest_givers if giver.get("quest_marker") == "yellow_exclamation"
+        ]
+        candidates = (
+            available
+            or [giver for giver in quest_givers if giver.get("quest_status") not in (None, "none")]
+            or quest_givers
+        )
+        for giver in candidates:
+            position = giver.get("position")
+            if isinstance(position, dict) and all(
+                isinstance(position.get(axis), (int, float)) for axis in ("x", "y", "z")
+            ):
+                self.memory.remember_quest_giver(
+                    {
+                        "map": self.client.map_id,
+                        "name": giver.get("name", ""),
+                        "x": round(float(position["x"]), 2),
+                        "y": round(float(position["y"]), 2),
+                        "z": round(float(position["z"]), 2),
+                    }
+                )
+                return
 
     async def _discover_quest_givers(self, nearby: list[dict]) -> dict[str, dict]:
         """Refresh quest markers through this client's normal server query."""
@@ -1177,6 +1256,7 @@ class AgentRunner:
             for unit in nearby
             if is_quest_giver_candidate(unit)
         ]
+        self._remember_visible_quest_giver(quest_givers)
         quest_log = self.api.quest_log
         dialog = self.api.dialog
         current_offers = []
@@ -1238,7 +1318,7 @@ class AgentRunner:
 
     async def _context(self) -> tuple[dict, float, float, dict]:
         client_state = await self._client_state()
-        self._remember_initial_position()
+        self._remember_journal_locations()
         active_quests = active_quest_summaries(client_state)
         until = time.time()
         since = self.memory.journal_cursor or 0.0
@@ -1296,6 +1376,7 @@ class AgentRunner:
             "turn": self.memory.turn + 1,
             "character": self.client.character.name if self.client.character is not None else None,
             "initial_position": self.memory.initial_position,
+            "last_quest_giver": self.memory.last_quest_giver,
             "active_quests": active_quests,
             "strategy": self.memory.strategy,
             "memories": memories,
@@ -1380,21 +1461,31 @@ class AgentRunner:
                     line += f" Required item entries: {ids}."
                 lines.append(line)
             system += "\n".join(lines)
-        elif isinstance(context.get("initial_position"), dict):
-            initial = context["initial_position"]
+        else:
             client_state = context.get("client_state") or {}
             available_visible = any(
                 unit.get("quest_marker") == "yellow_exclamation"
                 for unit in client_state.get("visible_quest_givers", [])
             )
             current_map = (client_state.get("me") or {}).get("map")
-            if not available_visible and initial.get("map") == current_map:
+            fallback = None
+            description = ""
+            last_giver = context.get("last_quest_giver")
+            initial = context.get("initial_position")
+            if isinstance(last_giver, dict) and last_giver.get("map") == current_map:
+                fallback = last_giver
+                description = f"last observed quest giver {last_giver.get('name', '')}".strip()
+            elif isinstance(initial, dict) and initial.get("map") == current_map:
+                fallback = initial
+                description = "observed starting position"
+            if not available_visible and fallback is not None:
                 system += (
                     "\n\nNO QUEST GIVER VISIBLE:\n"
                     "No active quest or yellow_exclamation giver is visible. Return to your "
-                    "observed starting position with this policy:\n"
+                    f"{description} with this policy:\n"
                     "async def policy(g):\n"
-                    f"    return await g.move_to({initial['x']}, {initial['y']}, {initial['z']})"
+                    f"    return await g.move_to({fallback['x']}, {fallback['y']}, "
+                    f"{fallback['z']})"
                 )
         messages = [
             {"role": "system", "content": system},
