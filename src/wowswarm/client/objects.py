@@ -23,6 +23,7 @@ OBJECT_KINDS = {
 }
 WORLD_KINDS = {"creature", "player", "gameobject", "dynamicobject", "corpse"}
 GAMEOBJECT_TYPE_ID = 0x15  # 1.12 update field, missing from the generated mask enum
+PLAYER_FLAGS_GHOST = 0x10
 
 
 def as_float(raw: int) -> float:

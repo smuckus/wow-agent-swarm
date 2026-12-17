@@ -26,17 +26,144 @@ def test_quest_observations_are_detached_and_logs_are_journaled():
     assert g.journal(["policy_log"])[0]["message"] == "waiting"
 
 
+def test_quest_targets_snapshot_is_client_derived_and_detached():
+    from wowswarm.client.objects import WorldObject
+    from wowswarm.client.quests import QUEST_LOG_START
+
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.guid = 1
+    client.objects.objects[1] = WorldObject(1, "player", fields={QUEST_LOG_START: 783})
+    client.quests[783] = {
+        "objective_text": "Speak with Marshal McBride.",
+        "objective_texts": ["", "", "", ""],
+        "objectives": [
+            {
+                "creature_id": 0,
+                "kill_count": 0,
+                "required_item_id": 0,
+                "required_item_count": 0,
+            }
+        ],
+    }
+    g = GameAPI(client)
+    targets = g.quest_targets
+    assert targets[783]["speak_with"] == ["Marshal McBride"]
+    assert g.quests[783]["speak_with"] == ["Marshal McBride"]
+    targets[783]["speak_with"].clear()
+    g.quests[783]["speak_with"].clear()
+    assert g.quest_targets[783]["speak_with"] == ["Marshal McBride"]
+
+
+def test_quest_log_derives_completion_from_kill_counts_and_inventory():
+    from wowswarm.client.objects import F, WorldObject
+    from wowswarm.client.quests import QUEST_LOG_START
+
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.guid = 1
+    client.objects.objects[1] = WorldObject(
+        1,
+        "player",
+        fields={
+            QUEST_LOG_START: 7,
+            QUEST_LOG_START + 1: 10,
+            QUEST_LOG_START + 2: 0,
+        },
+    )
+    client.quests[7] = {
+        "objectives": [
+            {
+                "creature_id": 6,
+                "kill_count": 10,
+                "required_item_id": 0,
+                "required_item_count": 0,
+            }
+        ]
+    }
+    g = GameAPI(client)
+    assert client.quest_log[7]["complete"] is False
+    assert g.quest_log[7]["complete"] is True
+
+    client.objects.objects[1].fields[QUEST_LOG_START] = 179
+    client.objects.objects[1].fields[QUEST_LOG_START + 1] = 0
+    client.quests[179] = {
+        "objectives": [
+            {
+                "creature_id": 0,
+                "kill_count": 0,
+                "required_item_id": 750,
+                "required_item_count": 8,
+            }
+        ]
+    }
+    client.objects.objects[2] = WorldObject(
+        2, "item", fields={F.OBJECT_ENTRY: 750, F.ITEM_STACK_COUNT: 8}
+    )
+    assert g.quest_log[179]["complete"] is True
+
+
 def test_me_uses_current_position_and_returns_a_detached_snapshot():
-    from wowswarm.client.objects import Position, WorldObject
+    from wowswarm.client.objects import F, Position, WorldObject
+
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.guid = 1
+    client.objects.objects[1] = WorldObject(
+        1,
+        "player",
+        fields={F.PLAYER_XP: 120, F.PLAYER_NEXT_LEVEL_XP: 400, F.UNIT_HEALTH: 0},
+    )
+    client.position = Position(1, 2, 3)
+    g = GameAPI(client)
+    assert g.me["position"]["x"] == 1
+    assert g.me["xp"] == 120 and g.me["next_level_xp"] == 400
+    assert g.me["dead"] is True
+    g.me["position"]["x"] = 99
+    assert client.position.x == 1
+
+
+def test_me_enriches_client_known_spells_from_local_dbc(tmp_path, monkeypatch):
+    import struct
+
+    from wowswarm.client.objects import WorldObject
+
+    strings = (
+        b"\0Heroic Strike\0Rank 1\0A strong attack.\0Dodge\0Passive\0Gives a chance to dodge.\0"
+    )
+
+    def offset(text: str) -> int:
+        return strings.index(text.encode()) if text else 0
+
+    def row(spell_id: int, attributes: int, name: str, rank: str, description: str) -> bytes:
+        values = [0] * 173
+        values[0] = spell_id
+        values[6] = attributes
+        values[120] = offset(name)
+        values[129] = offset(rank)
+        values[138] = offset(description)
+        return struct.pack("<173I", *values)
+
+    rows = b"".join(
+        [
+            row(78, 0, "Heroic Strike", "Rank 1", "A strong attack."),
+            row(81, 0x40, "Dodge", "Passive", "Gives a chance to dodge."),
+        ]
+    )
+    path = tmp_path / "Spell.dbc"
+    path.write_bytes(struct.pack("<4s4I", b"WDBC", 2, 173, 692, len(strings)) + rows + strings)
+    monkeypatch.setenv("WOWSWARM_SPELL_DBC", str(path))
 
     client = HeadlessClient(ServerSettings(), "test", "test")
     client.guid = 1
     client.objects.objects[1] = WorldObject(1, "player")
-    client.position = Position(1, 2, 3)
+    client.spells = {78, 81, 999}
     g = GameAPI(client)
-    assert g.me["position"]["x"] == 1
-    g.me["position"]["x"] = 99
-    assert client.position.x == 1
+
+    spellbook = {entry["id"]: entry for entry in g.me["spellbook"]}
+    assert spellbook[78]["name"] == "Heroic Strike"
+    assert spellbook[78]["rank"] == "Rank 1"
+    assert spellbook[78]["description"] == "A strong attack."
+    assert "passive" not in spellbook[78]
+    assert spellbook[81]["passive"] is True
+    assert spellbook[999] == {"id": 999}
 
 
 def test_dispatch_rejects_private_and_non_api_methods():
@@ -134,10 +261,24 @@ def test_nearby_and_nearest_filter_only_detached_client_observations():
     client.objects.objects[3] = WorldObject(
         3, "creature", {F.UNIT_NPC_FLAGS: 0}, position=Position(6, 0, 0), name="Guard"
     )
+    client.objects.objects[4] = WorldObject(
+        4,
+        "creature",
+        {F.UNIT_NPC_FLAGS: 3},
+        position=Position(7, 0, 0),
+        name="GiverShopkeeper",
+    )
     g = GameAPI(client)
-    assert [unit["name"] for unit in g.nearby(npc_flags=2)] == ["Giver"]
+    assert [unit["name"] for unit in g.nearby(npc_flags=2)] == [
+        "Giver",
+        "GiverShopkeeper",
+    ]
     assert g.nearest(npc_flags=2)["name"] == "Giver"
     assert g.nearest(name="Guard")["name"] == "Guard"
+    assert [unit["name"] for unit in g.nearby(name=["Giver", "Guard"])] == [
+        "Giver",
+        "Guard",
+    ]
     snapshot = g.nearby(npc_flags=2)
     snapshot[0]["name"] = "changed"
     assert g.nearest(npc_flags=2)["name"] == "Giver"

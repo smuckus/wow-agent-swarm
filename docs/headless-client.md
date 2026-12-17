@@ -230,6 +230,10 @@ leads to another dialogue screen. Vendor and trainer transactions are not
 implemented. `quest_status(npc_guid)` queries the NPC's quest marker. NPCs
 must be visible, and interactions still require the game's normal range.
 Quest-giving game objects use the normal game-object interaction packet.
+The result includes both the server status and a normal-client marker name such
+as `yellow_exclamation`, `gray_question_mark` or `yellow_question_mark`. Once a
+status has been received, `client.nearby()` includes `quest_status` and
+`quest_marker` on that object until the client's observations are reset.
 
 `quest_info` only queries IDs already received in a menu or in the character's
 quest log. Its data comes from the same query a real client makes, including

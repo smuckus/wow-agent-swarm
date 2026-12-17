@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import contextlib
+import hashlib
 import inspect
 import json
 import math
@@ -16,6 +19,8 @@ from wowswarm.agent.activity import build_activity
 from wowswarm.agent.backend import InferenceError, InferenceUnavailable, ModelBackend
 from wowswarm.agent.memory import AgentMemory, MemoryUpdate, SkillDraft, validate_skill
 from wowswarm.client.client import ClientError, HeadlessClient
+from wowswarm.client.journal import Journal
+from wowswarm.client.quests import quest_target_summary
 from wowswarm.policy import GameAPI, Limits, start_policy
 from wowswarm.policy.api import METHODS, SNAPSHOTS
 
@@ -23,6 +28,7 @@ DEFAULT_POLICY_TIMEOUT = 45.0
 MIN_POLICY_TIMEOUT = 30.0
 MAX_POLICY_TIMEOUT = 120.0
 MAX_POLICY_SOURCE_CHARS = 100_000
+COMPACT_EVENT_TEXT_CHARS = 160
 
 NOISY_EVENT_KINDS = frozenset(
     [
@@ -34,186 +40,247 @@ NOISY_EVENT_KINDS = frozenset(
         "move_finished",
         "melee",
         "spell_damage",
+        "visibility_refresh",
+        "visibility_refresh_failed",
     ]
 )
 
-SYSTEM_PROMPT = """You are one player in a private World of Warcraft 1.12.1 server.
-You control exactly one game client and character. You only know what this client
-has observed. Do not assume access to server files, databases, other characters'
-state, GM tools, or observer data. You may communicate only by /say and mail.
+SYSTEM_PROMPT = """You are one World of Warcraft 1.12.1 player. Use only observations received by
+this client, never server/database/observer data or other characters' state.
+Communicate only by /say and in-game mail.
 
-You write async Python policies that the host runs in a sandbox. A policy is the
-only way you control the character; it runs until it returns, errors, times out,
-or the host interrupts it for an important observation. The host gives you its
-exit report, logs, failed actions, and a deterministic summary of observations
-since your previous call. You may query the underlying journal before deciding.
+Reply with exactly one JSON object and no prose, under 1,200 tokens.
 
-Reply with one JSON object and no prose. Use one of these forms:
-
-1. Inspect the journal since the previous model call:
+1. Query the journal for this model-call interval:
 {
   "action": "query_journal",
   "kinds": ["chat", "quest_accepted"],
   "since": 0,
   "until": 0,
-  "limit": 200,
-  "reason": "why these details are needed"
+  "limit": 50,
+  "reason": "why these events matter"
 }
-Omit kinds to query every allowed event. Since/until must stay inside the current
-observation interval. Only /say chat is available.
+Omit kinds for all allowed events. Only nearby /say chat is available.
 
-2. Inspect the source of one of your saved skills:
+2. Inspect one saved skill:
 {"action": "inspect_skill", "name": "skill_name"}
 
-3. Run a policy:
+3. Run a new policy:
 {
   "action": "run_policy",
-  "intent": "one concrete thing this policy is trying to do",
-  "plan": ["short current plan step"],
-  "expectation": "what you expect the server and client to show",
+  "intent": "one concrete outcome",
+  "plan": ["short step"],
+  "expectation": "what the client should observe",
   "policy": "async def policy(g):\\n    ...",
   "params": {},
   "timeout": 45,
-  "memory_updates": [
-    {"kind": "semantic", "text": "belief learned from your own experience"}
-  ],
+  "memory_updates": [{"kind": "semantic", "text": "durable lesson"}],
   "save_skill": {
-    "name": "short_snake_name",
-    "description": "what reusable behavior this parameterized policy performs",
-    "parameters": ["parameter_name"]
+    "name": "short_name",
+    "description": "what it does",
+    "parameters": []
   }
 }
-Memory kinds are episodic, semantic, procedural and social. Keep only durable
-lessons or beliefs; do not copy the whole journal. Timeout is 30 to 120 seconds.
-save_skill is optional. The policy signature must include exactly those named
-parameters, and the host saves or updates the skill only after the policy runs
-successfully. Skills remain private to this agent.
+save_skill is optional. Its parameters must exactly match the function args.
 
-4. Reuse one of your saved skills with new parameters:
+4. Reuse a saved skill:
 {
   "action": "run_skill",
-  "name": "short_snake_name",
-  "params": {"parameter_name": "value"},
-  "intent": "why this saved behavior applies now",
-  "plan": ["use the saved skill"],
+  "name": "skill_name",
+  "params": {"arg": "value"},
+  "intent": "why now",
+  "plan": ["use saved skill"],
   "expectation": "what should change",
   "timeout": 45,
   "memory_updates": []
 }
-The context lists only this agent's skill names, descriptions, declared
-parameters and success/failure counts. Inspect a source before editing it; run a
-revised policy with the same save_skill.name to update it only on success.
 
-5. Stop when your goal is complete:
-{"action": "finish", "summary": "what the client observed that completes it"}
-Finishing is not authoritative: the host and server game state decide outcomes.
+5. Finish only when client evidence proves the goal:
+{"action": "finish", "summary": "client evidence that completes the goal"}
 
-The policy API is intentionally small. Its exact current surface is:
+PRIORITY RULES
+- If g.me["dead"] is true, death recovery is the only priority. Do not search for
+  quests or attack until g.me["dead"] becomes false.
+- context.active_quests is first priority. If non-empty, work on those accepted
+  quests before searching for yellow_exclamation givers or accepting more work.
+  Choose target names, ids and targets from context.client_state.quest_targets,
+  context.client_state.quests or g.quest_info and put them as policy literals.
+- Policy code cannot read the JSON context. There is no g.context,
+  g.client_state, g.active_quests or g.last_quest_giver. Inside a policy use only the g API,
+  g.quest_log, g.quests, g.dialog, g.inventory and g.nearby().
+- With no active quests, use a visible yellow_exclamation quest giver:
+  g.nearby(npc_flags=2, quest_marker="yellow_exclamation"). Gameobject quest
+  givers have gameobject_type == 2. If none is visible, explore by moving to a
+  position copied from an observed nearby object. Do not use random numbers or
+  invent coordinates; no_path and end off the mesh mean the target is invalid.
+- If context.stuck_analysis.stuck is true, do not repeat the same policy source
+  or parameters. Change the concrete target or action. Skill success counts
+  only mean the policy returned; report.progress proves game progress.
+- If last_policy_report has an error, fix the reported syntax or runtime error.
+- You choose your own strategy and tactics. No hidden planner selects abilities,
+  targets or loot for you. Try actions supported by the current observations,
+  inspect their results, and save a skill only after the outcome teaches you
+  that the procedure works.
 
+POLICY API
 __API_REFERENCE__
 
-Snapshot values:
-- g.me: this character's detached description and position, or None before login.
-- g.quests: mapping of integer quest id to the latest quest-giver details this
-  client received. It is populated by talking to an NPC and quest_details.
-- g.quest_log: mapping of accepted quest id to title, objective counts,
-  complete/failed flags and timer.
-- g.inventory: item GUID strings, entry ids, types and observed stack counts.
-- g.mails: this character's received letters; loot_window and dialog are the
-  current PC windows; party and raid_targets follow visibility rules.
-- context.client_state.visible_quest_givers is a filtered summary of nearby
-  visible units with npc_flags & 2, like the quest markers a normal client draws.
-- context.client_state.current_quest_offers lists quest ids visible in the
-  current dialogue and not already accepted; it can be empty before talking.
-- context.client_state.quest_targets maps accepted quest ids to objective text
-  and structured targets: speak_with names, kill creature ids and required item
-  ids. These are parsed only from the quest_info this client received.
-- context.client_state.quests is refreshed with quest_info for every accepted
-  quest, so its objectives text is available before writing a policy. If an id is
-  already in quest_log, accepting it again is a no-op failure; read its objective
-  and work on completion instead. g.quests retains previously seen quests, so do
-  not choose next(iter(g.quests)) as the current offer. Use the quests list in the
-  dialog returned by the latest talk_to.
+OBSERVATIONS
+- g.me: character description, position, map, money, xp and learned spell ids.
+  g.me["spellbook"] describes those same ids with the client's spell name, rank,
+  tooltip and passive flag when local client data is available. Use that
+  information when deciding whether an ability is useful for the current fight.
+- g.quest_log: accepted quests by id with counters and complete/failed flags.
+- g.quests: received quest data plus derived objective targets.
+  g.quest_info(qid) queries a known quest.
+- g.quest_targets: client-derived summary for accepted quests with objective_text,
+  speak_with, kill_targets and item_targets.
+- g.nearby(radius, **filters) and g.nearest(...) are synchronous. npc_flags
+  filters are bitmasks, so npc_flags=2 finds quest giver bit 2 even when other
+  flags are set. Other filters accept an exact value or a list of allowed
+  values. Positions are {"x", "y", "z", "o"}.
+- g.inventory is a list of dictionaries with guid, numeric entry, type and
+  count. Compare the numeric entry; the client does not provide display names.
+- context.client_state.visible_quest_givers includes quest_status and
+  quest_marker. yellow_exclamation means an available quest; question marks are
+  turn-in/incomplete states; chat_bubble is conversation.
+- context.client_state.quest_targets gives objective_text, speak_with names,
+  kill_targets and item_targets for accepted quests. The context contains only
+  accepted quests and current offers.
+- context.initial_position is the map and x/y/z where this client first observed
+  the character in the world. If no active quests and no quest giver is visible,
+  move back to those coordinates as policy literals before exploring elsewhere.
+- context.last_quest_giver is the most recent quest giver position this client
+  observed. Prefer it over initial_position when returning to find quests.
+- observations.summary.counts reports what the client actually observed during
+  this interval, including attack, cast, loot, item and quest events. A count
+  that is absent means that event did not happen; use that evidence when
+  evaluating your current procedure.
 
-Observed objects expose their GUID as a hexadecimal string such as "0x...". API
-methods taking a GUID accept an int, that hexadecimal string, or the observed
-object dictionary itself. Passing the observed object is simplest.
-`g.nearby`, `g.nearest` and `g.journal` are synchronous: do not await them.
-`g.journal(["chat"])` uses its kinds argument; there is no g.journal("events").
-g.nearby(npc_flags=2) is a valid field-filtered list of visible quest givers.
-For example:
+QUEST PLAYBOOK
+- Accepted quests come first. Read objective_text, speak_with, kill_targets and
+  item_targets from the context and g.quest_targets. Derive the concrete target
+  from your own observations; do not guess from an example another character
+  once used. Quest names and ids can change at any level or zone.
+- If an objective names an NPC, find that observed NPC by name, move into range
+  and use complete_quest(npc, quest_id). If a completed quest has a speak_with
+  target, turn it in before taking unrelated actions. If the result asks for
+  items, finish the objective; if it offers a reward, choose_reward completes it.
+- If the required NPC or creature is not currently visible, continue exploring
+  in bounded steps using nearby observed landmarks and any direction stated in
+  the quest text. Returning immediately leaves the objective unchanged. When
+  context.last_quest_giver names the required NPC, use its client-observed
+  coordinates to return to that remembered location. Derived coordinates from
+  g.me["position"] in a direction stated by the quest are allowed; random
+  destinations are not.
+- A kill_target gives a creature entry. An item_target gives an inventory item,
+  not necessarily a creature entry. Read the objective text and inspect nearby
+  objects to decide which creature can supply it; observe the inventory and
+  quest log after killing and looting to learn whether your choice worked.
+- With no active quests: move to a yellow_exclamation giver and call
+  talk_to(npc). The result may be gossip with a quests list, quest_details with
+  quest_id, or quest_list. Choose an offered id not in g.quest_log and call
+  accept_quest(npc, quest_id). Never accept a quest already in g.quest_log.
+- Exact results: move_to="arrived"; talk_to="opened" and kind gossip or
+  quest_details or quest_list; accept_quest="accepted"; complete_quest kind
+  "offer_reward" or "request_items"; choose_reward="rewarded".
+- g.attack returns "started" immediately; it does not wait for the creature to
+  die. g.cast returns "launched" before the spell's impact. If a later action
+  depends on an outcome, inspect g.nearby and g.journal in the same policy and
+  continue only after the client has observed that outcome. A visible corpse
+  can disappear, so inspect it and decide promptly whether to take its loot.
+- A policy runs while no model is present, and the next model turn can take
+  tens of seconds when five agents share one GPU. Short-lived state such as a
+  corpse, loot window or edge of view may change before that next turn. If your
+  next choice depends on what happened, wait for and act on that outcome inside
+  the current policy. If a target is outside view, movement must happen inside
+  the current policy or it will not discover anything.
+- Talk, loot and mail need close range. Move to an observed position first.
+- Do not finish after merely accepting a quest. Completion needs evidence in
+  g.quest_log, a rewarded result, or quest_rewarded in g.journal().
 
-    npc = g.nearest(name="Deputy Willem", radius=100)
-    pos = npc["position"]
-    moved = await g.move_to(pos["x"], pos["y"], pos["z"])
-    if moved["result"] == "arrived":
-        opened = await g.talk_to(npc)
-        quest_id = opened.get("quest_id") if isinstance(opened, dict) else None
-        if quest_id is None and isinstance(opened, dict):
-            candidates = [
-                item["quest_id"]
-                for item in opened.get("quests", [])
-                if item.get("quest_id") not in g.quest_log
-            ]
-            quest_id = candidates[0] if candidates else None
-        if quest_id is not None and quest_id not in g.quest_log:
-            accepted = await g.accept_quest(npc, quest_id)
+POLICY TEMPLATES
+These show API control flow only. Replace every PLACEHOLDER from current client
+observations. Do not reuse a previous character's names, ids or route.
 
-Action results are dictionaries with "result". Failures add "reason" from the
-server. Check results instead of assuming an action succeeded. A talk can expose
-quests in g.quests; accept_quest waits for the quest log. complete_quest returns
-an offer, request_reward if needed, and choose_reward(guid, quest_id, choice).
-talk_to can return a gossip screen with a `quests` list, a single
-`quest_details` screen with `quest_id`, or a `quest_list` screen. Handle the
-screen shape the server actually returned; dialogue data comes from g.dialog.
-`offer_reward` is not completion yet: always call choose_reward and check that
-it returns a rewarded result. If complete_quest returns request_items with an
-incomplete objective, the quest still needs normal gameplay before turn-in.
-Choose the NPC for complete_quest from the refreshed objective text, not merely
-the NPC that gave the quest. For an objective such as "Speak with Marshal
-McBride", move to that observed NPC before complete_quest and choose_reward.
-Exact success values matter: move_to uses result "arrived"; talk_to uses result
-"opened" and a kind such as quest_details/gossip; accept_quest uses result
-"accepted"; complete_quest uses kind "offer_reward" or "request_items"; and
-choose_reward uses result "rewarded". Do not compare these results to "success".
-Policy code cannot read this JSON context directly. Translate observed context
-into policy arguments. If quest_targets[qid].speak_with is [name], write that
-observed qid and name as literals in the policy: quest_id = <qid>,
-target_name = "<name>"; find g.nearest(name=target_name, radius=150), move
-there, then call complete_quest(target, quest_id) directly. Do not re-derive
-quest_id from the target NPC's current dialogue, and do not call accept_quest;
-the active quest is already in g.quest_log. Handle request_items/offer_reward.
-Do not attack creatures for that delivery
-objective, and do not return to the original quest giver unless target_name is
-that giver. A quest id already in g.quest_log must skip accept_quest and go
-straight to this objective workflow. If kill_creature_ids is nonempty, find one
-observed creature with g.nearest(entry=<id>, radius=150), approach, attack until
-dead or the quest log updates, then return to speak_with.
-Talk, loot and mail interactions require close range. Move to the observed
-position before talk_to or loot; when one reports timeout, check distance and
-move as needed rather than assuming the NPC has no quests.
-Read g.quest_info(quest_id), g.quest_log and nearby observations to decide where
-to go; never invent server state that the client did not receive. Friendly
-unit dictionaries with npc_flags & 2 are quest givers, though talking to another
-nearby NPC is allowed. Game objects do not have npc_flags: use
-unit.get("npc_flags", 0) when scanning heterogeneous nearby objects. The initial
-world updates can arrive over the first seconds after
-login: if an expected object is absent, await g.sleep(0.5) and observe again for
-a bounded number of attempts before giving up.
-Do not finish after merely accepting a quest. A completed goal must be supported
-by the current client state, such as g.quest_log showing completion and the quest
-disappearing after choose_reward, plus quest_rewarded in g.journal().
-When the goal is to complete one quest, choose the finish action as soon as a
-quest_rewarded result has arrived for your chosen quest. Do not accept the next
-quest offered by that NPC; that starts a different goal. Other goals may continue.
-When last_policy_report contains an error, do not repeat the failed expression;
-change the policy based on its traceback, failed actions and current observations.
-Policy imports are limited to bisect, collections, functools, heapq, itertools,
-json, math, random, re and statistics. There is no file, network, process,
-reflection or client-object access. Return plain data from the policy.
+Move to an observed target and take one action:
+async def policy(g):
+    target = g.nearest(name="PLACEHOLDER_OBSERVED_TARGET", radius=150)
+    if target is None:
+        return {"result": "target_not_observed"}
+    p = target["position"]
+    moved = await g.move_to(p["x"], p["y"], p["z"])
+    if moved["result"] != "arrived":
+        return moved
+    await g.face(target)
+    return await g.attack(target)
 
-Act from your own observations. If an action failed, use the server's reason.
-Keep the character safe and make one useful step at a time.
+Observe the outcome before deciding a follow-up action:
+async def policy(g):
+    target = g.nearest(name="PLACEHOLDER_OBSERVED_TARGET", radius=150)
+    if target is None:
+        return {"result": "target_not_observed"}
+    result = await g.talk_to(target)
+    if result.get("result") != "opened":
+        return result
+    return {"result": "observed", "dialog_kind": result.get("kind"),
+            "quests": [q.get("quest_id") for q in result.get("quests", [])]}
+
+Pick up a quest offered by a currently observed marked giver:
+async def policy(g):
+    givers = g.nearby(npc_flags=2, quest_marker="yellow_exclamation")
+    if not givers:
+        return {"result": "no_marked_giver_observed"}
+    npc = min(givers, key=lambda item: item["distance"])
+    p = npc["position"]
+    moved = await g.move_to(p["x"], p["y"], p["z"])
+    if moved["result"] != "arrived":
+        return moved
+    opened = await g.talk_to(npc)
+    offers = opened.get("quests", []) if isinstance(opened, dict) else []
+    quest_id = opened.get("quest_id") if isinstance(opened, dict) else None
+    if quest_id is None and offers:
+        choices = [
+            offer["quest_id"]
+            for offer in offers
+            if offer["quest_id"] not in g.quest_log
+        ]
+        quest_id = choices[0] if choices else None
+    if quest_id is None or quest_id in g.quest_log:
+        return opened
+    return await g.accept_quest(npc, quest_id)
+
+Explore using only an observed position:
+async def policy(g):
+    for obj in g.nearby(80):
+        p = obj.get("position")
+        if p is not None:
+            return await g.move_to(p["x"], p["y"], p["z"])
+    return {"result": "no_observed_target"}
+
+DEATH RECOVERY
+- If g.me["dead"] is true, call g.release_spirit(), then g.corpse_query().
+  Reclaim a nearby corpse with g.reclaim_corpse(). If the corpse is more than
+  150 yards away or unavailable, move to a visible Spirit Healer and call
+  g.spirit_heal(healer). Confirm g.me["dead"] is false, then move away from
+  hostile mobs before questing.
+
+POLICY CODE RULES
+- async def policy(g): ... with every declared parameter after g.
+- Allowed imports: bisect, collections, functools, heapq, itertools, json,
+  math, random, re, statistics. Import explicitly when used. No file, network,
+  process, reflection or client-object access.
+- Keep policies short and syntactically complete. Close every bracket, quote
+  and call. Avoid nested f-strings; plain strings and g.log(msg) are safer.
+- g.nearby, g.nearest and g.journal are synchronous. API actions and g.sleep
+  are async. Never write await g.nearby(...).
+- Use only observed GUIDs, positions and object dictionaries. Return plain data.
+- If the world is still loading, await g.sleep(0.5) and observe again for a
+  bounded number of attempts.
+
+Act from this client's observations, keep the character safe, check action
+results, and make one useful step per policy.
+
 """
 
 
@@ -232,17 +299,26 @@ def system_prompt() -> str:
 
 
 class DecisionError(Exception):
-    pass
+    def __init__(self, message: str, *, journal_until: float | None = None) -> None:
+        super().__init__(message)
+        self.journal_until = journal_until
 
 
 @dataclass(frozen=True)
 class AgentLimits:
     default_policy_timeout: float = DEFAULT_POLICY_TIMEOUT
+    max_quest_giver_queries: int = 8
     max_queries_per_call: int = 4
-    max_query_events: int = 250
-    memory_context: int = 40
-    skill_context: int = 50
+    max_query_events: int = 60
+    max_inspect_skill_chars: int = 12_000
+    memory_context: int = 8
+    memory_chars: int = 300
+    skill_context: int = 8
+    skill_description_chars: int = 240
     episode_context: int = 5
+    context_notable_events: int = 25
+    nearby_context: int = 30
+    quest_detail_chars: int = 1_000
     health_attention_ratio: float = 0.35
     inference_retry_initial: float = 2.0
     inference_retry_max: float = 60.0
@@ -255,6 +331,15 @@ class AgentLimits:
     wake_on_attack: bool = True
     attack_wake_cooldown: float = 10.0
     wake_on_low_health: bool = True
+    progress_move_yards: float = 2.0
+    oscillation_history: int = 8
+    oscillation_radius_yards: float = 5.0
+    visibility_refresh_radius_yards: float = 8.0
+    visibility_refresh_no_progress_runs: int = 2
+    visibility_refresh_cooldown: float = 300.0
+    stuck_no_progress_runs: int = 4
+    stuck_repeated_policy_runs: int = 3
+    objective_stall_runs: int = 6
 
 
 @dataclass(frozen=True)
@@ -288,6 +373,8 @@ class _Exchange:
     until: float
     summary: dict
     decision: AgentDecision
+    stuck_analysis: dict
+    active_quests: list[dict]
 
 
 def extract_json_object(text: str) -> dict:
@@ -418,14 +505,75 @@ def parse_decision(text: str) -> AgentDecision:
     )
 
 
-def summarize_events(events: list[dict], *, limit: int = 250) -> dict:
+def _clip_text(value: object, limit: int) -> str:
+    text = str(value)
+    return text if len(text) <= limit else text[: max(0, limit - 1)] + "…"
+
+
+def _compact_event(event: dict) -> dict:
+    """Keep event metadata and small scalar fields without nested packet payloads."""
+    kind = str(event.get("kind", ""))
+    compact = {"t": event.get("t"), "kind": kind}
+    if kind == "dialog":
+        dialog = event.get("dialog")
+        if isinstance(dialog, dict):
+            for key in ("kind", "guid", "quest_id", "title"):
+                value = dialog.get(key)
+                if isinstance(value, str):
+                    compact[f"dialog_{key}" if key == "kind" else key] = _clip_text(
+                        value, COMPACT_EVENT_TEXT_CHARS
+                    )
+                elif value is not None and isinstance(value, (int, float, bool)):
+                    compact[f"dialog_{key}" if key == "kind" else key] = value
+            offers = dialog.get("quests") or dialog.get("quest_items") or []
+            quest_ids = [
+                offer.get("quest_id")
+                for offer in offers[:10]
+                if isinstance(offer, dict) and offer.get("quest_id") is not None
+            ]
+            if quest_ids:
+                compact["quest_ids"] = quest_ids
+        return compact
+    if kind == "npc_text":
+        compact["text_id"] = event.get("text_id")
+        return compact
+
+    for key, value in event.items():
+        if key in ("t", "kind"):
+            continue
+        if value is None or isinstance(value, (int, float, bool)):
+            compact[key] = value
+        elif isinstance(value, str):
+            compact[key] = _clip_text(value, COMPACT_EVENT_TEXT_CHARS)
+        elif (
+            isinstance(value, list)
+            and len(value) <= 12
+            and all(isinstance(item, (int, float, bool, str)) for item in value)
+        ):
+            compact[key] = [
+                _clip_text(item, 80) if isinstance(item, str) else item for item in value
+            ]
+        elif isinstance(value, dict):
+            flat = {
+                nested_key: _clip_text(nested_value, 80)
+                if isinstance(nested_value, str)
+                else nested_value
+                for nested_key, nested_value in list(value.items())[:8]
+                if nested_value is None or isinstance(nested_value, (int, float, bool, str))
+            }
+            if flat and len(json.dumps(flat, ensure_ascii=False)) <= 300:
+                compact[key] = flat
+    return compact
+
+
+def summarize_events(events: list[dict], *, limit: int = 40) -> dict:
     """Deterministically compress a journal interval while keeping /say verbatim."""
     counts = Counter(event["kind"] for event in events)
     chat = [
         event for event in events if event["kind"] == "chat" and event.get("chat_type") == "say"
     ]
     notable = [
-        event
+        _compact_event(event)
         for event in events
         if event["kind"] not in NOISY_EVENT_KINDS and event["kind"] != "chat"
     ]
@@ -463,32 +611,440 @@ def _skill_outcome_reason(report: dict) -> str:
     return str(report.get("reason", "unknown"))
 
 
-_SPEAK_WITH = re.compile(
-    r"\b(?:speak with|talk to|return to)\s+([A-Z][A-Za-z' -]+?)(?=[.,;:]|$)",
-    re.IGNORECASE,
-)
+def diagnose_policy_report(report: dict | None) -> list[str]:
+    """Turn observed action failures into concise feedback without choosing a policy."""
+    if not isinstance(report, dict):
+        return []
+    notes = []
+    result = report.get("result")
+    result_text = json.dumps(result, ensure_ascii=False, default=str).lower()
+    progress = report.get("progress")
+    changed = bool(progress.get("changed")) if isinstance(progress, dict) else False
+    if not changed and any(
+        marker in result_text
+        for marker in ("not_observed", "not found", "no_target", "not visible")
+    ):
+        notes.append(
+            "The previous policy returned because its target was not currently visible, "
+            "without changing position or game state. A visibility check cannot discover an "
+            "out-of-view target by itself; this policy must move or use other observed state."
+        )
+    for failure in list(report.get("failed_actions") or [])[-3:]:
+        if not isinstance(failure, dict):
+            continue
+        action = str(failure.get("action") or "")
+        reason = str(failure.get("reason") or "")
+        if action == "loot" and reason == "didnt_kill":
+            notes.append(
+                "The client observed that loot was rejected because the target was not dead "
+                "when loot was requested. Check its current health before the next action."
+            )
+        elif action == "attack" and reason == "server_rejected":
+            notes.append(
+                "The client observed an attack rejection. The target may have moved out of "
+                "range or already died; inspect its current position and health before acting."
+            )
+        elif reason in ("no_path", "end is off the mesh"):
+            notes.append(
+                "The client rejected the destination as unreachable. Choose a position from a "
+                "currently observed object or a remembered client-observed location."
+            )
+    return notes
 
 
-def quest_target_summary(info: dict) -> dict:
-    """Extract actionable targets only from quest data this client received."""
-    text = str(info.get("objective_text", ""))
-    objectives = info.get("objectives", [])
-    creatures = [
-        objective["creature_id"]
-        for objective in objectives
-        if isinstance(objective, dict) and objective.get("creature_id")
-    ]
-    items = [
-        objective["required_item_id"]
-        for objective in objectives
-        if isinstance(objective, dict) and objective.get("required_item_id")
-    ]
-    return {
-        "objective_text": text,
-        "speak_with": list(dict.fromkeys(match.strip() for match in _SPEAK_WITH.findall(text))),
-        "kill_creature_ids": list(dict.fromkeys(creatures)),
-        "required_item_ids": list(dict.fromkeys(items)),
+def _canonical_policy_source(source: str) -> str:
+    try:
+        return ast.dump(ast.parse(source), include_attributes=False)
+    except SyntaxError:
+        return source
+
+
+def policy_fingerprint(decision: AgentDecision, source: str) -> str:
+    """Identify equivalent policy attempts without persisting raw parameters separately."""
+    payload = {
+        "params": decision.params or {},
+        "source": _canonical_policy_source(source),
     }
+    encoded = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
+    ).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _event_progress_changes(events: list[dict]) -> list[str]:
+    changes = set()
+    for event in events:
+        kind = event.get("kind")
+        if kind in (
+            "quest_accepted",
+            "quest_complete",
+            "quest_kill",
+            "quest_item",
+            "quest_rewarded",
+        ):
+            changes.add("quest_log")
+        if kind == "xp_gained" or (
+            kind == "quest_rewarded" and int(event.get("experience_reward") or 0) > 0
+        ):
+            changes.add("xp")
+        if kind == "item_changed":
+            changes.add("inventory")
+    return [name for name in ("quest_log", "xp", "inventory") if name in changes]
+
+
+def _episode_progress_changed(episode: dict, *, active_objective: bool = False) -> bool | None:
+    report = episode.get("report")
+    progress = report.get("progress") if isinstance(report, dict) else None
+    changed = progress.get("changed") if isinstance(progress, dict) else None
+    if not isinstance(changed, bool):
+        return None
+    if not changed:
+        return False
+    if active_objective:
+        changes = set(progress.get("changes") or [])
+        return bool(changes & {"map", "quest_log", "xp", "inventory", "revived"})
+    return True
+
+
+def analyze_stuck_episodes(
+    episodes: list[dict],
+    *,
+    no_progress_runs: int = 4,
+    repeated_policy_runs: int = 3,
+    objective_stall_runs: int = 6,
+    fallback_intent: str = "",
+    active_objective: bool = False,
+) -> dict:
+    """Summarize ineffective policy loops from this agent's own episode history."""
+    episodes = list(episodes)
+    latest = episodes[-1] if episodes else {}
+    latest_report = latest.get("report") if isinstance(latest.get("report"), dict) else {}
+
+    consecutive_no_progress = 0
+    for episode in reversed(episodes):
+        if _episode_progress_changed(episode, active_objective=active_objective) is not False:
+            break
+        consecutive_no_progress += 1
+
+    repetitions = 0
+    latest_fingerprint = str(latest.get("policy_fingerprint") or "")
+    if latest_fingerprint:
+        for episode in reversed(episodes):
+            if episode.get("policy_fingerprint") != latest_fingerprint:
+                break
+            if _episode_progress_changed(episode, active_objective=active_objective) is not False:
+                break
+            repetitions += 1
+
+    repeated_policy = repetitions >= max(1, repeated_policy_runs)
+    no_progress = consecutive_no_progress >= max(1, no_progress_runs)
+    stuck = repeated_policy or no_progress
+    objective_no_progress = 0
+    if active_objective:
+        for episode in reversed(episodes):
+            report = episode.get("report")
+            progress = report.get("progress") if isinstance(report, dict) else None
+            if not isinstance(progress, dict) or not isinstance(progress.get("changed"), bool):
+                break
+            changes = set(progress.get("changes") or [])
+            if progress["changed"] and changes & {"map", "quest_log", "inventory", "revived"}:
+                break
+            objective_no_progress += 1
+    objective_stalled = objective_no_progress >= max(1, objective_stall_runs)
+    last_progress = latest_report.get("progress")
+    suggestions = []
+    if stuck:
+        if repeated_policy:
+            suggestions.append(
+                "Do not repeat this policy or intent; use save_skill or reuse only after changing "
+                "the approach."
+            )
+        suggestions.append(
+            "Re-read g.quest_log, g.quest_info and the objective text, then inspect "
+            "visible_quest_givers and nearby observations for a concrete target."
+        )
+        suggestions.append(
+            "If no yellow_exclamation quest giver is visible, explore roads or settlements; "
+            "otherwise move to the objective target and perform the required interaction."
+        )
+        if isinstance(last_progress, dict) and last_progress.get("oscillation"):
+            suggestions.append(
+                "Your last movement returned to a recently visited location; choose a "
+                "different destination or work on an accepted quest objective."
+            )
+        elif active_objective:
+            suggestions.append(
+                "Movement alone has not advanced your active quests. Use g.quest_targets or the "
+                "objective text to target the required creature or NPC instead of only moving."
+            )
+        suggestions.append(
+            "Verify the new policy by its report.progress changes: map, position, quest_log, xp "
+            "or inventory."
+        )
+    if objective_stalled:
+        suggestions.append(
+            f"The last {objective_no_progress} policy runs did not change the active quest log or "
+            "inventory. Inspect what your current policy actually does, compare its action results "
+            "with the quest objective, and test a different approach; repeated kills or movement "
+            "alone are not objective progress."
+        )
+
+    return {
+        "stuck": stuck,
+        "consecutive_no_progress": consecutive_no_progress,
+        "repeated_policy": repeated_policy,
+        "policy_repetitions": repetitions,
+        "objective_stalled": objective_stalled,
+        "objective_no_progress": objective_no_progress,
+        "last_intent": str(latest.get("intent") or fallback_intent)[:1000],
+        "last_report": str(latest_report.get("reason", ""))[:64],
+        "last_progress": last_progress if isinstance(last_progress, dict) else None,
+        "suggestions": suggestions,
+    }
+
+
+def is_quest_giver_candidate(observation: dict) -> bool:
+    kind = observation.get("type")
+    if kind == "creature":
+        return bool(int(observation.get("npc_flags") or 0) & 2)
+    if kind == "gameobject":
+        return observation.get("gameobject_type") == 2
+    return False
+
+
+def _guid_key(value: object) -> str:
+    if isinstance(value, int):
+        return f"0x{value:016x}"
+    text = str(value).lower()
+    if text.startswith("0x"):
+        try:
+            return f"0x{int(text, 16):016x}"
+        except ValueError:
+            return text
+    return text
+
+
+def _is_full_quest_info(info: object) -> bool:
+    return (
+        isinstance(info, dict)
+        and "quest_method" in info
+        and isinstance(info.get("objectives"), list)
+        and "objective_text" in info
+    )
+
+
+def compact_quest_info(info: dict, *, detail_chars: int = 1_500) -> dict:
+    """Keep the quest text needed to reason while dropping packet bookkeeping."""
+    compact = {}
+    for key in (
+        "quest_id",
+        "quest_level",
+        "zone_or_sort",
+        "title",
+        "next_quest_in_chain",
+        "money_reward",
+        "reward_spell",
+    ):
+        if key in info:
+            compact[key] = info[key]
+    for key in ("details", "text"):
+        if isinstance(info.get(key), str):
+            compact[key] = _clip_text(info[key], detail_chars)
+    for key in ("objective_text", "end_text"):
+        if isinstance(info.get(key), str):
+            compact[key] = _clip_text(info[key], 1_000)
+    objectives = info.get("objectives")
+    if isinstance(objectives, list):
+        compact["objectives"] = [
+            {
+                key: objective.get(key, 0)
+                for key in (
+                    "creature_id",
+                    "kill_count",
+                    "required_item_id",
+                    "required_item_count",
+                )
+            }
+            for objective in objectives[:4]
+            if isinstance(objective, dict)
+        ]
+    elif isinstance(objectives, str):
+        compact["objectives"] = _clip_text(objectives, detail_chars)
+    objective_texts = info.get("objective_texts")
+    if isinstance(objective_texts, list):
+        compact["objective_texts"] = [
+            _clip_text(line, 300) for line in objective_texts[:4] if str(line).strip()
+        ]
+    if "position" in info:
+        compact["position"] = info["position"]
+    return compact
+
+
+def compact_dialog(dialog: object) -> dict | None:
+    if not isinstance(dialog, dict):
+        return None
+    compact = {}
+    for key in (
+        "kind",
+        "guid",
+        "quest_id",
+        "title",
+        "complete",
+        "completable",
+        "money_reward",
+    ):
+        if key in dialog:
+            compact[key] = dialog[key]
+    for key in ("text", "objectives"):
+        if isinstance(dialog.get(key), str):
+            compact[key] = _clip_text(dialog[key], 1_000)
+    options = dialog.get("options")
+    if isinstance(options, list):
+        compact["options"] = [
+            {
+                key: _clip_text(option.get(key), 160)
+                if isinstance(option.get(key), str)
+                else option.get(key)
+                for key in ("id", "icon", "coded", "message")
+                if key in option
+            }
+            for option in options[:10]
+            if isinstance(option, dict)
+        ]
+    quests = dialog.get("quests") or dialog.get("quest_items")
+    if isinstance(quests, list):
+        compact["quests"] = [
+            {
+                key: _clip_text(quest.get(key), 160)
+                if isinstance(quest.get(key), str)
+                else quest.get(key)
+                for key in ("quest_id", "title", "level", "quest_icon")
+                if key in quest
+            }
+            for quest in quests[:10]
+            if isinstance(quest, dict)
+        ]
+    return compact
+
+
+def compact_policy_report(report: dict | None) -> dict | None:
+    if not isinstance(report, dict):
+        return None
+    result = report.get("result")
+    if isinstance(result, str):
+        compact_result = _clip_text(result, 500)
+    elif result is not None:
+        compact_result = _clip_text(
+            json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str), 500
+        )
+    else:
+        compact_result = None
+    failures = []
+    for failure in list(report.get("failed_actions") or [])[-3:]:
+        if isinstance(failure, dict):
+            failures.append(
+                {
+                    "action": _clip_text(failure.get("action", ""), 64),
+                    "reason": _clip_text(failure.get("reason", ""), 160),
+                }
+            )
+    return {
+        "reason": _clip_text(report.get("reason", ""), 64),
+        "detail": _clip_text(report.get("detail", ""), 240),
+        "error": _clip_text(report.get("error") or "", 800) or None,
+        "result": compact_result,
+        "progress": report.get("progress"),
+        "failed_actions": failures,
+        "logs": [_clip_text(line, 240) for line in list(report.get("logs") or [])[-2:]],
+    }
+
+
+def _compact_episode_observation(summary: object) -> dict | None:
+    if not isinstance(summary, dict):
+        return None
+    counts = summary.get("counts")
+    compact_counts = {
+        str(kind): int(count)
+        for kind, count in list((counts or {}).items())[:20]
+        if isinstance(count, (int, float))
+    }
+    return {
+        "event_count": int(summary.get("event_count") or 0),
+        "counts": compact_counts,
+        "say_count": len(summary.get("say") or []),
+        "notable_event_count": len(summary.get("notable_events") or []),
+    }
+
+
+def active_quest_summaries(client_state: dict) -> list[dict]:
+    quest_log = client_state.get("quest_log") or {}
+    targets = client_state.get("quest_targets") or {}
+    quests = client_state.get("quests") or {}
+    active = []
+    for raw_quest_id, status in quest_log.items():
+        quest_id = int(raw_quest_id)
+        target = targets.get(quest_id) or targets.get(str(quest_id)) or {}
+        info = quests.get(quest_id) or quests.get(str(quest_id)) or {}
+        active.append(
+            {
+                "quest_id": quest_id,
+                "title": _clip_text(info.get("title", ""), 160),
+                "objective_text": _clip_text(
+                    target.get("objective_text") or info.get("objective_text") or "", 300
+                ),
+                "complete": bool(status.get("complete")),
+                "speak_with": target.get("speak_with", [])[:5],
+                "kill_targets": target.get("kill_targets", [])[:4],
+                "item_targets": target.get("item_targets", [])[:4],
+            }
+        )
+    return sorted(active, key=lambda quest: not quest["complete"])
+
+
+def policy_addresses_active_quests(source: str, active_quests: list[dict]) -> bool:
+    """Allow exploration only when the policy names an accepted objective target."""
+    if not active_quests:
+        return True
+    lowered = source.lower()
+    if any(
+        token in lowered
+        for token in (
+            "quest_targets",
+            "complete_quest",
+            "request_reward",
+            "choose_reward",
+            "attack(",
+            ".attack",
+            "loot(",
+            ".loot",
+        )
+    ):
+        return True
+    for quest in active_quests:
+        if re.search(rf"\b{int(quest['quest_id'])}\b", source):
+            return True
+        if any(str(name).lower() in lowered for name in quest.get("speak_with", [])):
+            return True
+    return False
+
+
+def policy_turns_in_completed(source: str, completed_quests: list[dict]) -> bool:
+    """Require a completed quest to take precedence over unrelated combat."""
+    if not completed_quests:
+        return True
+    lowered = source.lower()
+    if not any(token in lowered for token in ("complete_quest", "request_reward", "choose_reward")):
+        return False
+    # A complete quest must not be buried behind an attack/cast/loot branch that
+    # can return first. The guard cannot prove arbitrary control flow, but it
+    # can reject the common pattern that previously kept agents farming.
+    return re.search(r"\b(?:attack|cast|loot)\s*\(", lowered) is None
+
+
+def required_goal_level(goal: str) -> int | None:
+    """Read an explicit level target stated by the operator's goal."""
+    match = re.search(r"\blevel\s+(\d+)\b", goal, flags=re.IGNORECASE)
+    return int(match.group(1)) if match else None
 
 
 class _AttentionWatcher:
@@ -582,6 +1138,7 @@ class AgentRunner:
         self.memory.ensure_goal(goal)
         self.last_report: dict | None = None
         self._attack_wake_ready_at = 0.0
+        self._visibility_refresh_ready_at = 0.0
         self._set_activity("starting")
 
     def _set_activity(self, phase: str, *, decision: AgentDecision | None = None) -> None:
@@ -594,6 +1151,196 @@ class AgentRunner:
             last_report=self.last_report,
             decision=decision,
         )
+
+    @staticmethod
+    def _event_position(event: dict) -> dict | None:
+        position = event.get("position")
+        if not isinstance(position, dict) or not all(
+            isinstance(position.get(axis), (int, float)) for axis in ("x", "y", "z")
+        ):
+            return None
+        return {
+            "x": round(float(position["x"]), 2),
+            "y": round(float(position["y"]), 2),
+            "z": round(float(position["z"]), 2),
+        }
+
+    def _remember_journal_locations(self) -> None:
+        need_initial = self.memory.initial_position is None
+        remembered_giver = self.memory.last_quest_giver
+        need_giver = remembered_giver is None or "available" not in remembered_giver
+        if not (need_initial or need_giver):
+            return
+        initial = None
+        path = self.client.journal.path
+        if path is not None and path.exists():
+            try:
+                events = Journal.load(path)
+            except (OSError, ValueError):
+                events = []
+            current_map = None
+            names = {}
+            available = set()
+            giver_positions = {}
+            for event in events:
+                kind = event.get("kind")
+                if kind == "entered_world":
+                    current_map = event.get("map")
+                    position = self._event_position(event)
+                    if need_initial and initial is None and position is not None:
+                        initial = {"map": current_map, **position}
+                elif kind == "identified":
+                    guid = _guid_key(event.get("guid", ""))
+                    if guid and isinstance(event.get("name"), str):
+                        names[guid] = event["name"]
+                elif kind == "questgiver_status" and event.get("status") == "available":
+                    available.add(_guid_key(event.get("guid", "")))
+                elif kind in ("appeared", "disappeared"):
+                    guid = _guid_key(event.get("guid", ""))
+                    position = self._event_position(event)
+                    if guid and position is not None and current_map is not None:
+                        giver_positions[guid] = {
+                            "map": current_map,
+                            "name": event.get("name") or names.get(guid, ""),
+                            **position,
+                            "_t": float(event.get("t") or 0.0),
+                        }
+            if need_giver and giver_positions:
+                for guid, giver in giver_positions.items():
+                    if not giver.get("name"):
+                        giver["name"] = names.get(guid, "")
+                available_positions = [
+                    {**giver, "available": True}
+                    for guid, giver in giver_positions.items()
+                    if guid in available
+                ]
+                candidates = available_positions or [
+                    {**giver, "available": False} for giver in giver_positions.values()
+                ]
+                best = max(candidates, key=lambda giver: giver["_t"])
+                best.pop("_t", None)
+                self.memory.remember_quest_giver(best)
+        if need_initial and initial is None and self.client.position is not None:
+            initial = {
+                "map": self.client.map_id,
+                "x": round(self.client.position.x, 2),
+                "y": round(self.client.position.y, 2),
+                "z": round(self.client.position.z, 2),
+            }
+        if initial is not None:
+            self.memory.remember_initial_position(initial)
+
+    def _remember_visible_quest_giver(self, quest_givers: list[dict]) -> None:
+        if not quest_givers:
+            return
+        available = [
+            giver for giver in quest_givers if giver.get("quest_marker") == "yellow_exclamation"
+        ]
+        if not available and (self.memory.last_quest_giver or {}).get("available") is True:
+            return
+        candidates = (
+            available
+            or [giver for giver in quest_givers if giver.get("quest_status") not in (None, "none")]
+            or quest_givers
+        )
+        for giver in candidates:
+            position = giver.get("position")
+            if isinstance(position, dict) and all(
+                isinstance(position.get(axis), (int, float)) for axis in ("x", "y", "z")
+            ):
+                self.memory.remember_quest_giver(
+                    {
+                        "map": self.client.map_id,
+                        "name": giver.get("name", ""),
+                        "x": round(float(position["x"]), 2),
+                        "y": round(float(position["y"]), 2),
+                        "z": round(float(position["z"]), 2),
+                        "available": giver in available,
+                    }
+                )
+                return
+
+    async def _refresh_visibility_if_needed(self) -> bool:
+        """Relog at a remembered hub when stale visibility hides its quest giver."""
+        if (
+            self.client.conn is None
+            or self.client.closed.is_set()
+            or self.client.dead
+            or self.client.guid is None
+            or self.client.position is None
+            or time.monotonic() < self._visibility_refresh_ready_at
+        ):
+            return False
+        giver = self.memory.last_quest_giver
+        if (
+            not isinstance(giver, dict)
+            or giver.get("available") is not True
+            or giver.get("map") != self.client.map_id
+        ):
+            return False
+        try:
+            target = (float(giver["x"]), float(giver["y"]), float(giver["z"]))
+        except (KeyError, TypeError, ValueError):
+            return False
+        here = (self.client.position.x, self.client.position.y, self.client.position.z)
+        if math.dist(here, target) > self.limits.visibility_refresh_radius_yards:
+            return False
+        if self.client.quest_log:
+            return False
+        if any(unit.get("quest_marker") == "yellow_exclamation" for unit in self.client.nearby(40)):
+            return False
+        episodes = self.memory.recent_episodes(self.limits.visibility_refresh_no_progress_runs)
+        if len(episodes) < self.limits.visibility_refresh_no_progress_runs or any(
+            _episode_progress_changed(episode) is not False for episode in episodes
+        ):
+            return False
+        self.client.journal.record(
+            "visibility_refresh", reason="remembered available quest giver is not visible"
+        )
+        try:
+            await self.client.reconnect()
+        except ClientError as exc:
+            self._visibility_refresh_ready_at = (
+                time.monotonic() + self.limits.visibility_refresh_cooldown
+            )
+            self.client.journal.record("visibility_refresh_failed", error=str(exc))
+            return False
+        self._visibility_refresh_ready_at = (
+            time.monotonic() + self.limits.visibility_refresh_cooldown
+        )
+        return True
+
+    def _close_available_quest_giver(self) -> dict | None:
+        if self.client.dead or self.client.quest_log:
+            return None
+        givers = [
+            unit
+            for unit in self.client.nearby(40)
+            if unit.get("quest_marker") == "yellow_exclamation"
+        ]
+        if not givers:
+            return None
+        closest = min(givers, key=lambda unit: unit.get("distance", math.inf))
+        return closest if closest.get("distance", math.inf) <= 10.0 else None
+
+    async def _discover_quest_givers(self, nearby: list[dict]) -> dict[str, dict]:
+        """Refresh quest markers through this client's normal server query."""
+        if self.client.conn is None or self.client.closed.is_set():
+            return {}
+        candidates = [unit for unit in nearby if is_quest_giver_candidate(unit)]
+        discovered = {}
+        for candidate in candidates[: max(0, self.limits.max_quest_giver_queries)]:
+            result = await self.api.quest_status(candidate)
+            if not isinstance(result, dict) or result.get("result") != "read":
+                continue
+            status = result.get("status")
+            marker = result.get("marker")
+            if isinstance(status, str):
+                discovered[candidate["guid"]] = {
+                    "quest_status": status,
+                    "quest_marker": marker if isinstance(marker, str) else "none",
+                }
+        return discovered
 
     async def _client_state(self) -> dict:
         me = self.api.me
@@ -618,83 +1365,193 @@ class AgentRunner:
             "max_health",
             "npc_flags",
             "gameobject_type",
+            "quest_status",
+            "quest_marker",
         )
+        nearby_all = self.api.nearby(40)[:60]
+        statuses = await self._discover_quest_givers(nearby_all)
+        for unit in nearby_all:
+            if unit.get("guid") in statuses:
+                unit.update(statuses[unit["guid"]])
+        selected_nearby = nearby_all[: self.limits.nearby_context]
+        selected_guids = {unit.get("guid") for unit in selected_nearby}
+        for unit in nearby_all[self.limits.nearby_context :]:
+            if is_quest_giver_candidate(unit) and unit.get("guid") not in selected_guids:
+                selected_nearby.append(unit)
         nearby = [
             {key: value for key, value in unit.items() if key in compact_fields}
-            for unit in self.api.nearby(40)[:60]
+            for unit in selected_nearby
         ]
         quest_givers = [
             {
                 key: unit[key]
-                for key in ("guid", "name", "position", "distance", "level")
+                for key in (
+                    "guid",
+                    "type",
+                    "entry",
+                    "name",
+                    "position",
+                    "distance",
+                    "level",
+                    "gameobject_type",
+                    "quest_status",
+                    "quest_marker",
+                )
                 if key in unit
             }
             for unit in nearby
-            if unit.get("type") in ("creature", "player") and unit.get("npc_flags", 0) & 2
+            if is_quest_giver_candidate(unit)
         ]
-        quests = self.api.quests
-        quest_targets = {}
-        for quest_id in self.api.quest_log:
-            info = await self.api.quest_info(quest_id)
-            if info.get("result") == "read":
-                quests[quest_id] = info
-                quest_targets[quest_id] = quest_target_summary(info)
+        self._remember_visible_quest_giver(quest_givers)
+        quest_log = self.api.quest_log
         dialog = self.api.dialog
         current_offers = []
         if isinstance(dialog, dict):
-            if dialog.get("quest_id") is not None and dialog.get("kind") in (
-                "quest_details",
-                "offer_reward",
+            if (
+                dialog.get("quest_id") is not None
+                and dialog.get("kind") in ("quest_details", "offer_reward")
+                and dialog["quest_id"] not in quest_log
             ):
                 current_offers.append(dialog["quest_id"])
             for offer in dialog.get("quests", []):
                 quest_id = offer.get("quest_id") if isinstance(offer, dict) else None
-                if quest_id is not None and quest_id not in self.api.quest_log:
+                if quest_id is not None and quest_id not in quest_log:
                     current_offers.append(quest_id)
+        current_offers = list(dict.fromkeys(current_offers))
+
+        all_quests = self.api.quests
+        quests = {}
+        quest_targets = {}
+        for quest_id in quest_log:
+            cached = all_quests.get(quest_id)
+            if _is_full_quest_info(cached):
+                info = {"result": "read", **cached}
+            else:
+                info = await self.api.quest_info(quest_id)
+            if isinstance(cached, dict):
+                quests[quest_id] = compact_quest_info(
+                    cached, detail_chars=self.limits.quest_detail_chars
+                )
+            if isinstance(info, dict) and info.get("result") == "read":
+                quests[quest_id] = compact_quest_info(
+                    info, detail_chars=self.limits.quest_detail_chars
+                )
+                quest_targets[quest_id] = quest_target_summary(info)
+        for quest_id in current_offers:
+            info = all_quests.get(quest_id)
+            if isinstance(info, dict):
+                quests[quest_id] = compact_quest_info(
+                    info, detail_chars=self.limits.quest_detail_chars
+                )
+        # quest_info may have arrived above. Recompute once its objective counters
+        # are available so a reconnect cannot expose a stale complete=false flag to
+        # this turn while the next turn sees the completion.
+        quest_log = self.api.quest_log
         mails = sorted(
             self.api.mails.values(),
             key=lambda letter: letter.get("t", 0) if isinstance(letter, dict) else 0,
-        )[-30:]
+        )[-5:]
         return {
             "me": me,
             "nearby": nearby,
             "visible_quest_givers": quest_givers,
-            "current_quest_offers": list(dict.fromkeys(current_offers)),
+            "current_quest_offers": current_offers,
             "quests": quests,
             "quest_targets": quest_targets,
-            "quest_log": self.api.quest_log,
+            "quest_log": quest_log,
             "inventory": self.api.inventory,
             "party": self.api.party,
             "raid_targets": self.api.raid_targets,
-            "dialog": self.api.dialog,
+            "dialog": compact_dialog(dialog),
             "mails": mails,
         }
 
     async def _context(self) -> tuple[dict, float, float, dict]:
         client_state = await self._client_state()
+        self._remember_journal_locations()
+        active_quests = active_quest_summaries(client_state)
         until = time.time()
         since = self.memory.journal_cursor or 0.0
         events = self.api.journal(since=since, until=until)
-        summary = summarize_events(events)
+        summary = summarize_events(events, limit=self.limits.context_notable_events)
+        late_progress = _event_progress_changes(events)
+        if late_progress:
+            self.memory.augment_latest_episode_progress(late_progress)
+        episode_history = self.memory.recent_episodes(
+            max(self.limits.episode_context, self.limits.objective_stall_runs)
+        )
+        recent_episodes = [
+            {
+                "turn": episode["turn"],
+                "intent": _clip_text(episode.get("intent", ""), 200),
+                "observation": _compact_episode_observation(episode.get("summary")),
+                "report": compact_policy_report(episode.get("report")),
+            }
+            for episode in episode_history[-self.limits.episode_context :]
+        ]
+        stuck = analyze_stuck_episodes(
+            episode_history,
+            no_progress_runs=self.limits.stuck_no_progress_runs,
+            repeated_policy_runs=self.limits.stuck_repeated_policy_runs,
+            objective_stall_runs=self.limits.objective_stall_runs,
+            fallback_intent=self.memory.strategy.get("intent", ""),
+            active_objective=bool(active_quests),
+        )
+        memories = []
+        seen_memories = set()
+        for item in reversed(self.memory.recent_memories(self.limits.memory_context * 3)):
+            text = _clip_text(item.get("text", ""), self.limits.memory_chars)
+            if not text or text in seen_memories:
+                continue
+            seen_memories.add(text)
+            memories.append({**item, "text": text})
+            if len(memories) >= self.limits.memory_context:
+                break
+        memories.reverse()
+        skills = [
+            {
+                "name": skill.get("name", ""),
+                "description": _clip_text(
+                    skill.get("description", ""), self.limits.skill_description_chars
+                ),
+                "parameters": skill.get("parameters", []),
+                "successes": skill.get("successes", 0),
+                "failures": skill.get("failures", 0),
+                "last_used": skill.get("last_used"),
+                "last_reason": _clip_text(skill.get("last_reason") or "", 160),
+            }
+            for skill in self.memory.list_skills(self.limits.skill_context)
+        ]
+        blocked_skill_reasons = set()
+        if stuck.get("stuck"):
+            blocked_skill_reasons.add("stuck_no_progress")
+        if active_quests:
+            blocked_skill_reasons.add("active_quest_priority")
+        if any(quest.get("complete") for quest in active_quests):
+            blocked_skill_reasons.add("turn_in_required")
+        if self._close_available_quest_giver() is not None:
+            blocked_skill_reasons.add("quest_giver_interaction_required")
+        blocked_skill_reasons.add("invalid_source")
+        if blocked_skill_reasons:
+            skills = [
+                skill for skill in skills if skill.get("last_reason") not in blocked_skill_reasons
+            ]
         context = {
             "goal": self.goal,
             "turn": self.memory.turn + 1,
             "character": self.client.character.name if self.client.character is not None else None,
+            "initial_position": self.memory.initial_position,
+            "last_quest_giver": self.memory.last_quest_giver,
+            "active_quests": active_quests,
             "strategy": self.memory.strategy,
-            "memories": self.memory.recent_memories(self.limits.memory_context),
-            "skills": self.memory.list_skills(self.limits.skill_context),
-            "recent_episodes": [
-                {
-                    "turn": episode["turn"],
-                    "summary": episode["summary"],
-                    "report": episode["report"],
-                }
-                for episode in self.memory.recent_episodes(self.limits.episode_context)
-            ],
+            "memories": memories,
+            "skills": skills,
+            "recent_episodes": recent_episodes,
+            "stuck_analysis": stuck,
             "observations": {"since": since, "until": until, "summary": summary},
             "client_state": client_state,
-            "last_policy_report": self.last_report,
-            "previous_model_error": self.memory.last_model_error,
+            "last_policy_report": compact_policy_report(self.last_report),
+            "previous_model_error": _clip_text(self.memory.last_model_error or "", 600) or None,
         }
         return context, since, until, summary
 
@@ -708,6 +1565,10 @@ class AgentRunner:
         events = self.api.journal(kinds=kinds, since=query_since, until=query_until)
         limit = min(query["limit"], self.limits.max_query_events)
         selected = events[-limit:]
+        selected = [
+            event if event.get("kind") in ("chat", "policy_log") else _compact_event(event)
+            for event in selected
+        ]
         return {
             "reason": query.get("reason", ""),
             "since": query_since,
@@ -719,39 +1580,400 @@ class AgentRunner:
 
     async def _model_exchange(self) -> _Exchange:
         context, since, until, summary = await self._context()
+        system = system_prompt()
+        client_state = context.get("client_state") or {}
+        me = client_state.get("me") or {}
+        dead = me.get("dead") is True
+        stuck = context.get("stuck_analysis") or {}
+        feedback = {}
+        if (stuck.get("stuck") or stuck.get("objective_stalled")) and not dead:
+            feedback.update(
+                {
+                    "last_intent": stuck.get("last_intent", ""),
+                    "last_report": stuck.get("last_report", ""),
+                    "consecutive_no_progress": stuck.get("consecutive_no_progress", 0),
+                    "repeated_policy": stuck.get("repeated_policy", False),
+                    "objective_stalled": stuck.get("objective_stalled", False),
+                    "objective_no_progress": stuck.get("objective_no_progress", 0),
+                    "suggestions": stuck.get("suggestions", []),
+                }
+            )
+        if context.get("previous_model_error") and not dead:
+            feedback["previous_model_error"] = context["previous_model_error"]
+        last_report = context.get("last_policy_report") or {}
+        diagnosis = diagnose_policy_report(last_report)
+        if not dead and diagnosis:
+            feedback["diagnosis"] = diagnosis
+        if feedback:
+            feedback["last_policy_result"] = last_report.get("result")
+            counts = ((context.get("observations") or {}).get("summary") or {}).get("counts") or {}
+            feedback["recent_action_counts"] = {
+                kind: int(counts.get(kind, 0))
+                for kind in ("attack_started", "cast_started", "loot_opened", "xp_gained")
+                if counts.get(kind)
+            } or {"attack_started": 0, "cast_started": 0, "loot_opened": 0}
+            ranked_spells = [
+                spell.get("name")
+                for spell in me.get("spellbook", [])
+                if isinstance(spell, dict)
+                and spell.get("name")
+                and str(spell.get("rank") or "").startswith("Rank")
+            ]
+            if ranked_spells:
+                feedback["ranked_spells"] = ranked_spells[:12]
+        active = context.get("active_quests") or []
+        if dead:
+            current_map = me.get("map")
+            last_giver = context.get("last_quest_giver")
+            initial = context.get("initial_position")
+            safe = None
+            if (
+                isinstance(last_giver, dict)
+                and last_giver.get("available") is True
+                and last_giver.get("map") == current_map
+            ):
+                safe = last_giver
+            elif isinstance(initial, dict) and initial.get("map") == current_map:
+                safe = initial
+            policy_lines = [
+                "async def policy(g):",
+                "    if not g.me['dead']:",
+                "        return {'result': 'alive'}",
+                "    await g.release_spirit()",
+                "    healer = g.nearest(name='Spirit Healer', radius=150)",
+                "    corpse = await g.corpse_query()",
+                "    if healer is not None and (",
+                "        corpse.get('result') != 'found'",
+                "        or corpse.get('distance_yards', 999) > 150",
+                "    ):",
+                "        p = healer['position']",
+                "        moved = await g.move_to(p['x'], p['y'], p['z'])",
+                "        if moved['result'] != 'arrived':",
+                "            return moved",
+                "        return await g.spirit_heal(healer)",
+                "    if corpse.get('result') == 'found' and corpse.get('map') == g.me['map']:",
+                "        moved = await g.move_to(corpse['x'], corpse['y'], corpse['z'])",
+                "        if moved['result'] != 'arrived':",
+                "            return moved",
+                "        revived = await g.reclaim_corpse()",
+                "        if revived.get('result') == 'resurrected':",
+            ]
+            if safe is not None:
+                policy_lines.append(
+                    f"            return await g.move_to({safe['x']}, {safe['y']}, {safe['z']})"
+                )
+            policy_lines.extend(
+                [
+                    "        return revived",
+                    "    return corpse",
+                ]
+            )
+            system += (
+                "\n\nYOU ARE DEAD:\n"
+                "Death recovery overrides every quest and exploration goal. Use this exact "
+                "policy with timeout 120. It prefers a visible Spirit Healer when the corpse "
+                "is distant, otherwise reclaims the corpse and retreats to the remembered "
+                "safe location.\n" + "\n".join(policy_lines)
+            )
+        elif active:
+            lines = [
+                "\n\nACTIVE QUEST PRIORITY:",
+                "You already have accepted quests. Work on these objectives before searching "
+                "for yellow_exclamation quest givers or accepting more work:",
+            ]
+            last_giver = context.get("last_quest_giver")
+            current_map = me.get("map")
+            for quest in active[:10]:
+                line = f"- Quest {quest['quest_id']} "
+                if quest.get("title"):
+                    line += f"{quest['title']}: "
+                line += quest.get("objective_text") or "Read g.quest_info for the objective."
+                if quest.get("complete"):
+                    line += " [objectives complete; turn in]"
+                if quest.get("speak_with"):
+                    names = quest["speak_with"]
+                    line += f" Speak with: {', '.join(names)}."
+                    if (
+                        isinstance(last_giver, dict)
+                        and last_giver.get("name") in names
+                        and last_giver.get("map") == current_map
+                        and all(
+                            isinstance(last_giver.get(axis), (int, float))
+                            for axis in ("x", "y", "z")
+                        )
+                    ):
+                        line += (
+                            f" This client last observed {last_giver['name']} at "
+                            f"({last_giver['x']}, {last_giver['y']}, {last_giver['z']})."
+                        )
+                if quest.get("kill_targets"):
+                    ids = ", ".join(
+                        f"{target['creature_id']} x{target['count']}"
+                        for target in quest["kill_targets"]
+                    )
+                    line += f" Kill creature entries: {ids}."
+                if quest.get("item_targets"):
+                    ids = ", ".join(
+                        f"{target['item_id']} x{target['count']}"
+                        for target in quest["item_targets"]
+                    )
+                    line += f" Required item entries: {ids}."
+                lines.append(line)
+            system += "\n".join(lines)
+            completed = [quest for quest in active if quest.get("complete")]
+            if completed:
+                turn_in_lines = [
+                    "\n\nTURN IN REQUIRED:",
+                    "The following accepted quest objectives are complete. Traveling to the "
+                    "named turn-in NPC is part of the hand-in; continue moving or searching if "
+                    "the NPC is outside current view. Do not stop at combat, looting or unrelated "
+                    "quests first:",
+                ]
+                for quest in completed:
+                    names = ", ".join(quest.get("speak_with") or []) or "the quest turn-in NPC"
+                    turn_in_lines.append(
+                        f"- Quest {quest['quest_id']} {quest.get('title', '')}: "
+                        f"speak with {names}, call complete_quest, then choose_reward when offered."
+                    )
+                system += "\n".join(turn_in_lines)
+                visible_names = {
+                    unit.get("name")
+                    for unit in client_state.get("visible_quest_givers", [])
+                    if isinstance(unit, dict)
+                }
+                if (
+                    isinstance(last_giver, dict)
+                    and last_giver.get("name") not in visible_names
+                    and last_giver.get("map") == current_map
+                    and all(
+                        isinstance(last_giver.get(axis), (int, float)) for axis in ("x", "y", "z")
+                    )
+                ):
+                    system += (
+                        "\n\nOUT-OF-VIEW TURN-IN TARGET:\n"
+                        f"This client previously observed {last_giver.get('name')} at "
+                        f"({last_giver['x']}, {last_giver['y']}, {last_giver['z']}), but that NPC "
+                        "is not in current view. Use the remembered coordinates to travel there, "
+                        "then talk and finish the hand-in."
+                    )
+        else:
+            available_visible = [
+                unit
+                for unit in client_state.get("visible_quest_givers", [])
+                if unit.get("quest_marker") == "yellow_exclamation"
+            ]
+            current_map = (client_state.get("me") or {}).get("map")
+            fallback = None
+            description = ""
+            last_giver = context.get("last_quest_giver")
+            initial = context.get("initial_position")
+            if (
+                isinstance(last_giver, dict)
+                and last_giver.get("available") is True
+                and last_giver.get("map") == current_map
+            ):
+                fallback = last_giver
+                description = f"last observed quest giver {last_giver.get('name', '')}".strip()
+            elif isinstance(initial, dict) and initial.get("map") == current_map:
+                fallback = initial
+                description = "observed starting position"
+            if available_visible:
+                giver = min(available_visible, key=lambda unit: unit.get("distance", math.inf))
+                system += (
+                    "\n\nAVAILABLE QUEST GIVER:\n"
+                    f"{giver.get('name', 'A quest giver')} is visible with yellow_exclamation, "
+                    "and g.me['dead'] is false. Do not run death recovery. Use the quest pickup "
+                    "template: move to this giver, call talk_to(npc), inspect the returned "
+                    "quests list or quest_id, and accept an unaccepted quest."
+                )
+            elif fallback is not None:
+                system += (
+                    "\n\nNO QUEST GIVER VISIBLE:\n"
+                    "No active quest or yellow_exclamation giver is visible. Return to your "
+                    f"{description} with this policy:\n"
+                    "async def policy(g):\n"
+                    f"    return await g.move_to({fallback['x']}, {fallback['y']}, "
+                    f"{fallback['z']})"
+                )
+        if feedback:
+            system += (
+                "\n\nCURRENT HOST FEEDBACK (highest priority for this decision):\n"
+                + json.dumps(feedback, ensure_ascii=False)
+                + "\nCorrect the reported error explicitly. Do not repeat a rejected or "
+                "objective-stalled policy; adapt using the latest client observations."
+            )
         messages = [
-            {"role": "system", "content": system_prompt()},
+            {"role": "system", "content": system},
             {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
         ]
         for _ in range(self.limits.max_queries_per_call + 1):
             reply = await self.backend.complete(messages)
+            if reply.finish_reason == "length":
+                raise DecisionError(
+                    "model reply hit the output token limit. Return a shorter JSON object and "
+                    "a simpler policy with every bracket and quote closed.",
+                    journal_until=until,
+                )
             try:
                 decision = parse_decision(reply.content)
             except DecisionError as exc:
-                raise DecisionError(f"{exc}; raw reply: {reply.content[:1000]}") from exc
+                raise DecisionError(
+                    _clip_text(f"{exc}; raw reply: {reply.content}", 900),
+                    journal_until=until,
+                ) from exc
             if decision.action not in ("query_journal", "inspect_skill"):
-                return _Exchange(since, until, summary, decision)
+                return _Exchange(
+                    since,
+                    until,
+                    summary,
+                    decision,
+                    context.get("stuck_analysis") or {},
+                    context.get("active_quests") or [],
+                )
             if decision.action == "query_journal":
                 tool_name = "journal_query"
                 result = self._query_journal(decision.query, since, until)
             else:
                 tool_name = "skill_inspection"
                 skill = self.memory.get_skill(decision.skill_name)
-                result = (
-                    {"found": False, "name": decision.skill_name}
-                    if skill is None
-                    else {
+                if skill is None:
+                    result = {"found": False, "name": decision.skill_name}
+                else:
+                    source = str(skill.get("source", ""))
+                    result = {
                         "found": True,
                         **skill,
+                        "source": _clip_text(source, self.limits.max_inspect_skill_chars),
                     }
-                )
+                    if len(source) > self.limits.max_inspect_skill_chars:
+                        result["source_truncated"] = True
             messages.extend(
                 [
                     {"role": "assistant", "content": reply.content},
                     {"role": "user", "content": json.dumps({tool_name: result})},
                 ]
             )
-        raise DecisionError("model exceeded the tool-query limit without choosing a policy")
+        raise DecisionError(
+            "model exceeded the tool-query limit without choosing a policy",
+            journal_until=until,
+        )
+
+    def _progress_snapshot(self) -> dict:
+        """Capture client-observed state that counts as meaningful game progress."""
+        me = self.api.me or {}
+        position = self.client.position
+        quest_log = []
+        for quest_id, quest in sorted(self.api.quest_log.items()):
+            quest_log.append(
+                (
+                    int(quest_id),
+                    bool(quest.get("complete")),
+                    bool(quest.get("failed")),
+                    tuple(int(count) for count in quest.get("counts") or ()),
+                )
+            )
+        inventory = sorted(
+            (item.get("guid"), item.get("entry"), item.get("type"), item.get("count"))
+            for item in self.api.inventory
+            if isinstance(item, dict)
+        )
+        return {
+            "map": self.client.map_id,
+            "position": ((position.x, position.y, position.z) if position is not None else None),
+            "quest_log": tuple(quest_log),
+            "xp": int(me.get("xp") or 0),
+            "level": int(me.get("level") or 0),
+            "inventory": tuple(inventory),
+            "alive": not self.client.dead,
+            "journal_marker": self.client.journal.events[-1]
+            if self.client.journal.events
+            else None,
+        }
+
+    def _events_after_marker(self, marker: dict | None) -> list[dict]:
+        events = list(self.client.journal.events)
+        if marker is None:
+            return events
+        for index in range(len(events) - 1, -1, -1):
+            if events[index] is marker:
+                return events[index + 1 :]
+        return events
+
+    def _recent_progress_positions(self) -> list[tuple[object, tuple[float, float, float]]]:
+        positions = []
+        for episode in self.memory.recent_episodes(self.limits.oscillation_history):
+            report = episode.get("report")
+            progress = report.get("progress") if isinstance(report, dict) else None
+            if not isinstance(progress, dict):
+                continue
+            map_id = progress.get("end_map")
+            position = progress.get("end_position")
+            if (
+                map_id is not None
+                and isinstance(position, list)
+                and len(position) == 3
+                and all(isinstance(value, (int, float)) for value in position)
+            ):
+                positions.append((map_id, tuple(float(value) for value in position)))
+        return positions
+
+    def _progress_delta(self, before: dict, after: dict) -> dict:
+        changes = []
+        moved_yards = 0.0
+        oscillation = False
+        if before["map"] != after["map"]:
+            changes.append("map")
+        elif before["position"] is not None and after["position"] is not None:
+            moved_yards = math.dist(before["position"], after["position"])
+            if moved_yards >= self.limits.progress_move_yards:
+                changes.append("position")
+                recent = self._recent_progress_positions()
+                older = recent[:-1]
+                if any(
+                    map_id == after["map"]
+                    and math.dist(position, after["position"])
+                    <= self.limits.oscillation_radius_yards
+                    for map_id, position in older
+                ):
+                    changes.remove("position")
+                    oscillation = True
+        if before["quest_log"] != after["quest_log"]:
+            changes.append("quest_log")
+        if before["xp"] != after["xp"] or before["level"] != after["level"]:
+            changes.append("xp")
+        if before["inventory"] != after["inventory"]:
+            changes.append("inventory")
+        observed = self._events_after_marker(before["journal_marker"])
+        for change in _event_progress_changes(observed):
+            if change not in changes:
+                changes.append(change)
+        if not before["alive"] and after["alive"]:
+            changes.append("revived")
+        return {
+            "changed": bool(changes),
+            "changes": changes,
+            "moved_yards": round(moved_yards, 2),
+            "oscillation": oscillation,
+            "end_map": after["map"],
+            "end_position": (
+                [round(value, 2) for value in after["position"]]
+                if after["position"] is not None
+                else None
+            ),
+        }
+
+    async def _settle_after_policy(self) -> None:
+        """Wait briefly for ordered world updates before judging progress."""
+        conn = self.client.conn
+        if (
+            conn is None
+            or self.client.closed.is_set()
+            or self.client.guid is None
+            or not hasattr(conn, "send")
+        ):
+            return
+        with contextlib.suppress(ClientError, ConnectionError, TimeoutError):
+            await self.client.sync(timeout=2.0)
 
     async def _run_policy(self, decision: AgentDecision, *, source: str | None = None) -> dict:
         watcher = _AttentionWatcher(
@@ -835,6 +2057,9 @@ class AgentRunner:
                     last_report=self.last_report,
                     strategy=self.memory.strategy,
                 )
+            await self._refresh_visibility_if_needed()
+            if self.client.closed.is_set():
+                continue
             if stop_when is not None and stop_when():
                 self._set_activity("stopped")
                 return AgentResult(
@@ -866,7 +2091,18 @@ class AgentRunner:
                 )
             except DecisionError as exc:
                 calls += 1
-                self.memory.set_model_error(str(exc))
+                self.memory.set_model_error(_clip_text(str(exc), 900))
+                if exc.journal_until is not None:
+                    self.memory.advance_journal_cursor(exc.journal_until)
+                self.client.journal.record("model_reply_rejected", reason=_clip_text(str(exc), 240))
+                continue
+            except (ClientError, ConnectionError, TimeoutError, RuntimeError) as exc:
+                self._set_activity("paused_world")
+                self.client.journal.record(
+                    "agent_waiting_for_world", error=_clip_text(f"{type(exc).__name__}: {exc}", 240)
+                )
+                await asyncio.sleep(retry)
+                retry = min(retry * 2, self.limits.inference_retry_max)
                 continue
 
             calls += 1
@@ -876,6 +2112,23 @@ class AgentRunner:
                 paused = False
             decision = exchange.decision
             if decision.action == "finish":
+                required_level = required_goal_level(self.goal)
+                observed_level = int((self.api.me or {}).get("level") or 0)
+                if required_level is not None and observed_level < required_level:
+                    error = (
+                        f"finish rejected: the goal requires level {required_level}, while this "
+                        f"client currently observes level {observed_level}. Continue playing and "
+                        "keep working toward the stated goal."
+                    )
+                    self.memory.set_model_error(error)
+                    self.memory.advance_journal_cursor(exchange.until)
+                    self.client.journal.record(
+                        "finish_rejected",
+                        observed_level=observed_level,
+                        required_level=required_level,
+                        summary=_clip_text(decision.summary, 240),
+                    )
+                    continue
                 self._set_activity("finished", decision=decision)
                 return AgentResult(
                     reason="model_finished",
@@ -890,11 +2143,15 @@ class AgentRunner:
             if decision.action == "run_skill":
                 skill = self.memory.get_skill(decision.skill_name)
                 if skill is None:
-                    error = f"skill not found: {decision.skill_name}"
-                    self.memory.set_model_error(error)
-                    self.client.journal.record(
-                        "skill_rejected", name=decision.skill_name, reason=error
+                    detail = f"skill not found: {decision.skill_name}"
+                    self.memory.set_model_error(
+                        "That saved skill is not available. Choose a skill listed in the current "
+                        "context or write a new run_policy for the current state."
                     )
+                    self.client.journal.record(
+                        "skill_rejected", name=decision.skill_name, reason=detail
+                    )
+                    self.memory.advance_journal_cursor(exchange.until)
                     continue
                 expected = set(skill["parameters"])
                 supplied = set((decision.params or {}).keys())
@@ -907,9 +2164,150 @@ class AgentRunner:
                     self.client.journal.record(
                         "skill_rejected", name=decision.skill_name, reason=error
                     )
+                    self.memory.advance_journal_cursor(exchange.until)
                     continue
-                executed_source = skill["source"]
+                try:
+                    validated_skill = validate_skill(
+                        SkillDraft(
+                            name=skill["name"],
+                            description=skill["description"],
+                            parameters=tuple(skill["parameters"]),
+                            source=skill["source"],
+                        )
+                    )
+                except ValueError as exc:
+                    detail = f"skill {decision.skill_name} is invalid: {exc}"
+                    self.memory.set_model_error(
+                        "A saved skill failed validation and will no longer be offered. Write a "
+                        "fresh run_policy for the current observations instead of retrying it."
+                    )
+                    self.memory.record_skill_result(
+                        decision.skill_name, reason="invalid_source", success=False
+                    )
+                    self.client.journal.record(
+                        "skill_rejected", name=decision.skill_name, reason=detail
+                    )
+                    self.memory.advance_journal_cursor(exchange.until)
+                    continue
+                executed_source = validated_skill.source
 
+            policy_source = executed_source or decision.policy
+            fingerprint = policy_fingerprint(decision, policy_source)
+            close_giver = self._close_available_quest_giver()
+            if close_giver is not None and not any(
+                token in policy_source for token in ("talk_to", "accept_quest")
+            ):
+                error = (
+                    "You are alive and within 10 yards of available quest giver "
+                    f"{close_giver.get('name', 'unknown')}. This policy must call g.talk_to(giver) "
+                    "and then accept an offered quest not in g.quest_log; do not only move or "
+                    "run death recovery."
+                )
+                self.memory.set_model_error(error)
+                if skill is not None:
+                    self.memory.record_skill_result(
+                        skill["name"], reason="quest_giver_interaction_required", success=False
+                    )
+                self.client.journal.record(
+                    "quest_giver_interaction_rejected",
+                    intent=decision.intent,
+                    giver=close_giver.get("name", ""),
+                    skill=skill["name"] if skill is not None else None,
+                )
+                self.memory.advance_journal_cursor(exchange.until)
+                continue
+            if (
+                not self.client.dead
+                and exchange.active_quests
+                and not policy_addresses_active_quests(policy_source, exchange.active_quests)
+            ):
+                active_text = "; ".join(
+                    f"{quest['quest_id']} {quest.get('title', '')}: "
+                    f"{quest.get('objective_text', '')}"
+                    for quest in exchange.active_quests[:5]
+                )
+                error = (
+                    "active quest priority rejected this policy. You already have accepted "
+                    f"quests ({_clip_text(active_text, 500)}). Work on one of those objectives. "
+                    "Reference g.quest_targets, an active quest id, its target name, or a "
+                    "complete/attack/loot action instead of searching for new quests."
+                )
+                self.memory.set_model_error(error)
+                if skill is not None:
+                    self.memory.record_skill_result(
+                        skill["name"], reason="active_quest_priority", success=False
+                    )
+                self.client.journal.record(
+                    "policy_quest_priority_rejected",
+                    intent=decision.intent,
+                    active_quest_ids=[quest["quest_id"] for quest in exchange.active_quests],
+                    skill=skill["name"] if skill is not None else None,
+                )
+                self.memory.advance_journal_cursor(exchange.until)
+                continue
+            completed = [
+                quest
+                for quest in exchange.active_quests
+                if quest.get("complete") and quest.get("speak_with")
+            ]
+            if not self.client.dead and completed:
+                turn_in_names = [
+                    name for quest in completed for name in quest.get("speak_with", [])
+                ]
+                directed_to_turn_in = policy_turns_in_completed(policy_source, completed)
+                if not directed_to_turn_in:
+                    names = ", ".join(dict.fromkeys(turn_in_names))
+                    quest_ids = [quest["quest_id"] for quest in completed]
+                    error = (
+                        f"Quest {quest_ids} is complete. Turn it in to {names} with "
+                        "complete_quest and choose_reward before killing more creatures or "
+                        "exploring. Do not hide the turn-in after an attack, cast or loot "
+                        "branch. Use g.nearest(name=...) with the observed target."
+                    )
+                    self.memory.set_model_error(error)
+                    if skill is not None:
+                        self.memory.record_skill_result(
+                            skill["name"], reason="turn_in_required", success=False
+                        )
+                    self.client.journal.record(
+                        "turn_in_required_rejected",
+                        intent=decision.intent,
+                        quest_ids=quest_ids,
+                        targets=list(dict.fromkeys(turn_in_names)),
+                        skill=skill["name"] if skill is not None else None,
+                    )
+                    self.memory.advance_journal_cursor(exchange.until)
+                    continue
+            latest_episodes = self.memory.recent_episodes(1)
+            latest_fingerprint = (
+                latest_episodes[-1].get("policy_fingerprint", "") if latest_episodes else ""
+            )
+            if (
+                (
+                    exchange.stuck_analysis.get("stuck")
+                    or exchange.stuck_analysis.get("objective_stalled")
+                )
+                and latest_fingerprint
+                and fingerprint == latest_fingerprint
+            ):
+                error = (
+                    "stuck_analysis rejected a repeated policy without objective progress. Do "
+                    "not repeat the same source or skill parameters. Inspect the current quest "
+                    "goal and action results, then choose a different approach."
+                )
+                self.memory.set_model_error(error)
+                if skill is not None:
+                    self.memory.record_skill_result(
+                        skill["name"], reason="stuck_no_progress", success=False
+                    )
+                self.client.journal.record(
+                    "policy_stuck_rejected",
+                    intent=decision.intent,
+                    policy_fingerprint=fingerprint,
+                    skill=skill["name"] if skill is not None else None,
+                )
+                self.memory.advance_journal_cursor(exchange.until)
+                continue
             turn = self.memory.save_strategy(
                 intent=decision.intent,
                 plan=list(decision.plan),
@@ -918,10 +2316,17 @@ class AgentRunner:
             )
             self.memory.add_memories(list(decision.memory_updates))
             self._set_activity("running_policy", decision=decision)
+            before = self._progress_snapshot()
             report = await self._run_policy(decision, source=executed_source)
+            await self._settle_after_policy()
+            report["progress"] = self._progress_delta(before, self._progress_snapshot())
             succeeded = _policy_succeeded(report)
             self.memory.record_episode(
-                summary=exchange.summary, report=report, policy=executed_source or decision.policy
+                summary=exchange.summary,
+                report=report,
+                policy=policy_source,
+                policy_fingerprint=fingerprint,
+                intent=decision.intent,
             )
             if skill is not None:
                 reason = _skill_outcome_reason(report)
@@ -955,6 +2360,8 @@ class AgentRunner:
                 intent=decision.intent,
                 policy_reason=report["reason"],
                 skill=skill["name"] if skill is not None else None,
+                progress_changed=report["progress"]["changed"],
+                progress_changes=report["progress"]["changes"],
             )
             self._set_activity("thinking", decision=decision)
 

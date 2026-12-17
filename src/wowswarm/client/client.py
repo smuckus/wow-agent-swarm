@@ -39,7 +39,7 @@ from wowswarm.client.objects import (
     position_from_block,
 )
 from wowswarm.client.party import PartyMixin
-from wowswarm.client.quests import QuestMixin
+from wowswarm.client.quests import QuestMixin, questgiver_marker
 from wowswarm.client.telemetry import report_loop
 from wowswarm.client.world import Packet, WorldConnection
 from wowswarm.config import ServerSettings
@@ -707,10 +707,15 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
     def nearby(self, radius: float = 50.0) -> list[dict]:
         if self.position is None:
             return []
-        return [
-            o.describe(self.position)
-            for o in self.objects.nearby(self.position, radius, exclude=self.guid)
-        ]
+        observations = []
+        for obj in self.objects.nearby(self.position, radius, exclude=self.guid):
+            observation = obj.describe(self.position)
+            if obj.guid in self.questgiver_statuses:
+                status = self.questgiver_statuses[obj.guid]
+                observation["quest_status"] = status
+                observation["quest_marker"] = questgiver_marker(status)
+            observations.append(observation)
+        return observations
 
     async def sync(self, timeout: float = 10.0) -> None:
         """Wait until the server has handled this client's earlier chat, queries and

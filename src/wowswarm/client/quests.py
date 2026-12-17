@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import enum
+import re
 import struct
 from dataclasses import asdict, dataclass, field, is_dataclass
 
@@ -22,6 +23,68 @@ DIALOG_KINDS = {
     "SMSG_QUESTGIVER_REQUEST_ITEMS": "request_items",
     "SMSG_QUESTGIVER_OFFER_REWARD": "offer_reward",
 }
+
+QUESTGIVER_MARKERS = {
+    "available": "yellow_exclamation",
+    "incomplete": "gray_question_mark",
+    "reward_rep": "blue_question_mark",
+    "reward_old": "yellow_question_mark",
+    "reward2": "yellow_question_mark",
+    "chat": "chat_bubble",
+    "unavailable": "none",
+}
+
+
+def questgiver_marker(status: str) -> str:
+    return QUESTGIVER_MARKERS.get(status, "none")
+
+
+_SPEAK_WITH = re.compile(
+    r"\b(?:(?:speak with|talk to|return to)|deliver\s+[^.,;:]+?\s+to)\s+"
+    r"([A-Z][A-Za-z' -]+?)(?=[.,;:]|$)",
+    re.IGNORECASE,
+)
+
+
+def quest_target_summary(info: dict) -> dict:
+    """Extract actionable targets only from quest data this client received."""
+    text = str(info.get("objective_text", ""))
+    objective_lines = [
+        str(line).strip() for line in info.get("objective_texts", []) if str(line).strip()
+    ]
+    objectives = info.get("objectives", [])
+    kill_targets = []
+    item_targets = []
+    for objective in objectives:
+        if not isinstance(objective, dict):
+            continue
+        if objective.get("creature_id"):
+            kill_targets.append(
+                {
+                    "creature_id": int(objective["creature_id"]),
+                    "count": int(objective.get("kill_count") or 0),
+                }
+            )
+        if objective.get("required_item_id"):
+            item_targets.append(
+                {
+                    "item_id": int(objective["required_item_id"]),
+                    "count": int(objective.get("required_item_count") or 0),
+                }
+            )
+    speak_with = []
+    for part in [text, *objective_lines]:
+        if part:
+            speak_with.extend(match.strip() for match in _SPEAK_WITH.findall(part))
+    return {
+        "objective_text": text,
+        "objective_lines": objective_lines,
+        "speak_with": list(dict.fromkeys(speak_with)),
+        "kill_creature_ids": list(dict.fromkeys(item["creature_id"] for item in kill_targets)),
+        "kill_targets": kill_targets,
+        "required_item_ids": list(dict.fromkeys(item["item_id"] for item in item_targets)),
+        "item_targets": item_targets,
+    }
 
 
 def observation(value):
@@ -141,12 +204,14 @@ class QuestMixin:
         self.quests: dict[int, dict] = {}
         self.dialog: dict | None = None
         self.npc_texts: dict[int, list] = {}
+        self.questgiver_statuses: dict[int, str] = {}
         self._last_quest_log: dict = {}
 
     def _reset_quest_observations(self) -> None:
         self.quests.clear()
         self.dialog = None
         self.npc_texts.clear()
+        self.questgiver_statuses.clear()
         self._last_quest_log = {}
 
     @property
@@ -309,11 +374,10 @@ class QuestMixin:
                 packets.guid_body(guid),
                 lambda p: p.name == "SMSG_QUESTGIVER_STATUS" and p.message.guid == guid,
             )
-            return (
-                {"result": "read", "status": reason_name(p.message.status)}
-                if p
-                else (self._failure("quest_status", "timeout"))
-            )
+            if p is None:
+                return self._failure("quest_status", "timeout")
+            status = self.questgiver_statuses[guid]
+            return {"result": "read", "status": status, "marker": questgiver_marker(status)}
 
     async def accept_quest(self, guid: int, quest: int) -> dict:
         async with self._actions:
@@ -447,7 +511,9 @@ class QuestMixin:
         self.journal.record("quest_info", **observation(m))
 
     def _on_SMSG_QUESTGIVER_STATUS(self, m):
-        self.journal.record("questgiver_status", guid=m.guid, status=reason_name(m.status))
+        status = reason_name(m.status)
+        self.questgiver_statuses[m.guid] = status
+        self.journal.record("questgiver_status", guid=m.guid, status=status)
 
     def _on_SMSG_QUESTGIVER_QUEST_COMPLETE(self, m):
         self.journal.record("quest_rewarded", **observation(m))

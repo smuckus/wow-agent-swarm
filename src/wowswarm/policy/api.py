@@ -12,6 +12,8 @@ from functools import wraps
 
 from wowswarm.client.client import HeadlessClient
 from wowswarm.client.objects import F
+from wowswarm.client.quests import quest_target_summary
+from wowswarm.client.spells import describe_spells
 
 ACTIONS = frozenset(
     [
@@ -44,6 +46,10 @@ ACTIONS = frozenset(
         "use_item",
         "accept_invite",
         "decline_invite",
+        "release_spirit",
+        "corpse_query",
+        "reclaim_corpse",
+        "spirit_heal",
     ]
 )
 
@@ -75,6 +81,34 @@ def _coerce_guid_arguments(function, args, kwargs):
     return bound.args, bound.kwargs
 
 
+def _objectives_satisfied(status: dict, info: dict, inventory: list[dict]) -> bool:
+    objectives = info.get("objectives")
+    if not isinstance(objectives, list):
+        return False
+    counts = status.get("counts") or []
+    has_requirement = False
+    for index, objective in enumerate(objectives[:4]):
+        if not isinstance(objective, dict):
+            continue
+        kill_required = int(objective.get("kill_count") or 0)
+        if kill_required > 0:
+            has_requirement = True
+            if index >= len(counts) or int(counts[index] or 0) < kill_required:
+                return False
+        item_required = int(objective.get("required_item_count") or 0)
+        if item_required > 0:
+            has_requirement = True
+            item_id = int(objective.get("required_item_id") or 0)
+            item_count = sum(
+                int(item.get("count") or 0)
+                for item in inventory
+                if item_id and int(item.get("entry") or 0) == item_id
+            )
+            if item_count < item_required:
+                return False
+    return has_requirement
+
+
 class GameAPI:
     """Construct in trusted host code, then pass the facade to handwritten policies."""
 
@@ -91,17 +125,30 @@ class GameAPI:
         data["position"] = c.position.rounded() if c.position else None
         data["map"] = c.map_id
         data["money"] = obj.fields.get(F.PLAYER_FIELD_COINAGE, 0)
+        data["xp"] = obj.fields.get(F.PLAYER_XP, 0)
+        data["next_level_xp"] = obj.fields.get(F.PLAYER_NEXT_LEVEL_XP, 0)
+        data["dead"] = self._client.dead
         data["spells"] = sorted(c.spells)
+        data["spellbook"] = describe_spells(data["spells"])
         return copy.deepcopy(data)
 
     def nearby(self, radius=50.0, **filters):
         observations = self._client.nearby(radius)
         if filters:
-            observations = [
-                observation
-                for observation in observations
-                if all(observation.get(field) == value for field, value in filters.items())
-            ]
+
+            def matches(observation):
+                for field, value in filters.items():
+                    if field == "npc_flags" and isinstance(value, int) and value > 0:
+                        if int(observation.get(field) or 0) & value != value:
+                            return False
+                    elif isinstance(value, (list, tuple, set, frozenset)):
+                        if observation.get(field) not in value:
+                            return False
+                    elif observation.get(field) != value:
+                        return False
+                return True
+
+            observations = [observation for observation in observations if matches(observation)]
         return copy.deepcopy(observations)
 
     def nearest(self, *, name=None, type=None, radius=50.0, **filters):
@@ -117,11 +164,34 @@ class GameAPI:
 
     @property
     def quest_log(self):
-        return copy.deepcopy(self._client.quest_log)
+        log = copy.deepcopy(self._client.quest_log)
+        inventory = self._client.inventory
+        quests = self._client.quests
+        for quest_id, status in log.items():
+            info = quests.get(quest_id)
+            if isinstance(info, dict) and _objectives_satisfied(status, info, inventory):
+                status["complete"] = True
+        return log
 
     @property
     def quests(self):
-        return copy.deepcopy(self._client.quests)
+        quests = copy.deepcopy(self._client.quests)
+        for quest_id in self._client.quest_log:
+            info = quests.get(quest_id)
+            if isinstance(info, dict):
+                for key, value in quest_target_summary(info).items():
+                    info.setdefault(key, value)
+        return quests
+
+    @property
+    def quest_targets(self):
+        quests = self._client.quests
+        targets = {}
+        for quest_id in self._client.quest_log:
+            info = quests.get(quest_id)
+            if isinstance(info, dict):
+                targets[quest_id] = quest_target_summary(info)
+        return copy.deepcopy(targets)
 
     @property
     def dialog(self):
@@ -235,6 +305,7 @@ SNAPSHOTS = frozenset(
     [
         "me",
         "quests",
+        "quest_targets",
         "quest_log",
         "dialog",
         "mails",

@@ -27,7 +27,8 @@ class InferenceSettings:
     api_key: str = ""
     timeout: float = 180.0
     temperature: float = 0.2
-    max_tokens: int = 4096
+    max_tokens: int = 2048
+    json_mode: bool = True
     reasoning_effort: str | None = None
 
     @classmethod
@@ -40,6 +41,8 @@ class InferenceSettings:
             timeout=float(env.get("WOWSWARM_INFERENCE_TIMEOUT", cls.timeout)),
             temperature=float(env.get("WOWSWARM_MODEL_TEMPERATURE", cls.temperature)),
             max_tokens=int(env.get("WOWSWARM_MODEL_MAX_TOKENS", cls.max_tokens)),
+            json_mode=env.get("WOWSWARM_MODEL_JSON_MODE", "1").strip().lower()
+            not in ("0", "false", "no", "off"),
             reasoning_effort=env.get("WOWSWARM_MODEL_REASONING_EFFORT", cls.reasoning_effort or "")
             or None,
         )
@@ -50,6 +53,7 @@ class ModelReply:
     content: str
     model: str | None = None
     usage: dict = field(default_factory=dict)
+    finish_reason: str | None = None
 
 
 class ModelBackend(Protocol):
@@ -90,6 +94,8 @@ class OpenAICompatibleBackend:
         }
         if self.settings.reasoning_effort:
             body["reasoning_effort"] = self.settings.reasoning_effort
+        if self.settings.json_mode:
+            body["response_format"] = {"type": "json_object"}
         headers = {"Content-Type": "application/json"}
         if self.settings.api_key:
             headers["Authorization"] = f"Bearer {self.settings.api_key}"
@@ -124,6 +130,11 @@ class OpenAICompatibleBackend:
             content=content,
             model=payload.get("model"),
             usage=payload.get("usage") if isinstance(payload.get("usage"), dict) else {},
+            finish_reason=(
+                choice.get("finish_reason")
+                if isinstance(choice.get("finish_reason"), str)
+                else None
+            ),
         )
 
     async def complete(self, messages: list[dict]) -> ModelReply:

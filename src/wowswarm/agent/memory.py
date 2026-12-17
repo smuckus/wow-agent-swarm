@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import keyword
 import re
@@ -50,6 +51,35 @@ def validate_skill(skill: SkillDraft) -> SkillDraft:
     source = skill.source.strip()
     if "async def policy" not in source or len(source) > 100_000:
         raise ValueError("skill source must define async def policy and fit the source limit")
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        raise ValueError(f"skill source is not valid Python: {exc.msg}") from exc
+    policies = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "policy"
+    ]
+    if len(policies) != 1:
+        raise ValueError("skill source must define exactly one top-level async def policy")
+    policy = policies[0]
+    arguments = policy.args
+    if (
+        arguments.posonlyargs
+        or arguments.kwonlyargs
+        or arguments.vararg
+        or arguments.kwarg
+        or arguments.defaults
+        or arguments.kw_defaults
+    ):
+        raise ValueError("skill policy must use plain positional parameters")
+    actual = tuple(argument.arg for argument in arguments.args)
+    expected = ("g", *parameters)
+    if actual != expected:
+        raise ValueError(
+            f"skill policy signature is policy({', '.join(actual)}), expected "
+            f"policy({', '.join(expected)})"
+        )
     return SkillDraft(name, description, parameters, source + "\n")
 
 
@@ -83,7 +113,9 @@ class AgentMemory:
                 turn INTEGER NOT NULL,
                 summary TEXT NOT NULL,
                 report TEXT NOT NULL,
-                policy TEXT NOT NULL DEFAULT ''
+                policy TEXT NOT NULL DEFAULT '',
+                policy_fingerprint TEXT NOT NULL DEFAULT '',
+                intent TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS skills (
                 name TEXT PRIMARY KEY,
@@ -103,6 +135,14 @@ class AgentMemory:
         if "policy" not in columns:
             self._connection.execute(
                 "ALTER TABLE episodes ADD COLUMN policy TEXT NOT NULL DEFAULT ''"
+            )
+        if "policy_fingerprint" not in columns:
+            self._connection.execute(
+                "ALTER TABLE episodes ADD COLUMN policy_fingerprint TEXT NOT NULL DEFAULT ''"
+            )
+        if "intent" not in columns:
+            self._connection.execute(
+                "ALTER TABLE episodes ADD COLUMN intent TEXT NOT NULL DEFAULT ''"
             )
         self._connection.commit()
 
@@ -158,6 +198,31 @@ class AgentMemory:
     def journal_cursor(self) -> float:
         return float(self._get("journal_cursor", 0.0))
 
+    @property
+    def initial_position(self) -> dict | None:
+        value = self._get("initial_position", None)
+        return value if isinstance(value, dict) else None
+
+    def remember_initial_position(self, position: dict) -> None:
+        if self.initial_position is not None:
+            return
+        self._set("initial_position", position)
+        self._connection.commit()
+
+    @property
+    def last_quest_giver(self) -> dict | None:
+        value = self._get("last_quest_giver", None)
+        return value if isinstance(value, dict) else None
+
+    def remember_quest_giver(self, giver: dict) -> None:
+        self._set("last_quest_giver", giver)
+        self._connection.commit()
+
+    def advance_journal_cursor(self, cursor: float) -> None:
+        """Do not replay the same observation interval after a rejected model reply."""
+        self._set("journal_cursor", max(self.journal_cursor, float(cursor)))
+        self._connection.commit()
+
     def set_model_error(self, error: str | None) -> None:
         self._set("last_model_error", error)
         self._connection.commit()
@@ -188,15 +253,27 @@ class AgentMemory:
         ).fetchall()
         return [dict(row) for row in reversed(rows)]
 
-    def record_episode(self, *, summary: dict, report: dict, policy: str = "") -> int:
+    def record_episode(
+        self,
+        *,
+        summary: dict,
+        report: dict,
+        policy: str = "",
+        policy_fingerprint: str = "",
+        intent: str = "",
+    ) -> int:
         cursor = self._connection.execute(
-            "INSERT INTO episodes(created, turn, summary, report, policy) VALUES(?, ?, ?, ?, ?)",
+            "INSERT INTO episodes("
+            "created, turn, summary, report, policy, policy_fingerprint, intent"
+            ") VALUES(?, ?, ?, ?, ?, ?, ?)",
             (
                 time.time(),
                 self.turn,
                 json.dumps(summary, ensure_ascii=False),
                 json.dumps(report, ensure_ascii=False),
                 policy,
+                policy_fingerprint,
+                intent,
             ),
         )
         self._connection.commit()
@@ -204,7 +281,8 @@ class AgentMemory:
 
     def recent_episodes(self, limit: int = 10) -> list[dict]:
         rows = self._connection.execute(
-            "SELECT id, created, turn, summary, report, policy FROM episodes "
+            "SELECT id, created, turn, summary, report, policy, policy_fingerprint, intent "
+            "FROM episodes "
             "ORDER BY id DESC LIMIT ?",
             (max(0, limit),),
         ).fetchall()
@@ -218,6 +296,33 @@ class AgentMemory:
                 }
             )
         return result
+
+    def augment_latest_episode_progress(self, changes: list[str]) -> None:
+        """Attach progress events that arrived just after the last policy returned."""
+        row = self._connection.execute(
+            "SELECT id, report FROM episodes ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return
+        report = json.loads(row["report"])
+        progress = report.get("progress") if isinstance(report, dict) else None
+        if not isinstance(progress, dict):
+            return
+        order = {"map": 0, "position": 1, "quest_log": 2, "xp": 3, "inventory": 4}
+        existing = list(progress.get("changes") or [])
+        combined = sorted(
+            dict.fromkeys([*existing, *changes]),
+            key=lambda change: order.get(change, 99),
+        )
+        if combined == existing:
+            return
+        progress["changes"] = combined
+        progress["changed"] = bool(combined)
+        self._connection.execute(
+            "UPDATE episodes SET report=? WHERE id=?",
+            (json.dumps(report, ensure_ascii=False), row["id"]),
+        )
+        self._connection.commit()
 
     def save_skill(self, skill: SkillDraft) -> None:
         skill = validate_skill(skill)
