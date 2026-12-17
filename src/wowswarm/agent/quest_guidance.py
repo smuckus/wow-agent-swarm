@@ -1,0 +1,160 @@
+"""Model-facing guidance from client-observed quest state."""
+
+import math
+import re
+
+
+def quest_waypoint_hint(details: str) -> str:
+    """Translate an explicit direction in the quest text to world axes."""
+    match = re.search(r"\bto the (north|south|east|west)\b", details, re.IGNORECASE)
+    if not match:
+        return ""
+    direction = match.group(1).lower()
+    delta = {"north": "(25, 0)", "south": "(-25, 0)", "east": "(0, -25)", "west": "(0, 25)"}
+    return f" A step {direction} from your current position uses (dx, dy) = {delta[direction]}."
+
+
+def quest_guidance(context: dict) -> str:
+    """Describe quest opportunities from the current client observations."""
+    client_state = context.get("client_state") or {}
+    me = client_state.get("me") or {}
+    active = context.get("active_quests") or []
+    guidance = ""
+    if active:
+        lines = [
+            "\n\nACCEPTED QUESTS:",
+        ]
+        last_giver = context.get("last_quest_giver")
+        current_map = me.get("map")
+        for quest in active[:10]:
+            line = f"- Quest {quest['quest_id']} "
+            if quest.get("title"):
+                line += f"{quest['title']}: "
+            line += quest.get("objective_text") or "Read g.quest_info for the objective."
+            if quest.get("complete"):
+                line += " [objectives complete; turn in]"
+            if quest.get("speak_with"):
+                names = quest["speak_with"]
+                line += f" Speak with: {', '.join(names)}."
+                if (
+                    isinstance(last_giver, dict)
+                    and last_giver.get("name") in names
+                    and last_giver.get("map") == current_map
+                    and all(
+                        isinstance(last_giver.get(axis), (int, float)) for axis in ("x", "y", "z")
+                    )
+                ):
+                    line += (
+                        f" This client last observed {last_giver['name']} at "
+                        f"({last_giver['x']}, {last_giver['y']}, {last_giver['z']})."
+                    )
+            if quest.get("kill_targets"):
+                ids = ", ".join(
+                    f"{target['creature_id']} x{target['count']}"
+                    for target in quest["kill_targets"]
+                )
+                line += f" Kill creature entries: {ids}."
+                if not quest.get("complete"):
+                    entries = [target["creature_id"] for target in quest["kill_targets"]]
+                    line += f" Use g.nearest(entry={entries}, alive=True, radius=150)."
+                    info = client_state.get("quests", {}).get(quest["quest_id"], {})
+                    if details := info.get("details"):
+                        line += f" Quest directions: {details}{quest_waypoint_hint(details)}"
+            if quest.get("item_targets"):
+                ids = ", ".join(
+                    f"{target['item_id']} x{target['count']}" for target in quest["item_targets"]
+                )
+                line += f" Required item entries: {ids}."
+            lines.append(line)
+        guidance += "\n".join(lines)
+        completed = [quest for quest in active if quest.get("complete")]
+        if completed:
+            dialog = client_state.get("dialog") or {}
+            turn_in_lines = [
+                "\n\nAVAILABLE QUEST REWARDS:",
+                "To collect a reward, allow time for travel. Within "
+                "interaction range, call complete_quest(npc, quest_id) unless the reward "
+                "offer is already open. Branch on reply.get('kind'): for 'request_items' "
+                "with completable=true, call request_reward(npc, quest_id); for "
+                "'offer_reward', call choose_reward(npc, quest_id, choice_index). "
+                "The offer's result is 'opened'. The hand-in succeeds on 'rewarded'.",
+            ]
+            visible_names = {
+                unit.get("name") for unit in client_state.get("visible_quest_givers", [])
+            }
+            for quest in completed:
+                targets = quest.get("speak_with") or []
+                names = ", ".join(targets) or "the quest turn-in NPC"
+                quest_id = quest["quest_id"]
+                turn_in_lines.append(
+                    f"- Quest {quest_id} {quest.get('title', '')}: speak with {names}."
+                )
+                if dialog.get("kind") == "offer_reward" and dialog.get("quest_id") == quest_id:
+                    turn_in_lines.append(
+                        "  A reward offer is already open. Select a choice and issue a fresh "
+                        "run_policy with:\n"
+                        "async def policy(g, choice=0):\n"
+                        "    return await g.choose_reward("
+                        f"{dialog['guid']}, {quest_id}, choice)"
+                    )
+                elif targets and not visible_names.intersection(targets):
+                    if (
+                        isinstance(last_giver, dict)
+                        and last_giver.get("name") in targets
+                        and last_giver.get("map") == current_map
+                        and all(
+                            isinstance(last_giver.get(axis), (int, float))
+                            for axis in ("x", "y", "z")
+                        )
+                    ):
+                        turn_in_lines.append(
+                            "  OUT-OF-VIEW TURN-IN TARGET. If g.nearest returns None, first "
+                            f"move with await g.move_to({last_giver['x']}, {last_giver['y']}, "
+                            f"{last_giver['z']}) and then look again."
+                        )
+                    else:
+                        info = client_state.get("quests", {}).get(quest_id, {})
+                        detail = info.get("details") or quest.get("objective_text") or ""
+                        turn_in_lines.append(
+                            "  Turn-in NPC outside view. Choose a waypoint following the "
+                            "quest directions and move there before searching again. "
+                            "For a direction with no landmark visible, take a bounded "
+                            "step from g.me['position'] (+x north, +y west). "
+                            f"Quest directions: {detail}{quest_waypoint_hint(detail)}"
+                        )
+            guidance += "\n".join(turn_in_lines)
+    else:
+        available_visible = [
+            unit
+            for unit in client_state.get("visible_quest_givers", [])
+            if unit.get("quest_marker") == "yellow_exclamation"
+        ]
+        current_map = (client_state.get("me") or {}).get("map")
+        fallback = None
+        description = ""
+        last_giver = context.get("last_quest_giver")
+        initial = context.get("initial_position")
+        if (
+            isinstance(last_giver, dict)
+            and last_giver.get("available") is True
+            and last_giver.get("map") == current_map
+        ):
+            fallback = last_giver
+            description = f"last observed quest giver {last_giver.get('name', '')}".strip()
+        elif isinstance(initial, dict) and initial.get("map") == current_map:
+            fallback = initial
+            description = "observed starting position"
+        if available_visible:
+            giver = min(available_visible, key=lambda unit: unit.get("distance", math.inf))
+            guidance += (
+                "\n\nAVAILABLE QUEST GIVER:\n"
+                f"{giver.get('name', 'A quest giver')} is visible with yellow_exclamation, "
+                "and may offer a quest. To see the offer, move into range and call talk_to."
+            )
+        elif fallback is not None:
+            guidance += (
+                "\n\nNO QUEST GIVER VISIBLE:\n"
+                f"If seeking a quest, the {description} is at "
+                f"({fallback['x']}, {fallback['y']}, {fallback['z']})."
+            )
+    return guidance
