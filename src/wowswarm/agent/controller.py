@@ -99,6 +99,8 @@ save_skill is optional. Its parameters must exactly match the function args.
 {"action": "finish", "summary": "client evidence that completes the goal"}
 
 PRIORITY RULES
+- If g.me["dead"] is true, death recovery is the only priority. Do not search for
+  quests or attack until g.me["dead"] becomes false.
 - context.active_quests is first priority. If non-empty, work on those accepted
   quests before searching for yellow_exclamation givers or accepting more work.
   Choose target names, ids and targets from context.client_state.quest_targets,
@@ -277,6 +279,24 @@ async def policy(g):
         if p is not None:
             return await g.move_to(p["x"], p["y"], p["z"])
     return {"result": "no_observed_target"}
+
+Recover from death before any other action:
+async def policy(g):
+    if not g.me["dead"]:
+        return {"result": "alive"}
+    await g.release_spirit()
+    corpse = await g.corpse_query()
+    if corpse.get("result") == "found" and corpse.get("map") == g.me["map"]:
+        moved = await g.move_to(corpse["x"], corpse["y"], corpse["z"])
+        if moved["result"] != "arrived":
+            return moved
+        return await g.reclaim_corpse()
+    healer = g.nearest(name="Spirit Healer", radius=150)
+    if healer is None:
+        return corpse
+    p = healer["position"]
+    await g.move_to(p["x"], p["y"], p["z"])
+    return await g.spirit_heal(healer)
 
 POLICY CODE RULES
 - async def policy(g): ... with every declared parameter after g.
@@ -674,7 +694,7 @@ def _episode_progress_changed(episode: dict, *, active_objective: bool = False) 
         return False
     if active_objective:
         changes = set(progress.get("changes") or [])
-        return bool(changes & {"map", "quest_log", "xp", "inventory"})
+        return bool(changes & {"map", "quest_log", "xp", "inventory", "revived"})
     return True
 
 
@@ -1479,8 +1499,11 @@ class AgentRunner:
     async def _model_exchange(self) -> _Exchange:
         context, since, until, summary = await self._context()
         system = system_prompt()
+        client_state = context.get("client_state") or {}
+        me = client_state.get("me") or {}
+        dead = me.get("dead") is True
         stuck = context.get("stuck_analysis") or {}
-        if stuck.get("stuck"):
+        if stuck.get("stuck") and not dead:
             feedback = {
                 "last_intent": stuck.get("last_intent", ""),
                 "last_report": stuck.get("last_report", ""),
@@ -1495,7 +1518,16 @@ class AgentRunner:
                 "and choose a different observed target or exploration move."
             )
         active = context.get("active_quests") or []
-        if active:
+        if dead:
+            system += (
+                "\n\nYOU ARE DEAD:\n"
+                "Death recovery overrides every quest and exploration goal. Use the death "
+                "recovery policy template: call g.release_spirit(), ask g.corpse_query(), "
+                "move to the corpse and call g.reclaim_corpse(), or move to a visible Spirit "
+                "Healer and call g.spirit_heal(healer). Do not search for quests until "
+                "g.me['dead'] is false."
+            )
+        elif active:
             lines = [
                 "\n\nACTIVE QUEST PRIORITY:",
                 "You already have accepted quests. Work on these objectives before searching "
@@ -1525,7 +1557,6 @@ class AgentRunner:
                 lines.append(line)
             system += "\n".join(lines)
         else:
-            client_state = context.get("client_state") or {}
             available_visible = any(
                 unit.get("quest_marker") == "yellow_exclamation"
                 for unit in client_state.get("visible_quest_givers", [])
@@ -1636,6 +1667,7 @@ class AgentRunner:
             "xp": int(me.get("xp") or 0),
             "level": int(me.get("level") or 0),
             "inventory": tuple(inventory),
+            "alive": not self.client.dead,
             "journal_marker": self.client.journal.events[-1]
             if self.client.journal.events
             else None,
@@ -1698,6 +1730,8 @@ class AgentRunner:
         for change in _event_progress_changes(observed):
             if change not in changes:
                 changes.append(change)
+        if not before["alive"] and after["alive"]:
+            changes.append("revived")
         return {
             "changed": bool(changes),
             "changes": changes,
@@ -1911,8 +1945,10 @@ class AgentRunner:
 
             policy_source = executed_source or decision.policy
             fingerprint = policy_fingerprint(decision, policy_source)
-            if exchange.active_quests and not policy_addresses_active_quests(
-                policy_source, exchange.active_quests
+            if (
+                not self.client.dead
+                and exchange.active_quests
+                and not policy_addresses_active_quests(policy_source, exchange.active_quests)
             ):
                 active_text = "; ".join(
                     f"{quest['quest_id']} {quest.get('title', '')}: "

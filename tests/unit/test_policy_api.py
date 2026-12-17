@@ -60,12 +60,15 @@ def test_me_uses_current_position_and_returns_a_detached_snapshot():
     client = HeadlessClient(ServerSettings(), "test", "test")
     client.guid = 1
     client.objects.objects[1] = WorldObject(
-        1, "player", fields={F.PLAYER_XP: 120, F.PLAYER_NEXT_LEVEL_XP: 400}
+        1,
+        "player",
+        fields={F.PLAYER_XP: 120, F.PLAYER_NEXT_LEVEL_XP: 400, F.UNIT_HEALTH: 0},
     )
     client.position = Position(1, 2, 3)
     g = GameAPI(client)
     assert g.me["position"]["x"] == 1
     assert g.me["xp"] == 120 and g.me["next_level_xp"] == 400
+    assert g.me["dead"] is True
     g.me["position"]["x"] = 99
     assert client.position.x == 1
 

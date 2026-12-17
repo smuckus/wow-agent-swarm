@@ -7,12 +7,14 @@ controls with movement. Actions with no server reply (face/target) return `sent`
 from __future__ import annotations
 
 import asyncio
+import copy
 import math
 from dataclasses import asdict
 
 import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
+from wowswarm.client.objects import F
 
 
 def guid_text(guid: int) -> str:
@@ -27,13 +29,20 @@ class GameplayMixin:
     def _init_gameplay(self) -> None:
         self.spells: set[int] = set()
         self.loot_window: dict | None = None
+        self.corpse: dict | None = None
         self.attacking: int | None = None
         self._actions = asyncio.Lock()
 
     def _reset_gameplay_observations(self) -> None:
         self.spells.clear()
         self.loot_window = None
+        self.corpse = None
         self.attacking = None
+
+    @property
+    def dead(self) -> bool:
+        me = self.me
+        return me is not None and me.fields.get(F.UNIT_HEALTH, 1) == 0
 
     def _visible_unit(self, guid: int) -> bool:
         obj = self.objects.get(guid)
@@ -75,6 +84,74 @@ class GameplayMixin:
             await self.conn.drain()
             self.journal.record("faced", target=guid_text(guid))
             return {"result": "sent"}
+
+    async def release_spirit(self) -> dict:
+        async with self._actions:
+            if not self.dead:
+                return {"result": "alive"}
+            if self.conn is None:
+                return self._failure("release_spirit", "not_connected")
+            self.conn.send(packets.CMSG_REPOP_REQUEST, b"")
+            await self.conn.drain()
+            self.journal.record("spirit_released")
+            return {"result": "sent"}
+
+    async def corpse_query(self) -> dict:
+        async with self._actions:
+            if self.conn is None:
+                return self._failure("corpse_query", "not_connected")
+            packet = await self._game_request(
+                "corpse_query",
+                packets.MSG_CORPSE_QUERY,
+                b"",
+                lambda packet: packet.name == "MSG_CORPSE_QUERY_Server",
+            )
+            if packet is None:
+                return self._failure("corpse_query", "timeout")
+            if self.corpse is None:
+                return self._failure("corpse_query", "invalid_response")
+            return copy.deepcopy(self.corpse)
+
+    async def reclaim_corpse(self) -> dict:
+        async with self._actions:
+            if not self.dead:
+                return {"result": "alive"}
+            if self.conn is None or self.guid is None:
+                return self._failure("reclaim_corpse", "not_connected")
+            self.conn.send(packets.CMSG_RECLAIM_CORPSE, packets.guid_body(self.guid))
+            await self.conn.drain()
+            self.journal.record("corpse_reclaim_requested")
+            if await self.wait_until(
+                lambda: self.me is not None and self.me.fields.get(F.UNIT_HEALTH, 1) > 0,
+                timeout=5.0,
+            ):
+                self.journal.record("resurrected", source="corpse")
+                return {"result": "resurrected", "source": "corpse"}
+            return self._failure("reclaim_corpse", "not_resurrected")
+
+    async def spirit_heal(self, guid: int) -> dict:
+        async with self._actions:
+            if not self._visible_unit(guid):
+                return self._failure("spirit_heal", "not_visible")
+            if not self.dead:
+                return {"result": "alive"}
+            packet = await self._game_request(
+                "spirit_heal",
+                packets.CMSG_SPIRIT_HEALER_ACTIVATE,
+                packets.guid_body(guid),
+                lambda packet: (
+                    packet.name == "SMSG_SPIRIT_HEALER_CONFIRM" and packet.message.guid == guid
+                ),
+            )
+            if packet is None:
+                return self._failure("spirit_heal", "timeout")
+            if await self.wait_until(
+                lambda: self.me is not None and self.me.fields.get(F.UNIT_HEALTH, 1) > 0,
+                timeout=5.0,
+            ):
+                self.journal.record("resurrected", source="spirit_healer", guid=guid)
+                return {"result": "resurrected", "source": "spirit_healer"}
+            return self._failure("spirit_heal", "not_resurrected")
 
     async def attack(self, guid: int) -> dict:
         """Start autoattack. Swing errors (range/facing) arrive later in the journal."""
@@ -359,6 +436,30 @@ class GameplayMixin:
 
     def _on_SMSG_LOOT_MONEY_NOTIFY(self, m):
         self.journal.record("money_looted", copper=m.amount)
+
+    def _on_MSG_CORPSE_QUERY_Server(self, m):
+        data = {"result": reason_name(m.result)}
+        if m.map is not None:
+            data["map"] = int(getattr(m.map, "value", m.map))
+        if m.position is not None:
+            data.update(
+                x=round(float(m.position.x), 2),
+                y=round(float(m.position.y), 2),
+                z=round(float(m.position.z), 2),
+            )
+        if m.corpse_map is not None:
+            data["corpse_map"] = int(getattr(m.corpse_map, "value", m.corpse_map))
+        self.corpse = data
+        self.journal.record("corpse_query", **data)
+
+    def _on_SMSG_CORPSE_RECLAIM_DELAY(self, m):
+        self.journal.record("corpse_reclaim_delay", delay=m.delay)
+
+    def _on_SMSG_SPIRIT_HEALER_CONFIRM(self, m):
+        self.journal.record("spirit_healer_confirm", guid=m.guid)
+
+    def _on_SMSG_RESURRECT_REQUEST(self, m):
+        self.journal.record("resurrect_request", guid=m.guid, name=m.name, player=m.player)
 
     def _on_SMSG_ITEM_PUSH_RESULT(self, m):
         if m.guid == self.guid:

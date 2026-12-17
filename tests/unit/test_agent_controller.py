@@ -1003,6 +1003,74 @@ def test_late_kill_xp_event_prevents_false_stuck_on_the_previous_episode(tmp_pat
     asyncio.run(scenario())
 
 
+def test_dead_agent_gets_death_recovery_priority_even_with_active_quests(tmp_path):
+    async def scenario():
+        client = offline_client()
+        me = client.objects.get(1)
+        me.fields[F.UNIT_HEALTH] = 0
+        me.fields[F.UNIT_MAXHEALTH] = 51
+        me.fields[QUEST_LOG_START] = 783
+        client.quests[783] = {
+            "quest_id": 783,
+            "quest_method": 2,
+            "title": "A Threat Within",
+            "objective_text": "Speak with Marshal McBride.",
+            "objectives": [
+                {
+                    "creature_id": 0,
+                    "kill_count": 0,
+                    "required_item_id": 0,
+                    "required_item_count": 0,
+                }
+            ],
+            "objective_texts": ["", "", "", ""],
+        }
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend(
+            [
+                {
+                    "action": "run_policy",
+                    "intent": "Recover from death",
+                    "policy": "async def policy(g):\n    return {'result': 'recovering'}\n",
+                },
+                {"action": "finish", "summary": "done"},
+            ]
+        )
+        runner = AgentRunner(client, backend, memory, goal="Quest")
+
+        result = await runner.run(max_model_calls=2)
+
+        assert result.policy_runs == 1
+        assert not client.journal.query(["policy_quest_priority_rejected"])
+        context = json.loads(backend.requests[0][1]["content"])
+        assert context["client_state"]["me"]["dead"] is True
+        system = backend.requests[0][0]["content"]
+        assert "YOU ARE DEAD" in system and "g.release_spirit()" in system
+        assert "ACTIVE QUEST PRIORITY" not in system
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_revival_counts_as_progress(tmp_path):
+    async def scenario():
+        client = offline_client()
+        me = client.objects.get(1)
+        me.fields[F.UNIT_HEALTH] = 0
+        me.fields[F.UNIT_MAXHEALTH] = 51
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        runner = AgentRunner(client, ScriptedBackend([]), memory, goal="Explore")
+
+        before = runner._progress_snapshot()
+        me.fields[F.UNIT_HEALTH] = 20
+        delta = runner._progress_delta(before, runner._progress_snapshot())
+
+        assert delta["changed"] is True and delta["changes"] == ["revived"]
+        memory.close()
+
+    asyncio.run(scenario())
+
+
 def test_runner_feeds_repeated_no_progress_analysis_into_the_next_model_call(tmp_path):
     async def scenario():
         client = offline_client()
