@@ -58,6 +58,9 @@ a time `t`, a `kind`, and data. Current kinds:
 | `quest_log`, `quest_accepted`, `quest_abandoned` | This character's quest log and confirmed changes |
 | `quest_kill`, `quest_item`, `quest_complete`, `quest_failed`, `quest_rewarded`, `xp_gained` | Objective credit, completion, failures and rewards |
 | `mail_arrived`, `mail_list`, `mail_sender_identified`, `mail_text`, `mail_read`, `mail_sent`, `mail_result`, `mail_changed` | Mail delivery, inbox/body observations, sends and server-confirmed changes |
+| `party_invite`, `party_invite_sent`, `party_invite_declined`, `party_joined`, `party_updated`, `party_leader`, `party_left`, `party_result` | Nearby invitations and group membership or result changes |
+| `party_member_changed` | Party stats for the character or a currently visible member only |
+| `raid_target`, `raid_targets` | A raid icon change or full set, filtered to currently visible units |
 | `cinematic_skipped` | A new character's intro cinematic was skipped |
 | `teleported` | The server moved the character |
 | `unparsed`, `client_error` | A message that failed to parse or handle (should not happen) |
@@ -261,6 +264,32 @@ DBC text support and currently return `template_text_unavailable`.
 Mail text, subjects and observed sender names are retained in the journal.
 Test characters and postage obey the economy-neutral setup rule (R28).
 
+## Parties and raid targets (M2)
+
+The client implements the in-person party rule (REQUIREMENTS.md R5a) on top of
+the ordinary group protocol. `/say` reaches 25 yards. `invite(guid)` requires a
+player currently in the client's object set and within that range; the policy
+facade takes the whole observed player object so a caller cannot name someone
+it has not seen. `accept_invite()` and `decline_invite()` act only on an
+invitation this client received.
+
+`SMSG_GROUP_INVITE` carries only a sender name, with no GUID. The client
+resolves that name against players it currently sees within 25 yards. If there
+is no such match, it sends `CMSG_GROUP_DECLINE` immediately and records no
+journal event, so a remote invitation is unavailable to the agent.
+`SMSG_GROUP_LIST` in this protocol excludes the receiving character; the client
+adds its own already-known identity so `client.party` contains the complete
+roster. Group-type and leadership changes are retained, while party chat is
+never exposed by the policy facade.
+
+The server sends party stats for members outside visibility and group-wide raid
+target updates. The client accepts those packets so the connection stays in
+sync, then drops hidden updates before they reach the journal. A visible
+member's position comes from ordinary world objects; zone comes from a visible
+party-stat update. When the member leaves the client's object set, cached health,
+position and zone disappear from the party snapshot. Raid icons behave the same
+way: an update or full set survives only for units currently in the object set.
+
 ## Libraries
 
 - [`wow_srp`](https://pypi.org/project/wow-srp/) (Rust): SRP6 login and the
@@ -274,12 +303,14 @@ Test characters and postage obey the economy-neutral setup rule (R28).
   generated readers for combat hit bitmasks, cast success/failure branches,
   loot/reward item fields, quest faction widths and kill/quest XP branches.
   The mail writer also includes the final reserved byte omitted by the library.
+  The party-stat reader also corrects the vanilla u16 zone, signed u16 position,
+  and u32/u16 aura layouts, which the generated reader treats as newer fields.
 
 ## Tests
 
 `tests/unit/client/` covers message layouts, parsing, objects and the journal.
 `tests/server/test_m1_client.py`, `test_m2_navigation.py`, `test_m2_combat.py`,
-`test_m2_quests.py` and `test_m2_mail.py` run real clients
+`test_m2_quests.py`, `test_m2_mail.py` and `test_m2_parties.py` run real clients
 against the server and check the results in the server's databases, or with a
 second client as an observer (R21):
 
@@ -304,6 +335,9 @@ second client as an observer (R21):
 - sending, receiving, reading and deleting a text letter through a real mailbox,
   with the body and postage checked in the database and an isolated recipient inbox
 - mail errors retaining the server's reasons; test postage is fully consumed
+- an in-range invitation and acceptance producing a party in the character database
+- a remote invitation being declined without reaching the recipient's journal
+- party stats and raid icons for an out-of-sight member being received and filtered
 
 The `world` fixture in `tests/conftest.py` gives each scenario fresh accounts
 and characters, and removes them afterwards.

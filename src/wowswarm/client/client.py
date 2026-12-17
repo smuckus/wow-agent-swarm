@@ -37,6 +37,7 @@ from wowswarm.client.objects import (
     WorldObject,
     position_from_block,
 )
+from wowswarm.client.party import PartyMixin
 from wowswarm.client.quests import QuestMixin
 from wowswarm.client.telemetry import report_loop
 from wowswarm.client.world import Packet, WorldConnection
@@ -66,7 +67,7 @@ class ClientError(Exception):
     pass
 
 
-class HeadlessClient(GameplayMixin, QuestMixin, MailMixin):
+class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin):
     def __init__(
         self,
         settings: ServerSettings,
@@ -105,6 +106,7 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin):
         self._init_gameplay()
         self._init_quests()
         self._init_mail()
+        self._init_party()
 
     # ---------------------------------------------------------------- connection
 
@@ -363,6 +365,7 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin):
         self._forget(m.guid)
 
     def _forget(self, guid: int) -> None:
+        self._forget_party_observation(guid)
         obj = self.objects.remove(guid)
         if (
             obj is not None
@@ -414,6 +417,7 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin):
         self.position = Position(m.position.x, m.position.y, m.position.z, m.orientation)
         self._move_interrupted = True
         self.objects.clear()
+        self._clear_visible_party_observations()
         assert self.conn is not None
         self.conn.send(packets.MSG_MOVE_WORLDPORT_ACK)
         self.journal.record("teleported", map=self.map_id, position=self.position.rounded())

@@ -15,7 +15,8 @@ async def policy(g):
         g.log(result)
 ```
 
-`me`, `quest_log`, `quests`, `dialog` and `mails` are detached snapshots.
+`me`, `quest_log`, `quests`, `dialog`, `mails`, `party` and `raid_targets` are
+detached snapshots.
 `nearby(radius)` and `nearest(name=..., type=..., radius=...)` observe visible
 objects. `journal(kinds=None, since=None, until=None)` returns detached events;
 chat is restricted to `/say`. `log(message)` journals policy output, and
@@ -25,7 +26,34 @@ Movement always uses pathfinding. Combat, loot, quest, gossip and mail controls
 have the signatures and structured results documented in `headless-client.md`.
 Only explicitly allowlisted actions are forwarded; connection management,
 credentials, raw packets, GM tools and arbitrary client methods are not API
-controls. Parties and item use are not implemented by this facade yet.
+controls. Item use is not implemented by this facade yet.
+
+Parties follow the in-person rule (REQUIREMENTS.md R5a):
+
+```python
+player = g.nearest(type="player", radius=25)
+if player:
+    await g.invite(player)  # an observed unit object, never a name
+
+if g.party["invitation"]:
+    await g.accept_invite()  # or g.decline_invite()
+
+print(g.party)  # membership and the pending invitation
+print(g.raid_targets)  # icons currently on visible units
+```
+
+`invite(unit)` accepts only a player object obtained from this client's own
+observations. The client resolves its GUID again, requires a currently visible
+player within 25 yards, and sends the ordinary group invite. A name string,
+creature, unseen player or farther player returns `invalid_unit`,
+`not_player`, `not_visible` or `out_of_say_range` without sending anything.
+
+An incoming invitation is exposed only when its sender matches a visible player
+within 25 yards. Any other invitation is declined automatically and never
+enters the journal. `party` always has `group_type`, `leader`, `members` and
+`invitation`. Members outside visibility retain only membership/status fields;
+their `position`, `health` and `zone` are omitted until the client sees them
+again. `raid_targets` likewise contains icons only for currently visible units.
 
 `GameAPI` itself is not a Python sandbox: agent-written policies run through the
 policy runtime below, which never gives them the facade or the client object.
