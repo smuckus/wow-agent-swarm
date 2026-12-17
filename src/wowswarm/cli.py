@@ -6,10 +6,13 @@ import argparse
 import asyncio
 import json
 import secrets
+import sqlite3
 import sys
 import time
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
+from zipfile import BadZipFile
 
 from wowswarm.agent import (
     AgentLimits,
@@ -21,6 +24,7 @@ from wowswarm.agent import (
     Swarm,
     SwarmConfig,
 )
+from wowswarm.agent.archive import archive_agent, list_archives, read_timeline
 from wowswarm.client.client import ClientError, HeadlessClient
 from wowswarm.config import ServerSettings, load_env
 from wowswarm.evaluation import (
@@ -120,6 +124,18 @@ def cmd_inference(args: argparse.Namespace) -> int:
     return asyncio.run(_check_inference(settings))
 
 
+def _agent_data_dir(args: argparse.Namespace, env: dict[str, str]) -> Path:
+    return Path(
+        args.data_dir or env.get("WOWSWARM_AGENT_DATA_DIR", "~/.local/share/wowswarm/agents")
+    ).expanduser()
+
+
+def _agent_archive_dir(args: argparse.Namespace, env: dict[str, str]) -> Path:
+    if args.archive_dir:
+        return Path(args.archive_dir).expanduser()
+    return _agent_data_dir(args, env) / "archives"
+
+
 async def _run_agent(
     args: argparse.Namespace, env: dict[str, str], inference: InferenceSettings
 ) -> int:
@@ -139,9 +155,7 @@ async def _run_agent(
             print("Agent account and character must be single path components", file=sys.stderr)
             return 2
 
-    data_dir = Path(
-        args.data_dir or env.get("WOWSWARM_AGENT_DATA_DIR", "~/.local/share/wowswarm/agents")
-    ).expanduser()
+    data_dir = _agent_data_dir(args, env)
     agent_id = f"{account}-{character}"
     agent_dir = data_dir / agent_id
     agent_dir.mkdir(parents=True, exist_ok=True)
@@ -206,6 +220,68 @@ def cmd_agent_run(args: argparse.Namespace) -> int:
         return 130
 
 
+def cmd_agent_archive(args: argparse.Namespace) -> int:
+    env = load_env()
+    account = args.account or env.get("WOWSWARM_AGENT_ACCOUNT", "")
+    character = args.character or env.get("WOWSWARM_AGENT_CHARACTER", "")
+    if any(not value or Path(value).name != value for value in (account, character)):
+        print("Supply an account and character as single path components.", file=sys.stderr)
+        return 2
+
+    data_dir = _agent_data_dir(args, env)
+    try:
+        destination = archive_agent(
+            data_dir / f"{account}-{character}",
+            _agent_archive_dir(args, env),
+            retire=args.retire,
+            compress=not args.uncompressed,
+        )
+    except (OSError, ValueError) as exc:
+        print(f"Agent archive failed: {exc}", file=sys.stderr)
+        return 2
+    print(destination)
+    return 0
+
+
+def cmd_agent_archives(args: argparse.Namespace) -> int:
+    root = _agent_archive_dir(args, load_env())
+    try:
+        archives = list_archives(root)
+    except OSError as exc:
+        print(f"Archive listing failed: {exc}", file=sys.stderr)
+        return 2
+    if not archives:
+        print(f"No archives found in {root.resolve()}.")
+    for path, size in archives:
+        print(f"{size:>12,} bytes  {path}")
+    return 0
+
+
+def cmd_agent_timeline(args: argparse.Namespace) -> int:
+    source = Path(args.archive).expanduser()
+    try:
+        timeline = read_timeline(source)
+        for entry in timeline:
+            if args.jsonl:
+                print(json.dumps(entry, ensure_ascii=False))
+            else:
+                timestamp = datetime.fromtimestamp(entry["t"], UTC)
+                details = json.dumps(entry["data"], ensure_ascii=False)
+                print(f"{timestamp.isoformat(timespec='milliseconds')}  {entry['kind']}  {details}")
+    except (
+        OSError,
+        ValueError,
+        sqlite3.Error,
+        KeyError,
+        TypeError,
+        OverflowError,
+        BadZipFile,
+    ) as exc:
+        print(f"Archive timeline failed for {source}: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 async def _run_swarm(
     args: argparse.Namespace, env: dict[str, str], inference: InferenceSettings
 ) -> int:
@@ -214,9 +290,7 @@ async def _run_swarm(
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"Invalid swarm config: {exc}", file=sys.stderr)
         return 2
-    data_dir = Path(
-        args.data_dir or env.get("WOWSWARM_AGENT_DATA_DIR", "~/.local/share/wowswarm/agents")
-    ).expanduser()
+    data_dir = _agent_data_dir(args, env)
     swarm = Swarm(
         config.agents,
         server=ServerSettings.from_env(env),
@@ -370,6 +444,33 @@ def main(argv: list[str] | None = None) -> int:
     p_agent_run.add_argument("--model", help="override WOWSWARM_MODEL")
     p_agent_run.add_argument("--max-model-calls", type=int, help="stop after this many calls")
     p_agent_run.set_defaults(func=cmd_agent_run)
+
+    p_archive = agent_sub.add_parser(
+        "archive", help="archive memory and journal after stopping an agent"
+    )
+    p_archive.add_argument("--account", help="account name (default WOWSWARM_AGENT_ACCOUNT)")
+    p_archive.add_argument("--character", help="character name (default WOWSWARM_AGENT_CHARACTER)")
+    p_archive.add_argument("--data-dir", help="agent state root (default WOWSWARM_AGENT_DATA_DIR)")
+    p_archive.add_argument("--archive-dir", help="archive root (default <data-dir>/archives)")
+    p_archive.add_argument(
+        "--retire",
+        action="store_true",
+        help="remove live state after archiving so name reuse starts fresh",
+    )
+    p_archive.add_argument(
+        "--uncompressed", action="store_true", help="save a directory instead of a compressed ZIP"
+    )
+    p_archive.set_defaults(func=cmd_agent_archive)
+
+    p_archives = agent_sub.add_parser("archives", help="list saved agent archives and sizes")
+    p_archives.add_argument("--data-dir", help="agent state root (default WOWSWARM_AGENT_DATA_DIR)")
+    p_archives.add_argument("--archive-dir", help="archive root (default <data-dir>/archives)")
+    p_archives.set_defaults(func=cmd_agent_archives)
+
+    p_timeline = agent_sub.add_parser("timeline", help="show an archive's recorded agent timeline")
+    p_timeline.add_argument("archive", help="path to an archive from agent archives")
+    p_timeline.add_argument("--jsonl", action="store_true", help="emit one JSON object per line")
+    p_timeline.set_defaults(func=cmd_agent_timeline)
 
     p_swarm = sub.add_parser("swarm", help="run several persistent player agents together")
     swarm_sub = p_swarm.add_subparsers(dest="swarm_command", required=True)

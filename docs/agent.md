@@ -81,6 +81,47 @@ Use `--max-model-calls N` for a bounded local run. New output is appended to
 `<data-dir>/<account>-<character>/journal.jsonl`; the goal and learned state are
 in the adjacent `memory.sqlite3`.
 
+## Archiving before character deletion
+
+Stop the agent (or its swarm supervisor) before archiving, and keep it stopped
+until the character has been deleted. Use the exact account and character names
+from the run or roster:
+
+```bash
+uv run wowswarm agent archive --account SWARMLEADER --character Kalormi --retire
+```
+
+The command prints a unique, UTC-dated ZIP path containing `memory.sqlite3`
+and `journal.jsonl`. With `--retire`, the command removes the live state after
+saving the archive, so the next run under the same account and character names
+creates fresh state. Omit `--retire` to keep the live state. Use
+`--uncompressed` to save an archive directory.
+
+The command uses the same `--data-dir` or `WOWSWARM_AGENT_DATA_DIR` as the runner.
+Archives default to `<data-dir>/archives`. Use `--archive-dir` to choose another
+location, such as separate backup storage. Retirement with `--uncompressed`
+requires the archive to be on the same filesystem as the live directory. The
+command works offline and only handles local agent files. Delete the WoW
+character separately.
+
+List archives newest first, with their sizes in bytes, and inspect one using
+the path in the listing:
+
+```bash
+uv run wowswarm agent archives
+uv run wowswarm agent timeline /path/from/the/listing
+uv run wowswarm agent timeline /path/from/the/listing --jsonl | grep -Fi 'quest_accepted'
+uv run wowswarm agent timeline /path/from/the/listing --jsonl > timeline.jsonl
+```
+
+Use `agent archives --archive-dir` for a custom archive location. The listing
+shows file sizes in bytes for both ZIP files and archive directories. The
+timeline reads either format directly and orders recorded journal events and
+policy episodes by timestamp. Episodes appear at their recorded completion time and include the
+turn, saved intent, policy source, observation summary, and outcome report.
+Earlier plans and full model exchanges are only available if they were
+recorded in the archived files.
+
 ## Running several agents
 
 `wowswarm swarm run` starts a JSON roster concurrently. The file contains no
