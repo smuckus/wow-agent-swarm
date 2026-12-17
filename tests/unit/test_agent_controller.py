@@ -1154,6 +1154,10 @@ def test_stuck_analysis_detects_repeated_failures_and_resets_after_progress():
     assert not analyze_stuck_episodes([movement] * 3)["stuck"]
     active_analysis = analyze_stuck_episodes([movement] * 3, active_objective=True)
     assert active_analysis["stuck"] and active_analysis["repeated_policy"]
+    movement["report"]["result"] = {"result": "searched_waypoint"}
+    search = analyze_stuck_episodes([movement] * 3, active_objective=True, objective_stall_runs=3)
+    assert not search["stuck"] and search["objective_stalled"]
+    assert any("moved the search forward" in line for line in search["suggestions"])
 
     xp_only = {
         "intent": "Kill without looting",

@@ -776,8 +776,21 @@ def _episode_progress_changed(episode: dict, *, active_objective: bool = False) 
         return False
     if active_objective:
         changes = set(progress.get("changes") or [])
-        return bool(changes & {"map", "quest_log", "xp", "inventory", "revived"})
+        return _advanced_search(report) or bool(
+            changes & {"map", "quest_log", "xp", "inventory", "revived"}
+        )
     return True
+
+
+def _advanced_search(report: dict) -> bool:
+    result = report.get("result")
+    progress = report.get("progress") or {}
+    return (
+        isinstance(result, dict)
+        and result.get("result") == "searched_waypoint"
+        and "position" in progress.get("changes", [])
+        and not progress.get("oscillation")
+    )
 
 
 def analyze_stuck_episodes(
@@ -855,7 +868,12 @@ def analyze_stuck_episodes(
             "Verify the new policy by its report.progress changes: map, position, quest_log, xp "
             "or inventory."
         )
-    if objective_stalled:
+    if objective_stalled and _advanced_search(latest_report):
+        suggestions.append(
+            "Your last waypoint moved the search forward. Continue along the quest's directions "
+            "while they still apply and check for the target after each step."
+        )
+    elif objective_stalled:
         suggestions.append(
             f"The last {objective_no_progress} policy runs did not change the active quest log or "
             "inventory. Inspect what your current policy actually does, compare its action results "
@@ -1891,7 +1909,8 @@ class AgentRunner:
                     "For a ranged damage spell, consider opening from spell range before "
                     "moving into melee, then use the combat outcome to decide what to do next. "
                     "If the target search is empty, move towards the objective directions "
-                    "and try again within the same policy. "
+                    "and try again within the same policy. Use the quest giver's saved waypoint "
+                    "only when the objective actually directs you to that NPC. "
                     "For gathering, open loot on the freshly observed corpse and store "
                     "the item by slot in this policy."
                 )
@@ -1940,8 +1959,8 @@ class AgentRunner:
             system += (
                 "\n\nCURRENT HOST FEEDBACK (highest priority for this decision):\n"
                 + json.dumps(feedback, ensure_ascii=False)
-                + "\nCorrect the reported error explicitly. Do not repeat a rejected or "
-                "objective-stalled policy; adapt using the latest client observations."
+                + "\nCorrect the reported error explicitly. Use the suggestions and latest "
+                "client observations to adapt."
             )
         messages = [
             {"role": "system", "content": system},
@@ -2453,6 +2472,7 @@ class AgentRunner:
                 )
                 and latest_fingerprint
                 and fingerprint == latest_fingerprint
+                and not _advanced_search(self.last_report or {})
             ):
                 error = (
                     "stuck_analysis rejected a repeated policy without objective progress. Do "
