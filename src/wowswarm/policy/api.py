@@ -47,7 +47,7 @@ ACTIONS = frozenset(
     ]
 )
 
-GUID_ARGUMENT_NAMES = frozenset(["guid", "target", "item"])
+GUID_ARGUMENT_NAMES = frozenset(["guid", "target", "item", "mailbox"])
 
 
 def _observed_guid(value):

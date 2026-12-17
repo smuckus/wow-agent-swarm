@@ -159,6 +159,14 @@ live M4 coordination test saves a parameterized `/say` skill, reopens the same
 agent's memory, uses the skill under a new message, and wakes a second agent
 whose next model call receives that exact `/say` from its own journal.
 
+The second live M4 scenario gives the agents different goals: one sends a
+meeting token by in-game mail, while the other waits for new mail. `mail_arrived`
+interrupts the waiting policy. Its next model call sees only that notification and
+then writes a policy that opens the visible mailbox with `GameAPI`, reads the
+letter body, and returns it. The test checks the sender/receiver/text row in
+VMaNGOS and confirms the exact 30-copper postage allowance was consumed, with no
+balance left on either disposable character (R5, R21, R28).
+
 ## Verification
 
 Tier 0 tests replace the model with scripted OpenAI-compatible replies while
