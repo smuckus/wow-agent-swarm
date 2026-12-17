@@ -1046,6 +1046,8 @@ def test_dead_agent_gets_death_recovery_priority_even_with_active_quests(tmp_pat
         assert context["client_state"]["me"]["dead"] is True
         system = backend.requests[0][0]["content"]
         assert "YOU ARE DEAD" in system and "g.release_spirit()" in system
+        assert "timeout 120" in system and "g.spirit_heal(healer)" in system
+        assert "corpse.get('distance_yards', 999) > 150" in system
         assert "ACTIVE QUEST PRIORITY" not in system
         memory.close()
 

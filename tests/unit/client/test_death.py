@@ -1,5 +1,6 @@
 import asyncio
 import struct
+import time
 from types import SimpleNamespace
 
 import wow_world_messages.vanilla as wm
@@ -61,6 +62,7 @@ def test_corpse_query_returns_the_received_corpse_position():
     async def scenario():
         client = dead_client()
         client.conn = Connection()
+        client.map_id = 1
         received = SimpleNamespace(
             result=wm.CorpseQueryResult.FOUND,
             map=SimpleNamespace(value=1),
@@ -81,6 +83,7 @@ def test_corpse_query_returns_the_received_corpse_position():
             "y": 20.0,
             "z": 30.0,
             "corpse_map": 1,
+            "distance_yards": 37.4,
         }
 
     asyncio.run(scenario())
@@ -100,6 +103,26 @@ def test_reclaim_corpse_sends_self_guid_and_waits_for_living_health():
         assert await client.reclaim_corpse() == {"result": "resurrected", "source": "corpse"}
         assert connection.sent == [(packets.CMSG_RECLAIM_CORPSE, struct.pack("<Q", 1))]
         assert client.journal.query(["resurrected"])[-1]["source"] == "corpse"
+
+    asyncio.run(scenario())
+
+
+def test_reclaim_corpse_honors_the_server_reclaim_delay():
+    async def scenario():
+        client = dead_client()
+        client.conn = Connection()
+        client._on_SMSG_CORPSE_RECLAIM_DELAY(wm.SMSG_CORPSE_RECLAIM_DELAY(delay=40))
+
+        async def wait_until(condition, timeout=10.0):
+            client.objects.get(1).fields[F.UNIT_HEALTH] = 20
+            return condition()
+
+        client.wait_until = wait_until
+        started = time.monotonic()
+        result = await client.reclaim_corpse()
+        assert result["result"] == "resurrected"
+        assert time.monotonic() - started >= 0.03
+        assert client.journal.query(["corpse_reclaim_delay"])[-1]["delay"] == 40
 
     asyncio.run(scenario())
 

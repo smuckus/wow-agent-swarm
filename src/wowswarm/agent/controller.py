@@ -280,23 +280,12 @@ async def policy(g):
             return await g.move_to(p["x"], p["y"], p["z"])
     return {"result": "no_observed_target"}
 
-Recover from death before any other action:
-async def policy(g):
-    if not g.me["dead"]:
-        return {"result": "alive"}
-    await g.release_spirit()
-    corpse = await g.corpse_query()
-    if corpse.get("result") == "found" and corpse.get("map") == g.me["map"]:
-        moved = await g.move_to(corpse["x"], corpse["y"], corpse["z"])
-        if moved["result"] != "arrived":
-            return moved
-        return await g.reclaim_corpse()
-    healer = g.nearest(name="Spirit Healer", radius=150)
-    if healer is None:
-        return corpse
-    p = healer["position"]
-    await g.move_to(p["x"], p["y"], p["z"])
-    return await g.spirit_heal(healer)
+DEATH RECOVERY
+- If g.me["dead"] is true, call g.release_spirit(), then g.corpse_query().
+  Reclaim a nearby corpse with g.reclaim_corpse(). If the corpse is more than
+  150 yards away or unavailable, move to a visible Spirit Healer and call
+  g.spirit_heal(healer). Confirm g.me["dead"] is false, then move away from
+  hostile mobs before questing.
 
 POLICY CODE RULES
 - async def policy(g): ... with every declared parameter after g.
@@ -1519,13 +1508,57 @@ class AgentRunner:
             )
         active = context.get("active_quests") or []
         if dead:
+            current_map = me.get("map")
+            last_giver = context.get("last_quest_giver")
+            initial = context.get("initial_position")
+            safe = None
+            if (
+                isinstance(last_giver, dict)
+                and last_giver.get("available") is True
+                and last_giver.get("map") == current_map
+            ):
+                safe = last_giver
+            elif isinstance(initial, dict) and initial.get("map") == current_map:
+                safe = initial
+            policy_lines = [
+                "async def policy(g):",
+                "    if not g.me['dead']:",
+                "        return {'result': 'alive'}",
+                "    await g.release_spirit()",
+                "    healer = g.nearest(name='Spirit Healer', radius=150)",
+                "    corpse = await g.corpse_query()",
+                "    if healer is not None and (",
+                "        corpse.get('result') != 'found'",
+                "        or corpse.get('distance_yards', 999) > 150",
+                "    ):",
+                "        p = healer['position']",
+                "        moved = await g.move_to(p['x'], p['y'], p['z'])",
+                "        if moved['result'] != 'arrived':",
+                "            return moved",
+                "        return await g.spirit_heal(healer)",
+                "    if corpse.get('result') == 'found' and corpse.get('map') == g.me['map']:",
+                "        moved = await g.move_to(corpse['x'], corpse['y'], corpse['z'])",
+                "        if moved['result'] != 'arrived':",
+                "            return moved",
+                "        revived = await g.reclaim_corpse()",
+                "        if revived.get('result') == 'resurrected':",
+            ]
+            if safe is not None:
+                policy_lines.append(
+                    f"            return await g.move_to({safe['x']}, {safe['y']}, {safe['z']})"
+                )
+            policy_lines.extend(
+                [
+                    "        return revived",
+                    "    return corpse",
+                ]
+            )
             system += (
                 "\n\nYOU ARE DEAD:\n"
-                "Death recovery overrides every quest and exploration goal. Use the death "
-                "recovery policy template: call g.release_spirit(), ask g.corpse_query(), "
-                "move to the corpse and call g.reclaim_corpse(), or move to a visible Spirit "
-                "Healer and call g.spirit_heal(healer). Do not search for quests until "
-                "g.me['dead'] is false."
+                "Death recovery overrides every quest and exploration goal. Use this exact "
+                "policy with timeout 120. It prefers a visible Spirit Healer when the corpse "
+                "is distant, otherwise reclaims the corpse and retreats to the remembered "
+                "safe location.\n" + "\n".join(policy_lines)
             )
         elif active:
             lines = [

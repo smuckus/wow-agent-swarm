@@ -9,12 +9,13 @@ from __future__ import annotations
 import asyncio
 import copy
 import math
+import time
 from dataclasses import asdict
 
 import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
-from wowswarm.client.objects import PLAYER_FLAGS_GHOST, F
+from wowswarm.client.objects import PLAYER_FLAGS_GHOST, F, Position
 
 
 def guid_text(guid: int) -> str:
@@ -30,6 +31,7 @@ class GameplayMixin:
         self.spells: set[int] = set()
         self.loot_window: dict | None = None
         self.corpse: dict | None = None
+        self.corpse_reclaim_ready_at = 0.0
         self.attacking: int | None = None
         self._actions = asyncio.Lock()
 
@@ -37,6 +39,7 @@ class GameplayMixin:
         self.spells.clear()
         self.loot_window = None
         self.corpse = None
+        self.corpse_reclaim_ready_at = 0.0
         self.attacking = None
 
     @property
@@ -117,7 +120,17 @@ class GameplayMixin:
                 return self._failure("corpse_query", "timeout")
             if self.corpse is None:
                 return self._failure("corpse_query", "invalid_response")
-            return copy.deepcopy(self.corpse)
+            result = copy.deepcopy(self.corpse)
+            if (
+                result.get("map") == self.map_id
+                and self.position is not None
+                and all(axis in result for axis in ("x", "y", "z"))
+            ):
+                result["distance_yards"] = round(
+                    self.position.distance_to(Position(result["x"], result["y"], result["z"])),
+                    1,
+                )
+            return result
 
     async def reclaim_corpse(self) -> dict:
         async with self._actions:
@@ -125,6 +138,11 @@ class GameplayMixin:
                 return {"result": "alive"}
             if self.conn is None or self.guid is None:
                 return self._failure("reclaim_corpse", "not_connected")
+            remaining = self.corpse_reclaim_ready_at - time.monotonic()
+            if remaining > 35.0:
+                return {"result": "delayed", "retry_after": round(remaining, 1)}
+            if remaining > 0.0:
+                await asyncio.sleep(remaining + 0.05)
             self.conn.send(packets.CMSG_RECLAIM_CORPSE, packets.guid_body(self.guid))
             await self.conn.drain()
             self.journal.record("corpse_reclaim_requested")
@@ -133,6 +151,7 @@ class GameplayMixin:
                 timeout=5.0,
             ):
                 self.journal.record("resurrected", source="corpse")
+                self.corpse_reclaim_ready_at = 0.0
                 return {"result": "resurrected", "source": "corpse"}
             return self._failure("reclaim_corpse", "not_resurrected")
 
@@ -157,6 +176,7 @@ class GameplayMixin:
                 timeout=5.0,
             ):
                 self.journal.record("resurrected", source="spirit_healer", guid=guid)
+                self.corpse_reclaim_ready_at = 0.0
                 return {"result": "resurrected", "source": "spirit_healer"}
             return self._failure("spirit_heal", "not_resurrected")
 
@@ -460,6 +480,7 @@ class GameplayMixin:
         self.journal.record("corpse_query", **data)
 
     def _on_SMSG_CORPSE_RECLAIM_DELAY(self, m):
+        self.corpse_reclaim_ready_at = time.monotonic() + max(0, m.delay) / 1000.0
         self.journal.record("corpse_reclaim_delay", delay=m.delay)
 
     def _on_SMSG_SPIRIT_HEALER_CONFIRM(self, m):
