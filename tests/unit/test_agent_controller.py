@@ -387,6 +387,7 @@ def test_model_context_recovers_initial_position_from_the_clients_own_journal(tm
             "x": 10328.9,
             "y": 826.05,
             "z": 1326.46,
+            "available": True,
         }
         assert context["initial_position"] == expected
         assert context["last_quest_giver"] == expected_giver
@@ -579,6 +580,7 @@ def test_no_visible_quest_giver_prefers_the_last_observed_giver(tmp_path):
                 "x": 10328.9,
                 "y": 826.05,
                 "z": 1326.46,
+                "available": True,
             }
         )
         backend = ScriptedBackend([{"action": "finish", "summary": "stopped"}])

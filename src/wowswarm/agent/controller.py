@@ -1092,7 +1092,8 @@ class AgentRunner:
 
     def _remember_journal_locations(self) -> None:
         need_initial = self.memory.initial_position is None
-        need_giver = self.memory.last_quest_giver is None
+        remembered_giver = self.memory.last_quest_giver
+        need_giver = remembered_giver is None or "available" not in remembered_giver
         if not (need_initial or need_giver):
             return
         initial = None
@@ -1117,7 +1118,7 @@ class AgentRunner:
                     guid = _guid_key(event.get("guid", ""))
                     if guid and isinstance(event.get("name"), str):
                         names[guid] = event["name"]
-                elif kind == "questgiver_status" and event.get("status") != "none":
+                elif kind == "questgiver_status" and event.get("status") == "available":
                     available.add(_guid_key(event.get("guid", "")))
                 elif kind in ("appeared", "disappeared"):
                     guid = _guid_key(event.get("guid", ""))
@@ -1134,9 +1135,13 @@ class AgentRunner:
                     if not giver.get("name"):
                         giver["name"] = names.get(guid, "")
                 available_positions = [
-                    giver for guid, giver in giver_positions.items() if guid in available
+                    {**giver, "available": True}
+                    for guid, giver in giver_positions.items()
+                    if guid in available
                 ]
-                candidates = available_positions or list(giver_positions.values())
+                candidates = available_positions or [
+                    {**giver, "available": False} for giver in giver_positions.values()
+                ]
                 best = max(candidates, key=lambda giver: giver["_t"])
                 best.pop("_t", None)
                 self.memory.remember_quest_giver(best)
@@ -1156,6 +1161,8 @@ class AgentRunner:
         available = [
             giver for giver in quest_givers if giver.get("quest_marker") == "yellow_exclamation"
         ]
+        if not available and (self.memory.last_quest_giver or {}).get("available") is True:
+            return
         candidates = (
             available
             or [giver for giver in quest_givers if giver.get("quest_status") not in (None, "none")]
@@ -1173,6 +1180,7 @@ class AgentRunner:
                         "x": round(float(position["x"]), 2),
                         "y": round(float(position["y"]), 2),
                         "z": round(float(position["z"]), 2),
+                        "available": giver in available,
                     }
                 )
                 return
@@ -1472,7 +1480,11 @@ class AgentRunner:
             description = ""
             last_giver = context.get("last_quest_giver")
             initial = context.get("initial_position")
-            if isinstance(last_giver, dict) and last_giver.get("map") == current_map:
+            if (
+                isinstance(last_giver, dict)
+                and last_giver.get("available") is True
+                and last_giver.get("map") == current_map
+            ):
                 fallback = last_giver
                 description = f"last observed quest giver {last_giver.get('name', '')}".strip()
             elif isinstance(initial, dict) and initial.get("map") == current_map:
