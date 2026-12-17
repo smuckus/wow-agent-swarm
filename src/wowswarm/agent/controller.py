@@ -19,6 +19,7 @@ from wowswarm.agent.activity import build_activity
 from wowswarm.agent.backend import InferenceError, InferenceUnavailable, ModelBackend
 from wowswarm.agent.memory import AgentMemory, MemoryUpdate, SkillDraft, validate_skill
 from wowswarm.client.client import ClientError, HeadlessClient
+from wowswarm.client.quests import quest_target_summary
 from wowswarm.policy import GameAPI, Limits, start_policy
 from wowswarm.policy.api import METHODS, SNAPSHOTS
 
@@ -119,6 +120,8 @@ OBSERVATIONS
 - g.me: character description, position, map, money, xp and spells.
 - g.quest_log: accepted quests by id with counters and complete/failed flags.
 - g.quests: received quest data. g.quest_info(qid) queries a known quest.
+- g.quest_targets: client-derived summary for accepted quests with objective_text,
+  speak_with, kill_targets and item_targets.
 - g.nearby(radius, **filters) and g.nearest(...) are synchronous. npc_flags
   filters are bitmasks, so npc_flags=2 finds quest giver bit 2 even when other
   flags are set. Positions are {"x", "y", "z", "o"}.
@@ -151,6 +154,66 @@ QUEST PLAYBOOK
 - Talk, loot and mail need close range. Move to an observed position first.
 - Do not finish after merely accepting a quest. Completion needs evidence in
   g.quest_log, a rewarded result, or quest_rewarded in g.journal().
+
+POLICY TEMPLATES
+Replace only observed literals. These examples are syntactically complete.
+
+Speak with an active target and turn in:
+async def policy(g):
+    npc = g.nearest(name="Marshal McBride", radius=150)
+    if npc is None:
+        return {"result": "waiting", "target": "Marshal McBride"}
+    p = npc["position"]
+    moved = await g.move_to(p["x"], p["y"], p["z"])
+    if moved["result"] != "arrived":
+        return moved
+    result = await g.complete_quest(npc, 783)
+    if result.get("kind") == "offer_reward":
+        return await g.choose_reward(npc, 783, 0)
+    return result
+
+Fight an active kill target:
+async def policy(g):
+    target = g.nearest(entry=6, radius=150)
+    if target is None:
+        return {"result": "waiting", "entry": 6}
+    p = target["position"]
+    await g.move_to(p["x"], p["y"], p["z"])
+    await g.face(target)
+    await g.attack(target)
+    return {"result": "attacking"}
+
+Pick up a quest from a marked giver:
+async def policy(g):
+    givers = g.nearby(npc_flags=2, quest_marker="yellow_exclamation")
+    if not givers:
+        return {"result": "waiting"}
+    npc = min(givers, key=lambda item: item["distance"])
+    p = npc["position"]
+    moved = await g.move_to(p["x"], p["y"], p["z"])
+    if moved["result"] != "arrived":
+        return moved
+    opened = await g.talk_to(npc)
+    offers = opened.get("quests", []) if isinstance(opened, dict) else []
+    quest_id = opened.get("quest_id") if isinstance(opened, dict) else None
+    if quest_id is None and offers:
+        choices = [
+            offer["quest_id"]
+            for offer in offers
+            if offer["quest_id"] not in g.quest_log
+        ]
+        quest_id = choices[0] if choices else None
+    if quest_id is None or quest_id in g.quest_log:
+        return opened
+    return await g.accept_quest(npc, quest_id)
+
+Explore using only an observed position:
+async def policy(g):
+    for obj in g.nearby(80):
+        p = obj.get("position")
+        if p is not None:
+            return await g.move_to(p["x"], p["y"], p["z"])
+    return {"result": "no_observed_target"}
 
 POLICY CODE RULES
 - async def policy(g): ... with every declared parameter after g.
@@ -586,54 +649,6 @@ def analyze_stuck_episodes(
         "last_report": str(latest_report.get("reason", ""))[:64],
         "last_progress": last_progress if isinstance(last_progress, dict) else None,
         "suggestions": suggestions,
-    }
-
-
-_SPEAK_WITH = re.compile(
-    r"\b(?:(?:speak with|talk to|return to)|deliver\s+[^.,;:]+?\s+to)\s+"
-    r"([A-Z][A-Za-z' -]+?)(?=[.,;:]|$)",
-    re.IGNORECASE,
-)
-
-
-def quest_target_summary(info: dict) -> dict:
-    """Extract actionable targets only from quest data this client received."""
-    text = str(info.get("objective_text", ""))
-    objective_lines = [
-        str(line).strip() for line in info.get("objective_texts", []) if str(line).strip()
-    ]
-    objectives = info.get("objectives", [])
-    kill_targets = []
-    item_targets = []
-    for objective in objectives:
-        if not isinstance(objective, dict):
-            continue
-        if objective.get("creature_id"):
-            kill_targets.append(
-                {
-                    "creature_id": int(objective["creature_id"]),
-                    "count": int(objective.get("kill_count") or 0),
-                }
-            )
-        if objective.get("required_item_id"):
-            item_targets.append(
-                {
-                    "item_id": int(objective["required_item_id"]),
-                    "count": int(objective.get("required_item_count") or 0),
-                }
-            )
-    speak_with = []
-    for part in [text, *objective_lines]:
-        if part:
-            speak_with.extend(match.strip() for match in _SPEAK_WITH.findall(part))
-    return {
-        "objective_text": text,
-        "objective_lines": objective_lines,
-        "speak_with": list(dict.fromkeys(speak_with)),
-        "kill_creature_ids": list(dict.fromkeys(item["creature_id"] for item in kill_targets)),
-        "kill_targets": kill_targets,
-        "required_item_ids": list(dict.fromkeys(item["item_id"] for item in item_targets)),
-        "item_targets": item_targets,
     }
 
 

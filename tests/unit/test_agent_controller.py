@@ -146,6 +146,7 @@ def test_system_prompt_is_generated_from_the_actual_policy_surface():
     assert "stuck_analysis" in prompt
     assert "Marshal McBride" in prompt
     assert "Do not use random numbers" in prompt
+    assert "POLICY TEMPLATES" in prompt and "g.quest_targets" in prompt
 
 
 def test_model_context_compacts_world_data_and_refreshes_accepted_quest_objectives(tmp_path):

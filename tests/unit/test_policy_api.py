@@ -26,6 +26,32 @@ def test_quest_observations_are_detached_and_logs_are_journaled():
     assert g.journal(["policy_log"])[0]["message"] == "waiting"
 
 
+def test_quest_targets_snapshot_is_client_derived_and_detached():
+    from wowswarm.client.objects import WorldObject
+    from wowswarm.client.quests import QUEST_LOG_START
+
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.guid = 1
+    client.objects.objects[1] = WorldObject(1, "player", fields={QUEST_LOG_START: 783})
+    client.quests[783] = {
+        "objective_text": "Speak with Marshal McBride.",
+        "objective_texts": ["", "", "", ""],
+        "objectives": [
+            {
+                "creature_id": 0,
+                "kill_count": 0,
+                "required_item_id": 0,
+                "required_item_count": 0,
+            }
+        ],
+    }
+    g = GameAPI(client)
+    targets = g.quest_targets
+    assert targets[783]["speak_with"] == ["Marshal McBride"]
+    targets[783]["speak_with"].clear()
+    assert g.quest_targets[783]["speak_with"] == ["Marshal McBride"]
+
+
 def test_me_uses_current_position_and_returns_a_detached_snapshot():
     from wowswarm.client.objects import F, Position, WorldObject
 

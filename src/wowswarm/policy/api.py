@@ -12,6 +12,7 @@ from functools import wraps
 
 from wowswarm.client.client import HeadlessClient
 from wowswarm.client.objects import F
+from wowswarm.client.quests import quest_target_summary
 
 ACTIONS = frozenset(
     [
@@ -132,6 +133,16 @@ class GameAPI:
         return copy.deepcopy(self._client.quests)
 
     @property
+    def quest_targets(self):
+        quests = self._client.quests
+        targets = {}
+        for quest_id in self._client.quest_log:
+            info = quests.get(quest_id)
+            if isinstance(info, dict):
+                targets[quest_id] = quest_target_summary(info)
+        return copy.deepcopy(targets)
+
+    @property
     def dialog(self):
         return copy.deepcopy(self._client.dialog)
 
@@ -243,6 +254,7 @@ SNAPSHOTS = frozenset(
     [
         "me",
         "quests",
+        "quest_targets",
         "quest_log",
         "dialog",
         "mails",
