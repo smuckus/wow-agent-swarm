@@ -203,14 +203,41 @@ async def policy(g):
         await g.release_loot()
     return opened
 
-For an item target, use the kill-and-loot template with a creature name from
-objective_text and nearby observations, for example:
-target = g.nearest(name="Young Wolf", radius=150)
+For an item target, infer the creature name from objective_text and nearby
+observations, then use this kill-and-loot template. For example, Tough Wolf Meat
+comes from Young Wolf:
+async def policy(g):
+    target = g.nearest(name="Young Wolf", radius=150)
+    if target is None:
+        objects = [o for o in g.nearby(80) if o.get("position")]
+        if objects:
+            far = max(objects, key=lambda o: o.get("distance", 0))
+            p = far["position"]
+            return await g.move_to(p["x"], p["y"], p["z"])
+        return {"result": "waiting", "target": "Young Wolf"}
+    p = target["position"]
+    moved = await g.move_to(p["x"], p["y"], p["z"])
+    if moved["result"] != "arrived":
+        return moved
+    if target.get("health", 0) > 0:
+        await g.face(target)
+        return await g.attack(target)
+    opened = await g.loot(target)
+    if opened.get("result") == "opened":
+        for item in opened.get("items", []):
+            await g.loot_item(item["slot"])
+        await g.release_loot()
+    return opened
 
 Pick up a quest from a marked giver:
 async def policy(g):
     givers = g.nearby(npc_flags=2, quest_marker="yellow_exclamation")
     if not givers:
+        objects = [o for o in g.nearby(80) if o.get("position")]
+        if objects:
+            far = max(objects, key=lambda o: o.get("distance", 0))
+            p = far["position"]
+            return await g.move_to(p["x"], p["y"], p["z"])
         return {"result": "waiting"}
     npc = min(givers, key=lambda item: item["distance"])
     p = npc["position"]
