@@ -65,8 +65,18 @@ Reply with exactly one JSON object and no prose, under 1,200 tokens.
 }
 Omit kinds for all allowed events. Only nearby /say chat is available.
 
-2. Inspect one saved skill:
+2. Inspect a saved skill or the last executed policy:
 {"action": "inspect_skill", "name": "skill_name"}
+{"action": "inspect_policy"}
+
+The last policy is inspectable even if it failed or was never saved. Its source,
+arguments, and observed outcome can guide a targeted revision:
+{"action": "revise_policy", "turn": 12,
+ "edits": [{"old": "exact old text", "new": "replacement text"}],
+ "intent": "what the revision should achieve"}
+Each old string must occur exactly once. A revision keeps the last arguments
+and timeout unless you supply replacements. It accepts the same optional
+save_skill object as run_policy.
 
 3. Run a new policy:
 {
@@ -119,9 +129,10 @@ PRIORITY RULES
   invent coordinates; no_path and end off the mesh mean the target is invalid.
 - If context.stuck_analysis.stuck is true, compare the previous actions and
   observations. Change the target, destination or action if the result is
-  likely to repeat. Skill success counts only mean the policy returned;
-  report.progress measures observed game progress.
-- If last_policy_report has an error, fix the reported syntax or runtime error.
+  likely to repeat. A clean return requires observed progress to count as a
+  skill success. Check report.progress and the reported action outcomes.
+- If the last policy fell short, inspect it and revise the part that caused the
+  outcome. If a verified saved skill fits the current task, use run_skill.
 - You choose your own strategy and tactics. No hidden planner selects abilities,
   targets or loot for you. Try actions supported by the current observations,
   inspect their results, and save a skill only after the outcome teaches you
@@ -446,6 +457,7 @@ class AgentDecision:
     summary: str = ""
     skill_name: str | None = None
     save_skill: SkillDraft | None = None
+    revises_turn: int | None = None
 
 
 @dataclass
@@ -480,7 +492,33 @@ def extract_json_object(text: str) -> dict:
     raise DecisionError("model reply did not contain a JSON object")
 
 
-def parse_decision(text: str) -> AgentDecision:
+def _revise_source(previous: dict | None, data: dict) -> str:
+    turn = data.get("turn")
+    if type(turn) is not int or previous is None or previous["turn"] != turn:
+        raise DecisionError("revise_policy requires the current last turn from inspect_policy")
+    source = previous.get("policy")
+    if not isinstance(source, str) or not source.strip():
+        raise DecisionError("the last episode has no policy source")
+    edits = data.get("edits")
+    if not isinstance(edits, list) or not edits:
+        raise DecisionError("revise_policy needs at least one edit")
+    for edit in edits:
+        old = edit.get("old") if isinstance(edit, dict) else None
+        new = edit.get("new") if isinstance(edit, dict) else None
+        if not isinstance(old, str) or not old or not isinstance(new, str):
+            raise DecisionError("each edit needs non-empty old text and a string replacement")
+        match = source.find(old)
+        if match < 0 or match != source.rfind(old):
+            raise DecisionError("each edit's old text must match exactly once in the policy")
+        source = source.replace(old, new, 1)
+        if len(source) > MAX_POLICY_SOURCE_CHARS:
+            raise DecisionError("revised policy source exceeds the size limit")
+    if source == previous["policy"]:
+        raise DecisionError("revise_policy edits did not change the source")
+    return source
+
+
+def parse_decision(text: str, *, last_policy: dict | None = None) -> AgentDecision:
     data = extract_json_object(text)
     action = data.get("action")
     if action == "query_journal":
@@ -509,13 +547,29 @@ def parse_decision(text: str) -> AgentDecision:
             raise DecisionError("inspect_skill requires a valid skill name")
         return AgentDecision(action="inspect_skill", skill_name=name)
 
+    if action == "inspect_policy":
+        offset = data.get("offset", 0)
+        if type(offset) is not int or offset < 0:
+            raise DecisionError("inspect_policy offset must be a nonnegative integer")
+        return AgentDecision(action="inspect_policy", query={"offset": offset})
+
     if action == "finish":
         return AgentDecision(action="finish", summary=str(data.get("summary", ""))[:2000])
 
-    if action not in ("run_policy", "run_skill"):
+    if action not in ("run_policy", "run_skill", "revise_policy"):
         raise DecisionError(
-            "action must be query_journal, inspect_skill, run_policy, run_skill or finish"
+            "action must be query_journal, inspect_policy, inspect_skill, "
+            "run_policy, revise_policy, run_skill or finish"
         )
+    revises_turn = None
+    if action == "revise_policy":
+        data["policy"] = _revise_source(last_policy, data)
+        revises_turn = data["turn"]
+        execution = last_policy["report"].get("execution") or {}
+        if execution.get("params") is not None:
+            data.setdefault("params", execution["params"])
+        if execution.get("timeout") is not None:
+            data.setdefault("timeout", execution["timeout"])
     plan = data.get("plan", [])
     if not isinstance(plan, list) or any(not isinstance(step, str) for step in plan):
         raise DecisionError("plan must be a list of strings")
@@ -589,6 +643,7 @@ def parse_decision(text: str) -> AgentDecision:
         timeout=timeout,
         memory_updates=tuple(updates),
         save_skill=save_skill,
+        revises_turn=revises_turn,
     )
 
 
@@ -686,7 +741,7 @@ def _policy_succeeded(report: dict) -> bool:
     if report.get("reason") != "finished" or report.get("failed_actions"):
         return False
     result = report.get("result")
-    return not (
+    return (report.get("progress") or {}).get("changed") is True and not (
         isinstance(result, dict)
         and (result.get("result") in ("failed", "no_path") or result.get("kind") == "offer_reward")
     )
@@ -700,6 +755,8 @@ def _skill_outcome_reason(report: dict) -> str:
         return result["reason"]
     if report.get("reason") == "finished" and report.get("failed_actions"):
         return str(report["failed_actions"][-1].get("reason", "failed"))
+    if report.get("reason") == "finished" and not (report.get("progress") or {}).get("changed"):
+        return "no_observed_progress"
     return str(report.get("reason", "unknown"))
 
 
@@ -1568,8 +1625,9 @@ class AgentRunner:
         if late_progress:
             self.memory.augment_latest_episode_progress(late_progress)
         episode_history = self.memory.recent_episodes(
-            max(self.limits.episode_context, self.limits.objective_stall_runs)
+            max(1, self.limits.episode_context, self.limits.objective_stall_runs)
         )
+        last_episode = episode_history[-1] if episode_history else None
         recent_episodes = [
             {
                 "turn": episode["turn"],
@@ -1637,6 +1695,15 @@ class AgentRunner:
             "stuck_analysis": stuck,
             "observations": {"since": since, "until": until, "summary": summary},
             "client_state": client_state,
+            "last_policy": (
+                {
+                    "turn": last_episode["turn"],
+                    "intent": _clip_text(last_episode["intent"], 200),
+                    "source_available": bool(last_episode["policy"]),
+                }
+                if last_episode is not None
+                else None
+            ),
             "last_policy_report": compact_policy_report(self.last_report),
             "previous_model_error": _clip_text(model_error, 600) or None,
         }
@@ -1667,6 +1734,8 @@ class AgentRunner:
 
     async def _model_exchange(self) -> _Exchange:
         context, since, until, summary = await self._context()
+        episodes = self.memory.recent_episodes(1)
+        previous = episodes[-1] if episodes else None
         system = system_prompt()
         client_state = context.get("client_state") or {}
         me = client_state.get("me") or {}
@@ -1796,13 +1865,13 @@ class AgentRunner:
                     journal_until=until,
                 )
             try:
-                decision = parse_decision(reply.content)
+                decision = parse_decision(reply.content, last_policy=previous)
             except DecisionError as exc:
                 raise DecisionError(
                     _clip_text(f"{exc}; raw reply: {reply.content}", 900),
                     journal_until=until,
                 ) from exc
-            if decision.action not in ("query_journal", "inspect_skill"):
+            if decision.action not in ("query_journal", "inspect_skill", "inspect_policy"):
                 return _Exchange(
                     until,
                     summary,
@@ -1811,6 +1880,23 @@ class AgentRunner:
             if decision.action == "query_journal":
                 tool_name = "journal_query"
                 result = self._query_journal(decision.query, since, until)
+            elif decision.action == "inspect_policy":
+                tool_name = "policy_inspection"
+                source = previous["policy"] if previous else ""
+                offset = decision.query["offset"]
+                end = offset + self.limits.max_inspect_skill_chars
+                result = {"found": bool(source)}
+                if source:
+                    result.update(
+                        turn=previous["turn"],
+                        intent=_clip_text(previous["intent"], 1000),
+                        execution=previous["report"].get("execution"),
+                        report=compact_policy_report(previous["report"]),
+                        source=source[offset:end],
+                        offset=offset,
+                        next_offset=end if end < len(source) else None,
+                    )
+                    self.client.journal.record("policy_inspected", turn=previous["turn"])
             else:
                 tool_name = "skill_inspection"
                 skill = self.memory.get_skill(decision.skill_name)
@@ -1925,6 +2011,27 @@ class AgentRunner:
         for change in _event_progress_changes(observed):
             if change not in changes:
                 changes.append(change)
+        if any(event["kind"] in ("said", "mail_sent", "mail_read") for event in observed):
+            changes.append("communication")
+        own_guid = self.client.guid
+        if own_guid is not None:
+            own = f"0x{own_guid:016X}"
+            if any(
+                (
+                    event["kind"] == "spell_launched"
+                    and event.get("caster") == own
+                    and event.get("hits")
+                )
+                or (
+                    event["kind"] in ("melee", "spell_damage")
+                    and event.get("attacker") == own
+                    and event.get("damage", 0) > 0
+                )
+                for event in observed
+            ):
+                changes.append("combat")
+        if any(event["kind"] == "money_looted" for event in observed):
+            changes.append("money")
         if not before["alive"] and after["alive"]:
             changes.append("revived")
         return {
@@ -2190,6 +2297,12 @@ class AgentRunner:
             report = await self._run_policy(decision, source=executed_source)
             await self._settle_after_policy()
             report["progress"] = self._progress_delta(before, self._progress_snapshot())
+            report["execution"] = {
+                "params": decision.params or {},
+                "timeout": decision.timeout,
+                "skill": decision.skill_name,
+                "revises_turn": decision.revises_turn,
+            }
             succeeded = _policy_succeeded(report)
             self.memory.record_episode(
                 summary=exchange.summary,
@@ -2205,6 +2318,8 @@ class AgentRunner:
                     "skill_used",
                     name=skill["name"],
                     success=succeeded,
+                    reason=reason,
+                    turn=turn,
                     policy_reason=report["reason"],
                 )
             if decision.save_skill is not None:
@@ -2212,15 +2327,18 @@ class AgentRunner:
                     self.memory.save_skill(decision.save_skill)
                     self.memory.record_skill_result(
                         decision.save_skill.name,
-                        reason="saved after successful policy",
+                        reason="saved after observed progress",
                         success=True,
                     )
-                    self.client.journal.record("skill_saved", name=decision.save_skill.name)
+                    self.client.journal.record(
+                        "skill_saved", name=decision.save_skill.name, turn=turn
+                    )
                 else:
                     self.client.journal.record(
                         "skill_save_skipped",
                         name=decision.save_skill.name,
                         reason=_skill_outcome_reason(report),
+                        turn=turn,
                     )
             self.last_report = report
             policy_runs += 1
@@ -2230,6 +2348,7 @@ class AgentRunner:
                 intent=decision.intent,
                 policy_reason=report["reason"],
                 skill=skill["name"] if skill is not None else None,
+                revises_turn=decision.revises_turn,
                 progress_changed=report["progress"]["changed"],
                 progress_changes=report["progress"]["changes"],
             )

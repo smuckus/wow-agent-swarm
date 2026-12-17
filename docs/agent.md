@@ -268,10 +268,11 @@ relogin path and is covered by a live disconnect test.
 
 Each agent has its own persistent procedural skill library in `memory.sqlite3`.
 A model can attach `save_skill` metadata to a parameterized `run_policy` request.
-The host validates the skill name, description and parameter names, then saves
-the source only when the policy finishes without errors or failed actions. A
-failed policy never creates or overwrites a skill. Updating an existing skill
-uses the same name and follows the same success rule.
+The host validates the skill name, description and parameter names. Skill
+success requires a clean run and progress observed by the client, such as
+movement, quest or inventory changes, combat effects, or a sent message.
+A clean run without observed progress produces `no_observed_progress`.
+Saving and updating a skill use the same success rule.
 
 The next model context lists only that agent's skill names, descriptions,
 declared parameters, success/failure counts and last result. It does not include
@@ -281,6 +282,12 @@ other agents' skills. The model can:
 - call `run_skill` with that skill's name and exact parameter object;
 - revise the source through `run_policy` with `save_skill.name` set to the
   existing name.
+
+For the last executed policy, `inspect_policy` returns its persisted source,
+arguments, and outcome, even if the run failed or the source was never saved.
+`revise_policy` applies exact-text edits against that turn and executes the new
+source in the same sandbox. Arguments and timeout carry over unless supplied
+with the revision. A revision can also request `save_skill`.
 
 Saved skills run through the same sandboxed policy runtime as newly written
 policies, so they receive only `g`, the same limits, and the same R27 exit

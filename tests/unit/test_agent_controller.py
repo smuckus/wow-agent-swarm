@@ -1943,11 +1943,17 @@ def test_host_can_stop_after_an_observed_goal_without_asking_the_model_again(tmp
 def test_successful_parameterized_policy_is_saved_and_reused_after_restart(tmp_path):
     async def scenario():
         client = offline_client()
+
+        async def say(message):
+            client.journal.record("said", message=message)
+
+        client.say = say
         memory = AgentMemory(tmp_path, agent_id="Kalore")
         source = (
             "async def policy(g, word, count):\n"
             "    for _ in range(count):\n"
             "        g.log(word)\n"
+            "        await g.say(word)\n"
             "    return {'word': word, 'count': count}\n"
         )
         first_backend = ScriptedBackend(
@@ -1987,11 +1993,113 @@ def test_successful_parameterized_policy_is_saved_and_reused_after_restart(tmp_p
         second_result = await second.run(max_model_calls=1)
         assert second_result.last_report["result"] == {"word": "again", "count": 2}
         assert second_result.last_report["logs"] == ["again", "again"]
+        assert second_result.last_report["progress"]["changes"] == ["communication"]
         stats = reopened.get_skill("log_words")
         assert stats["successes"] == 2 and stats["failures"] == 0
         event = client.journal.query(["skill_used"])[-1]
         assert event["name"] == "log_words" and event["success"] is True
         reopened.close()
+
+    asyncio.run(scenario())
+
+
+def test_clean_no_progress_does_not_save_or_credit_a_skill(tmp_path):
+    async def scenario():
+        client = offline_client()
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        source = "async def policy(g):\n    return {'result': 'target_not_observed'}\n"
+        memory.save_skill(SkillDraft("find_target", "Find a target", (), source))
+        backend = ScriptedBackend(
+            [
+                {"action": "run_skill", "name": "find_target"},
+                {
+                    "action": "run_policy",
+                    "policy": source,
+                    "save_skill": {
+                        "name": "find_another_target",
+                        "description": "Find another target",
+                        "parameters": [],
+                    },
+                },
+            ]
+        )
+        try:
+            result = await AgentRunner(client, backend, memory, goal="Find a target").run(
+                max_model_calls=2
+            )
+            assert result.last_report["reason"] == "finished"
+            assert result.last_report["progress"]["changed"] is False
+            known = memory.get_skill("find_target")
+            assert known["successes"] == 0 and known["last_reason"] == "no_observed_progress"
+            assert memory.get_skill("find_another_target") is None
+            assert client.journal.query(["skill_used"])[0]["success"] is False
+        finally:
+            memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_agent_inspects_and_revises_a_failed_unsaved_policy_after_restart(tmp_path):
+    async def scenario():
+        client = offline_client()
+
+        async def say(message):
+            client.journal.record("said", message=message)
+
+        client.say = say
+        goal = "Send a message"
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        baseline = ScriptedBackend(
+            [
+                {
+                    "action": "run_policy",
+                    "policy": (
+                        "async def policy(g, message):\n    return await g.say_message(message)\n"
+                    ),
+                    "params": {"message": "first"},
+                    "timeout": 60,
+                }
+            ]
+        )
+        prior = await AgentRunner(client, baseline, memory, goal=goal).run(max_model_calls=1)
+        assert prior.last_report["reason"] == "error"
+        assert memory.list_skills() == []
+        memory.close()
+
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        revision = ScriptedBackend(
+            [
+                {"action": "inspect_policy"},
+                {
+                    "action": "revise_policy",
+                    "turn": 1,
+                    "edits": [{"old": "g.say_message", "new": "g.say"}],
+                    "save_skill": {
+                        "name": "speak_locally",
+                        "description": "Say a message to nearby players",
+                        "parameters": ["message"],
+                    },
+                },
+                {"action": "run_skill", "name": "speak_locally", "params": {"message": "second"}},
+            ]
+        )
+        try:
+            await AgentRunner(client, revision, memory, goal=goal).run(max_model_calls=2)
+            tool = json.loads(revision.requests[1][-1]["content"])["policy_inspection"]
+            assert tool["turn"] == 1 and "g.say_message" in tool["source"]
+            assert tool["execution"]["timeout"] == 60
+            assert tool["report"]["reason"] == "error"
+            episodes = memory.recent_episodes()
+            assert episodes[1]["report"]["execution"]["revises_turn"] == 1
+            assert episodes[1]["report"]["execution"]["params"] == {"message": "first"}
+            assert episodes[1]["report"]["progress"]["changes"] == ["communication"]
+            assert [event["message"] for event in client.journal.query(["said"])] == [
+                "first",
+                "second",
+            ]
+            assert memory.get_skill("speak_locally")["successes"] == 2
+        finally:
+            memory.close()
 
     asyncio.run(scenario())
 
