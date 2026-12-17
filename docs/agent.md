@@ -81,6 +81,53 @@ Use `--max-model-calls N` for a bounded local run. New output is appended to
 `<data-dir>/<account>-<character>/journal.jsonl`; the goal and learned state are
 in the adjacent `memory.sqlite3`.
 
+## Running several agents
+
+`wowswarm swarm run` starts a JSON roster concurrently. The file contains no
+passwords; each agent names an environment variable that holds its password.
+
+```json
+{
+  "agents": [
+    {
+      "account": "SWARMLEADER",
+      "character": "Kalormi",
+      "password_env": "SWARM_LEADER_PASSWORD",
+      "goal": "Form a five-player party and lead the dungeon",
+      "class": "warrior"
+    },
+    {
+      "account": "SWARMHEALER",
+      "character": "Loravune",
+      "password_env": "SWARM_HEALER_PASSWORD",
+      "goal": "Join the nearby party and heal its members",
+      "class": "priest"
+    }
+  ]
+}
+```
+
+```bash
+uv run wowswarm swarm run --config agents.json
+```
+
+Each roster entry gets a separate account, client, append-only journal, SQLite
+memory, skill library, backend instance and agent loop under
+`<data-dir>/<account>-<character>/`. Accounts and character names must be
+unique. The roster feeds one inference endpoint; a per-agent `model` field can
+override it, and the inference protocol remains OpenAI-compatible.
+
+The supervisor connects all agents concurrently, runs their loops together, and
+cancels the remaining tasks if any task raises. It always closes every client
+and memory database. An ordinary model `inference_error` is reported per agent;
+temporary inference and game-server outages use each agent's normal R18 pause
+and reconnect path.
+
+`tests/server/test_m5_group.py` starts five real clients through this supervisor.
+The leader can invite only player objects currently visible within 25 yards; the
+four other agents wait through their own clients and accept. VMaNGOS then shows
+one group containing all five characters and the configured leader.
+
 ## What one model call sees
 
 At the start of every call the controller builds a detached, client-only view:

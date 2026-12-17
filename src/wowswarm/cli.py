@@ -18,6 +18,8 @@ from wowswarm.agent import (
     InferenceError,
     InferenceSettings,
     OpenAICompatibleBackend,
+    Swarm,
+    SwarmConfig,
 )
 from wowswarm.client.client import HeadlessClient
 from wowswarm.config import ServerSettings, load_env
@@ -198,6 +200,69 @@ def cmd_agent_run(args: argparse.Namespace) -> int:
         return 130
 
 
+async def _run_swarm(
+    args: argparse.Namespace, env: dict[str, str], inference: InferenceSettings
+) -> int:
+    try:
+        config = SwarmConfig.from_json(args.config)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(f"Invalid swarm config: {exc}", file=sys.stderr)
+        return 2
+    data_dir = Path(
+        args.data_dir or env.get("WOWSWARM_AGENT_DATA_DIR", "~/.local/share/wowswarm/agents")
+    ).expanduser()
+    swarm = Swarm(
+        config.agents,
+        server=ServerSettings.from_env(env),
+        inference=inference,
+        data_dir=data_dir,
+        env=env,
+        limits=AgentLimits(),
+    )
+    results = await swarm.run(max_model_calls=args.max_model_calls)
+    print(
+        json.dumps(
+            {
+                agent_id: {
+                    "reason": result.reason,
+                    "model_calls": result.model_calls,
+                    "policy_runs": result.policy_runs,
+                    "strategy": result.strategy,
+                    "last_report": result.last_report,
+                }
+                for agent_id, result in results.items()
+            },
+            indent=2,
+            ensure_ascii=False,
+            default=str,
+        )
+    )
+    return (
+        0
+        if all(
+            result.reason in ("model_finished", "max_model_calls") for result in results.values()
+        )
+        else 1
+    )
+
+
+def cmd_swarm_run(args: argparse.Namespace) -> int:
+    if args.max_model_calls is not None and args.max_model_calls < 1:
+        print("--max-model-calls must be positive", file=sys.stderr)
+        return 2
+    env = load_env()
+    inference = InferenceSettings.from_env(env)
+    if args.url:
+        inference = replace(inference, base_url=args.url.rstrip("/"))
+    if args.model:
+        inference = replace(inference, model=args.model)
+    try:
+        return asyncio.run(_run_swarm(args, env, inference))
+    except KeyboardInterrupt:
+        print("Swarm stopped; agent memories and journals are saved.", file=sys.stderr)
+        return 130
+
+
 def _wait_for_soap(gm: SoapGM, timeout: float = 30) -> bool:
     deadline = time.monotonic() + timeout
     while True:
@@ -252,6 +317,16 @@ def main(argv: list[str] | None = None) -> int:
     p_agent_run.add_argument("--model", help="override WOWSWARM_MODEL")
     p_agent_run.add_argument("--max-model-calls", type=int, help="stop after this many calls")
     p_agent_run.set_defaults(func=cmd_agent_run)
+
+    p_swarm = sub.add_parser("swarm", help="run several persistent player agents together")
+    swarm_sub = p_swarm.add_subparsers(dest="swarm_command", required=True)
+    p_swarm_run = swarm_sub.add_parser("run", help="connect and run a configured swarm")
+    p_swarm_run.add_argument("--config", required=True, help="JSON roster of agents")
+    p_swarm_run.add_argument("--data-dir", help="private state directory for all agents")
+    p_swarm_run.add_argument("--url", help="override WOWSWARM_INFERENCE_URL")
+    p_swarm_run.add_argument("--model", help="override WOWSWARM_MODEL")
+    p_swarm_run.add_argument("--max-model-calls", type=int, help="stop each agent after this many")
+    p_swarm_run.set_defaults(func=cmd_swarm_run)
 
     args = parser.parse_args(argv)
     return args.func(args)
