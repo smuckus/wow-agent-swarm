@@ -1341,6 +1341,22 @@ class AgentRunner:
                     line += f" Required item entries: {ids}."
                 lines.append(line)
             system += "\n".join(lines)
+        elif isinstance(context.get("initial_position"), dict):
+            initial = context["initial_position"]
+            client_state = context.get("client_state") or {}
+            available_visible = any(
+                unit.get("quest_marker") == "yellow_exclamation"
+                for unit in client_state.get("visible_quest_givers", [])
+            )
+            current_map = (client_state.get("me") or {}).get("map")
+            if not available_visible and initial.get("map") == current_map:
+                system += (
+                    "\n\nNO QUEST GIVER VISIBLE:\n"
+                    "No active quest or yellow_exclamation giver is visible. Return to your "
+                    "observed starting position with this policy:\n"
+                    "async def policy(g):\n"
+                    f"    return await g.move_to({initial['x']}, {initial['y']}, {initial['z']})"
+                )
         messages = [
             {"role": "system", "content": system},
             {"role": "user", "content": json.dumps(context, ensure_ascii=False)},

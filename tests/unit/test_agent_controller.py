@@ -520,6 +520,26 @@ def test_active_quest_priority_allows_a_policy_that_names_the_target(tmp_path):
     asyncio.run(scenario())
 
 
+def test_no_visible_quest_giver_suggests_the_remembered_starting_position(tmp_path):
+    async def scenario():
+        client = offline_client()
+        client.map_id = 1
+        client.position = Position(10391.0, 826.0, 1318.0)
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        memory.remember_initial_position({"map": 1, "x": 10311.3, "y": 831.46, "z": 1326.41})
+        backend = ScriptedBackend([{"action": "finish", "summary": "stopped"}])
+        runner = AgentRunner(client, backend, memory, goal="Explore")
+
+        await runner.run(max_model_calls=1)
+
+        system = backend.requests[0][0]["content"]
+        assert "NO QUEST GIVER VISIBLE" in system
+        assert "g.move_to(10311.3, 831.46, 1326.41)" in system
+        memory.close()
+
+    asyncio.run(scenario())
+
+
 def test_model_context_bounds_old_episode_and_memory_payloads(tmp_path):
     async def scenario():
         client = offline_client()
