@@ -27,7 +27,7 @@ class InferenceSettings:
     api_key: str = ""
     timeout: float = 180.0
     temperature: float = 0.2
-    max_tokens: int = 2048
+    max_tokens: int = 3072
     json_mode: bool = True
     reasoning_effort: str | None = None
 

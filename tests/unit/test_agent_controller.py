@@ -337,6 +337,7 @@ def test_model_context_bounds_old_episode_and_memory_payloads(tmp_path):
             },
             report={
                 "reason": "finished",
+                "error": "E" * 2_000,
                 "result": "y" * 10_000,
                 "logs": ["z" * 10_000],
                 "progress": {"changed": False, "changes": [], "moved_yards": 0.0},
@@ -359,6 +360,7 @@ def test_model_context_bounds_old_episode_and_memory_payloads(tmp_path):
         episode = context["recent_episodes"][0]
         assert len(episode["intent"]) <= 200
         assert len(episode["report"]["result"]) <= 500
+        assert len(episode["report"]["error"]) <= 800
         assert episode["observation"]["event_count"] == 500
         memory.close()
 

@@ -52,8 +52,9 @@ or the host interrupts it for an important observation. The host gives you its
 exit report, logs, failed actions, and a deterministic summary of observations
 since your previous call. You may query the underlying journal before deciding.
 
-Reply with one JSON object and no prose. Use one of these forms:
-Keep every reply concise. Write short policies (normally under 6,000 characters).
+Reply with one JSON object and no prose. Use one of these forms.
+Keep the entire reply under 1,200 tokens and write short policies (normally under
+6,000 characters). If a policy needs more, do less in this run and continue later.
 
 1. Inspect the journal since the previous model call:
 {
@@ -157,6 +158,11 @@ Snapshot values:
   work on completion instead. g.quests retains previously seen quests, so do not
   choose next(iter(g.quests)) as the current offer. Use the quests list in the
   dialog returned by the latest talk_to.
+- If g.quest_log is non-empty, work on an active quest objective before accepting
+  more quests or exploring. Use quest_targets and the objective text to pick the
+  required NPC, creature or item. For a named item such as wolf meat, find the
+  nearby creature described by the objective, kill it, loot it, and stop when
+  g.quest_log shows progress.
 - context.stuck_analysis summarizes recent policy runs using only this client's
   observations. A policy report of finished means the code returned; it does not
   prove game progress. Check report.progress.changed and report.progress.changes
@@ -173,7 +179,11 @@ methods taking a GUID accept an int, that hexadecimal string, or the observed
 object dictionary itself. Passing the observed object is simplest.
 `g.nearby`, `g.nearest` and `g.journal` are synchronous: do not await them.
 `g.journal(["chat"])` uses its kinds argument; there is no g.journal("events").
-g.nearby(npc_flags=2) is a valid field-filtered list of visible quest givers.
+`g.nearby(...)` filters use exact equality. Do not use npc_flags=2 because a
+quest giver may have other NPC flags set. Find candidates from g.nearby(radius)
+where int(unit.get("npc_flags", 0)) & 2, or a gameobject with
+unit.get("gameobject_type") == 2, and prefer one whose quest_marker is
+"yellow_exclamation".
 For example:
 
     npc = g.nearest(name="Deputy Willem", radius=100)
@@ -810,6 +820,7 @@ def compact_policy_report(report: dict | None) -> dict | None:
     return {
         "reason": _clip_text(report.get("reason", ""), 64),
         "detail": _clip_text(report.get("detail", ""), 240),
+        "error": _clip_text(report.get("error") or "", 800) or None,
         "result": compact_result,
         "progress": report.get("progress"),
         "failed_actions": failures,
