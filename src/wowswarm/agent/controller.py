@@ -73,10 +73,16 @@ The last policy is inspectable even if it failed or was never saved. Its source,
 arguments, and observed outcome can guide a targeted revision:
 {"action": "revise_policy", "turn": 12,
  "edits": [{"old": "exact old text", "new": "replacement text"}],
- "intent": "what the revision should achieve"}
+ "intent": "what the revision should achieve",
+ "save_skill": {
+   "name": "short_name",
+   "description": "what it does",
+   "parameters": ["arg"]
+ }}
 Each old string must occur exactly once. A revision keeps the last arguments
-and timeout unless you supply replacements. It accepts the same optional
-save_skill object as run_policy.
+and timeout unless you supply replacements. save_skill is optional; include it
+when this run proves a reusable procedure whose parameters match the function
+arguments.
 
 3. Run a new policy:
 {
@@ -131,8 +137,14 @@ PRIORITY RULES
   observations. Change the target, destination or action if the result is
   likely to repeat. A clean return requires observed progress to count as a
   skill success. Check report.progress and the reported action outcomes.
-- If the last policy fell short, inspect it and revise the part that caused the
-  outcome. If a verified saved skill fits the current task, use run_skill.
+- Re-read context.goal on every turn and use observed results to track which
+  steps are already complete. Do not repeat a completed step.
+- If the last policy failed or a required step is still missing, inspect it and
+  revise only the part that caused the outcome. If it succeeded, do not revise
+  it again; continue with the next unfinished step.
+- Include save_skill on the action that proves a reusable policy works. Its
+  parameters must match the function arguments. When a saved skill fits the next
+  step, call run_skill with new params instead of editing its source.
 - You choose your own strategy and tactics. No hidden planner selects abilities,
   targets or loot for you. Try actions supported by the current observations,
   inspect their results, and save a skill only after the outcome teaches you
@@ -1126,7 +1138,7 @@ def compact_policy_report(report: dict | None) -> dict | None:
                     "reason": _clip_text(failure.get("reason", ""), 160),
                 }
             )
-    return {
+    compact = {
         "reason": _clip_text(report.get("reason", ""), 64),
         "detail": _clip_text(report.get("detail", ""), 240),
         "error": _clip_text(report.get("error") or "", 800) or None,
@@ -1135,6 +1147,16 @@ def compact_policy_report(report: dict | None) -> dict | None:
         "failed_actions": failures,
         "logs": [_clip_text(line, 240) for line in list(report.get("logs") or [])[-2:]],
     }
+    execution = report.get("execution")
+    if isinstance(execution, dict):
+        compact_execution = {
+            key: execution[key]
+            for key in ("skill", "saved_skill", "revises_turn")
+            if execution.get(key) is not None
+        }
+        if compact_execution:
+            compact["execution"] = compact_execution
+    return compact
 
 
 def _compact_episode_observation(summary: object) -> dict | None:
@@ -1700,6 +1722,9 @@ class AgentRunner:
                     "turn": last_episode["turn"],
                     "intent": _clip_text(last_episode["intent"], 200),
                     "source_available": bool(last_episode["policy"]),
+                    "saved_skill": (last_episode["report"].get("execution") or {}).get(
+                        "saved_skill"
+                    ),
                 }
                 if last_episode is not None
                 else None
@@ -2297,13 +2322,18 @@ class AgentRunner:
             report = await self._run_policy(decision, source=executed_source)
             await self._settle_after_policy()
             report["progress"] = self._progress_delta(before, self._progress_snapshot())
+            succeeded = _policy_succeeded(report)
             report["execution"] = {
                 "params": decision.params or {},
                 "timeout": decision.timeout,
                 "skill": decision.skill_name,
+                "saved_skill": (
+                    decision.save_skill.name
+                    if succeeded and decision.save_skill is not None
+                    else None
+                ),
                 "revises_turn": decision.revises_turn,
             }
-            succeeded = _policy_succeeded(report)
             self.memory.record_episode(
                 summary=exchange.summary,
                 report=report,

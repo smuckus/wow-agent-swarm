@@ -1,7 +1,9 @@
 """Live model evaluation of inspecting, repairing, saving and reusing a policy."""
 
+import asyncio
 import json
 import os
+import time
 
 import pytest
 
@@ -20,6 +22,15 @@ pytestmark = [
 
 FIRST = "Ready for patrol."
 SECOND = "Patrol complete."
+REPAIR_GOAL = (
+    "First call inspect_policy to read the unsaved failed policy from the previous attempt. "
+    f"Then use revise_policy to fix the failed call so it sends {FIRST!r} to nearby players, "
+    "and save the working policy as a skill named patrol_report with one parameter named message."
+)
+REUSE_GOAL = (
+    f"Use the saved skill patrol_report via run_skill to send {SECOND!r} to nearby players. "
+    "Do not rewrite or revise the policy."
+)
 
 
 class _BrokenPolicy:
@@ -43,14 +54,7 @@ def test_local_model_repairs_and_reuses_its_last_policy(world, tmp_path):
         speaker = await new_client(race="orc")
         listener = await new_client(race="orc")
         memory = AgentMemory(tmp_path, agent_id=speaker.character.name)
-        goal = (
-            f"Send exactly {FIRST!r}, then {SECOND!r} as separate /say messages. "
-            "Your last policy is an unsaved attempt at the first message. Use inspect_policy "
-            "to read it, then revise_policy to fix the failed call and save the working policy "
-            "as a skill named patrol_report, with one parameter named message. "
-            "After the first message is sent, use run_skill with that skill and the second "
-            "message. The goal is complete when both messages have been sent using these steps."
-        )
+        backend = OpenAICompatibleBackend(InferenceSettings.from_env())
 
         def heard():
             return [
@@ -59,25 +63,54 @@ def test_local_model_repairs_and_reuses_its_last_policy(world, tmp_path):
                 if event.get("chat_type") == "say" and event.get("sender") == speaker.character.name
             ]
 
+        def sent():
+            return [event["message"] for event in speaker.journal.query(["said"])]
+
+        async def wait_for_heard(expected):
+            deadline = time.monotonic() + 5.0
+            while heard() != expected and time.monotonic() < deadline:
+                await asyncio.sleep(0.05)
+
         try:
-            seed = AgentRunner(speaker, _BrokenPolicy(), memory, goal=goal)
+            seed = AgentRunner(speaker, _BrokenPolicy(), memory, goal=REPAIR_GOAL)
             first = await seed.run(max_model_calls=1)
             assert first.last_report["reason"] == "error"
             assert memory.list_skills() == []
-            runner = AgentRunner(
-                speaker, OpenAICompatibleBackend(InferenceSettings.from_env()), memory, goal=goal
+
+            repair = AgentRunner(speaker, backend, memory, goal=REPAIR_GOAL)
+            repair_result = await repair.run(
+                max_model_calls=4,
+                stop_when=lambda: FIRST in sent() and memory.get_skill("patrol_report") is not None,
             )
-            result = await runner.run(
-                max_model_calls=6,
-                stop_when=lambda: {FIRST, SECOND}.issubset(heard()),
+            await wait_for_heard([FIRST])
+            assert heard() == [FIRST], (repair_result, memory.recent_episodes())
+            repaired = memory.get_skill("patrol_report")
+            assert repaired is not None and repaired["successes"] == 1
+
+            # Reopen the same memory as a fresh controller to verify persisted reuse.
+            memory.close()
+            memory = AgentMemory(tmp_path, agent_id=speaker.character.name)
+            reuse = AgentRunner(speaker, backend, memory, goal=REUSE_GOAL)
+            reuse_result = await reuse.run(
+                max_model_calls=4,
+                stop_when=lambda: (
+                    SECOND in sent()
+                    and any(
+                        event.get("name") == "patrol_report"
+                        for event in speaker.journal.query(["skill_used"])
+                    )
+                ),
             )
-            assert heard() == [FIRST, SECOND], (result, memory.recent_episodes())
+            await wait_for_heard([FIRST, SECOND])
+            assert heard() == [FIRST, SECOND], (reuse_result, memory.recent_episodes())
+
             episodes = memory.recent_episodes()
             revised = next(e for e in episodes if e["report"]["execution"]["revises_turn"] == 1)
             reused = next(
                 e for e in episodes if e["report"]["execution"]["skill"] == "patrol_report"
             )
             assert revised["report"]["progress"]["changes"] == ["communication"]
+            assert revised["report"]["execution"]["saved_skill"] == "patrol_report"
             assert reused["report"]["progress"]["changes"] == ["communication"]
             assert speaker.journal.query(["policy_inspected"])[0]["turn"] == 1
             assert speaker.journal.query(["skill_used"])[-1]["success"] is True

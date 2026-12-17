@@ -287,7 +287,9 @@ For the last executed policy, `inspect_policy` returns its persisted source,
 arguments, and outcome, even if the run failed or the source was never saved.
 `revise_policy` applies exact-text edits against that turn and executes the new
 source in the same sandbox. Arguments and timeout carry over unless supplied
-with the revision. A revision can also request `save_skill`.
+with the revision. A revision can also request `save_skill`. When a run saves a
+skill, the next context reports it as `saved_skill` so the agent can switch to
+`run_skill` instead of revising the working source again.
 
 Saved skills run through the same sandboxed policy runtime as newly written
 policies, so they receive only `g`, the same limits, and the same R27 exit

@@ -2092,7 +2092,11 @@ def test_agent_inspects_and_revises_a_failed_unsaved_policy_after_restart(tmp_pa
             episodes = memory.recent_episodes()
             assert episodes[1]["report"]["execution"]["revises_turn"] == 1
             assert episodes[1]["report"]["execution"]["params"] == {"message": "first"}
+            assert episodes[1]["report"]["execution"]["saved_skill"] == "speak_locally"
             assert episodes[1]["report"]["progress"]["changes"] == ["communication"]
+            next_context = json.loads(revision.requests[2][-1]["content"])
+            assert next_context["last_policy"]["saved_skill"] == "speak_locally"
+            assert next_context["last_policy_report"]["execution"]["saved_skill"] == "speak_locally"
             assert [event["message"] for event in client.journal.query(["said"])] == [
                 "first",
                 "second",
