@@ -14,7 +14,7 @@ from wowswarm.agent.controller import (
     summarize_events,
     system_prompt,
 )
-from wowswarm.agent.memory import AgentMemory
+from wowswarm.agent.memory import AgentMemory, SkillDraft
 from wowswarm.client.client import ClientError, HeadlessClient
 from wowswarm.client.objects import F, Position, WorldObject
 from wowswarm.client.quests import QUEST_LOG_START
@@ -59,6 +59,13 @@ def test_decision_parser_handles_fences_and_clamps_policy_limits():
         parse_decision("not json")
     with pytest.raises(DecisionError):
         parse_decision('{"action":"shell"}')
+    reuse = parse_decision('{"action":"run_skill","name":"find_npc","params":{"name":"Willem"}}')
+    assert reuse.action == "run_skill" and reuse.skill_name == "find_npc"
+    with pytest.raises(DecisionError):
+        parse_decision(
+            '{"action":"run_policy","policy":"async def policy(g): pass",'
+            '"save_skill":{"name":"Bad Name","description":"x","parameters":[]}}'
+        )
 
 
 def test_summary_keeps_say_verbatim_and_separates_failures():
@@ -394,6 +401,141 @@ def test_host_can_stop_after_an_observed_goal_without_asking_the_model_again(tmp
         assert result.reason == "stop_condition"
         assert result.policy_runs == 1 and result.model_calls == 1
         assert len(backend.requests) == 1
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_successful_parameterized_policy_is_saved_and_reused_after_restart(tmp_path):
+    async def scenario():
+        client = offline_client()
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        source = (
+            "async def policy(g, word, count):\n"
+            "    for _ in range(count):\n"
+            "        g.log(word)\n"
+            "    return {'word': word, 'count': count}\n"
+        )
+        first_backend = ScriptedBackend(
+            [
+                {
+                    "action": "run_policy",
+                    "intent": "Demonstrate a reusable logging policy",
+                    "policy": source,
+                    "params": {"word": "first", "count": 1},
+                    "save_skill": {
+                        "name": "log_words",
+                        "description": "Log a word a requested number of times",
+                        "parameters": ["word", "count"],
+                    },
+                }
+            ]
+        )
+        first = AgentRunner(client, first_backend, memory, goal="Build a skill")
+        first_result = await first.run(max_model_calls=1)
+        assert first_result.last_report["reason"] == "finished"
+        saved = memory.get_skill("log_words")
+        assert saved["parameters"] == ["word", "count"] and saved["successes"] == 1
+        memory.close()
+
+        reopened = AgentMemory(tmp_path, agent_id="Kalore")
+        second_backend = ScriptedBackend(
+            [
+                {
+                    "action": "run_skill",
+                    "name": "log_words",
+                    "params": {"word": "again", "count": 2},
+                    "intent": "Reuse the saved skill with new parameters",
+                }
+            ]
+        )
+        second = AgentRunner(client, second_backend, reopened, goal="Build a skill")
+        second_result = await second.run(max_model_calls=1)
+        assert second_result.last_report["result"] == {"word": "again", "count": 2}
+        assert second_result.last_report["logs"] == ["again", "again"]
+        stats = reopened.get_skill("log_words")
+        assert stats["successes"] == 2 and stats["failures"] == 0
+        event = client.journal.query(["skill_used"])[-1]
+        assert event["name"] == "log_words" and event["success"] is True
+        reopened.close()
+
+    asyncio.run(scenario())
+
+
+def test_failed_policy_is_not_saved_and_invalid_skill_params_are_not_run(tmp_path):
+    async def scenario():
+        client = offline_client()
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend(
+            [
+                {
+                    "action": "run_policy",
+                    "policy": "async def policy(g):\n    raise RuntimeError('no')\n",
+                    "save_skill": {
+                        "name": "must_not_exist",
+                        "description": "A failed policy must not create this",
+                        "parameters": [],
+                    },
+                }
+            ]
+        )
+        runner = AgentRunner(client, backend, memory, goal="Try a skill")
+        result = await runner.run(max_model_calls=1)
+        assert result.last_report["reason"] == "error"
+        assert memory.get_skill("must_not_exist") is None
+        assert client.journal.query(["skill_save_skipped"])[-1]["name"] == "must_not_exist"
+
+        memory.save_skill(
+            SkillDraft(
+                "needs_word",
+                "Requires one parameter",
+                ("word",),
+                "async def policy(g, word):\n    return word\n",
+            )
+        )
+        memory.close()
+        reopened = AgentMemory(tmp_path, agent_id="Kalore")
+        bad_backend = ScriptedBackend(
+            [
+                {"action": "run_skill", "name": "needs_word", "params": {}},
+                {"action": "finish", "summary": "stopped"},
+            ]
+        )
+        second = AgentRunner(client, bad_backend, reopened, goal="Try a skill")
+        result = await second.run(max_model_calls=2)
+        assert result.reason == "model_finished" and result.policy_runs == 0
+        assert "parameters are ['word']" in reopened.last_model_error
+        assert client.journal.query(["skill_rejected"])
+        assert reopened.get_skill("needs_word")["failures"] == 0
+        reopened.close()
+
+    asyncio.run(scenario())
+
+
+def test_model_can_inspect_its_own_skill_source_before_updating_it(tmp_path):
+    async def scenario():
+        client = offline_client()
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        memory.save_skill(
+            SkillDraft(
+                "find_npc",
+                "Find one NPC",
+                ("npc_name",),
+                "async def policy(g, npc_name):\n    return npc_name\n",
+            )
+        )
+        backend = ScriptedBackend(
+            [
+                {"action": "inspect_skill", "name": "find_npc"},
+                {"action": "finish", "summary": "inspected"},
+            ]
+        )
+        result = await AgentRunner(client, backend, memory, goal="Maintain skills").run(
+            max_model_calls=1
+        )
+        assert result.reason == "model_finished"
+        tool_turn = json.dumps(backend.requests[1])
+        assert "skill_inspection" in tool_turn and "async def policy(g, npc_name)" in tool_turn
         memory.close()
 
     asyncio.run(scenario())

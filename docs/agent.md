@@ -134,6 +134,31 @@ the next model call receives the disconnect/reconnect events as part of its
 retrospective summary (R18, R25). `HeadlessClient.reconnect()` implements the
 relogin path and is covered by a live disconnect test.
 
+## Saved skills (M4)
+
+Each agent has its own persistent procedural skill library in `memory.sqlite3`.
+A model can attach `save_skill` metadata to a parameterized `run_policy` request.
+The host validates the skill name, description and parameter names, then saves
+the source only when the policy finishes without errors or failed actions. A
+failed policy never creates or overwrites a skill. Updating an existing skill
+uses the same name and follows the same success rule.
+
+The next model context lists only that agent's skill names, descriptions,
+declared parameters, success/failure counts and last result. It does not include
+other agents' skills. The model can:
+
+- call `inspect_skill` to retrieve the source of one of its own skills;
+- call `run_skill` with that skill's name and exact parameter object;
+- revise the source through `run_policy` with `save_skill.name` set to the
+  existing name.
+
+Saved skills run through the same sandboxed policy runtime as newly written
+policies, so they receive only `g`, the same limits, and the same R27 exit
+report. Successful and unsuccessful reuse updates the skill's counters. The
+live M4 coordination test saves a parameterized `/say` skill, reopens the same
+agent's memory, uses the skill under a new message, and wakes a second agent
+whose next model call receives that exact `/say` from its own journal.
+
 ## Verification
 
 Tier 0 tests replace the model with scripted OpenAI-compatible replies while

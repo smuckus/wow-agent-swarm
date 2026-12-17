@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import keyword
+import re
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -15,6 +17,40 @@ MEMORY_KINDS = frozenset(["episodic", "semantic", "procedural", "social"])
 class MemoryUpdate:
     kind: str
     text: str
+
+
+@dataclass(frozen=True)
+class SkillDraft:
+    name: str
+    description: str
+    parameters: tuple[str, ...]
+    source: str
+
+
+_SKILL_NAME = re.compile(r"^[a-z][a-z0-9_]{2,63}$")
+
+
+def validate_skill(skill: SkillDraft) -> SkillDraft:
+    name = skill.name.strip()
+    if not _SKILL_NAME.fullmatch(name):
+        raise ValueError("skill name must be 3-64 lowercase letters, digits or underscores")
+    description = skill.description.strip()
+    if not description or len(description) > 1000:
+        raise ValueError("skill description must contain 1-1000 characters")
+    parameters = tuple(skill.parameters)
+    if len(parameters) > 20 or len(set(parameters)) != len(parameters):
+        raise ValueError("skill parameters must be unique and at most 20")
+    for parameter in parameters:
+        if (
+            not parameter.isidentifier()
+            or keyword.iskeyword(parameter)
+            or parameter in ("g", "self")
+        ):
+            raise ValueError(f"invalid skill parameter: {parameter!r}")
+    source = skill.source.strip()
+    if "async def policy" not in source or len(source) > 100_000:
+        raise ValueError("skill source must define async def policy and fit the source limit")
+    return SkillDraft(name, description, parameters, source + "\n")
 
 
 class AgentMemory:
@@ -48,6 +84,18 @@ class AgentMemory:
                 summary TEXT NOT NULL,
                 report TEXT NOT NULL,
                 policy TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS skills (
+                name TEXT PRIMARY KEY,
+                description TEXT NOT NULL,
+                parameters TEXT NOT NULL,
+                source TEXT NOT NULL,
+                created REAL NOT NULL,
+                updated REAL NOT NULL,
+                successes INTEGER NOT NULL DEFAULT 0,
+                failures INTEGER NOT NULL DEFAULT 0,
+                last_used REAL,
+                last_reason TEXT
             );
             """
         )
@@ -170,3 +218,58 @@ class AgentMemory:
                 }
             )
         return result
+
+    def save_skill(self, skill: SkillDraft) -> None:
+        skill = validate_skill(skill)
+        now = time.time()
+        self._connection.execute(
+            "INSERT INTO skills(name, description, parameters, source, created, updated) "
+            "VALUES(?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(name) DO UPDATE SET description=excluded.description, "
+            "parameters=excluded.parameters, source=excluded.source, updated=excluded.updated",
+            (
+                skill.name,
+                skill.description,
+                json.dumps(skill.parameters),
+                skill.source,
+                now,
+                now,
+            ),
+        )
+        self._connection.commit()
+
+    def get_skill(self, name: str) -> dict | None:
+        row = self._connection.execute("SELECT * FROM skills WHERE name = ?", (name,)).fetchone()
+        if row is None:
+            return None
+        data = dict(row)
+        data["parameters"] = json.loads(data["parameters"])
+        return data
+
+    def list_skills(self, limit: int = 50, *, include_source: bool = False) -> list[dict]:
+        fields = (
+            "name, description, parameters, created, updated, successes, failures, "
+            "last_used, last_reason"
+        )
+        if include_source:
+            fields += ", source"
+        rows = self._connection.execute(
+            f"SELECT {fields} FROM skills ORDER BY updated DESC, name LIMIT ?",
+            (max(0, limit),),
+        ).fetchall()
+        result = []
+        for row in rows:
+            data = dict(row)
+            data["parameters"] = json.loads(data["parameters"])
+            result.append(data)
+        return result
+
+    def record_skill_result(self, name: str, *, reason: str, success: bool) -> None:
+        column = "successes" if success else "failures"
+        cursor = self._connection.execute(
+            f"UPDATE skills SET {column}={column}+1, last_used=?, last_reason=? WHERE name=?",
+            (time.time(), reason, name),
+        )
+        if cursor.rowcount != 1:
+            raise KeyError(name)
+        self._connection.commit()
