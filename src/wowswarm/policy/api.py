@@ -13,6 +13,7 @@ from functools import wraps
 from wowswarm.client.client import HeadlessClient
 from wowswarm.client.objects import F
 from wowswarm.client.quests import quest_target_summary
+from wowswarm.client.spells import describe_spells
 
 ACTIONS = frozenset(
     [
@@ -128,6 +129,7 @@ class GameAPI:
         data["next_level_xp"] = obj.fields.get(F.PLAYER_NEXT_LEVEL_XP, 0)
         data["dead"] = self._client.dead
         data["spells"] = sorted(c.spells)
+        data["spellbook"] = describe_spells(data["spells"])
         return copy.deepcopy(data)
 
     def nearby(self, radius=50.0, **filters):
@@ -138,6 +140,9 @@ class GameAPI:
                 for field, value in filters.items():
                     if field == "npc_flags" and isinstance(value, int) and value > 0:
                         if int(observation.get(field) or 0) & value != value:
+                            return False
+                    elif isinstance(value, (list, tuple, set, frozenset)):
+                        if observation.get(field) not in value:
                             return False
                     elif observation.get(field) != value:
                         return False

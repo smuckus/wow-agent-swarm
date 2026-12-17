@@ -120,6 +120,52 @@ def test_me_uses_current_position_and_returns_a_detached_snapshot():
     assert client.position.x == 1
 
 
+def test_me_enriches_client_known_spells_from_local_dbc(tmp_path, monkeypatch):
+    import struct
+
+    from wowswarm.client.objects import WorldObject
+
+    strings = (
+        b"\0Heroic Strike\0Rank 1\0A strong attack.\0Dodge\0Passive\0Gives a chance to dodge.\0"
+    )
+
+    def offset(text: str) -> int:
+        return strings.index(text.encode()) if text else 0
+
+    def row(spell_id: int, attributes: int, name: str, rank: str, description: str) -> bytes:
+        values = [0] * 173
+        values[0] = spell_id
+        values[6] = attributes
+        values[120] = offset(name)
+        values[129] = offset(rank)
+        values[138] = offset(description)
+        return struct.pack("<173I", *values)
+
+    rows = b"".join(
+        [
+            row(78, 0, "Heroic Strike", "Rank 1", "A strong attack."),
+            row(81, 0x40, "Dodge", "Passive", "Gives a chance to dodge."),
+        ]
+    )
+    path = tmp_path / "Spell.dbc"
+    path.write_bytes(struct.pack("<4s4I", b"WDBC", 2, 173, 692, len(strings)) + rows + strings)
+    monkeypatch.setenv("WOWSWARM_SPELL_DBC", str(path))
+
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.guid = 1
+    client.objects.objects[1] = WorldObject(1, "player")
+    client.spells = {78, 81, 999}
+    g = GameAPI(client)
+
+    spellbook = {entry["id"]: entry for entry in g.me["spellbook"]}
+    assert spellbook[78]["name"] == "Heroic Strike"
+    assert spellbook[78]["rank"] == "Rank 1"
+    assert spellbook[78]["description"] == "A strong attack."
+    assert "passive" not in spellbook[78]
+    assert spellbook[81]["passive"] is True
+    assert spellbook[999] == {"id": 999}
+
+
 def test_dispatch_rejects_private_and_non_api_methods():
     import asyncio
 
@@ -229,6 +275,10 @@ def test_nearby_and_nearest_filter_only_detached_client_observations():
     ]
     assert g.nearest(npc_flags=2)["name"] == "Giver"
     assert g.nearest(name="Guard")["name"] == "Guard"
+    assert [unit["name"] for unit in g.nearby(name=["Giver", "Guard"])] == [
+        "Giver",
+        "Guard",
+    ]
     snapshot = g.nearby(npc_flags=2)
     snapshot[0]["name"] = "changed"
     assert g.nearest(npc_flags=2)["name"] == "Giver"

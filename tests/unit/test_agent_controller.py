@@ -11,8 +11,10 @@ from wowswarm.agent.controller import (
     AgentLimits,
     AgentRunner,
     DecisionError,
+    _event_progress_changes,
     analyze_stuck_episodes,
     compact_dialog,
+    diagnose_policy_report,
     parse_decision,
     policy_fingerprint,
     quest_target_summary,
@@ -87,6 +89,33 @@ def test_summary_keeps_say_verbatim_and_separates_failures():
     assert summary["event_count"] == 4 and summary["counts"]["unit_changed"] == 1
 
 
+def test_reconnect_quest_log_refresh_is_not_objective_progress():
+    reconnect = [
+        {"kind": "connected"},
+        {"kind": "entered_world"},
+        {"kind": "quest_log", "quests": []},
+        {"kind": "spellbook", "spells": []},
+    ]
+    assert _event_progress_changes(reconnect) == []
+    assert _event_progress_changes([{"kind": "quest_kill"}]) == ["quest_log"]
+
+
+def test_policy_diagnosis_explains_observed_failures_without_choosing_a_strategy():
+    notes = diagnose_policy_report(
+        {
+            "result": {"result": "target_not_observed"},
+            "progress": {"changed": False},
+            "failed_actions": [
+                {"action": "loot", "reason": "didnt_kill"},
+                {"action": "attack", "reason": "server_rejected"},
+            ],
+        }
+    )
+    assert any("not currently visible" in note for note in notes)
+    assert any("not dead" in note for note in notes)
+    assert any("attack rejection" in note for note in notes)
+
+
 def test_event_summary_compacts_large_quest_and_dialog_payloads():
     events = [
         {
@@ -145,7 +174,12 @@ def test_system_prompt_is_generated_from_the_actual_policy_surface():
     assert "visible_quest_givers" in prompt
     assert "yellow_exclamation" in prompt
     assert "stuck_analysis" in prompt
-    assert "Marshal McBride" in prompt
+    assert 'g.me["spellbook"]' in prompt
+    assert "No hidden planner selects abilities" in prompt
+    assert 'g.attack returns "started" immediately' in prompt
+    assert "A policy runs while no model is present" in prompt
+    assert "Marshal McBride" not in prompt
+    assert "Young Wolf" not in prompt
     assert "Do not use random numbers" in prompt
     assert "POLICY TEMPLATES" in prompt and "g.quest_targets" in prompt
 
@@ -209,6 +243,50 @@ def test_model_context_compacts_world_data_and_refreshes_accepted_quest_objectiv
         nearby = state["nearby"][0]
         assert nearby["health"] == 100 and nearby["npc_flags"] == 2
         assert "mana" not in nearby and "faction_template" not in nearby
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_context_recomputes_completion_after_quest_info_fetch(tmp_path):
+    async def scenario():
+        client = offline_client()
+        me = client.objects.get(1)
+        me.fields[QUEST_LOG_START] = 7
+        me.fields[QUEST_LOG_START + 1] = 10
+
+        async def quest_info(quest_id):
+            assert quest_id == 7
+            info = {
+                "quest_id": 7,
+                "quest_method": 2,
+                "title": "Kobold Camp Cleanup",
+                "objective_text": "Kill 10 Kobold Vermin, then return to Marshal McBride.",
+                "objectives": [
+                    {
+                        "creature_id": 6,
+                        "kill_count": 10,
+                        "required_item_id": 0,
+                        "required_item_count": 0,
+                    }
+                ],
+                "objective_texts": ["", "", "", ""],
+            }
+            client.quests[7] = info
+            return {"result": "read", **info}
+
+        client.quest_info = quest_info
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend([{"action": "finish", "summary": "stopped"}])
+        runner = AgentRunner(client, backend, memory, goal="Quest")
+
+        await runner.run(max_model_calls=1)
+
+        _system, user = backend.requests[0]
+        context = json.loads(user["content"])
+        assert context["active_quests"][0]["complete"] is True
+        assert context["active_quests"][0]["speak_with"] == ["Marshal McBride"]
+        assert context["client_state"]["quest_log"]["7"]["complete"] is True
         memory.close()
 
     asyncio.run(scenario())
@@ -604,6 +682,118 @@ def test_completed_quest_rejects_more_combat_before_turn_in(tmp_path):
     asyncio.run(scenario())
 
 
+def test_turn_in_guard_rejects_complete_quest_hidden_behind_combat(tmp_path):
+    async def scenario():
+        client = offline_client()
+        me = client.objects.get(1)
+        me.fields[QUEST_LOG_START] = 783
+        me.fields[QUEST_LOG_START + 1] = 1 << 24
+        client.quests[783] = {
+            "quest_id": 783,
+            "quest_method": 2,
+            "title": "A Threat Within",
+            "objective_text": "Speak with Marshal McBride.",
+            "objectives": [],
+            "objective_texts": ["", "", "", ""],
+        }
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend(
+            [
+                {
+                    "action": "run_policy",
+                    "intent": "Fight before turning in",
+                    "policy": (
+                        "async def policy(g):\n"
+                        "    if g.me['health'] > 0:\n"
+                        "        return await g.attack(999)\n"
+                        "    return await g.complete_quest(\n"
+                        "        g.nearest(name='Marshal McBride'), 783)\n"
+                    ),
+                },
+                {"action": "finish", "summary": "stopped"},
+            ]
+        )
+        runner = AgentRunner(client, backend, memory, goal="Quest")
+
+        result = await runner.run(max_model_calls=2)
+
+        assert result.policy_runs == 0
+        rejected = client.journal.query(["turn_in_required_rejected"])
+        assert len(rejected) == 1
+        assert "Do not hide the turn-in" in memory.last_model_error
+        second_system = backend.requests[1][0]["content"]
+        assert "CURRENT HOST FEEDBACK" in second_system
+        assert "previous_model_error" in second_system
+        assert "Do not hide the turn-in" in second_system
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_finish_is_rejected_before_the_stated_goal_level(tmp_path):
+    async def scenario():
+        client = offline_client()
+        client.objects.get(1).fields[F.UNIT_LEVEL] = 3
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend(
+            [
+                {"action": "finish", "summary": "I am done"},
+                {"action": "finish", "summary": "Still done"},
+            ]
+        )
+        runner = AgentRunner(
+            client, backend, memory, goal="Reach level 20 and complete the Deadmines."
+        )
+
+        result = await runner.run(max_model_calls=2)
+
+        assert result.reason == "max_model_calls"
+        rejected = client.journal.query(["finish_rejected"])
+        assert len(rejected) == 2
+        assert rejected[0]["observed_level"] == 3 and rejected[0]["required_level"] == 20
+        assert "finish rejected: the goal requires level 20" in memory.last_model_error
+        second_system = backend.requests[1][0]["content"]
+        assert "finish rejected: the goal requires level 20" in second_system
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_transient_missing_world_does_not_end_the_agent_loop(tmp_path):
+    async def scenario():
+        client = offline_client()
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        runner = AgentRunner(
+            client,
+            ScriptedBackend([{"action": "finish", "summary": "done"}]),
+            memory,
+            goal="Explore",
+            limits=AgentLimits(inference_retry_initial=0.001, inference_retry_max=0.001),
+        )
+        original_context = runner._context
+        calls = 0
+
+        async def flaky_context():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("the client has no character in the world")
+            return await original_context()
+
+        runner._context = flaky_context
+
+        result = await runner.run(max_model_calls=1)
+
+        assert result.reason == "model_finished"
+        assert calls == 2
+        waiting = client.journal.query(["agent_waiting_for_world"])
+        assert len(waiting) == 1
+        assert "no character in the world" in waiting[0]["error"]
+        memory.close()
+
+    asyncio.run(scenario())
+
+
 def test_no_visible_quest_giver_suggests_the_remembered_starting_position(tmp_path):
     async def scenario():
         client = offline_client()
@@ -965,6 +1155,25 @@ def test_stuck_analysis_detects_repeated_failures_and_resets_after_progress():
     active_analysis = analyze_stuck_episodes([movement] * 3, active_objective=True)
     assert active_analysis["stuck"] and active_analysis["repeated_policy"]
 
+    xp_only = {
+        "intent": "Kill without looting",
+        "policy_fingerprint": "kill-only",
+        "report": {
+            "reason": "finished",
+            "progress": {"changed": True, "changes": ["position", "xp"]},
+        },
+    }
+    stalled = analyze_stuck_episodes(
+        [xp_only] * 3,
+        no_progress_runs=4,
+        repeated_policy_runs=3,
+        objective_stall_runs=3,
+        active_objective=True,
+    )
+    assert not stalled["stuck"]
+    assert stalled["objective_stalled"] and stalled["objective_no_progress"] == 3
+    assert any("quest log or inventory" in line for line in stalled["suggestions"])
+
 
 def test_policy_fingerprint_ignores_comments_and_whitespace():
     first = AgentDecision(
@@ -1267,6 +1476,66 @@ def test_runner_rejects_an_identical_no_progress_policy_after_stuck_analysis(tmp
         after_rejection = json.loads(backend.requests[4][1]["content"])
         assert "stuck_analysis rejected" in after_rejection["previous_model_error"]
         assert memory.recent_episodes()[-1]["intent"] == "Find Marshal McBride for quest 783"
+        memory.close()
+
+    asyncio.run(scenario())
+
+
+def test_runner_rejects_a_repeated_policy_after_objective_stall(tmp_path):
+    async def scenario():
+        client = offline_client()
+        me = client.objects.get(1)
+        me.fields[QUEST_LOG_START] = 7
+        me.fields[QUEST_LOG_START + 1] = 0
+        client.quests[7] = {
+            "quest_id": 7,
+            "quest_method": 2,
+            "title": "Kobold Camp Cleanup",
+            "objective_text": "Kill 10 Kobold Vermin.",
+            "objectives": [
+                {
+                    "creature_id": 6,
+                    "kill_count": 10,
+                    "required_item_id": 0,
+                    "required_item_count": 0,
+                }
+            ],
+            "objective_texts": ["", "", "", ""],
+        }
+        policy = "async def policy(g):\n    return await g.attack(999)\n"
+        decision = parse_decision(
+            json.dumps({"action": "run_policy", "intent": "Keep attacking", "policy": policy})
+        )
+        fingerprint = policy_fingerprint(decision, policy)
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        for _ in range(6):
+            memory.record_episode(
+                summary={},
+                report={
+                    "reason": "finished",
+                    "progress": {"changed": True, "changes": ["position", "xp"]},
+                },
+                policy_fingerprint=fingerprint,
+            )
+        backend = ScriptedBackend(
+            [
+                {"action": "run_policy", "intent": "Keep attacking", "policy": policy},
+                {"action": "finish", "summary": "stopped"},
+            ]
+        )
+        runner = AgentRunner(client, backend, memory, goal="Complete a quest")
+
+        result = await runner.run(max_model_calls=2)
+
+        assert result.policy_runs == 0
+        rejected = client.journal.query(["policy_stuck_rejected"])
+        assert len(rejected) == 1
+        context = json.loads(backend.requests[0][1]["content"])
+        assert context["stuck_analysis"]["objective_stalled"] is True
+        second_system = backend.requests[1][0]["content"]
+        assert (
+            "stuck_analysis rejected a repeated policy without objective progress" in second_system
+        )
         memory.close()
 
     asyncio.run(scenario())
