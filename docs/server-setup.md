@@ -93,6 +93,8 @@ Then start `WoW.exe` and log in. GM characters are invulnerable by default
 | Start / stop | `scripts/server up` / `scripts/server down` |
 | Follow the world server log | `scripts/server logs mangosd` |
 | Run a GM command | `scripts/server gm server info` |
+| Show image references | `scripts/server images` |
+| Refresh the checked-in image lock | `scripts/server update-images` |
 | Run all tests (8 at a time; `-n 0` for one at a time) | `uv run pytest` |
 | Require the server tests to run (fail instead of skip) | `WOWSWARM_REQUIRE_SERVER=1 uv run pytest` |
 | Rebuild the navigation service after changing it | `scripts/server compose up -d --build navigation` |
@@ -142,7 +144,36 @@ Tools that replace the file instead, such as `sed -i`, leave the running
 container reading the old one until it restarts. Every published port binds to `127.0.0.1`
 unless `WOWSWARM_BIND_ADDRESS` says otherwise.
 
-The images use moving tags (`vmangos-server:5875`, `vmangos-database:latest`),
-and the registry deletes old images after 14 days, so a rebuild may pick up a
-newer VMaNGOS. Mirroring pinned images into our own registry is a follow-up for
-reproducible deploys (R15).
+`scripts/server` loads `server/images.env` before `.env`; those variables pin
+both VMaNGOS images to immutable SHA-256 digests. Starting or rebuilding the
+stack therefore cannot silently select a newer upstream image. The navigation,
+dashboard and agent Dockerfiles pin their base images the same way. OS
+environment variables and values in `.env` take precedence when you need a
+private mirror.
+
+```bash
+scripts/server images
+# ghcr.io/mserajnik/vmangos-database@sha256:...
+# ghcr.io/mserajnik/vmangos-server@sha256:...
+```
+
+Refreshing the lock is an explicit operation. It pulls the current upstream
+tags, records their repository digests, and leaves the file as a reviewable Git
+diff:
+
+```bash
+scripts/server update-images
+git diff -- server/images.env
+```
+
+The upstream registry expires old images. For a long-lived deployment, copy the
+two pinned images into a registry you control and set their immutable references
+in `.env`:
+
+```dotenv
+WOWSWARM_SERVER_IMAGE=registry.example/wow/vmangos-server@sha256:...
+WOWSWARM_DATABASE_IMAGE=registry.example/wow/vmangos-database@sha256:...
+```
+
+Run `scripts/server images` after changing either value to confirm Compose will
+use the intended digests.

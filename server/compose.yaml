@@ -20,7 +20,7 @@ x-server-environment: &server-environment
 
 services:
   database:
-    image: ${WOWSWARM_DATABASE_IMAGE:-ghcr.io/mserajnik/vmangos-database:latest}
+    image: "${WOWSWARM_DATABASE_IMAGE:?run through scripts/server so the checked-in image lock is loaded}"
     restart: unless-stopped
     stop_grace_period: 2m
     healthcheck:
@@ -50,7 +50,7 @@ services:
       VMANGOS_PROCESS_CUSTOM_SQL: "0"
 
   realmd:
-    image: ${WOWSWARM_SERVER_IMAGE:-ghcr.io/mserajnik/vmangos-server:5875}
+    image: "${WOWSWARM_SERVER_IMAGE:?run through scripts/server so the checked-in image lock is loaded}"
     command: realmd
     depends_on:
       database:
@@ -70,7 +70,7 @@ services:
     environment: *server-environment
 
   mangosd:
-    image: &mangosd-image ${WOWSWARM_SERVER_IMAGE:-ghcr.io/mserajnik/vmangos-server:5875}
+    image: &mangosd-image "${WOWSWARM_SERVER_IMAGE:?run through scripts/server so the checked-in image lock is loaded}"
     command: mangosd
     # The server console reads stdin; `scripts/server console` writes to it.
     tty: true

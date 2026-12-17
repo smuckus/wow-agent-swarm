@@ -8,6 +8,8 @@
 #   scripts/server gm CMD...   run a GM command over SOAP
 #   scripts/server down        stop everything (data is kept)
 #   scripts/server logs [svc]  follow logs
+#   scripts/server images      print the digest-pinned image references
+#   scripts/server update-images  pull upstream images and refresh the checked-in lock
 #   scripts/server compose ... any other docker compose command
 set -euo pipefail
 
@@ -26,7 +28,46 @@ case "$(realpath -m "$WOWSWARM_DATA_DIR")/" in
 esac
 export WOWSWARM_UID="${WOWSWARM_UID:-$(id -u)}" WOWSWARM_GID="${WOWSWARM_GID:-$(id -g)}"
 
-compose() { docker compose --env-file "$env_file" -f "$repo/server/compose.yaml" "$@"; }
+compose() {
+  docker compose \
+    --env-file "$repo/server/images.env" \
+    --env-file "$env_file" \
+    -f "$repo/server/compose.yaml" "$@"
+}
+
+update_images() {
+  local sources=(
+    "ghcr.io/mserajnik/vmangos-server:5875"
+    "ghcr.io/mserajnik/vmangos-database:latest"
+  )
+  local variables=(WOWSWARM_SERVER_IMAGE WOWSWARM_DATABASE_IMAGE)
+  local rendered=()
+  for i in 0 1; do
+    local source="${sources[$i]}"
+    local repository="${source%:*}"
+    docker pull "$source" >/dev/null
+    local digest
+    digest="$(
+      docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$source" |
+        awk -v prefix="$repository@sha256:" 'index($0, prefix) == 1 { print; exit }'
+    )"
+    if [[ ! "$digest" =~ ^ghcr\.io/mserajnik/vmangos-(server|database)@sha256:[0-9a-f]{64}$ ]]; then
+      echo "Could not resolve an immutable digest for $source." >&2
+      exit 1
+    fi
+    rendered+=("${variables[$i]}=$digest")
+  done
+  local temporary
+  temporary="$(mktemp "$repo/server/images.env.XXXXXX")"
+  {
+    echo "# Immutable upstream VMaNGOS images used by scripts/server."
+    echo "# Refresh explicitly with \`scripts/server update-images\`, then review the diff."
+    printf '%s\n' "${rendered[@]}"
+  } >"$temporary"
+  mv "$temporary" "$repo/server/images.env"
+  echo "Updated server/images.env:"
+  printf '  %s\n' "${rendered[@]}"
+}
 
 prepare_dirs() {
   mkdir -p "$WOWSWARM_DATA_DIR"/realmd/logs \
@@ -71,6 +112,8 @@ case "$cmd" in
     ;;
   down)    compose down "$@" ;;
   logs)    compose logs -f "$@" ;;
+  images)  compose config --images | sort -u ;;
+  update-images) update_images ;;
   compose) compose "$@" ;;
   *)
     sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
