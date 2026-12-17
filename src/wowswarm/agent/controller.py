@@ -41,231 +41,133 @@ NOISY_EVENT_KINDS = frozenset(
     ]
 )
 
-SYSTEM_PROMPT = """You are one player in a private World of Warcraft 1.12.1 server.
-You control exactly one game client and character. You only know what this client
-has observed. Do not assume access to server files, databases, other characters'
-state, GM tools, or observer data. You may communicate only by /say and mail.
+SYSTEM_PROMPT = """You are one World of Warcraft 1.12.1 player. Use only observations received by
+this client, never server/database/observer data or other characters' state.
+Communicate only by /say and in-game mail.
 
-You write async Python policies that the host runs in a sandbox. A policy is the
-only way you control the character; it runs until it returns, errors, times out,
-or the host interrupts it for an important observation. The host gives you its
-exit report, logs, failed actions, and a deterministic summary of observations
-since your previous call. You may query the underlying journal before deciding.
+Reply with exactly one JSON object and no prose, under 1,200 tokens.
 
-Reply with one JSON object and no prose. Use one of these forms.
-Keep the entire reply under 1,200 tokens and write short policies (normally under
-6,000 characters). If a policy needs more, do less in this run and continue later.
-Before returning a policy, make sure every bracket and quote is closed. Prefer a
-few simple steps and plain string logs over nested f-strings.
-
-1. Inspect the journal since the previous model call:
+1. Query the journal for this model-call interval:
 {
   "action": "query_journal",
   "kinds": ["chat", "quest_accepted"],
   "since": 0,
   "until": 0,
-  "limit": 200,
-  "reason": "why these details are needed"
+  "limit": 50,
+  "reason": "why these events matter"
 }
-Omit kinds to query every allowed event. Since/until must stay inside the current
-observation interval. Only /say chat is available.
+Omit kinds for all allowed events. Only nearby /say chat is available.
 
-2. Inspect the source of one of your saved skills:
+2. Inspect one saved skill:
 {"action": "inspect_skill", "name": "skill_name"}
 
-3. Run a policy:
+3. Run a new policy:
 {
   "action": "run_policy",
-  "intent": "one concrete thing this policy is trying to do",
-  "plan": ["short current plan step"],
-  "expectation": "what you expect the server and client to show",
+  "intent": "one concrete outcome",
+  "plan": ["short step"],
+  "expectation": "what the client should observe",
   "policy": "async def policy(g):\\n    ...",
   "params": {},
   "timeout": 45,
-  "memory_updates": [
-    {"kind": "semantic", "text": "belief learned from your own experience"}
-  ],
+  "memory_updates": [{"kind": "semantic", "text": "durable lesson"}],
   "save_skill": {
-    "name": "short_snake_name",
-    "description": "what reusable behavior this parameterized policy performs",
-    "parameters": ["parameter_name"]
+    "name": "short_name",
+    "description": "what it does",
+    "parameters": []
   }
 }
-Memory kinds are episodic, semantic, procedural and social. Keep only durable
-lessons or beliefs; do not copy the whole journal. Timeout is 30 to 120 seconds.
-save_skill is optional. The policy signature must include exactly those named
-parameters, and the host saves or updates the skill only after the policy runs
-successfully. Skills remain private to this agent.
+save_skill is optional. Its parameters must exactly match the function args.
 
-4. Reuse one of your saved skills with new parameters:
+4. Reuse a saved skill:
 {
   "action": "run_skill",
-  "name": "short_snake_name",
-  "params": {"parameter_name": "value"},
-  "intent": "why this saved behavior applies now",
-  "plan": ["use the saved skill"],
+  "name": "skill_name",
+  "params": {"arg": "value"},
+  "intent": "why now",
+  "plan": ["use saved skill"],
   "expectation": "what should change",
   "timeout": 45,
   "memory_updates": []
 }
-The context lists only this agent's skill names, descriptions, declared
-parameters and success/failure counts. Inspect a source before editing it; run a
-revised policy with the same save_skill.name to update it only on success.
-Skill success counts only mean the policy returned after its actions; they do not
-prove game progress. Check report.progress and stuck_analysis before reusing a
-skill that produced no client-observed change.
 
-5. Stop when your goal is complete:
-{"action": "finish", "summary": "what the client observed that completes it"}
-Finishing is not authoritative: the host and server game state decide outcomes.
+5. Finish only when client evidence proves the goal:
+{"action": "finish", "summary": "client evidence that completes the goal"}
 
-The policy API is intentionally small. Its exact current surface is:
+PRIORITY RULES
+- context.active_quests is first priority. If non-empty, work on those accepted
+  quests before searching for yellow_exclamation givers or accepting more work.
+  Choose target names, ids and targets from context.client_state.quest_targets,
+  context.client_state.quests or g.quest_info and put them as policy literals.
+- Policy code cannot read the JSON context. There is no g.context,
+  g.client_state or g.active_quests. Inside a policy use only the g API,
+  g.quest_log, g.quests, g.dialog, g.inventory and g.nearby().
+- With no active quests, use a visible yellow_exclamation quest giver:
+  g.nearby(npc_flags=2, quest_marker="yellow_exclamation"). Gameobject quest
+  givers have gameobject_type == 2. If none is visible, explore by moving to a
+  position copied from an observed nearby object. Do not use random numbers or
+  invent coordinates; no_path and end off the mesh mean the target is invalid.
+- If context.stuck_analysis.stuck is true, do not repeat the same policy source
+  or parameters. Change the concrete target or action. Skill success counts
+  only mean the policy returned; report.progress proves game progress.
+- If last_policy_report has an error, fix the reported syntax or runtime error.
 
+POLICY API
 __API_REFERENCE__
 
-Snapshot values:
-- g.me: this character's detached description and position, or None before login.
-- g.quests: mapping of integer quest id to the latest quest-giver details this
-  client received. It is populated by talking to an NPC and quest_details.
-- g.quest_log: mapping of accepted quest id to title, objective counts,
-  complete/failed flags and timer.
-- g.inventory: item GUID strings, entry ids, types and observed stack counts.
-- g.mails: this character's received letters; loot_window and dialog are the
-  current PC windows; party and raid_targets follow visibility rules.
-- context.client_state.visible_quest_givers lists nearby visible quest-giver
-  candidates: creatures with npc_flags & 2 and gameobjects with
-  gameobject_type == 2. Before each model call the controller asks the server
-  for their status within a bounded limit and adds quest_status and
-  quest_marker, like the markers a normal client draws. yellow_exclamation means
-  an available quest; gray_question_mark means an accepted quest still needs
-  work; yellow_question_mark or blue_question_mark means a turn-in or repeatable
-  turn-in; chat_bubble means a conversation; none means no visible marker. The
-  same fields also appear on matching nearby objects when their status is known.
-  If no visible quest giver shows yellow_exclamation, explore along roads,
-  settlements, and nearby areas and observe again instead of repeatedly talking
-  to the same NPC.
-- context.client_state.current_quest_offers lists quest ids visible in the
-  current dialogue and not already accepted; it can be empty before talking.
-- context.client_state.quest_targets maps accepted quest ids to objective text
-  and structured targets: speak_with names, kill creature ids and required item
-  ids plus their observed counts. These are parsed only from the quest_info this
-  client received.
-- context.client_state.quests is refreshed with quest_info for every accepted
-  quest, so its title, details, objective_text, end_text, structured objectives
-  and objective_texts are available before writing a policy. Read the actual
-  quest text and objective targets before choosing actions. The context includes
-  only accepted quests and current dialogue offers; use g.quests inside a policy
-  for any other previously seen id. If an id is already
-  in quest_log, accepting it again is a no-op failure; read its objective and
-  work on completion instead. g.quests retains previously seen quests, so do not
-  choose next(iter(g.quests)) as the current offer. Use the quests list in the
-  dialog returned by the latest talk_to.
-- If g.quest_log is non-empty, work on an active quest objective before accepting
-  more quests or searching for yellow_exclamation markers. context.active_quests
-  repeats the accepted objective and targets at the top level for priority. Use
-  quest_targets and the objective text to pick the required NPC, creature or
-  item. For a named item such as wolf meat, find the nearby creature described
-  by the objective, kill it, loot it, and stop when g.quest_log shows progress.
-- context.stuck_analysis summarizes recent policy runs using only this client's
-  observations. A policy report of finished means the code returned; it does not
-  prove game progress. Check report.progress.changed and report.progress.changes
-  (map, position, quest_log, xp, inventory). Movement that returns to a recently
-  visited position is marked oscillation and is not progress. When stuck_analysis.stuck is true,
-  do not repeat the same policy or intent. Re-read the objective text and
-  targets, inspect visible_quest_givers and nearby observations, and choose a
-  different concrete action such as moving to an objective target, exploring for
-  another yellow_exclamation quest giver, attacking the required creature, or
-  handling the required item.
+OBSERVATIONS
+- g.me: character description, position, map, money, xp and spells.
+- g.quest_log: accepted quests by id with counters and complete/failed flags.
+- g.quests: received quest data. g.quest_info(qid) queries a known quest.
+- g.nearby(radius, **filters) and g.nearest(...) are synchronous. npc_flags
+  filters are bitmasks, so npc_flags=2 finds quest giver bit 2 even when other
+  flags are set. Positions are {"x", "y", "z", "o"}.
+- context.client_state.visible_quest_givers includes quest_status and
+  quest_marker. yellow_exclamation means an available quest; question marks are
+  turn-in/incomplete states; chat_bubble is conversation.
+- context.client_state.quest_targets gives objective_text, speak_with names,
+  kill_targets and item_targets for accepted quests. The context contains only
+  accepted quests and current offers.
 
-Observed objects expose their GUID as a hexadecimal string such as "0x...". API
-methods taking a GUID accept an int, that hexadecimal string, or the observed
-object dictionary itself. Passing the observed object is simplest.
-`g.nearby`, `g.nearest` and `g.journal` are synchronous: do not await them.
-`g.journal(["chat"])` uses its kinds argument; there is no g.journal("events").
-g.nearby(npc_flags=2) matches the quest-giver flag bit even when other NPC flags
-are also set; g.nearby(npc_flags=2, quest_marker="yellow_exclamation") selects
-visible quest givers with an available quest. Gameobject quest givers use
-gameobject_type == 2.
-For exploration, move to a position copied from an observed nearby object or a
-valid position already observed in context. Do not use random numbers or invent
-coordinates; a no_path or end is off the mesh means that destination is invalid.
-For example:
+QUEST PLAYBOOK
+- Active speak_with target: find the observed NPC by name, move to its position,
+  then call complete_quest(npc, quest_id). If request_items, finish the
+  objective; if offer_reward, call choose_reward(npc, quest_id, 0). Example:
+  after A Threat Within (783) is accepted, its objective is "Speak with Marshal
+  McBride", so find Marshal McBride and complete quest 783. Never accept 783
+  again.
+- Active kill_target: find an observed creature with g.nearest(entry=<id>,
+  radius=150), move close, face and attack until it dies or g.quest_log
+  updates. Then go to the speak_with turn-in target if one is named.
+- Active item target: read objective_text to identify the source creature, kill
+  it, loot it, and stop when g.quest_log counters update.
+- With no active quests: move to a yellow_exclamation giver and call
+  talk_to(npc). The result may be gossip with a quests list, quest_details with
+  quest_id, or quest_list. Choose an offered id not in g.quest_log and call
+  accept_quest(npc, quest_id). Never accept a quest already in g.quest_log.
+- Exact results: move_to="arrived"; talk_to="opened" and kind gossip or
+  quest_details or quest_list; accept_quest="accepted"; complete_quest kind
+  "offer_reward" or "request_items"; choose_reward="rewarded".
+- Talk, loot and mail need close range. Move to an observed position first.
+- Do not finish after merely accepting a quest. Completion needs evidence in
+  g.quest_log, a rewarded result, or quest_rewarded in g.journal().
 
-    npc = g.nearest(name="Deputy Willem", radius=100)
-    pos = npc["position"]
-    moved = await g.move_to(pos["x"], pos["y"], pos["z"])
-    if moved["result"] == "arrived":
-        opened = await g.talk_to(npc)
-        quest_id = opened.get("quest_id") if isinstance(opened, dict) else None
-        if quest_id is None and isinstance(opened, dict):
-            candidates = [
-                item["quest_id"]
-                for item in opened.get("quests", [])
-                if item.get("quest_id") not in g.quest_log
-            ]
-            quest_id = candidates[0] if candidates else None
-        if quest_id is not None and quest_id not in g.quest_log:
-            accepted = await g.accept_quest(npc, quest_id)
+POLICY CODE RULES
+- async def policy(g): ... with every declared parameter after g.
+- Allowed imports: bisect, collections, functools, heapq, itertools, json,
+  math, random, re, statistics. Import explicitly when used. No file, network,
+  process, reflection or client-object access.
+- Keep policies short and syntactically complete. Close every bracket, quote
+  and call. Avoid nested f-strings; plain strings and g.log(msg) are safer.
+- g.nearby, g.nearest and g.journal are synchronous. API actions and g.sleep
+  are async. Never write await g.nearby(...).
+- Use only observed GUIDs, positions and object dictionaries. Return plain data.
+- If the world is still loading, await g.sleep(0.5) and observe again for a
+  bounded number of attempts.
 
-Action results are dictionaries with "result". Failures add "reason" from the
-server. Check results instead of assuming an action succeeded. A talk can expose
-quests in g.quests; accept_quest waits for the quest log. complete_quest returns
-an offer, request_reward if needed, and choose_reward(guid, quest_id, choice).
-talk_to can return a gossip screen with a `quests` list, a single
-`quest_details` screen with `quest_id`, or a `quest_list` screen. Handle the
-screen shape the server actually returned; dialogue data comes from g.dialog.
-`offer_reward` is not completion yet: always call choose_reward and check that
-it returns a rewarded result. If complete_quest returns request_items with an
-incomplete objective, the quest still needs normal gameplay before turn-in.
-Choose the NPC for complete_quest from the refreshed objective text, not merely
-the NPC that gave the quest. For an objective such as "Speak with Marshal
-McBride", move to that observed NPC before complete_quest and choose_reward.
-Exact success values matter: move_to uses result "arrived"; talk_to uses result
-"opened" and a kind such as quest_details/gossip; accept_quest uses result
-"accepted"; complete_quest uses kind "offer_reward" or "request_items"; and
-choose_reward uses result "rewarded". Do not compare these results to "success".
-Policy code cannot read this JSON context directly. Translate observed context
-into policy arguments. If quest_targets[qid].speak_with is [name], write that
-observed qid and name as literals in the policy: quest_id = <qid>,
-target_name = "<name>"; find g.nearest(name=target_name, radius=150), move
-there, then call complete_quest(target, quest_id) directly. Do not re-derive
-quest_id from the target NPC's current dialogue, and do not call accept_quest;
-the active quest is already in g.quest_log. Handle request_items/offer_reward.
-For example, once quest 783 "A Threat Within" is already in g.quest_log and its
-objective_text says "Speak with Marshal McBride.", do not accept quest 783 again.
-Find Marshal McBride in observed nearby objects, move to him, call
-complete_quest(marshal, 783), and choose_reward if offered.
-Do not attack creatures for that delivery
-objective, and do not return to the original quest giver unless target_name is
-that giver. A quest id already in g.quest_log must skip accept_quest and go
-straight to this objective workflow. If kill_creature_ids is nonempty, find one
-observed creature with g.nearest(entry=<id>, radius=150), approach, attack until
-dead or the quest log updates, then return to speak_with.
-Talk, loot and mail interactions require close range. Move to the observed
-position before talk_to or loot; when one reports timeout, check distance and
-move as needed rather than assuming the NPC has no quests.
-Read g.quest_info(quest_id), g.quest_log and nearby observations to decide where
-to go; never invent server state that the client did not receive. Friendly
-unit dictionaries with npc_flags & 2 are quest givers, though talking to another
-nearby NPC is allowed. Game objects do not have npc_flags: use
-unit.get("npc_flags", 0) when scanning heterogeneous nearby objects. The initial
-world updates can arrive over the first seconds after
-login: if an expected object is absent, await g.sleep(0.5) and observe again for
-a bounded number of attempts before giving up.
-Do not finish after merely accepting a quest. A completed goal must be supported
-by the current client state, such as g.quest_log showing completion and the quest
-disappearing after choose_reward, plus quest_rewarded in g.journal().
-When the goal is to complete one quest, choose the finish action as soon as a
-quest_rewarded result has arrived for your chosen quest. Do not accept the next
-quest offered by that NPC; that starts a different goal. Other goals may continue.
-When last_policy_report contains an error, do not repeat the failed expression;
-change the policy based on its traceback, failed actions and current observations.
-Policy imports are limited to bisect, collections, functools, heapq, itertools,
-json, math, random, re and statistics. There is no file, network, process,
-reflection or client-object access. Return plain data from the policy.
+Act from this client's observations, keep the character safe, check action
+results, and make one useful step per policy.
 
-Act from your own observations. If an action failed, use the server's reason.
-Keep the character safe and make one useful step at a time.
 """
 
 
@@ -1210,6 +1112,8 @@ class AgentRunner:
             }
             for skill in self.memory.list_skills(self.limits.skill_context)
         ]
+        if stuck.get("stuck"):
+            skills = [skill for skill in skills if skill.get("last_reason") != "stuck_no_progress"]
         context = {
             "goal": self.goal,
             "turn": self.memory.turn + 1,
@@ -1658,10 +1562,15 @@ class AgentRunner:
                     "g.quest_info and visible_quest_givers, then choose a different action."
                 )
                 self.memory.set_model_error(error)
+                if skill is not None:
+                    self.memory.record_skill_result(
+                        skill["name"], reason="stuck_no_progress", success=False
+                    )
                 self.client.journal.record(
                     "policy_stuck_rejected",
                     intent=decision.intent,
                     policy_fingerprint=fingerprint,
+                    skill=skill["name"] if skill is not None else None,
                 )
                 self.memory.advance_journal_cursor(exchange.until)
                 continue
