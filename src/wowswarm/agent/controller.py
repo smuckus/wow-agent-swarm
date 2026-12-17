@@ -40,6 +40,8 @@ NOISY_EVENT_KINDS = frozenset(
         "move_finished",
         "melee",
         "spell_damage",
+        "visibility_refresh",
+        "visibility_refresh_failed",
     ]
 )
 
@@ -345,6 +347,9 @@ class AgentLimits:
     progress_move_yards: float = 2.0
     oscillation_history: int = 8
     oscillation_radius_yards: float = 5.0
+    visibility_refresh_radius_yards: float = 8.0
+    visibility_refresh_no_progress_runs: int = 2
+    visibility_refresh_cooldown: float = 300.0
     stuck_no_progress_runs: int = 4
     stuck_repeated_policy_runs: int = 3
 
@@ -1064,6 +1069,7 @@ class AgentRunner:
         self.memory.ensure_goal(goal)
         self.last_report: dict | None = None
         self._attack_wake_ready_at = 0.0
+        self._visibility_refresh_ready_at = 0.0
         self._set_activity("starting")
 
     def _set_activity(self, phase: str, *, decision: AgentDecision | None = None) -> None:
@@ -1184,6 +1190,55 @@ class AgentRunner:
                     }
                 )
                 return
+
+    async def _refresh_visibility_if_needed(self) -> bool:
+        """Relog at a remembered hub when stale visibility hides its quest giver."""
+        if (
+            self.client.conn is None
+            or self.client.closed.is_set()
+            or self.client.guid is None
+            or self.client.position is None
+            or time.monotonic() < self._visibility_refresh_ready_at
+        ):
+            return False
+        giver = self.memory.last_quest_giver
+        if (
+            not isinstance(giver, dict)
+            or giver.get("available") is not True
+            or giver.get("map") != self.client.map_id
+        ):
+            return False
+        try:
+            target = (float(giver["x"]), float(giver["y"]), float(giver["z"]))
+        except (KeyError, TypeError, ValueError):
+            return False
+        here = (self.client.position.x, self.client.position.y, self.client.position.z)
+        if math.dist(here, target) > self.limits.visibility_refresh_radius_yards:
+            return False
+        if self.client.quest_log:
+            return False
+        if any(unit.get("quest_marker") == "yellow_exclamation" for unit in self.client.nearby(40)):
+            return False
+        episodes = self.memory.recent_episodes(self.limits.visibility_refresh_no_progress_runs)
+        if len(episodes) < self.limits.visibility_refresh_no_progress_runs or any(
+            _episode_progress_changed(episode) is not False for episode in episodes
+        ):
+            return False
+        self.client.journal.record(
+            "visibility_refresh", reason="remembered available quest giver is not visible"
+        )
+        try:
+            await self.client.reconnect()
+        except ClientError as exc:
+            self._visibility_refresh_ready_at = (
+                time.monotonic() + self.limits.visibility_refresh_cooldown
+            )
+            self.client.journal.record("visibility_refresh_failed", error=str(exc))
+            return False
+        self._visibility_refresh_ready_at = (
+            time.monotonic() + self.limits.visibility_refresh_cooldown
+        )
+        return True
 
     async def _discover_quest_givers(self, nearby: list[dict]) -> dict[str, dict]:
         """Refresh quest markers through this client's normal server query."""
@@ -1751,6 +1806,9 @@ class AgentRunner:
                     last_report=self.last_report,
                     strategy=self.memory.strategy,
                 )
+            await self._refresh_visibility_if_needed()
+            if self.client.closed.is_set():
+                continue
             if stop_when is not None and stop_when():
                 self._set_activity("stopped")
                 return AgentResult(

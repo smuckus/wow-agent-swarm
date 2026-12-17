@@ -596,6 +596,49 @@ def test_no_visible_quest_giver_prefers_the_last_observed_giver(tmp_path):
     asyncio.run(scenario())
 
 
+def test_stale_visibility_at_a_remembered_giver_triggers_one_relog(tmp_path):
+    async def scenario():
+        client = offline_client()
+        client.conn = object()
+        client.map_id = 1
+        client.position = Position(10328.9, 826.05, 1326.38)
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        memory.remember_quest_giver(
+            {
+                "map": 1,
+                "name": "Conservator Ilthalaine",
+                "x": 10328.9,
+                "y": 826.05,
+                "z": 1326.46,
+                "available": True,
+            }
+        )
+        for _ in range(2):
+            memory.record_episode(
+                summary={},
+                report={
+                    "reason": "finished",
+                    "progress": {"changed": False, "changes": [], "moved_yards": 0.0},
+                },
+                policy_fingerprint="wait",
+            )
+        calls = []
+
+        async def reconnect():
+            calls.append(1)
+
+        client.reconnect = reconnect
+        runner = AgentRunner(client, ScriptedBackend([]), memory, goal="Explore")
+
+        assert await runner._refresh_visibility_if_needed() is True
+        assert await runner._refresh_visibility_if_needed() is False
+        assert calls == [1]
+        assert client.journal.query(["visibility_refresh"])
+        memory.close()
+
+    asyncio.run(scenario())
+
+
 def test_model_context_bounds_old_episode_and_memory_payloads(tmp_path):
     async def scenario():
         client = offline_client()
