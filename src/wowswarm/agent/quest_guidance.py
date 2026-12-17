@@ -6,12 +6,42 @@ import re
 
 def quest_waypoint_hint(details: str) -> str:
     """Translate an explicit direction in the quest text to world axes."""
-    match = re.search(r"\bto the (north|south|east|west)\b", details, re.IGNORECASE)
+    match = re.search(
+        r"\b(?:to the|head|go|travel|walk|run|follow(?: the road)?(?: to the)?)\s+"
+        r"(north|south|east|west|northeast|northwest|southeast|southwest)\b",
+        details,
+        re.IGNORECASE,
+    )
+    if not match:
+        match = re.search(
+            r"\b(north|south|east|west)(?:ern)?\s+"
+            r"(?:road|gate|gates|pass|tunnel|path|trail|border|woods|hills|lake|shore|end|side|part|direction)\b",
+            details,
+            re.IGNORECASE,
+        )
+    if not match:
+        match = re.search(
+            r"\b(northeast|northwest|southeast|southwest|north|south|east|west)\s+of\b",
+            details,
+            re.IGNORECASE,
+        )
     if not match:
         return ""
     direction = match.group(1).lower()
-    delta = {"north": "(25, 0)", "south": "(-25, 0)", "east": "(0, -25)", "west": "(0, 25)"}
-    return f" A step {direction} from your current position uses (dx, dy) = {delta[direction]}."
+    delta = {
+        "north": "(25, 0)",
+        "south": "(-25, 0)",
+        "east": "(0, -25)",
+        "west": "(0, 25)",
+        "northeast": "(18, -18)",
+        "northwest": "(18, 18)",
+        "southeast": "(-18, -18)",
+        "southwest": "(-18, 18)",
+    }
+    return (
+        f' A {direction} step from your current position uses '
+        f'g.move_heading("{direction}", 30) (dx, dy = {delta[direction]}).'
+    )
 
 
 def quest_guidance(context: dict) -> str:
@@ -66,6 +96,10 @@ def quest_guidance(context: dict) -> str:
                     f"{target['item_id']} x{target['count']}" for target in quest["item_targets"]
                 )
                 line += f" Required item entries: {ids}."
+            if not quest.get("complete") and not quest.get("kill_targets"):
+                info = client_state.get("quests", {}).get(quest["quest_id"], {})
+                if hint := quest_waypoint_hint(info.get("details") or ""):
+                    line += f" Quest direction hint:{hint}"
             if sightings := quest_sightings.get(quest["quest_id"]):
                 known = ", ".join(
                     f"{s['name'] or s['entry']} {s['yards']} yd {s['bearing']} at "

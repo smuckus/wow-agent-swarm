@@ -123,6 +123,39 @@ def reasoning_entry(turn=1, summary="The route loops back to the same field."):
     }
 
 
+def quest_with_objectives():
+    empty = {
+        "creature_id": 0,
+        "kill_count": 0,
+        "required_item_id": 0,
+        "required_item_count": 0,
+        "label": "",
+    }
+    return {
+        "quest_id": 7,
+        "slot": 0,
+        "counts": [3, 0, 0, 0],
+        "complete": False,
+        "failed": False,
+        "timer": 0,
+        "title": "Kobold Camp Cleanup",
+        "objective_text": "Kill 10 Kobold Vermin, then return to Marshal McBride.",
+        "objective_lines": ["", "", "", ""],
+        "objectives": [
+            {
+                "creature_id": 6,
+                "kill_count": 10,
+                "required_item_id": 0,
+                "required_item_count": 0,
+                "label": "Kobold Vermin",
+            },
+            empty.copy(),
+            empty.copy(),
+            empty.copy(),
+        ],
+    }
+
+
 def test_freshness_expiry_and_capacity_are_bounded_by_receipt_clock(monkeypatch):
     now = [1000.0]
     monkeypatch.setattr("wowswarm.dashboard.server.time.monotonic", lambda: now[0])
@@ -303,6 +336,43 @@ def test_invalid_inventory_does_not_replace_last_good_state(change):
         store.put(bad)
 
     assert store.read("42")["inventory"] == inventory()
+
+
+def test_quest_objectives_are_validated_and_preserved_in_character_detail():
+    store = Store()
+    character = report()
+    character["quests"] = [quest_with_objectives()]
+
+    store.put(character)
+
+    assert store.read("42")["quests"] == [quest_with_objectives()]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda quest: quest.update(objective_text="x" * 241),
+        lambda quest: quest.update(objective_lines=[""] * 5),
+        lambda quest: quest.update(objective_lines=[123]),
+        lambda quest: quest.update(objectives=quest["objectives"] * 2),
+        lambda quest: quest["objectives"][0].update(kill_count=-1),
+        lambda quest: quest["objectives"][0].update(label="x" * 49),
+        lambda quest: quest["objectives"][0].pop("label"),
+        lambda quest: quest["objectives"][0].update(extra="rejected"),
+    ],
+)
+def test_invalid_quest_objectives_do_not_replace_last_good_state(change):
+    store = Store()
+    good = report()
+    good["quests"] = [quest_with_objectives()]
+    store.put(good)
+    bad = copy.deepcopy(good)
+    change(bad["quests"][0])
+
+    with pytest.raises(ValueError):
+        store.put(bad)
+
+    assert store.read("42")["quests"] == [quest_with_objectives()]
 
 
 def test_item_icon_manifest_is_filtered_and_served_with_cache_header(tmp_path, monkeypatch):

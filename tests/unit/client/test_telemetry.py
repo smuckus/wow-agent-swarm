@@ -118,6 +118,40 @@ def test_snapshot_reports_observed_bag_layout_and_item_metadata():
     assert inventory["items"]["117"]["display_id"] == 9002
 
 
+def test_snapshot_includes_received_quest_objectives_and_target_labels():
+    client = reporting_client()
+    client.quests[7] = {
+        "title": "Kobold Camp Cleanup",
+        "objective_text": "Kill 10 Kobold Vermin, then return to Marshal McBride.",
+        "objective_texts": ["", "", "", ""],
+        "objectives": [
+            {
+                "creature_id": 6,
+                "kill_count": 10,
+                "required_item_id": 0,
+                "required_item_count": 0,
+            },
+            {"creature_id": 0, "kill_count": 0, "required_item_id": 0, "required_item_count": 0},
+            {"creature_id": 0, "kill_count": 0, "required_item_id": 0, "required_item_count": 0},
+            {"creature_id": 0, "kill_count": 0, "required_item_id": 0, "required_item_count": 0},
+        ],
+    }
+    client._creature_names[6] = "Kobold Vermin"
+
+    quest = snapshot(client)["quests"][0]
+
+    assert quest["title"] == "Kobold Camp Cleanup"
+    assert quest["objective_text"] == "Kill 10 Kobold Vermin, then return to Marshal McBride."
+    assert quest["objectives"][0] == {
+        "creature_id": 6,
+        "kill_count": 10,
+        "required_item_id": 0,
+        "required_item_count": 0,
+        "label": "Kobold Vermin",
+    }
+    assert "objective_lines" not in quest
+
+
 def test_publish_compacts_oversized_inventory_metadata_within_the_32_kib_bound():
     async def scenario():
         captured = []

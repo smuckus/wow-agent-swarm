@@ -238,7 +238,10 @@ status has been received, `client.nearby()` includes `quest_status` and
 `quest_info` only queries IDs already received in a menu or in the character's
 quest log. Its data comes from the same query a real client makes, including
 text, objective counts and rewards. `client.quests` keeps this received data;
-it contains no server database or quest-location lookup.
+it contains no server database or quest-location lookup. Whenever the quest log
+changes, the client automatically requests `quest_info` for active quests that
+do not yet have cached template data, as a real client does when opening its
+journal. An explicit `quest_info` call still requests fresh data.
 
 `quest_log` maps quest IDs to the received slot, four kill/object counters,
 completion/failure flags and timer. It is reconstructed from this character's

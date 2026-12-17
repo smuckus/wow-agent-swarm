@@ -7,6 +7,9 @@ never accepted from the policy.
 
 from __future__ import annotations
 
+import struct
+from dataclasses import dataclass
+
 import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
@@ -65,10 +68,16 @@ def _unsigned(value) -> int:
 def _item_type(value) -> tuple[str, str]:
     if value is None:
         return "", ""
-    raw = getattr(value, "value", 0)
+    raw = value if isinstance(value, int) else getattr(value, "value", 0)
     class_id = int(raw) & 0xFFFFFFFF if isinstance(raw, int) else 0
     category = ITEM_CLASSES.get(class_id, "")
-    subtype = str(getattr(value, "name", "")).replace("_OBSOLETE", "").replace("_", " ")
+    name = getattr(value, "name", "")
+    if not name and isinstance(raw, int):
+        try:
+            name = wm.ItemClassAndSubClass(raw).name
+        except ValueError:
+            name = ""
+    subtype = str(name).replace("_OBSOLETE", "").replace("_", " ")
     subtype = (
         subtype.title()
         .replace("One Handed", "One-handed")
@@ -77,6 +86,72 @@ def _item_type(value) -> tuple[str, str]:
     if subtype.casefold() == category.casefold():
         subtype = ""
     return category[:24], subtype[:40]
+
+
+def _quality_name(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, int):
+        try:
+            value = wm.ItemQuality(value)
+        except ValueError:
+            return ""
+    return getattr(value, "name", "").lower()
+
+
+@dataclass
+class ItemQueryResponse:
+    """Tolerant 1.12.1 item query response for fields needed by the dashboard.
+
+    The generated parser rejects valid ``0xFFFFFFFF`` flag values in
+    AllowedClass/AllowedRace before this metadata can reach the item cache.
+    """
+
+    item: int
+    class_and_sub_class: int | None = None
+    name1: str | None = None
+    display_id: int | None = None
+    quality: int | None = None
+    item_level: int | None = None
+    required_level: int | None = None
+    container_slots: int | None = None
+
+    @classmethod
+    def unpack(cls, body: bytes) -> ItemQueryResponse:
+        if len(body) < 4:
+            raise ValueError("truncated item query response")
+        item = struct.unpack_from("<I", body, 0)[0]
+        if len(body) == 4:
+            return cls(item)
+        offset = 4
+        if len(body) < offset + 8:
+            raise ValueError("truncated item query response")
+        class_and_sub_class = struct.unpack_from("<Q", body, offset)[0]
+        offset += 8
+        names = []
+        for _ in range(4):
+            end = body.find(b"\0", offset)
+            if end < 0:
+                raise ValueError("unterminated item name")
+            names.append(body[offset:end].decode("utf-8"))
+            offset = end + 1
+        if len(body) < offset + 80:
+            raise ValueError("truncated item query fields")
+        fields = struct.unpack_from("<20I", body, offset)
+        size = offset + 80 + 304  # stats, damage, resistances, spells, bonding
+        end = body.find(b"\0", size)
+        if end < 0 or len(body) < end + 1 + 56:
+            raise ValueError("truncated item query tail")
+        return cls(
+            item=item,
+            class_and_sub_class=class_and_sub_class,
+            name1=names[0],
+            display_id=fields[0],
+            quality=fields[1],
+            item_level=fields[8],
+            required_level=fields[9],
+            container_slots=fields[19],
+        )
 
 
 class ItemMixin:
@@ -151,7 +226,7 @@ class ItemMixin:
         self._pending_queries.discard(("item", entry))
         if not entry or not m.name1:
             return
-        quality = m.quality.name.lower() if m.quality is not None else ""
+        quality = _quality_name(m.quality)
         category, subtype = _item_type(m.class_and_sub_class)
         info = {
             "name": str(m.name1)[:64],

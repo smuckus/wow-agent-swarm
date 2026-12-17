@@ -1,5 +1,6 @@
 import asyncio
 import struct
+from dataclasses import dataclass
 
 import pytest
 import wow_world_messages.vanilla as wm
@@ -40,6 +41,52 @@ def test_quest_log_decodes_all_four_counters_and_state_and_timer_only_for_self()
     client.objects.get(1).fields[QUEST_LOG_START] = 0
     client._refresh_quest_log()
     assert len(client.journal.query(["quest_log"])) == 2
+
+
+def test_quest_log_queries_missing_active_quest_templates_once():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.guid = 1
+    sent = []
+
+    class Connection:
+        @staticmethod
+        def send(opcode, body):
+            sent.append((opcode, body))
+
+    client.conn = Connection()
+    client.objects.objects[1] = WorldObject(1, "player", {QUEST_LOG_START: 783})
+
+    client._refresh_quest_log()
+    client._refresh_quest_log()
+    assert sent == [(packets.CMSG_QUEST_QUERY, struct.pack("<I", 783))]
+    assert client._quest_query_pending == {783}
+
+    @dataclass
+    class Response:
+        quest_id: int = 783
+        title: str = "A Threat Within"
+        objective_text: str = "Speak with Marshal McBride."
+        objective_texts: list = None
+        objectives: list = None
+
+        def __post_init__(self):
+            if self.objective_texts is None:
+                self.objective_texts = ["", "", "", ""]
+            if self.objectives is None:
+                self.objectives = [
+                    {
+                        "creature_id": 0,
+                        "kill_count": 0,
+                        "required_item_id": 0,
+                        "required_item_count": 0,
+                    }
+                ] * 4
+
+    client._on_SMSG_QUEST_QUERY_RESPONSE(Response())
+    assert not client._quest_query_pending
+    assert client.quests[783]["title"] == "A Threat Within"
+    client._refresh_quest_log()
+    assert len(sent) == 1
 
 
 def test_questgiver_status_marks_available_yellow_exclamation_on_nearby_objects():

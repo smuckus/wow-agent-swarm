@@ -110,7 +110,39 @@ def run_browser(base):
                     "complete": False,
                     "failed": False,
                     "timer": 0,
-                    "title": "A known quest",
+                    "title": "Kobold Camp Cleanup",
+                    "objective_text": "Kill 10 Kobold Vermin, then return to Marshal McBride.",
+                    "objective_lines": ["", "", "", ""],
+                    "objectives": [
+                        {
+                            "creature_id": 6,
+                            "kill_count": 10,
+                            "required_item_id": 0,
+                            "required_item_count": 0,
+                            "label": "Kobold Vermin",
+                        },
+                        {
+                            "creature_id": 0,
+                            "kill_count": 0,
+                            "required_item_id": 0,
+                            "required_item_count": 0,
+                            "label": "",
+                        },
+                        {
+                            "creature_id": 0,
+                            "kill_count": 0,
+                            "required_item_id": 0,
+                            "required_item_count": 0,
+                            "label": "",
+                        },
+                        {
+                            "creature_id": 0,
+                            "kill_count": 0,
+                            "required_item_id": 0,
+                            "required_item_count": 0,
+                            "label": "",
+                        },
+                    ],
                 }
             ],
         }
@@ -180,7 +212,7 @@ def run_browser(base):
                         "required_level": 0,
                     },
                 },
-                "equipment": [{"entry": 25, "count": 1}] + [None] * 18,
+                "equipment": [None] * 15 + [{"entry": 25, "count": 1}] + [None] * 3,
                 "bags": [
                     {
                         "name": "Backpack",
@@ -251,23 +283,51 @@ def run_browser(base):
             page.locator("#group-search").fill("Synthetic099")
             page.get_by_role("button", name="Synthetic099", exact=False).click()
             expect(page.locator("#detail h2")).to_have_text("Synthetic099")
-            caption = page.locator("#zone-caption")
-            expect(caption).to_have_text("Test Zone · Test Village · 1.9, 2.8")
-            expect(page.locator("#zone-map")).to_be_visible()
-            expect(page.locator("#quests")).to_contain_text("A known quest")
+            expect(page.locator("#inspector-tabs")).to_be_visible()
+            expect(page.locator("#tab-button-character")).to_have_attribute(
+                "aria-selected", "true"
+            )
+            expect(page.locator("#tab-character")).to_be_visible()
+            expect(page.locator("#tab-bags")).to_be_hidden()
+            expect(page.locator("#tab-character .metric")).to_have_count(4)
+            expect(page.locator("#tab-character .character-figure")).to_contain_text("Warrior")
+            expect(page.locator("#tab-character .character-figure")).to_contain_text("Human")
+            expect(
+                page.locator("#tab-character .character-sheet .item-slot.occupied")
+            ).to_have_count(1)
+            expect(
+                page.locator("#tab-character .gear-bottom .item-slot.occupied")
+            ).to_have_count(1)
+            expect(
+                page.locator("#tab-character .character-sheet .item-slot.empty")
+            ).to_have_count(18)
+
+            tooltip = page.locator("#item-tooltip")
+            gear = page.locator("#tab-character .character-sheet .item-slot.occupied").first
+            gear.hover()
+            expect(tooltip).to_be_visible()
+            expect(tooltip).to_contain_text("Worn Shortsword")
+            expect(tooltip).to_contain_text("Weapon · One-handed sword")
+            page.mouse.move(4, 4)
+            expect(tooltip).to_be_hidden()
+
+            page.locator("#tab-button-character").focus()
+            page.keyboard.press("ArrowRight")
+            expect(page.locator("#tab-button-bags")).to_be_focused()
+            expect(page.locator("#tab-button-bags")).to_have_attribute("aria-selected", "true")
+            expect(page.locator("#tab-bags")).to_be_visible()
+            expect(page.locator("#tab-character")).to_be_hidden()
+
             inventory = page.locator("#inventory-panel")
             expect(inventory).to_be_visible()
-            expect(inventory.locator(".equipment-grid .item-slot.occupied")).to_have_count(1)
             expect(inventory.locator(".bag-grid").first.locator(".item-slot.occupied")).to_have_count(1)
             expect(inventory.locator(".bag-grid").first.locator(".item-count")).to_have_text("3")
             expect(inventory.locator(".bag-grid").nth(1).locator(".item-slot.occupied")).to_have_count(1)
             real_icon = inventory.locator(".bag-grid img.item-icon").first
             expect(real_icon).to_be_visible()
             assert real_icon.evaluate("img => img.complete && img.naturalWidth > 0")
-            expect(inventory.locator(".equipment-grid .item-fallback")).to_be_visible()
             occupied = inventory.locator(".bag-grid .item-slot.occupied").first
             occupied.hover()
-            tooltip = page.locator("#item-tooltip")
             expect(tooltip).to_be_visible()
             expect(tooltip).to_contain_text("Tough Jerky")
             expect(tooltip).to_contain_text("Consumable · Cheese Or Bread")
@@ -275,6 +335,15 @@ def run_browser(base):
             expect(tooltip).to_contain_text("Quantity")
             expect(tooltip).to_contain_text("Item ID")
             page.screenshot(path="/tmp/wowswarm-inventory-tooltip.png", full_page=True)
+            box = occupied.bounding_box()
+            page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] - 1)
+            page.wait_for_timeout(400)
+            expect(tooltip).to_be_visible()
+            page.locator("#selected-agent-feed").evaluate(
+                "feed => feed.dispatchEvent(new Event('scroll'))"
+            )
+            page.wait_for_timeout(1200)
+            expect(tooltip).to_be_visible()
             page.mouse.move(4, 4)
             expect(tooltip).to_be_hidden()
             occupied.focus()
@@ -282,6 +351,21 @@ def run_browser(base):
             page.keyboard.press("Escape")
             expect(tooltip).to_be_hidden()
             expect(page.locator("#inspector")).to_be_visible()
+
+            page.locator("#tab-button-location").click()
+            expect(page.locator("#tab-location")).to_be_visible()
+            caption = page.locator("#zone-caption")
+            expect(caption).to_have_text("Test Zone · Test Village · 1.9, 2.8")
+            expect(page.locator("#zone-map")).to_be_visible()
+            pixels = "() => document.getElementById('zone-map').toDataURL()"
+            still = page.evaluate(pixels)
+            send(99, x=-150, o=1.5)
+            expect(caption).to_have_text("Test Zone · Test Village · 1.9, 42.2")
+            page.wait_for_timeout(1200)  # let the cursor finish gliding
+            assert page.evaluate(pixels) != still, "cursor should move on the zone map"
+
+            page.locator("#tab-button-agent").click()
+            expect(page.locator("#tab-agent")).to_be_visible()
             expect(page.locator("#agent-panel")).to_contain_text("Find the tower")
             expect(page.locator("#agent-panel")).to_contain_text("talk_to: out_of_range")
             expect(page.locator("#selected-agent-feed")).to_be_visible()
@@ -299,19 +383,28 @@ def run_browser(base):
             policy.locator("summary").click()
             expect(policy.locator("code")).to_have_text(source)
             assert policy.locator("code").text_content() == source
-            pixels = "() => document.getElementById('zone-map').toDataURL()"
-            still = page.evaluate(pixels)
-            send(99, x=-150, o=1.5)
-            expect(caption).to_have_text("Test Zone · Test Village · 1.9, 42.2")
-            expect(policy.locator("code")).to_be_visible()
-            page.wait_for_timeout(1200)  # let the cursor finish gliding
-            assert page.evaluate(pixels) != still, "cursor should move on the zone map"
             send(99, x=-150, o=1.5, running=False)
             expect(policy.locator("summary")).to_have_text("Last policy")
             expect(policy.locator("code")).to_be_visible()
             assert policy.locator("code").text_content() == source
+
+            page.locator("#tab-button-location").click()
             page.get_by_role("button", name="Whole zone").click()
             expect(page.get_by_role("button", name="Follow")).to_be_visible()
+
+            page.locator("#tab-button-quests").click()
+            expect(page.locator("#tab-quests")).to_be_visible()
+            expect(page.locator("#quests")).to_contain_text("Kobold Camp Cleanup")
+            expect(page.locator("#quests .quest-objective-text")).to_have_text(
+                "Kill 10 Kobold Vermin, then return to Marshal McBride."
+            )
+            expect(page.locator("#quests .quest-objective-label")).to_have_text(
+                "Defeat Kobold Vermin"
+            )
+            expect(page.locator("#quests .quest-progress")).to_have_text("3 / 10")
+
+            page.locator("#tab-button-character").click()
+            expect(page.locator("#tab-character")).to_be_visible()
             assert details
             page.screenshot(path="/tmp/wowswarm-map-selected.png", full_page=True)
             page.get_by_role("button", name="Close character details").click()
@@ -321,6 +414,8 @@ def run_browser(base):
             expect(page.locator("#roster button")).to_have_count(1)
             page.keyboard.press("Enter")
             expect(page.locator("#detail h2")).to_have_text("Synthetic101")
+            expect(page.locator("#tab-button-agent")).to_be_hidden()
+            page.locator("#tab-button-location").click()
             expect(page.locator("#zone-status")).to_contain_text("No zone map here")
             expect(page.locator("#zone-map")).to_be_hidden()
             page.get_by_role("button", name="Close character details").click()
@@ -352,7 +447,8 @@ def run_browser(base):
             assert not errors, errors
             print(
                 "Browser checks passed: artwork, map projection, clustering, bounded groups, "
-                "Ctrl+F, off-map search, selection, inventory grid, icons, tooltips, "
+                "Ctrl+F, off-map search, selection, character pane, tabs, inventory grid, "
+                "icons, tooltips, "
                 "zone/subzone, zone map cursor, zoom, mobile, stale state."
             )
         finally:

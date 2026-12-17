@@ -5,6 +5,7 @@ const $ = id => document.getElementById(id);
 const show = value => value === null || value === undefined ? "—" : String(value);
 let characters = [], selected = null, grouped = [], pendingDetail = false;
 let inventorySignature = null, tooltipAnchor = null;
+let activeTab = "character";
 let scale = 1, offset = { x: 0, y: 0 }, fitted = false, dragging = null;
 const zoneMap = new ZoneMap({ canvas: $("zone-map"), caption: $("zone-caption"), status: $("zone-status"), toggle: $("zone-toggle"), note: $("zone-note") });
 
@@ -13,6 +14,17 @@ const EQUIPMENT_LABELS = [
   "Hands", "Ring 1", "Ring 2", "Trinket 1", "Trinket 2", "Back", "Main hand",
   "Off hand", "Ranged", "Tabard",
 ];
+const EQUIPMENT_COLUMNS = {
+  left: [0, 1, 2, 3, 4, 5, 6, 7],
+  right: [8, 9, 10, 11, 12, 13, 14, 18],
+  bottom: [15, 16, 17],
+};
+const CLASS_COLORS = {
+  warrior: "#c79c6e", paladin: "#f58cba", hunter: "#abd473", rogue: "#fff569",
+  priest: "#f2f2f2", shaman: "#4b8ee8", mage: "#69ccf0", warlock: "#9482c9",
+  druid: "#ff7d0a",
+};
+const TAB_NAMES = ["character", "bags", "location", "agent", "quests"];
 const QUALITY_LABELS = {
   poor: "Poor", normal: "Common", uncommon: "Uncommon", rare: "Rare", epic: "Epic",
   legendary: "Legendary", artifact: "Artifact",
@@ -71,13 +83,17 @@ function select(character) {
   selected = character.guid;
   inventorySignature = null;
   hideItemTooltip();
-  $("inventory-panel").hidden = true;
-  $("inventory-panel").replaceChildren();
   $("inspector").hidden = false;
   $("detail").replaceChildren(node("h2", character.name), node("p", "Loading observations…", "hint"));
+  $("tab-character").replaceChildren();
+  $("inventory-panel").replaceChildren();
+  $("inventory-panel").hidden = true;
   $("quests").replaceChildren();
   $("agent-panel").hidden = true;
   $("agent-panel").replaceChildren();
+  $("tab-button-agent").hidden = true;
+  if (activeTab === "agent") activeTab = "character";
+  setTab(activeTab, { interactive: false });
   zoneMap.clear();
   zoneMap.show("Loading zone map…");
   $("search").value = "";
@@ -99,6 +115,7 @@ function deselect() {
   hideItemTooltip();
   $("inspector").hidden = true;
   $("detail").replaceChildren();
+  $("tab-character").replaceChildren();
   $("inventory-panel").replaceChildren();
   $("inventory-panel").hidden = true;
   $("quests").replaceChildren();
@@ -475,6 +492,141 @@ function inventoryGroup(title, slots, items, names, className, placeholders = fa
   return group;
 }
 
+function characterMetrics(character) {
+  const metrics = node("div", undefined, "metrics");
+  const stats = character.stats || {};
+  for (const [label, value] of [
+    ["Health", `${show(stats.health)} / ${show(stats.max_health)}`],
+    [
+      "Mana / Rage / Energy",
+      `${show(stats.mana)} / ${show(stats.rage)} / ${show(stats.energy)}`,
+    ],
+    ["Experience", `${show(character.xp)} / ${show(character.next_level_xp)}`],
+    ["Active quests", character.quests.length],
+  ]) {
+    const metric = node("div", undefined, "metric");
+    metric.append(node("small", label), node("strong", show(value)));
+    metrics.append(metric);
+  }
+  return metrics;
+}
+
+function characterFigure(character) {
+  const figure = node("div", undefined, "character-figure");
+  figure.style.setProperty(
+    "--class-color",
+    CLASS_COLORS[String(character.class || "").toLowerCase()] || "#a8d6ad",
+  );
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 120 220");
+  svg.setAttribute("class", "character-silhouette");
+  svg.setAttribute("aria-hidden", "true");
+  const body = "M43 48 Q60 39 77 48 L89 66 L86 104 L78 103 L76 77 L74 112 L86 196 L68 198 L60 146 L52 198 L34 196 L46 112 L44 77 L42 103 L34 104 L31 66 Z";
+  const add = (tag, attributes) => {
+    const element = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+    svg.append(element);
+  };
+  add("circle", { cx: 60, cy: 27, r: 15, class: "figure-fill" });
+  add("path", { d: body, class: "figure-fill" });
+  add("circle", { cx: 60, cy: 27, r: 15, class: "figure-line" });
+  add("path", { d: body, class: "figure-line" });
+  add("path", { d: "M46 25 Q60 11 74 25", class: "figure-line" });
+  add("path", { d: "M34 62 Q47 45 60 45 Q73 45 86 62", class: "figure-line" });
+  add("path", { d: "M45 116 Q60 122 75 116", class: "figure-line" });
+  const copy = node("div", undefined, "character-figure-copy");
+  copy.append(
+    node("span", `Level ${show(character.level)}`, "character-level"),
+    node("strong", String(character.class || "").replace(/^./, value => value.toUpperCase()), "character-class"),
+    node("small", String(character.race || "").replace(/^./, value => value.toUpperCase()), "character-race"),
+  );
+  figure.append(svg, copy);
+  return figure;
+}
+
+function renderCharacterPane(character) {
+  const panel = $("tab-character");
+  const inventory = character.inventory;
+  const items = inventory?.items || {};
+  const equipment = Array.from(
+    { length: EQUIPMENT_LABELS.length },
+    (_, index) => inventory?.equipment?.[index] || null,
+  );
+  const equipped = equipment.filter(Boolean).length;
+  const sheet = node("article", undefined, "character-sheet");
+  const heading = node("div", undefined, "row character-sheet-heading");
+  heading.append(
+    node("h3", "Gear"),
+    node(
+      "span",
+      inventory ? `${equipped} / ${EQUIPMENT_LABELS.length} equipped` : "Unavailable",
+      inventory ? "badge" : "badge stale",
+    ),
+  );
+  const gearSlot = index => {
+    const item = equipment[index], name = EQUIPMENT_LABELS[index];
+    return item ? occupiedSlot(item, items[String(item.entry)] || {}, name) : emptySlot(name, name);
+  };
+  const left = node("div", undefined, "gear-column gear-left");
+  for (const index of EQUIPMENT_COLUMNS.left) left.append(gearSlot(index));
+  const right = node("div", undefined, "gear-column gear-right");
+  for (const index of EQUIPMENT_COLUMNS.right) right.append(gearSlot(index));
+  const layout = node("div", undefined, "character-layout");
+  layout.append(left, characterFigure(character), right);
+  const bottom = node("div", undefined, "gear-row gear-bottom");
+  for (const index of EQUIPMENT_COLUMNS.bottom) bottom.append(gearSlot(index));
+  sheet.append(
+    heading,
+    layout,
+    bottom,
+    node(
+      "p",
+      inventory
+        ? "Gear comes from the client's observed equipment slots. Hover or focus an item for details."
+        : "Gear appears after this client restarts and sends a new observation.",
+      "hint",
+    ),
+  );
+  panel.replaceChildren(characterMetrics(character), sheet);
+}
+
+function setTab(name, { interactive = true } = {}) {
+  const requested = $(`tab-button-${name}`);
+  const next = TAB_NAMES.includes(name) && requested && !requested.hidden ? name : "character";
+  const changed = activeTab !== next;
+  activeTab = next;
+  for (const tab of TAB_NAMES) {
+    const button = $(`tab-button-${tab}`), panel = $(`tab-${tab}`);
+    const selected = tab === activeTab;
+    button.setAttribute("aria-selected", String(selected));
+    button.tabIndex = selected ? 0 : -1;
+    panel.hidden = !selected;
+  }
+  if (interactive && changed) hideItemTooltip();
+  if (activeTab === "location") requestAnimationFrame(() => zoneMap.draw());
+}
+
+function setupTabs() {
+  const buttons = [...document.querySelectorAll(".inspector-tab")];
+  for (const button of buttons) {
+    button.addEventListener("click", () => setTab(button.dataset.tab));
+    button.addEventListener("keydown", event => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const visible = buttons.filter(item => !item.hidden);
+      const index = visible.indexOf(button);
+      let next = index;
+      if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = visible.length - 1;
+      else if (event.key === "ArrowLeft") next = (index - 1 + visible.length) % visible.length;
+      else if (event.key === "ArrowRight") next = (index + 1) % visible.length;
+      if (!visible[next]) return;
+      visible[next].focus();
+      setTab(visible[next].dataset.tab);
+    });
+  }
+}
+
 function renderInventory(character) {
   const panel = $("inventory-panel");
   const inventory = character.inventory;
@@ -483,7 +635,7 @@ function renderInventory(character) {
       hideItemTooltip();
       const fragment = document.createDocumentFragment();
       const heading = node("div", undefined, "row");
-      heading.append(node("h3", "Inventory"), node("span", "Unavailable", "badge stale"));
+      heading.append(node("h3", "Bags"), node("span", "Unavailable", "badge stale"));
       fragment.append(
         heading,
         node("p", "Inventory slots appear after this client restarts and sends a new observation.", "hint"),
@@ -500,23 +652,16 @@ function renderInventory(character) {
   inventorySignature = signature;
 
   const items = inventory.items || {};
-  const equipment = Array.from(
-    { length: EQUIPMENT_LABELS.length },
-    (_, index) => inventory.equipment?.[index] || null,
-  );
   const bags = Array.isArray(inventory.bags) ? inventory.bags : [];
   const bagSlots = bags.flatMap(bag => bag.slots || []);
   const used = bagSlots.filter(Boolean).length;
   const fragment = document.createDocumentFragment();
   const heading = node("div", undefined, "row");
   heading.append(
-    node("h3", "Inventory"),
+    node("h3", "Bags"),
     node("span", `${used} / ${bagSlots.length} bag slots`, "badge"),
   );
   fragment.append(heading);
-  fragment.append(
-    inventoryGroup("Equipped", equipment, items, EQUIPMENT_LABELS, "equipment-grid", true),
-  );
   for (const bag of bags) {
     const slots = Array.isArray(bag.slots) ? bag.slots : [];
     const names = slots.map((_, index) => `${bag.name} · slot ${index + 1}`);
@@ -540,6 +685,43 @@ function renderInventory(character) {
   );
   panel.replaceChildren(fragment);
   panel.hidden = false;
+}
+
+function questText(value, character) {
+  const titleCase = text => String(text || "").replace(/^./, letter => letter.toUpperCase());
+  return String(value || "")
+    .replace(/\$[Nn]/g, character.name || "")
+    .replace(/\$[Cc]/g, titleCase(character.class))
+    .replace(/\$[Rr]/g, titleCase(character.race))
+    .replace(/\$[Bb]/g, "\n");
+}
+
+function questProgressRows(quest) {
+  const objectives = Array.isArray(quest.objectives) ? quest.objectives : [];
+  const counts = Array.isArray(quest.counts) ? quest.counts : [];
+  const lines = Array.isArray(quest.objective_lines) ? quest.objective_lines : [];
+  const rows = [];
+  objectives.forEach((objective, index) => {
+    if (!objective || typeof objective !== "object") return;
+    const required = Math.max(
+      Number(objective.kill_count) || 0,
+      Number(objective.required_item_count) || 0,
+    );
+    if (!required) return;
+    const current = Math.max(0, Number(counts[index]) || 0);
+    const explicit = typeof lines[index] === "string" ? lines[index].trim() : "";
+    const name = typeof objective.label === "string" ? objective.label.trim() : "";
+    let label = explicit;
+    if (!label) {
+      if (objective.creature_id)
+        label = name ? `Defeat ${name}` : `Defeat creature #${objective.creature_id}`;
+      else if (objective.required_item_id)
+        label = name ? `Collect ${name}` : `Collect item #${objective.required_item_id}`;
+      else label = `Objective ${index + 1}`;
+    }
+    rows.push({ label, current, required, complete: current >= required });
+  });
+  return rows;
 }
 
 function detail(character) {
@@ -572,22 +754,6 @@ function detail(character) {
       "subtitle",
     ),
   );
-  const metrics = node("div", undefined, "metrics");
-  const stats = character.stats;
-  for (const [label, value] of [
-    ["Health", `${show(stats.health)} / ${show(stats.max_health)}`],
-    [
-      "Mana / Rage / Energy",
-      `${show(stats.mana)} / ${show(stats.rage)} / ${show(stats.energy)}`,
-    ],
-    ["Experience", `${show(character.xp)} / ${show(character.next_level_xp)}`],
-    ["Active quests", character.quests.length],
-  ]) {
-    const metric = node("div", undefined, "metric");
-    metric.append(node("small", label), node("strong", show(value)));
-    metrics.append(metric);
-  }
-  fragment.append(metrics);
   const agentPanel = $("agent-panel");
   const policyScroll = $("policy-preview")?.querySelector("pre").scrollTop || 0;
   if (character.agent) {
@@ -601,7 +767,11 @@ function detail(character) {
     agentPanel.replaceChildren();
     agentPanel.hidden = true;
   }
+  const hasAgent = Boolean(character.agent);
+  $("tab-button-agent").hidden = !hasAgent;
+  if (!hasAgent && activeTab === "agent") activeTab = "character";
   $("detail").replaceChildren(fragment);
+  renderCharacterPane(character);
   renderInventory(character);
   zoneMap.update(character);
   const quests = node("article");
@@ -619,13 +789,29 @@ function detail(character) {
         quest.failed ? "badge stale" : "badge",
       ),
     );
-    card.append(
-      title,
-      node(
-        "small",
-        `#${quest.quest_id} · Slot ${quest.slot + 1} · Objective counters: ${quest.counts.join(" / ")}`,
-      ),
-    );
+    card.append(title, node("small", `#${quest.quest_id} · Slot ${quest.slot + 1}`, "quest-meta"));
+    const objectiveText = questText(quest.objective_text, character).trim();
+    if (objectiveText) card.append(node("p", objectiveText, "quest-objective-text"));
+    const rows = questProgressRows(quest);
+    if (rows.length) {
+      const list = node("div", undefined, "quest-objectives");
+      for (const row of rows) {
+        const line = node("div", undefined, `quest-objective${row.complete ? " complete" : ""}`);
+        line.append(
+          node("span", row.label, "quest-objective-label"),
+          node("span", `${row.current} / ${row.required}`, "quest-progress"),
+        );
+        list.append(line);
+      }
+      card.append(list);
+    } else if (!objectiveText) {
+      const counts = Array.isArray(quest.counts) ? quest.counts : [];
+      card.append(
+        counts.some(value => Number(value) > 0)
+          ? node("small", `Observed progress counters: ${counts.join(" / ")}`)
+          : node("small", "Objective details not received yet."),
+      );
+    }
     if (quest.timer)
       card.append(node("small", `Server expiry value: ${quest.timer}`));
     quests.append(card);
@@ -633,11 +819,12 @@ function detail(character) {
   quests.append(
     node(
       "p",
-      "Counters come from the quest log. Item totals and objective descriptions are not inferred. Titles appear when the client has learned them.",
+      "Objective text and targets come from this client's received quest data. Progress comes from its quest log update fields.",
       "hint",
     ),
   );
   $("quests").replaceChildren(quests);
+  setTab(activeTab, { interactive: false });
   const feed = document.getElementById("selected-agent-feed");
   if (feed) feed.scrollTop = followFeed ? feed.scrollHeight : oldScroll;
   const reasoning = document.getElementById("selected-reasoning");
@@ -710,7 +897,10 @@ document.addEventListener("pointerdown", event => {
   if (!event.target.closest(".search-box")) $("roster").hidden = true;
   if (!event.target.closest(".item-slot")) hideItemTooltip();
 });
-document.addEventListener("scroll", hideItemTooltip, true);
+document.addEventListener("scroll", event => {
+  if (!tooltipAnchor) return;
+  if (event.target === document || event.target.contains?.(tooltipAnchor)) hideItemTooltip();
+}, true);
 window.addEventListener("resize", hideItemTooltip);
 $("viewport").addEventListener("wheel", event => {
   if (event.target.closest(".group-panel")) return;
@@ -733,6 +923,7 @@ for (const event of ["pointerup", "pointercancel"]) $("viewport").addEventListen
   dragging = null; $("viewport").classList.remove("dragging");
 });
 new ResizeObserver(() => { if (!fitted) reset(); else renderMap(); }).observe($("viewport"));
+setupTabs();
 drawContinents();
 loadMaps();
 poll();

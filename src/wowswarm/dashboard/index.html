@@ -40,16 +40,34 @@
     <aside id="inspector" aria-label="Selected character" hidden>
       <button id="close-detail" class="close" aria-label="Close character details">×</button>
       <section id="detail" aria-label="Character observation"></section>
-      <article id="inventory-panel" aria-label="Inventory" hidden></article>
-      <article id="zone-panel">
-        <div class="row"><h3>Location</h3><button id="zone-toggle" type="button" aria-pressed="false">Whole zone</button></div>
-        <canvas id="zone-map" role="img"></canvas>
-        <p id="zone-status" class="hint" hidden></p>
-        <p id="zone-caption" class="map"></p>
-        <p id="zone-note" class="hint"></p>
-      </article>
-      <article id="agent-panel" aria-label="Agent activity" hidden></article>
-      <section id="quests" aria-label="Quest log"></section>
+      <nav id="inspector-tabs" class="inspector-tabs" role="tablist" aria-label="Character sections">
+        <button id="tab-button-character" class="inspector-tab" type="button" role="tab" aria-selected="true" aria-controls="tab-character" data-tab="character">Character</button>
+        <button id="tab-button-bags" class="inspector-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-bags" data-tab="bags">Bags</button>
+        <button id="tab-button-location" class="inspector-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-location" data-tab="location">Location</button>
+        <button id="tab-button-agent" class="inspector-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-agent" data-tab="agent" hidden>Agent</button>
+        <button id="tab-button-quests" class="inspector-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-quests" data-tab="quests">Quests</button>
+      </nav>
+      <div class="inspector-tab-panels">
+        <section id="tab-character" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-character"></section>
+        <section id="tab-bags" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-bags" hidden>
+          <article id="inventory-panel" aria-label="Bags" hidden></article>
+        </section>
+        <section id="tab-location" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-location" hidden>
+          <article id="zone-panel">
+            <div class="row"><h3>Zone map</h3><button id="zone-toggle" type="button" aria-pressed="false">Whole zone</button></div>
+            <canvas id="zone-map" role="img"></canvas>
+            <p id="zone-status" class="hint" hidden></p>
+            <p id="zone-caption" class="map"></p>
+            <p id="zone-note" class="hint"></p>
+          </article>
+        </section>
+        <section id="tab-agent" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-agent" hidden>
+          <article id="agent-panel" aria-label="Agent activity" hidden></article>
+        </section>
+        <section id="tab-quests" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-quests" hidden>
+          <section id="quests" aria-label="Quest log"></section>
+        </section>
+      </div>
     </aside>
   </main>
   <div id="item-tooltip" class="item-tooltip" role="tooltip" hidden></div>

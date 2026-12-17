@@ -14,6 +14,7 @@ from wowswarm.agent.controller import (
     LongTermReflection,
     _event_progress_changes,
     _recent_route_points,
+    active_quest_summaries,
     analyze_stuck_episodes,
     compact_dialog,
     diagnose_policy_report,
@@ -85,6 +86,11 @@ def test_decision_parser_handles_fences_and_clamps_policy_limits():
         parse_decision('{"action":"shell"}')
     reuse = parse_decision('{"action":"run_skill","name":"find_npc","params":{"name":"Willem"}}')
     assert reuse.action == "run_skill" and reuse.skill_name == "find_npc"
+    filtered = parse_decision(
+        '{"action":"run_policy","policy":"async def policy(g): pass",'
+        '"memory_updates":[{"kind":"semantic","text":"durable lesson"}]}'
+    )
+    assert filtered.memory_updates == ()
     with pytest.raises(DecisionError):
         parse_decision(
             '{"action":"run_policy","policy":"async def policy(g): pass",'
@@ -128,6 +134,21 @@ def test_long_term_reflection_parser_only_allows_research_and_saving():
         "Try the east road",
     ]
     assert reflection.strategy["intent"] == "Take the east road"
+    placeholders = parse_long_term_reflection(
+        json.dumps(
+            {
+                "action": "save_reflection",
+                "summary": "x",
+                "memory_updates": [
+                    {"kind": "semantic", "text": "durable lesson"},
+                    {"kind": "semantic", "text": "Sten Stoutarm stands beside the road."},
+                ],
+            }
+        )
+    )
+    assert [item.text for item in placeholders.memory_updates] == [
+        "Sten Stoutarm stands beside the road."
+    ]
 
     for invalid in (
         '{"action":"run_policy","policy":"async def policy(g): pass"}',
@@ -255,6 +276,42 @@ def test_policy_diagnosis_explains_early_combat_return_and_quest_list_mismatch()
     assert any("hit its time limit" in note for note in timed_out)
 
 
+def test_policy_diagnosis_reconciles_a_reoffered_accepted_quest():
+    notes = diagnose_policy_report(
+        {
+            "result": {
+                "result": "opened",
+                "kind": "gossip",
+                "quests": [{"quest_id": 179, "title": "Dwarven Outfitters"}],
+            },
+            "progress": {"changed": False, "changes": []},
+        },
+        active_quest_ids={179, 233},
+        active_quests=[
+            {
+                "quest_id": 179,
+                "title": "Dwarven Outfitters",
+                "objective_text": "Bring 8 Tough Wolf Meat to Sten Stoutarm.",
+                "counts": [0, 0, 0, 0],
+                "complete": False,
+            },
+            {
+                "quest_id": 233,
+                "title": "Coldridge Valley Mail Delivery",
+                "objective_text": "Speak with Talin Keeneye.",
+                "counts": [0, 0, 0, 0],
+                "complete": False,
+            },
+        ],
+    )
+
+    assert any("already in g.quest_log" in note and "[179]" in note for note in notes)
+    assert any("Bring 8 Tough Wolf Meat" in note for note in notes)
+    assert any("Speak with Talin Keeneye" in note for note in notes)
+    assert any("advance or turn in an active quest" in note for note in notes)
+    assert not any("call accept_quest in the same policy" in note for note in notes)
+
+
 def test_situation_summary_classifies_observed_blockers_without_choosing_a_route():
     client_state = {
         "me": {"map": 0},
@@ -333,6 +390,145 @@ def test_situation_summary_classifies_observed_blockers_without_choosing_a_route
     assert complete["likely_blocker"] == "quest_ready_to_turn_in"
 
 
+def test_situation_reconciles_dialog_offers_with_active_quests_and_route_evidence():
+    map_view = {
+        "map": 0,
+        "discovered_areas": ["Coldridge Valley"],
+        "zone_map": {
+            "name": "Dun Morogh",
+            "subzone": "Coldridge Valley",
+            "bounds": {"left": 50.0, "right": -50.0, "top": 50.0, "bottom": -50.0},
+            "position": {"percent": [60.0, 40.0], "world": {"x": 10.0, "y": 10.0}},
+            "visited_points": [],
+            "quest_sightings": [],
+        },
+        "world_map": {"continent": "Eastern Kingdoms", "position": {"percent": [40.0, 10.0]}},
+        "minimap": {
+            "recent_waypoints": [
+                {"yards": 32.5, "bearing": "south", "position": {"x": 0.0, "y": 0.0, "z": 1.0}}
+            ]
+        },
+    }
+    client_state = {
+        "me": {"map": 0},
+        "nearby": [],
+        "visible_quest_givers": [
+            {
+                "name": "Sten Stoutarm",
+                "distance": 1.0,
+                "quest_marker": "gray_question_mark",
+                "quest_status": "incomplete",
+            }
+        ],
+        "current_quest_offers": [],
+        "dialog": {
+            "kind": "gossip",
+            "guid": 1,
+            "quests": [{"quest_id": 179, "title": "Dwarven Outfitters"}],
+        },
+        "quest_log": {
+            "179": {"counts": [0, 2, 0, 0], "complete": False},
+            "233": {"counts": [0, 0, 0, 0], "complete": False},
+        },
+        "quest_targets": {
+            "179": {
+                "objective_text": "Bring 8 Chunks of Boar Meat.",
+                "objective_lines": ["Chunks of Boar Meat: 0/8"],
+                "speak_with": [],
+                "kill_targets": [],
+                "item_targets": [{"item_id": 769, "count": 8}],
+            },
+            "233": {
+                "objective_text": "Deliver the mail to Talin Keeneye.",
+                "objective_lines": ["Speak with Talin Keeneye."],
+                "speak_with": ["Talin Keeneye"],
+                "kill_targets": [],
+                "item_targets": [],
+            },
+        },
+        "quests": {
+            "179": {"title": "Dwarven Outfitters"},
+            "233": {"title": "Coldridge Valley Mail Delivery"},
+        },
+    }
+    active = active_quest_summaries(client_state)
+    situation = summarize_situation(
+        client_state,
+        active,
+        {},
+        map_view,
+        [
+            {
+                "turn": 15,
+                "report": {
+                    "result": {
+                        "result": "opened",
+                        "kind": "gossip",
+                        "quests": [{"quest_id": 179}],
+                    },
+                    "progress": {"changed": False, "changes": [], "moved_yards": 0},
+                },
+            }
+        ],
+    )
+
+    assert active[0]["counts"] == [0, 2, 0, 0]
+    assert active[0]["objective_lines"] == ["Chunks of Boar Meat: 0/8"]
+    assert situation["active_quests"][0]["counts"] == [0, 2, 0, 0]
+    assert situation["last_attempt"]["offered_already_accepted_quest_ids"] == [179]
+    assert situation["last_attempt"]["offered_new_quest_ids"] == []
+    assert situation["recent_route_waypoints"][0]["bearing"] == "south"
+    assert situation["likely_blocker"] == "dialogue_only_offered_already_accepted_quests"
+
+    fresh_state = {
+        **client_state,
+        "visible_quest_givers": [
+            {
+                "name": "Marshal McBride",
+                "distance": 1.0,
+                "quest_marker": "yellow_exclamation",
+                "quest_status": "available",
+            }
+        ],
+        "current_quest_offers": [7],
+        "dialog": {
+            "kind": "gossip",
+            "guid": 2,
+            "quests": [{"quest_id": 7, "title": "Kobold Camp Cleanup"}],
+        },
+        "quest_log": {},
+        "quest_targets": {},
+        "quests": {"7": {"title": "Kobold Camp Cleanup"}},
+    }
+    fresh = summarize_situation(
+        fresh_state,
+        [],
+        {},
+        map_view,
+        [
+            {
+                "turn": 16,
+                "report": {
+                    "result": {"result": "no_new_quests"},
+                    "progress": {"changed": False, "changes": []},
+                },
+            }
+        ],
+    )
+    assert fresh["last_attempt"]["offered_new_quest_ids"] == [7]
+    assert fresh["available_quest_givers"] == ["Marshal McBride"]
+    assert fresh["likely_blocker"] == "dialogue_offer_not_handled"
+
+    quiet_state = {
+        **fresh_state,
+        "visible_quest_givers": [],
+        "current_quest_offers": [],
+        "dialog": None,
+    }
+    quiet = summarize_situation(quiet_state, [], {}, map_view, [])
+    assert quiet["likely_blocker"] == "no_active_quest_or_visible_giver"
+
+
 def test_runner_tells_the_model_not_to_reaccept_quests_already_in_the_log(tmp_path):
     async def scenario():
         client = offline_client()
@@ -384,7 +580,13 @@ def test_runner_tells_the_model_not_to_reaccept_quests_already_in_the_log(tmp_pa
 
         assert result.reason == "model_finished"
         context = json.loads(backend.requests[1][1]["content"])
-        feedback = context["host_feedback"]
+        system = backend.requests[1][0]["content"]
+        assert "host_feedback" not in context
+        feedback = json.loads(
+            system.split("CURRENT HOST FEEDBACK (highest priority for this decision):\n", 1)[
+                1
+            ].split("\nCorrect the reported error", 1)[0]
+        )
         assert feedback["active_quest_ids_in_log"] == [7]
         assert "already accepted" in feedback["quest_state_note"]
         assert feedback["active_quest_objectives"][0]["objective_text"] == (
@@ -817,6 +1019,8 @@ def test_model_receives_accepted_quest_observations(tmp_path):
                 "quest_id": 783,
                 "title": "A Threat Within",
                 "objective_text": "Speak with Marshal McBride.",
+                "objective_lines": [],
+                "counts": [0, 0, 0, 0],
                 "complete": False,
                 "speak_with": ["Marshal McBride"],
                 "kill_targets": [],
@@ -1294,7 +1498,10 @@ def test_runner_periodically_reflects_with_expanded_history_and_retains_memories
         reflection_context = json.loads(reflection_request[1]["content"])
         assert reflection_context["mode"] == "long_term_reasoning"
         assert "current_state" in reflection_context and "client_state" not in reflection_context
-        assert "quest_details" in reflection_context
+        assert "situation" in reflection_context
+        assert "active_quests" not in reflection_context
+        assert "strategy" not in reflection_context
+        assert "previous_reflections" not in reflection_context
         assert len(reflection_context["episode_history"]) == 12
         assert len(reflection_context["memories"]) == 6
         assert len(reflection_context["long_term_memories"]) == 1
@@ -1302,6 +1509,9 @@ def test_runner_periodically_reflects_with_expanded_history_and_retains_memories
         assert reflection_context["history_summary"]["episodes_without_progress"] == 6
         assert reflection_context["history_summary"]["episodes_with_progress"] == 6
         assert {"zone_map", "world_map", "minimap"} <= set(reflection_context["map_view"])
+        assert "recent_waypoints" not in reflection_context["map_view"]["minimap"]
+        assert "last_attempt" in reflection_context["situation"]
+        assert "observed_feedback" in reflection_context
         assert memory.journal_cursor < reflection_context["observations"]["until"]
 
         tool_result = json.loads(backend.requests[2][-1]["content"])
@@ -1318,6 +1528,10 @@ def test_runner_periodically_reflects_with_expanded_history_and_retains_memories
         assert memory.recent_reflections()[0]["model_turns"] == 2
         assert memory.recent_reflections()[0]["strategy_updated"] is True
         assert memory.recent_reflections()[0]["duration_seconds"] >= 0.0
+        assert memory.recent_reflections()[0]["context_stats"]["context_chars"] > 0
+        assert memory.recent_reflections()[0]["context_stats"]["section_chars"][
+            "situation"
+        ] > 0
         assert memory.strategy == {
             "intent": "Take the east road",
             "plan": ["Leave the field", "Follow the east road"],
@@ -1344,7 +1558,13 @@ def test_runner_periodically_reflects_with_expanded_history_and_retains_memories
         )
         assert "last_reflection" in backend.requests[3][0]["content"]
         assert "already-visited field" in backend.requests[3][0]["content"]
-        assert next_context["host_feedback"]["last_reflection"]["next_test"] == (
+        system = backend.requests[3][0]["content"]
+        feedback = json.loads(
+            system.split("CURRENT HOST FEEDBACK (highest priority for this decision):\n", 1)[
+                1
+            ].split("\nCorrect the reported error", 1)[0]
+        )
+        assert feedback["reflection_followup"]["next_test"] == (
             "Move to an unvisited map waypoint and re-check sightings."
         )
         assert client.agent_status["reasoning"][-1]["next_test"] == (

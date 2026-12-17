@@ -206,6 +206,7 @@ class QuestMixin:
         self.npc_texts: dict[int, list] = {}
         self.questgiver_statuses: dict[int, str] = {}
         self._last_quest_log: dict = {}
+        self._quest_query_pending: set[int] = set()
 
     def _reset_quest_observations(self) -> None:
         self.quests.clear()
@@ -213,6 +214,7 @@ class QuestMixin:
         self.npc_texts.clear()
         self.questgiver_statuses.clear()
         self._last_quest_log = {}
+        self._quest_query_pending.clear()
 
     @property
     def quest_log(self) -> dict[int, dict]:
@@ -242,6 +244,18 @@ class QuestMixin:
         if log != self._last_quest_log:
             self._last_quest_log = log
             self.journal.record("quest_log", quests=list(log.values()))
+        self._quest_query_pending.intersection_update(log)
+        send = getattr(self.conn, "send", None)
+        if send is None:
+            return
+        for quest_id in log:
+            known = self.quests.get(quest_id)
+            if isinstance(known, dict) and isinstance(known.get("objectives"), list):
+                continue
+            if quest_id in self._quest_query_pending:
+                continue
+            self._quest_query_pending.add(quest_id)
+            send(packets.CMSG_QUEST_QUERY, struct.pack("<I", quest_id))
 
     def _questgiver_error(self, guid):
         obj = self.objects.get(guid)
@@ -514,6 +528,7 @@ class QuestMixin:
         self.journal.record("dialog_closed")
 
     def _on_SMSG_QUEST_QUERY_RESPONSE(self, m):
+        self._quest_query_pending.discard(m.quest_id)
         self.quests.setdefault(m.quest_id, {}).update(observation(m))
         self.journal.record("quest_info", **observation(m))
 

@@ -49,6 +49,19 @@ NOISY_EVENT_KINDS = frozenset(
     ]
 )
 
+GENERIC_MEMORY_TEXTS = frozenset(
+    {
+        "durable lesson",
+        "short durable lesson",
+        "short durable lesson supported by observations",
+        "specific fact proved by this turn",
+    }
+)
+
+
+def _memory_text_is_placeholder(text: str) -> bool:
+    return text.strip().rstrip(".").casefold() in GENERIC_MEMORY_TEXTS
+
 SYSTEM_PROMPT = """You are one World of Warcraft 1.12.1 player. Use only observations received by
 this client, never server/database/observer data or other characters' state.
 Communicate only by /say and in-game mail.
@@ -94,7 +107,7 @@ arguments.
   "policy": "async def policy(g):\\n    ...",
   "params": {},
   "timeout": 45,
-  "memory_updates": [{"kind": "semantic", "text": "durable lesson"}],
+  "memory_updates": [],
   "save_skill": {
     "name": "short_name",
     "description": "what it does",
@@ -102,6 +115,9 @@ arguments.
   }
 }
 save_skill is optional. Its parameters must exactly match the function args.
+memory_updates is optional. Each item is
+{"kind": "semantic|episodic|procedural|social", "text": "specific fact proved by this turn"}.
+Never write generic placeholders such as "durable lesson".
 
 4. Reuse a saved skill:
 {
@@ -134,6 +150,10 @@ PRIORITY RULES
   givers have gameobject_type == 2. If none is visible, explore by moving to a
   position copied from an observed nearby object. Do not use random numbers or
   invent coordinates; no_path and end off the mesh mean the target is invalid.
+  A gray_question_mark or other question-mark marker is not a new offer. A quest
+  id already in g.quest_log is accepted; never call accept_quest for it. If
+  talk_to returns gossip or quest_list whose offered ids are all already in
+  g.quest_log, do not repeat talk_to there; advance an active objective or move on.
 - If context.stuck_analysis.stuck is true, compare the previous actions and
   observations. Change the target, destination or action if the result is
   likely to repeat. A clean return requires observed progress to count as a
@@ -228,6 +248,16 @@ SPATIAL REASONING
   route has not covered. Move in bounded steps, observe after each step, and
   stop once the client observes the target or new evidence. A policy that stays
   in place and returns target_not_observed cannot discover an out-of-view target.
+- When quest text or your plan names a distant settlement, road, pass or
+  landmark, keep that travel plan across turns. Run the policy long enough (up to
+  the 120-second limit) to make a visible route change instead of returning after
+  one 25-yard step, and check g.nearby, g.me["position"] and
+  g.spatial["explored_area_flags"] for new landmarks or discoveries. Continue from
+  the newly observed position on the next turn. On reaching a new settlement,
+  look for marked quest givers or quest-required NPCs and begin local work there.
+  When an active quest is incomplete and its objective or directions name a
+  target, landmark or direction, advancing that quest takes priority over
+  wandering; travel is how you follow those directions.
 - A map label or quest text describes where something could be; it is not proof
   that a creature or NPC is currently there. Confirm with observations. Do not
   invent coordinates, names, quest ids or success that the client did not see.
@@ -450,14 +480,18 @@ results, and make one useful step per policy.
 """
 
 LONG_TERM_REASONING_PROMPT = """You are one World of Warcraft 1.12.1 player taking a periodic
-long-term reasoning turn. Gameplay is paused while you diagnose why progress is
-slow and turn observed experience into a concrete, testable next step. Use only
-client-observed information, the character's map view, quest text and tools.
+long-term reasoning turn. Gameplay is paused while you assess progress, diagnose
+the dominant blocker and choose a concrete next step that can span several turns.
+Use only client-observed information, the character's map view, quest text,
+memories and tools.
 
 Reply with exactly one JSON object and no prose, under 900 tokens. You may make
 up to __MAX_TURNS__ model calls, including the final save_reflection.
+Save the reflection immediately when the context contains enough evidence. Use
+query_journal only for a raw event missing from observations.summary, and
+inspect_skill only when a saved skill's source is decisive.
 
-1. Inspect a detailed slice of this client's historical journal:
+1. Optional: inspect a detailed slice of this client's historical journal:
 {
   "action": "query_journal",
   "kinds": ["action_failed", "move_finished", "quest_accepted"],
@@ -467,18 +501,16 @@ up to __MAX_TURNS__ model calls, including the final save_reflection.
   "reason": "what evidence this checks"
 }
 
-2. Inspect a saved skill's source before judging that procedure:
+2. Optional: inspect a saved skill's source before judging that procedure:
 {"action": "inspect_skill", "name": "skill_name"}
 
 3. Save the reflection and return to play:
 {
   "action": "save_reflection",
-  "summary": "concise assessment of the blocker and next approach",
-  "diagnosis": "the specific observed blocker and the evidence for it",
+  "summary": "concise assessment of progress, blocker and next approach",
+  "diagnosis": "the specific observed blocker and the client evidence for it",
   "next_test": "one concrete observable change the next normal policy should test",
-  "memory_updates": [
-    {"kind": "semantic", "text": "short durable lesson supported by observations"}
-  ],
+  "memory_updates": [],
   "strategy": {
     "intent": "the next concrete outcome",
     "plan": ["specific step grounded in observed map, quest text or sightings"],
@@ -486,17 +518,59 @@ up to __MAX_TURNS__ model calls, including the final save_reflection.
   }
 }
 
+DIAGNOSIS PROCEDURE (use the first applicable case)
+1. A quest in situation.active_quests is complete: name its quest id and turn-in NPC/route.
+2. An incomplete active quest has a visible matching target: name that target and interaction.
+3. An incomplete active quest has a prior sighting or a direction/landmark in its objective
+   or directions: follow it with bounded movement and observation until the target or a new
+   landmark/subzone appears.
+4. An incomplete active quest has no observed target: name which nearby/observed creature or
+   place can supply it; never repeat talk_to on an NPC that only re-offers accepted quests.
+5. No active quests but a yellow_exclamation giver is visible: name it, then talk_to and
+   accept a new offer.
+6. No active quests and no visible giver: use map_view, quest text and memories to choose an
+   observed road, landmark or direction toward the next settlement/area, then seek quest givers.
+Name the concrete quest id, NPC, landmark or observation in next_test. Avoid vague "check" or
+"see if" steps.
+
 REASONING RULES
+- Start from situation, observed_feedback, current_state and map_view. They are
+  the current truth. episode_history records past attempts, not a template to
+  copy; if it repeats an action that current_state proves impossible, choose a
+  different next_test and strategy.
+- Reconcile quest state before choosing a fix. Quest ids in
+  situation.active_quests and current_state.quest_log are already accepted: an
+  offer for one of those ids cannot be accepted again. Read its objective_text,
+  objective_lines, counts and directions to see what client observation would
+  advance it. If offered_quest_details is present, those are new offers not yet
+  in quest_log. Only a
+  yellow_exclamation giver offers a new quest; gray_question_mark or question-mark
+  givers do not. Check situation.last_attempt.offered_already_accepted_quest_ids
+  and observed_feedback so the next policy does not repeat an impossible accept.
 - Identify the dominant blocker from history_summary, episode_history, the last
-  policy source and report, situation.likely_blocker, active quest
-  objective_text/details, map_view, current_state and observations. Do not merely
-  summarize the current intent.
+  policy source/report, situation.likely_blocker, situation.active_quests,
+  map_view and observations. Never invent a cause absent from client data, such as a level
+  requirement, hidden quest, unseen entity or unexplored coordinate.
 - For a spatial blocker, state where the character is on map_view.zone_map and
-  which areas, routes or directions have already been tried. Read the quest text
-  for landmarks or directions, compare discovered_areas, visited_points,
-  quest_sightings, discovered_subzones and the projected positions in map_view
-  zone_map.subzones / world_map.discovered_zone_locations, and identify a
-  map-supported search area or travel destination that has not been exhausted.
+  which areas, routes or directions have already been tried using visited_points,
+  situation.recent_route_waypoints and zone_frame_edges_yards. Read the quest text for
+  landmarks or directions, compare discovered_areas, quest_sightings,
+  discovered_subzones and zone_map.subzones / world_map.discovered_zone_locations,
+  and choose a map-supported search area or travel direction that has not been
+  exhausted.
+- Treat travel as a real objective when local work is complete or points onward.
+  If active quests remain incomplete and their objective or directions identify a
+  target, landmark, road or turn-in, the next test must advance that work (or
+  test why the current policy failed to); do not abandon an actionable active
+  quest merely because a dialog cannot re-offer it. If there are no active quests
+  and no visible yellow_exclamation giver, or if the quest text names another
+  settlement or says to follow a road, pass or tunnel, plan a travel step based on
+  that text and map_view rather than retrying the same local NPC. A long route can
+  span several turns: use a timeout up to 120 seconds, move in bounded segments,
+  watch for a new subzone, zone, road landmark or quest giver, and carry the route
+  in strategy and memory until the client observation confirms arrival or
+  contradicts it. At the destination, look for marked quest givers or
+  quest-required NPCs and begin local questing.
 - For a non-spatial blocker (missing interaction branch, target still alive,
   missed corpse, failed policy revision, etc.), point to the exact observed
   result or code path that caused it and what different outcome to test.
@@ -505,12 +579,15 @@ REASONING RULES
 - next_test must change one concrete thing from the failed policy, such as the
   destination/search area, an observation precondition, an interaction branch,
   timing, or target selection. Do not restate the same intent as a new plan.
-- memory_updates are persistent long-term lessons included in future turns.
-  Store short, reusable corrections, not raw logs. Use [] if nothing is new.
+- memory_updates are persistent long-term lessons included in future turns. Add
+  an item only for a specific, reusable fact proved by observations (who or what
+  was found where and the outcome). Never write generic text such as
+  "durable lesson". Use [] if nothing is new.
 - strategy is optional; include it only when the evidence supports a revised
-  intent, plan or expectation. Every step must be achievable with the Policy API.
-- Use query_journal or inspect_skill when the summary is ambiguous. Never finish
-  or run a policy here; save the reflection and return to the play loop.
+  intent, plan or expectation. A multi-turn travel or objective plan is allowed;
+  keep it until new observations prove or contradict it. Every step must be
+  achievable with the Policy API.
+- Never finish or run a policy here; save the reflection and return to the play loop.
 """
 
 
@@ -547,32 +624,32 @@ class AgentLimits:
     max_query_events: int = 60
     max_inspect_skill_chars: int = 12_000
     last_policy_context_chars: int = 6_000
-    memory_context: int = 8
+    memory_context: int = 6
     memory_chars: int = 300
-    long_term_memory_context: int = 12
+    long_term_memory_context: int = 8
     long_term_memory_chars: int = 300
     long_term_reasoning_interval: float | None = 300.0
     long_term_reasoning_max_turns: int = 4
-    long_term_reasoning_episodes: int = 16
-    long_term_reasoning_memories: int = 12
-    long_term_reasoning_memory_chars: int = 400
-    long_term_reasoning_long_term_memories: int = 24
-    long_term_reasoning_skills: int = 10
-    long_term_reasoning_reflections: int = 3
+    long_term_reasoning_episodes: int = 8
+    long_term_reasoning_memories: int = 6
+    long_term_reasoning_memory_chars: int = 240
+    long_term_reasoning_long_term_memories: int = 10
+    long_term_reasoning_skills: int = 6
+    long_term_reasoning_reflections: int = 2
     long_term_reasoning_policy_episodes: int = 2
-    long_term_reasoning_policy_chars: int = 1_800
+    long_term_reasoning_policy_chars: int = 1_200
     long_term_reasoning_journal_lookback: float = 1_800.0
-    long_term_reasoning_journal_events: int = 24
-    long_term_reasoning_journal_say: int = 20
-    long_term_reasoning_failed_observations: int = 12
+    long_term_reasoning_journal_events: int = 10
+    long_term_reasoning_journal_say: int = 8
+    long_term_reasoning_failed_observations: int = 6
     long_term_reasoning_memory_updates: int = 12
     reflection_followup_turns: int = 12
-    skill_context: int = 8
+    skill_context: int = 6
     skill_description_chars: int = 240
     episode_context: int = 5
-    context_notable_events: int = 25
-    nearby_context: int = 30
-    quest_detail_chars: int = 1_000
+    context_notable_events: int = 12
+    nearby_context: int = 20
+    quest_detail_chars: int = 800
     health_attention_ratio: float = 0.35
     inference_retry_initial: float = 2.0
     inference_retry_max: float = 60.0
@@ -756,7 +833,11 @@ def parse_decision(text: str, *, last_policy: dict | None = None) -> AgentDecisi
         if not isinstance(raw, dict):
             continue
         kind, memory_text = raw.get("kind"), raw.get("text")
-        if isinstance(kind, str) and isinstance(memory_text, str):
+        if (
+            isinstance(kind, str)
+            and isinstance(memory_text, str)
+            and not _memory_text_is_placeholder(memory_text)
+        ):
             updates.append(MemoryUpdate(kind=kind, text=memory_text[:2000]))
 
     if action == "run_skill":
@@ -845,7 +926,12 @@ def parse_long_term_reflection(
         if not isinstance(raw, dict):
             continue
         kind, memory_text = raw.get("kind"), raw.get("text")
-        if isinstance(kind, str) and isinstance(memory_text, str) and memory_text.strip():
+        if (
+            isinstance(kind, str)
+            and isinstance(memory_text, str)
+            and memory_text.strip()
+            and not _memory_text_is_placeholder(memory_text)
+        ):
             updates.append(
                 MemoryUpdate(
                     kind=kind.strip().lower(),
@@ -1039,10 +1125,72 @@ def _skill_outcome_reason(report: dict) -> str:
     return str(report.get("reason", "unknown"))
 
 
-def diagnose_policy_report(report: dict | None) -> list[str]:
+def _quest_offer_ids(value: object) -> list[int]:
+    """Read offered quest ids from a dialog or policy result without guessing."""
+    if not isinstance(value, dict):
+        return []
+    ids = []
+    quest_id = value.get("quest_id")
+    if isinstance(quest_id, int):
+        ids.append(quest_id)
+    offers = value.get("quests") or value.get("quest_items") or []
+    if isinstance(offers, list):
+        for offer in offers:
+            offer_id = offer.get("quest_id") if isinstance(offer, dict) else offer
+            if isinstance(offer_id, int):
+                ids.append(offer_id)
+    return list(dict.fromkeys(ids))
+
+
+def _active_quest_briefing(
+    active_quest_ids: set[int] | None,
+    active_quests: list[dict] | None,
+) -> str:
+    """Describe accepted quest work from client-observed objectives only."""
+    entries = []
+    for quest in list(active_quests or [])[:3]:
+        if not isinstance(quest, dict) or quest.get("complete"):
+            continue
+        quest_id = quest.get("quest_id")
+        title = _clip_text(quest.get("title", ""), 80)
+        objective = _clip_text(
+            quest.get("objective_text")
+            or next(iter(quest.get("objective_lines") or []), "")
+            or "read the objective in g.quest_log",
+            120,
+        )
+        direction = _clip_text(quest.get("directions") or "", 180)
+        counts = quest.get("counts") or []
+        progress = f" observed counts {counts}" if counts else ""
+        label = f"{quest_id} {title}".strip()
+        detail = f"{label}: {objective}{progress}"
+        if direction:
+            detail += f"; directions: {direction}"
+        entries.append(detail)
+    if entries:
+        return " Active quests already in g.quest_log: " + "; ".join(entries) + "."
+    ids = sorted(int(quest_id) for quest_id in (active_quest_ids or set()))
+    if ids:
+        return f" Active quest ids already in g.quest_log: {ids}."
+    return ""
+
+
+def diagnose_policy_report(
+    report: dict | None,
+    *,
+    active_quest_ids: set[int] | None = None,
+    active_quests: list[dict] | None = None,
+) -> list[str]:
     """Turn observed action failures into concise feedback without choosing a policy."""
     if not isinstance(report, dict):
         return []
+    active_ids = {int(quest_id) for quest_id in (active_quest_ids or set())}
+    active_ids.update(
+        int(quest["quest_id"])
+        for quest in (active_quests or [])
+        if isinstance(quest, dict) and isinstance(quest.get("quest_id"), int)
+    )
+    active_brief = _active_quest_briefing(active_ids, active_quests)
     notes = []
     result = report.get("result")
     if isinstance(result, dict) and result.get("kind") == "offer_reward":
@@ -1077,19 +1225,49 @@ def diagnose_policy_report(report: dict | None) -> list[str]:
                 "offered quest_id to accept_quest."
             )
         if not changed and result.get("kind") in ("quest_details", "quest_list", "gossip"):
-            notes.append(
-                "The policy stopped after opening a quest dialog. Observing a dialog does not "
-                "accept an offered quest; if a quest_id or quests offer is present, call "
-                "accept_quest in the same policy when accepting is intended."
-            )
+            offered = _quest_offer_ids(result)
+            fresh = [quest_id for quest_id in offered if quest_id not in active_ids]
+            if offered and not fresh:
+                notes.append(
+                    "The dialog only offered quests already in g.quest_log "
+                    f"({offered}).{active_brief} Observing or talking again cannot accept them; advance or "
+                    "turn in an active quest objective first, and move elsewhere only if no "
+                    "active objective remains workable."
+                )
+            else:
+                notes.append(
+                    "The policy stopped after opening a quest dialog. Observing a dialog does "
+                    "not accept an offered quest; if a quest_id or quests offer is present, "
+                    "call accept_quest in the same policy when accepting is intended."
+                )
         if not changed and code in ("no_new_quest", "no_new_quests"):
-            notes.append(
-                "The dialog produced no new offer for this policy. Check active_quests and "
-                "g.quest_log: an already accepted quest needs to be advanced or turned in, and "
-                "the dialog may need a different interaction branch. If talk_to returned "
-                "quest_details, read reply['quest_id'] or reply['quests']; do not look for a "
-                "reply['quest_details'] list."
-            )
+            offered = _quest_offer_ids(result)
+            fresh = [quest_id for quest_id in offered if quest_id not in active_ids]
+            if offered and not fresh:
+                notes.append(
+                    "The dialog only offered quests already in g.quest_log "
+                    f"({offered}).{active_brief} Do not retry accept_quest for them; advance or turn in an "
+                    "active objective first, and move elsewhere only if no active objective "
+                    "remains workable."
+                )
+            elif active_ids:
+                notes.append(
+                    f"The character already has active quests in g.quest_log.{active_brief} "
+                    "Do not retry acceptance; advance or turn in an "
+                    "active objective first, and check why it is unworkable before moving on."
+                )
+            elif offered:
+                notes.append(
+                    "The dialog returned an offered quest_id but the policy did not accept it. "
+                    "Check both reply['quest_id'] and reply['quests'], and call accept_quest "
+                    "with an offered id not in g.quest_log."
+                )
+            else:
+                notes.append(
+                    "The dialog produced no new offer for this policy. Check current_quest_offers "
+                    "and visible yellow_exclamation givers; if talk_to returned quest_details, "
+                    "read reply['quest_id'] or reply['quests'] rather than a quest_details list."
+                )
         if result.get("dialog_kind") in ("quest_details", "quest_list") and not changed:
             notes.append(
                 "The policy observed a quest dialog without taking the next action. If accepting "
@@ -1441,20 +1619,33 @@ def compact_dialog(dialog: object) -> dict | None:
     return compact
 
 
-def compact_policy_report(report: dict | None) -> dict | None:
+def compact_policy_report(
+    report: dict | None,
+    *,
+    result_chars: int = 500,
+    error_chars: int = 800,
+    max_failures: int = 3,
+    max_logs: int = 2,
+) -> dict | None:
     if not isinstance(report, dict):
         return None
     result = report.get("result")
     if isinstance(result, str):
-        compact_result = _clip_text(result, 500)
+        compact_result = _clip_text(result, result_chars)
     elif result is not None:
         compact_result = _clip_text(
-            json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str), 500
+            json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str),
+            result_chars,
         )
     else:
         compact_result = None
     failures = []
-    for failure in list(report.get("failed_actions") or [])[-3:]:
+    raw_failures = list(report.get("failed_actions") or [])
+    if max_failures > 0:
+        raw_failures = raw_failures[-max_failures:]
+    else:
+        raw_failures = []
+    for failure in raw_failures:
         if isinstance(failure, dict):
             failures.append(
                 {
@@ -1462,14 +1653,19 @@ def compact_policy_report(report: dict | None) -> dict | None:
                     "reason": _clip_text(failure.get("reason", ""), 160),
                 }
             )
+    raw_logs = list(report.get("logs") or [])
+    if max_logs > 0:
+        raw_logs = raw_logs[-max_logs:]
+    else:
+        raw_logs = []
     compact = {
         "reason": _clip_text(report.get("reason", ""), 64),
         "detail": _clip_text(report.get("detail", ""), 240),
-        "error": _clip_text(report.get("error") or "", 800) or None,
+        "error": _clip_text(report.get("error") or "", error_chars) or None,
         "result": compact_result,
         "progress": report.get("progress"),
         "failed_actions": failures,
-        "logs": [_clip_text(line, 240) for line in list(report.get("logs") or [])[-2:]],
+        "logs": [_clip_text(line, 200) for line in raw_logs],
     }
     execution = report.get("execution")
     if isinstance(execution, dict):
@@ -1487,11 +1683,37 @@ def _compact_episode_observation(summary: object) -> dict | None:
     if not isinstance(summary, dict):
         return None
     counts = summary.get("counts")
-    compact_counts = {
-        str(kind): int(count)
-        for kind, count in list((counts or {}).items())[:20]
-        if isinstance(count, (int, float))
-    }
+    preferred_kinds = (
+        "quest_accepted",
+        "quest_complete",
+        "quest_kill",
+        "quest_item",
+        "quest_rewarded",
+        "dialog",
+        "dialog_closed",
+        "xp_gained",
+        "item_changed",
+        "melee",
+        "spell_launched",
+        "action_failed",
+        "move_failed",
+        "move_finished",
+        "action_sent",
+        "agent_turn",
+        "area_discovered",
+        "model_reply_rejected",
+    )
+    ordered = [
+        (kind, (counts or {}).get(kind))
+        for kind in preferred_kinds
+        if isinstance((counts or {}).get(kind), (int, float))
+    ]
+    ordered.extend(
+        (kind, count)
+        for kind, count in (counts or {}).items()
+        if kind not in preferred_kinds and isinstance(count, (int, float))
+    )
+    compact_counts = {str(kind): int(count) for kind, count in ordered[:12]}
     return {
         "event_count": int(summary.get("event_count") or 0),
         "counts": compact_counts,
@@ -1537,6 +1759,26 @@ def _reflection_current_state(client_state: dict) -> dict:
     me = client_state.get("me") or {}
     nearby = client_state.get("nearby") or []
     inventory = client_state.get("inventory") or []
+    compact_nearby = [
+        {
+            key: unit[key]
+            for key in (
+                "guid",
+                "type",
+                "name",
+                "entry",
+                "position",
+                "distance",
+                "alive",
+                "lootable",
+                "quest_status",
+                "quest_marker",
+            )
+            if key in unit
+        }
+        for unit in nearby[:12]
+        if isinstance(unit, dict)
+    ]
     return {
         "me": {
             key: me[key]
@@ -1559,7 +1801,7 @@ def _reflection_current_state(client_state: dict) -> dict:
         "visible_quest_givers": client_state.get("visible_quest_givers") or [],
         "current_quest_offers": client_state.get("current_quest_offers") or [],
         "dialog": client_state.get("dialog"),
-        "nearby": nearby[:20],
+        "nearby": compact_nearby,
         "inventory": [
             {key: item.get(key) for key in ("entry", "type", "count") if key in item}
             for item in inventory[:30]
@@ -1577,6 +1819,46 @@ def _reflection_current_state(client_state: dict) -> dict:
     }
 
 
+def _compact_model_map_view(map_view: dict, *, max_route: int = 12) -> dict:
+    """Remove duplicate projections while keeping the map evidence a model needs."""
+    zone = dict(map_view.get("zone_map") or {})
+    world = dict(map_view.get("world_map") or {})
+    if isinstance(zone.get("visited_points"), list):
+        zone["visited_points"] = zone["visited_points"][-max(1, int(max_route)) :]
+    if isinstance(world.get("visited_points"), list):
+        world["visited_points"] = world["visited_points"][
+            -max(1, int(max_route) // 2) :
+        ]
+    for key, limit in (
+        ("discovered_subzones", 16),
+        ("subzones", 16),
+        ("quest_sightings", 12),
+    ):
+        if isinstance(zone.get(key), list):
+            zone[key] = zone[key][:limit]
+    for key, limit in (
+        ("discovered_zone_locations", 16),
+        ("quest_sightings", 12),
+    ):
+        if isinstance(world.get(key), list):
+            world[key] = world[key][:limit]
+    minimap = map_view.get("minimap") or {}
+    return {
+        "map": map_view.get("map"),
+        "position": map_view.get("position"),
+        "location": map_view.get("location"),
+        "discovered_areas": (map_view.get("discovered_areas") or [])[:20],
+        "discovered_zones": (map_view.get("discovered_zones") or [])[:20],
+        "minimap": {
+            key: minimap.get(key)
+            for key in ("orientation", "center")
+            if key in minimap
+        },
+        "zone_map": zone,
+        "world_map": world,
+    }
+
+
 def summarize_situation(
     client_state: dict,
     active_quests: list[dict],
@@ -1589,6 +1871,11 @@ def summarize_situation(
     zone = map_view.get("zone_map") or {}
     world = map_view.get("world_map") or {}
     zone_sightings = zone.get("quest_sightings") or []
+    active_quest_ids = {
+        int(quest["quest_id"])
+        for quest in active_quests
+        if isinstance(quest, dict) and isinstance(quest.get("quest_id"), int)
+    }
     quest_summaries = []
     for quest in active_quests[:10]:
         quest_id = str(quest.get("quest_id"))
@@ -1624,7 +1911,11 @@ def summarize_situation(
                 "title": quest.get("title", ""),
                 "complete": bool(quest.get("complete")),
                 "objective_text": quest.get("objective_text", ""),
-                "directions": _clip_text(details.get("details") or "", 500),
+                "objective_lines": quest.get("objective_lines") or [],
+                "counts": quest.get("counts") or [],
+                "directions": _clip_text(
+                    details.get("details") or quest.get("directions") or "", 800
+                ),
                 "speak_with": quest.get("speak_with") or [],
                 "kill_targets": quest.get("kill_targets") or [],
                 "item_targets": quest.get("item_targets") or [],
@@ -1634,6 +1925,7 @@ def summarize_situation(
         )
 
     recent_outcomes = []
+    raw_outcomes = []
     for episode in episodes[-6:]:
         report = episode.get("report") if isinstance(episode.get("report"), dict) else {}
         progress = report.get("progress") if isinstance(report.get("progress"), dict) else {}
@@ -1652,9 +1944,25 @@ def summarize_situation(
                 "result": _clip_text(result_text, 200),
             }
         )
+        raw_outcomes.append((episode, report, progress, result))
 
     last = recent_outcomes[-1] if recent_outcomes else {}
-    last_code = str(last.get("result") or "").lower()
+    last_episode = raw_outcomes[-1][0] if raw_outcomes else {}
+    last_report = raw_outcomes[-1][1] if raw_outcomes else {}
+    last_progress = raw_outcomes[-1][2] if raw_outcomes else {}
+    last_result_value = raw_outcomes[-1][3] if raw_outcomes else {}
+    last_result = dict(last_result_value) if isinstance(last_result_value, dict) else {}
+    if isinstance(last_result_value, str):
+        try:
+            decoded = json.loads(last_result_value)
+        except json.JSONDecodeError:
+            decoded = None
+        if isinstance(decoded, dict):
+            last_result = decoded
+    result_code = str(last_result.get("result") or "").lower()
+    last_code = " ".join(
+        value for value in (result_code, str(last_result.get("reason") or "").lower()) if value
+    ) or str(last.get("result") or "").lower()
     recent_moved = any(
         "position" in (outcome.get("progress_changes") or [])
         or float(outcome.get("moved_yards") or 0) >= 2
@@ -1668,8 +1976,66 @@ def summarize_situation(
         }
         for giver in (client_state.get("visible_quest_givers") or [])[:8]
     ]
+    available_givers = [
+        giver.get("name", "")
+        for giver in visible_givers
+        if giver.get("quest_marker") == "yellow_exclamation"
+    ]
+    current_offer_ids = [
+        int(quest_id)
+        for quest_id in (client_state.get("current_quest_offers") or [])
+        if isinstance(quest_id, int)
+    ]
+    observed_offer_ids = list(
+        dict.fromkeys(
+            _quest_offer_ids(last_result)
+            + _quest_offer_ids(client_state.get("dialog"))
+            + current_offer_ids
+        )
+    )
+    offered_accepted_ids = [
+        quest_id for quest_id in observed_offer_ids if quest_id in active_quest_ids
+    ]
+    offered_new_ids = [
+        quest_id for quest_id in observed_offer_ids if quest_id not in active_quest_ids
+    ]
+    last_result_kind = str(
+        last_result.get("kind") or last_result.get("dialog_kind") or ""
+    ).lower()
+    progress_changes = list(last_progress.get("changes") or [])
+    failed_actions = [
+        {
+            "action": _clip_text(failure.get("action", ""), 64),
+            "reason": _clip_text(failure.get("reason", ""), 160),
+        }
+        for failure in list(last_report.get("failed_actions") or [])[-2:]
+        if isinstance(failure, dict)
+    ]
+    last_attempt = {
+        "turn": last_episode.get("turn"),
+        "result_code": result_code or None,
+        "result_kind": last_result_kind or None,
+        "offered_quest_ids": observed_offer_ids,
+        "offered_already_accepted_quest_ids": offered_accepted_ids,
+        "offered_new_quest_ids": offered_new_ids,
+        "progress_changed": last_progress.get("changed"),
+        "quest_progress_changed": bool(
+            set(progress_changes) & {"quest_log", "xp", "inventory"}
+        ),
+        "progress_changes": progress_changes,
+        "moved_yards": float(last_progress.get("moved_yards") or 0.0),
+        "failed_actions": failed_actions,
+    }
     if any(quest["complete"] for quest in quest_summaries):
         blocker = "quest_ready_to_turn_in"
+    elif (
+        last_result_kind in ("quest_details", "quest_list", "gossip")
+        and offered_accepted_ids
+        and not offered_new_ids
+    ):
+        blocker = "dialogue_only_offered_already_accepted_quests"
+    elif offered_new_ids and last_progress.get("changed") is False:
+        blocker = "dialogue_offer_not_handled"
     elif "still_alive" in last_code or "no_lootable_corpse" in last_code:
         blocker = "combat_not_resolved_before_policy_return"
     elif "quest_not_found" in last_code or "no_quest_found" in last_code:
@@ -1685,9 +2051,7 @@ def summarize_situation(
         )
     elif quest_summaries and last.get("progress_changed") is False:
         blocker = "no_observed_progress_with_active_quest"
-    elif not quest_summaries and any(
-        giver.get("quest_marker") == "yellow_exclamation" for giver in visible_givers
-    ):
+    elif not quest_summaries and available_givers:
         blocker = "available_quest_giver_visible"
     elif not quest_summaries:
         blocker = "no_active_quest_or_visible_giver"
@@ -1705,6 +2069,16 @@ def summarize_situation(
             "east_yards": round(float(world_position["y"]) - float(bounds["right"]), 1),
         }
 
+    recent_route = [
+        {
+            key: waypoint.get(key)
+            for key in ("yards", "bearing", "position")
+            if key in waypoint
+        }
+        for waypoint in ((map_view.get("minimap") or {}).get("recent_waypoints") or [])[-6:]
+        if isinstance(waypoint, dict)
+    ]
+
     return {
         "location": {
             "map": map_view.get("map"),
@@ -1717,11 +2091,15 @@ def summarize_situation(
         },
         "discovered_areas": map_view.get("discovered_areas") or [],
         "recent_route_points": len(zone.get("visited_points") or []),
+        "recent_route_waypoints": recent_route,
         "recent_position_movement": recent_moved,
+        "active_quest_count": len(quest_summaries),
         "active_quests": quest_summaries,
         "visible_quest_givers": visible_givers,
+        "available_quest_givers": available_givers,
         "current_quest_offers": client_state.get("current_quest_offers") or [],
         "recent_outcomes": recent_outcomes,
+        "last_attempt": last_attempt,
         "likely_blocker": blocker,
     }
 
@@ -1790,6 +2168,16 @@ def active_quest_summaries(client_state: dict) -> list[dict]:
         quest_id = int(raw_quest_id)
         target = targets.get(quest_id) or targets.get(str(quest_id)) or {}
         info = quests.get(quest_id) or quests.get(str(quest_id)) or {}
+        counts = [
+            int(count)
+            for count in (status.get("counts") or [])[:4]
+            if isinstance(count, (int, float))
+        ]
+        objective_lines = [
+            _clip_text(line, 160)
+            for line in (target.get("objective_lines") or info.get("objective_texts") or [])[:4]
+            if str(line).strip()
+        ]
         active.append(
             {
                 "quest_id": quest_id,
@@ -1797,6 +2185,8 @@ def active_quest_summaries(client_state: dict) -> list[dict]:
                 "objective_text": _clip_text(
                     target.get("objective_text") or info.get("objective_text") or "", 300
                 ),
+                "objective_lines": objective_lines,
+                "counts": counts,
                 "complete": bool(status.get("complete")),
                 "speak_with": target.get("speak_with", [])[:5],
                 "kill_targets": target.get("kill_targets", [])[:4],
@@ -2312,6 +2702,12 @@ class AgentRunner:
         since = self.memory.journal_cursor or 0.0
         events = self.api.journal(since=since, until=until)
         summary = summarize_events(events, limit=self.limits.context_notable_events)
+        failed = summary.get("failed_observations") or []
+        if len(failed) > 4:
+            summary["omitted_failed_observations"] = len(failed) - 4
+        summary["failed_observations"] = [
+            _compact_event(event) for event in failed[-4:]
+        ]
         late_progress = _event_progress_changes(events)
         if late_progress:
             self.memory.augment_latest_episode_progress(late_progress)
@@ -2324,7 +2720,13 @@ class AgentRunner:
                 "turn": episode["turn"],
                 "intent": _clip_text(episode.get("intent", ""), 200),
                 "observation": _compact_episode_observation(episode.get("summary")),
-                "report": compact_policy_report(episode.get("report")),
+                "report": compact_policy_report(
+                    episode.get("report"),
+                    result_chars=300,
+                    error_chars=400,
+                    max_failures=2,
+                    max_logs=1,
+                ),
             }
             for episode in episode_history[-self.limits.episode_context :]
         ]
@@ -2372,10 +2774,13 @@ class AgentRunner:
         ) or (model_error.startswith("Quest [") and "is complete. Turn it in to" in model_error):
             model_error = ""
         quest_details = _active_quest_details(client_state, active_quests)
-        map_view = build_map_view(client_state, data_dir=self.client.settings.data_dir)
-        situation = summarize_situation(
-            client_state, active_quests, quest_details, map_view, episode_history
+        full_map_view = build_map_view(
+            client_state, data_dir=self.client.settings.data_dir
         )
+        situation = summarize_situation(
+            client_state, active_quests, quest_details, full_map_view, episode_history
+        )
+        map_view = _compact_model_map_view(full_map_view)
         last_policy_info = None
         if last_episode is not None:
             execution = last_episode["report"].get("execution") or {}
@@ -2403,18 +2808,18 @@ class AgentRunner:
             "goal": self.goal,
             "turn": self.memory.turn + 1,
             "character": self.client.character.name if self.client.character is not None else None,
-            "initial_position": self.memory.initial_position,
-            "last_quest_giver": self.memory.last_quest_giver,
+            "situation": situation,
+            "last_reflection": self._recent_reflection_context(),
             "active_quests": active_quests,
             "strategy": self.memory.strategy,
             "map_view": map_view,
-            "last_reflection": self._recent_reflection_context(),
+            "initial_position": self.memory.initial_position,
+            "last_quest_giver": self.memory.last_quest_giver,
             "memories": memories,
             "long_term_memories": long_term_memories,
             "skills": skills,
             "recent_episodes": recent_episodes,
             "stuck_analysis": stuck,
-            "situation": situation,
             "observations": {"since": since, "until": until, "summary": summary},
             "client_state": client_state,
             "last_policy": last_policy_info,
@@ -2481,13 +2886,16 @@ class AgentRunner:
         episode_history = []
         for index, episode in enumerate(raw_episodes):
             item = {
-                "id": episode.get("id"),
                 "turn": episode.get("turn"),
-                "created": round(float(episode.get("created") or 0.0), 3),
-                "intent": _clip_text(episode.get("intent", ""), 200),
+                "intent": _clip_text(episode.get("intent", ""), 160),
                 "observation": _compact_episode_observation(episode.get("summary")),
-                "report": compact_policy_report(episode.get("report")),
-                "policy_fingerprint": str(episode.get("policy_fingerprint") or "")[:12],
+                "report": compact_policy_report(
+                    episode.get("report"),
+                    result_chars=280,
+                    error_chars=360,
+                    max_failures=2,
+                    max_logs=1,
+                ),
             }
             source = str(episode.get("policy") or "")
             if index >= policy_episode_start and source:
@@ -2527,28 +2935,11 @@ class AgentRunner:
                 "parameters": skill.get("parameters", []),
                 "successes": skill.get("successes", 0),
                 "failures": skill.get("failures", 0),
-                "last_used": skill.get("last_used"),
                 "last_reason": _clip_text(skill.get("last_reason") or "", 160),
             }
             for skill in self.memory.list_skills(self.limits.long_term_reasoning_skills)
         ]
         skills = [skill for skill in skills if skill.get("last_reason") != "invalid_source"]
-        prior_reflections = [
-            {
-                "turn": item.get("turn"),
-                "summary": _clip_text(item.get("summary", ""), 1000),
-                "diagnosis": _clip_text(item.get("diagnosis", ""), 800),
-                "next_test": _clip_text(item.get("next_test", ""), 600),
-                "strategy": item.get("strategy"),
-                "memory_updates": int(
-                    (item.get("context_stats") or {}).get("memory_updates", 0)
-                ),
-                "model_turns": item.get("model_turns", 1),
-            }
-            for item in self.memory.recent_reflections(
-                self.limits.long_term_reasoning_reflections
-            )
-        ]
         map_view = build_map_view(
             client_state, route=route, data_dir=self.client.settings.data_dir
         )
@@ -2556,24 +2947,38 @@ class AgentRunner:
         situation = summarize_situation(
             client_state, active_quests, quest_details, map_view, raw_episodes
         )
+        active_quest_ids = {
+            int(quest["quest_id"])
+            for quest in active_quests
+            if isinstance(quest.get("quest_id"), int)
+        }
+        observed_feedback = diagnose_policy_report(
+            self.last_report,
+            active_quest_ids=active_quest_ids,
+            active_quests=situation.get("active_quests") or active_quests,
+        )
+        compact_map_view = _compact_model_map_view(map_view)
+        offered_ids = {
+            str(quest_id) for quest_id in (client_state.get("current_quest_offers") or [])
+        }
+        offered_quest_details = {
+            key: value for key, value in quest_details.items() if key in offered_ids
+        }
         context = {
             "mode": "long_term_reasoning",
             "reason": "periodic long-term reasoning; gameplay is paused",
             "goal": self.goal,
             "turn": self.memory.turn + 1,
             "character": self.client.character.name if self.client.character is not None else None,
-            "strategy": self.memory.strategy,
-            "active_quests": active_quests,
-            "quest_details": quest_details,
-            "map_view": map_view,
             "situation": situation,
+            "observed_feedback": observed_feedback,
             "current_state": _reflection_current_state(client_state),
+            "map_view": compact_map_view,
             "stuck_analysis": stuck,
             "history_summary": summarize_episode_history(raw_episodes),
             "episode_history": episode_history,
             "memories": memories,
             "long_term_memories": long_term_memories,
-            "previous_reflections": prior_reflections,
             "skills": skills,
             "observations": {
                 "since": since,
@@ -2582,9 +2987,10 @@ class AgentRunner:
             },
             "initial_position": self.memory.initial_position,
             "last_quest_giver": self.memory.last_quest_giver,
-            "last_policy_report": compact_policy_report(self.last_report),
             "previous_model_error": _clip_text(self.memory.last_model_error or "", 600) or None,
         }
+        if offered_quest_details:
+            context["offered_quest_details"] = offered_quest_details
         stats = {
             "episodes": len(episode_history),
             "memories": len(memories),
@@ -2592,6 +2998,12 @@ class AgentRunner:
             "skills": len(skills),
             "journal_events": int(journal_history.get("event_count") or 0),
             "map_route_points": len(route),
+        }
+        stats["context_chars"] = len(json.dumps(context, ensure_ascii=False))
+        stats["section_chars"] = {
+            key: len(json.dumps(value, ensure_ascii=False))
+            for key, value in context.items()
+            if value not in (None, [], {}, "")
         }
         return context, since, until, stats, route, client_state
 
@@ -2658,9 +3070,13 @@ class AgentRunner:
         context, since, until, stats, map_route, client_state = await self._long_term_context()
         max_turns = max(1, int(self.limits.long_term_reasoning_max_turns))
         context["reflection_focus"] = (
-            "Use situation.likely_blocker, the active quest objective_text/details, and "
-            "map_view to name the concrete blocker. Set next_test to one observable change "
-            "for the next normal policy turn, then save_reflection."
+            "Base the reflection on current situation, observed_feedback and current_state; "
+            "treat episode_history as past evidence, not a plan to copy. Reconcile accepted "
+            "quests with dialog offers, name the concrete client-grounded blocker, and set "
+            "next_test to one observable change for the next normal turn. If local questing "
+            "is complete or points to another settlement or road, test a map- and "
+            "quest-text-grounded travel step. Save the reflection now if the context is "
+            "sufficient."
         )
         reflection_content = self._model_content(
             context,
@@ -2766,10 +3182,8 @@ class AgentRunner:
                     "title",
                     "complete",
                     "objective_text",
-                    "directions",
-                    "speak_with",
-                    "kill_targets",
-                    "item_targets",
+                    "objective_lines",
+                    "counts",
                 )
             }
             | {
@@ -2823,10 +3237,24 @@ class AgentRunner:
                 or last_reflection["turns_ago"] <= 2
             )
         ):
-            feedback["last_reflection"] = last_reflection
+            feedback["reflection_followup"] = {
+                "turns_ago": last_reflection.get("turns_ago"),
+                "summary": _clip_text(last_reflection.get("summary", ""), 240),
+                "diagnosis": _clip_text(last_reflection.get("diagnosis", ""), 200),
+                "next_test": _clip_text(last_reflection.get("next_test", ""), 200),
+            }
         if context.get("previous_model_error") and not dead:
             feedback["previous_model_error"] = context["previous_model_error"]
-        diagnosis = diagnose_policy_report(self.last_report)
+        active_quest_ids = {
+            int(quest["quest_id"])
+            for quest in active_objectives
+            if isinstance(quest.get("quest_id"), int)
+        }
+        diagnosis = diagnose_policy_report(
+            self.last_report,
+            active_quest_ids=active_quest_ids,
+            active_quests=situation.get("active_quests") or active_objectives,
+        )
         if not dead and diagnosis:
             feedback["diagnosis"] = diagnosis
         previous_error = context.get("previous_model_error") or ""
@@ -2850,7 +3278,6 @@ class AgentRunner:
                 ),
             }
         if feedback:
-            feedback["last_policy_result"] = last_report.get("result")
             counts = ((context.get("observations") or {}).get("summary") or {}).get("counts") or {}
             feedback["recent_action_counts"] = {
                 kind: int(counts.get(kind, 0))
@@ -2928,7 +3355,6 @@ class AgentRunner:
                 + "\nCorrect the reported error explicitly. Use the suggestions and latest "
                 "client observations to adapt."
             )
-            context["host_feedback"] = feedback
         content = self._model_content(context, client_state)
         messages = [
             {"role": "system", "content": system},

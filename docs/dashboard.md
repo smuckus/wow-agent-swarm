@@ -56,20 +56,28 @@ approximate city control points. In both modes, there are no external map
 requests, Node/npm packages, frontend build steps, or browser rendering inside
 the container. JavaScript runs in the viewer's browser.
 
-Select a character to see race, class, gender, level, health/resources, experience,
-a zone map with the character's cursor, an inventory view, and the 20-slot quest
-log. Quest IDs, packed objective counters, completion/failure flags and raw
-expiry values come from update fields already received by the client. Item
-totals and objective descriptions are not inferred. Titles appear only if a
-quest-capable client has already learned them; the dashboard never requests quest
-data from the server. Zero active quests is shown as an empty log.
+Select a character to open a tabbed inspector: **Character** shows health,
+resources, experience, active quest count and a paper-doll gear pane around a
+class-colored figure; **Bags** shows the backpack and equipped bag grids;
+**Location** shows the zone map with the character's cursor; **Agent** appears
+when agent activity is reported; and **Quests** shows the 20-slot quest log.
+Tabs support click and keyboard navigation (arrow keys, Home and End). For
+active quests, the client requests the quest template with the normal
+`CMSG_QUEST_QUERY` packet. **Quests** renders the received objective text and
+per-target `current / required` rows like the in-game journal, hiding unused
+packed counter slots. Quest IDs, progress counters, completion/failure flags and
+raw expiry values come from update fields already received by the client. The
+dashboard never requests quest data from the server. Zero active quests is shown
+as an empty log.
 
 ## Inventory and item icons
 
-The inspector shows a bag-style grid for the equipped items, the 16-slot
-backpack, and each equipped bag observed in slots 19–22. Occupancy comes from the
-client's player and container update fields; stack counts come from each item's
-observed stack field. The client resolves an observed item's name, quality, item
+The Character tab arranges the 19 observed equipment slots around the character
+figure, separating armor slots on either side from the three weapon slots below.
+The Bags tab shows the 16-slot backpack and each equipped bag observed in slots
+19–22. Occupancy comes from the client's player and container update fields;
+stack counts come from each item's observed stack field. The client resolves an
+observed item's name, quality, item
 type, level requirements and display ID with the normal
 `CMSG_ITEM_QUERY_SINGLE` request and caches the server's response. The dashboard
 itself makes no game-server requests. Hovering or focusing an occupied slot opens

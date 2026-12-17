@@ -5,6 +5,7 @@ import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
 from wowswarm.client.client import HeadlessClient
+from wowswarm.client.items import ItemQueryResponse
 from wowswarm.client.objects import F, Position, WorldObject
 from wowswarm.config import ServerSettings
 from wowswarm.policy import GameAPI
@@ -138,6 +139,23 @@ def test_item_queries_add_names_quality_and_display_ids_to_the_inventory_view():
     client._identify_item(another)
     assert another.name == "Tough Jerky"
     assert len(sent) == 1
+
+    another_entry = WorldObject(0x400000000000009A, "item", {F.OBJECT_ENTRY: 159})
+    client.objects.objects[another_entry.guid] = another_entry
+    client._on_SMSG_ITEM_QUERY_SINGLE_RESPONSE(
+        ItemQueryResponse(
+            item=159,
+            class_and_sub_class=(1 << 32) | 1,
+            name1="Linen Bag",
+            display_id=9003,
+            quality=1,
+            item_level=5,
+            required_level=0,
+            container_slots=6,
+        )
+    )
+    assert client.inventory_view["items"]["159"]["category"] == "Bag"
+    assert client.inventory_view["items"]["159"]["quality"] == "normal"
 
 
 def test_use_item_resolves_the_observed_guid_and_waits_for_the_spell_launch():

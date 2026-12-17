@@ -23,6 +23,48 @@ def snapshot(client) -> dict:
         known = client.quests.get(quest["quest_id"], {})
         if isinstance(known.get("title"), str):
             quest["title"] = known["title"][:512]
+        if isinstance(known.get("objective_text"), str):
+            quest["objective_text"] = known["objective_text"][:240]
+        lines = known.get("objective_texts")
+        if isinstance(lines, list):
+            normalized_lines = [line[:120] if isinstance(line, str) else "" for line in lines[:4]]
+            if any(normalized_lines):
+                quest["objective_lines"] = normalized_lines
+        objectives = known.get("objectives")
+        if isinstance(objectives, list):
+            normalized_objectives = []
+            creature_names = getattr(client, "_creature_names", {})
+            item_info = getattr(client, "_item_info", {})
+            for objective in objectives[:4]:
+                if not isinstance(objective, dict):
+                    continue
+                creature_id = int(objective.get("creature_id") or 0)
+                kill_count = int(objective.get("kill_count") or 0)
+                item_id = int(objective.get("required_item_id") or 0)
+                item_count = int(objective.get("required_item_count") or 0)
+                label = creature_names.get(creature_id, "") if creature_id else ""
+                if creature_id and not label:
+                    label = next(
+                        (
+                            obj.name
+                            for obj in client.objects.objects.values()
+                            if obj.kind == "creature" and obj.entry == creature_id and obj.name
+                        ),
+                        "",
+                    )
+                if item_id and not label:
+                    label = item_info.get(item_id, {}).get("name", "")
+                normalized_objectives.append(
+                    {
+                        "creature_id": creature_id,
+                        "kill_count": kill_count,
+                        "required_item_id": item_id,
+                        "required_item_count": item_count,
+                        "label": str(label)[:48],
+                    }
+                )
+            if normalized_objectives:
+                quest["objectives"] = normalized_objectives
         quests.append(quest)
     data = {
         "guid": str(client.guid),
@@ -64,6 +106,43 @@ def _compact_inventory(inventory: dict) -> dict:
     return {**inventory, "items": items}
 
 
+def _compact_quests(quests: list[dict]) -> list[dict]:
+    compact = []
+    for quest in quests:
+        if not isinstance(quest, dict):
+            compact.append(quest)
+            continue
+        item = dict(quest)
+        if isinstance(item.get("objective_text"), str):
+            item["objective_text"] = item["objective_text"][:120]
+        if isinstance(item.get("objective_lines"), list):
+            item["objective_lines"] = [
+                str(line)[:64] for line in item["objective_lines"][:4]
+            ]
+        if isinstance(item.get("objectives"), list):
+            item["objectives"] = [
+                {**objective, "label": str(objective.get("label", ""))[:24]}
+                if isinstance(objective, dict)
+                else objective
+                for objective in item["objectives"][:4]
+            ]
+        compact.append(item)
+    return compact
+
+
+def _strip_quest_details(quests: list[dict]) -> list[dict]:
+    return [
+        {
+            key: value
+            for key, value in quest.items()
+            if key not in ("objective_text", "objective_lines", "objectives")
+        }
+        if isinstance(quest, dict)
+        else quest
+        for quest in quests
+    ]
+
+
 async def publish(url: str, report: dict) -> None:
     """One bounded HTTP exchange. No report queue, retries, or lingering writes."""
     endpoint = urlsplit(url)
@@ -89,8 +168,14 @@ async def publish(url: str, report: dict) -> None:
     if len(body) > 32768 and isinstance(outgoing.get("inventory"), dict):
         outgoing["inventory"] = _compact_inventory(outgoing["inventory"])
         body = _encode(outgoing)
+    if len(body) > 32768 and isinstance(outgoing.get("quests"), list):
+        outgoing["quests"] = _compact_quests(outgoing["quests"])
+        body = _encode(outgoing)
     if len(body) > 32768 and outgoing.get("inventory") is not None:
         outgoing["inventory"] = None
+        body = _encode(outgoing)
+    if len(body) > 32768 and isinstance(outgoing.get("quests"), list):
+        outgoing["quests"] = _strip_quest_details(outgoing["quests"])
         body = _encode(outgoing)
     if len(body) > 32768:
         raise ValueError("telemetry report exceeds 32 KiB")

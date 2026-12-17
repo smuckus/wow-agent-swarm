@@ -500,9 +500,44 @@ def validate(report: object) -> dict:
         title = quest.get("title", "")
         if not isinstance(title, str) or len(title) > 512:
             raise ValueError("invalid quest title")
+        objective_text = quest.get("objective_text", "")
+        if not isinstance(objective_text, str) or len(objective_text) > 240:
+            raise ValueError("invalid quest objective text")
+        objective_lines = quest.get("objective_lines", [])
+        if (
+            not isinstance(objective_lines, list)
+            or len(objective_lines) > 4
+            or any(not isinstance(line, str) or len(line) > 120 for line in objective_lines)
+        ):
+            raise ValueError("invalid quest objective lines")
+        objectives = quest.get("objectives", [])
+        if not isinstance(objectives, list) or len(objectives) > 4:
+            raise ValueError("invalid quest objectives")
+        normalized_objectives = []
+        for objective in objectives:
+            if not isinstance(objective, dict) or set(objective) != {
+                "creature_id",
+                "kill_count",
+                "required_item_id",
+                "required_item_count",
+                "label",
+            }:
+                raise ValueError("invalid quest objective")
+            for key in ("creature_id", "kill_count", "required_item_id", "required_item_count"):
+                if type(objective[key]) is not int or not 0 <= objective[key] < 2**32:
+                    raise ValueError("invalid quest objective")
+            label = objective["label"]
+            if not isinstance(label, str) or len(label) > 48:
+                raise ValueError("invalid quest objective label")
+            normalized_objectives.append(copy.deepcopy(objective))
         normalized_quests.append(
             {k: quest[k] for k in ("quest_id", "slot", "timer", "counts", "complete", "failed")}
-            | {"title": title}
+            | {
+                "title": title,
+                "objective_text": objective_text,
+                "objective_lines": list(objective_lines),
+                "objectives": normalized_objectives,
+            }
         )
     data = {
         k: report.get(k)
