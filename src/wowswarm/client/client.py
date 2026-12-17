@@ -244,17 +244,69 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
     async def close(self) -> None:
         """Disconnect at once; the server saves the character when it drops it."""
         await self._let_movement_land()
-        for task in self._tasks:
-            task.cancel()
-        for task in self._tasks:
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
-        self._tasks = []
-        if self.conn is not None:
-            await self.conn.close()
-            self.conn = None
+        await self._stop_runtime()
         self.journal.close()
         self.closed.set()
+
+    async def _stop_runtime(self) -> None:
+        tasks = list(self._tasks)
+        if self._cinematic is not None and not self._cinematic.done():
+            tasks.append(self._cinematic)
+        self._tasks = []
+        self._cinematic = None
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        if self.conn is not None:
+            with contextlib.suppress(Exception):
+                await self.conn.close()
+            self.conn = None
+        self.session = None
+        for _, future in self._waiters:
+            if not future.done():
+                future.cancel()
+        self._waiters.clear()
+        self._pending_queries.clear()
+
+    def _reset_client_observations(self) -> None:
+        self.objects.clear()
+        self.position = None
+        self.map_id = None
+        self._last_movement_at = -math.inf
+        self._move_interrupted = False
+        self._reset_gameplay_observations()
+        self._reset_quest_observations()
+        self._reset_mail_observations()
+        self._reset_party_observations()
+
+    async def reconnect(self) -> None:
+        """Reconnect this same account and character after a game-server outage.
+
+        Current world observations and PC windows are discarded before login so
+        stale pre-disconnect state never crosses the boundary. The journal remains
+        append-only, and the caller owns any higher-level persistent memory.
+        """
+        name = self.character.name if self.character is not None else None
+        if not name:
+            raise ClientError("cannot reconnect before a character has been selected")
+        await self._stop_runtime()
+        self._reset_client_observations()
+        self.journal.reopen()
+        self.closed.clear()
+        try:
+            await self.connect()
+            await self.enter_world(name)
+        except asyncio.CancelledError:
+            await self._stop_runtime()
+            self.closed.set()
+            raise
+        except Exception as exc:
+            await self._stop_runtime()
+            self.closed.set()
+            raise ClientError(f"could not reconnect {name}: {type(exc).__name__}: {exc}") from exc
+        self.journal.record("reconnected", character=name)
 
     # ------------------------------------------------------------------ waiting
 
@@ -292,11 +344,14 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
 
     async def _ping_loop(self) -> None:
         assert self.conn is not None
-        while True:
-            await asyncio.sleep(PING_INTERVAL_S)
-            self._ping_seq += 1
-            self.conn.send(packets.CMSG_PING, packets.ping(self._ping_seq, 0))
-            await self.conn.drain()
+        try:
+            while True:
+                await asyncio.sleep(PING_INTERVAL_S)
+                self._ping_seq += 1
+                self.conn.send(packets.CMSG_PING, packets.ping(self._ping_seq, 0))
+                await self.conn.drain()
+        except (asyncio.IncompleteReadError, ConnectionError):
+            self.closed.set()
 
     def _dispatch(self, packet: Packet) -> None:
         if packet.error is not None:

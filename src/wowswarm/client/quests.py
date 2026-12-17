@@ -143,6 +143,12 @@ class QuestMixin:
         self.npc_texts: dict[int, list] = {}
         self._last_quest_log: dict = {}
 
+    def _reset_quest_observations(self) -> None:
+        self.quests.clear()
+        self.dialog = None
+        self.npc_texts.clear()
+        self._last_quest_log = {}
+
     @property
     def quest_log(self) -> dict[int, dict]:
         me = self.objects.get(self.guid)

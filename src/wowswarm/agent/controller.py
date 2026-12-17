@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from wowswarm.agent.backend import InferenceError, InferenceUnavailable, ModelBackend
 from wowswarm.agent.memory import AgentMemory, MemoryUpdate
-from wowswarm.client.client import HeadlessClient
+from wowswarm.client.client import ClientError, HeadlessClient
 from wowswarm.policy import GameAPI, Limits, start_policy
 from wowswarm.policy.api import METHODS, SNAPSHOTS
 
@@ -168,6 +168,9 @@ class AgentLimits:
     health_attention_ratio: float = 0.35
     inference_retry_initial: float = 2.0
     inference_retry_max: float = 60.0
+    resume_game_server: bool = True
+    reconnect_retry_initial: float = 1.0
+    reconnect_retry_max: float = 30.0
     wake_on_say: bool = True
     wake_on_mail: bool = True
     wake_on_party_invite: bool = True
@@ -515,13 +518,39 @@ class AgentRunner:
         finally:
             watcher.close()
 
+    async def _resume_game_server(self) -> bool:
+        if not self.client.closed.is_set():
+            return True
+        if not self.limits.resume_game_server:
+            return False
+        paused = False
+        retry = self.limits.reconnect_retry_initial
+        while self.client.closed.is_set():
+            if not paused:
+                self.client.journal.record(
+                    "agent_paused",
+                    reason="the game connection is unavailable",
+                    source="game",
+                )
+                paused = True
+            try:
+                await self.client.reconnect()
+            except ClientError as exc:
+                self.client.journal.record("agent_reconnect_failed", error=str(exc))
+                await asyncio.sleep(retry)
+                retry = min(retry * 2, self.limits.reconnect_retry_max)
+                continue
+            self.client.journal.record("agent_resumed", source="game")
+            return True
+        return True
+
     async def run(self, *, max_model_calls: int | None = None) -> AgentResult:
         calls = 0
         policy_runs = 0
         retry = self.limits.inference_retry_initial
         paused = False
         while max_model_calls is None or calls < max_model_calls:
-            if self.client.closed.is_set():
+            if not await self._resume_game_server():
                 return AgentResult(
                     reason="game_unavailable",
                     model_calls=calls,

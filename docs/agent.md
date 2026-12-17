@@ -118,6 +118,15 @@ keeps the client and memory intact, backs off, and resumes when a model reply
 succeeds (R18). A permanent configuration or model error stops the loop with an
 explicit `inference_error` result.
 
+If the game server drops the connection, the current policy is interrupted and
+the controller backs off while relogging the same character. Before the new
+login the client discards stale objects, quest/dialogue windows, loot, spells,
+mail and party observations; they are rebuilt only from the new session. The
+append-only journal, goal, plan and memories remain intact. After reconnecting,
+the next model call receives the disconnect/reconnect events as part of its
+retrospective summary (R18, R25). `HeadlessClient.reconnect()` implements the
+relogin path and is covered by a live disconnect test.
+
 ## Verification
 
 Tier 0 tests replace the model with scripted OpenAI-compatible replies while

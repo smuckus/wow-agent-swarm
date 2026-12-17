@@ -30,6 +30,11 @@ class GameplayMixin:
         self.attacking: int | None = None
         self._actions = asyncio.Lock()
 
+    def _reset_gameplay_observations(self) -> None:
+        self.spells.clear()
+        self.loot_window = None
+        self.attacking = None
+
     def _visible_unit(self, guid: int) -> bool:
         obj = self.objects.get(guid)
         return obj is not None and obj.is_unit

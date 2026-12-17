@@ -120,3 +120,68 @@ def test_agent_loop_runs_a_policy_and_completes_a_starting_quest(world, tmp_path
         memory.close()
 
     world(scenario, timeout=180)
+
+
+def test_agent_reconnects_after_the_game_connection_drops(world, tmp_path):
+    async def scenario(new_client):
+        client = await new_client(class_="warrior")
+        memory = AgentMemory(tmp_path, agent_id=client.character.name)
+        backend = ScriptedBackend(
+            {
+                "action": "run_policy",
+                "intent": "Continue after the server connection returns",
+                "plan": ["Reconnect", "Verify the fresh client observation"],
+                "policy": (
+                    "async def policy(g):\n    return {'guid': g.me['guid'], 'map': g.me['map']}\n"
+                ),
+                "memory_updates": [
+                    {
+                        "kind": "procedural",
+                        "text": "A lost connection can be resumed without losing the goal",
+                    }
+                ],
+            }
+        )
+        runner = AgentRunner(
+            client,
+            backend,
+            memory,
+            goal="Resume this goal after a disconnect",
+            limits=AgentLimits(
+                reconnect_retry_initial=0.2,
+                reconnect_retry_max=1.0,
+                wake_on_say=False,
+                wake_on_mail=False,
+                wake_on_party_invite=False,
+                wake_on_attack=False,
+                wake_on_low_health=False,
+            ),
+        )
+
+        # Drop the transport while the server remains available. This exercises
+        # the same relogin path as an outage recovery without disrupting other tests.
+        assert client.conn is not None
+        await client.conn.close()
+        client.closed.set()
+
+        result = await runner.run(max_model_calls=1)
+        assert result.reason == "max_model_calls", result
+        assert result.policy_runs == 1
+        assert result.last_report["reason"] == "finished", result.last_report
+        assert result.last_report["result"] == {
+            "guid": f"0x{client.guid:016X}",
+            "map": 0,
+        }
+        assert len(client.journal.query(["connected"])) >= 2
+        assert client.journal.query(["reconnected"])
+        resumed = client.journal.query(["agent_paused", "agent_resumed"])
+        assert [event["source"] for event in resumed] == ["game", "game"]
+        assert memory.recent_memories()[-1]["kind"] == "procedural"
+        assert memory.strategy["plan"] == [
+            "Reconnect",
+            "Verify the fresh client observation",
+        ]
+        assert not client.journal.query(["unparsed", "client_error"])
+        memory.close()
+
+    world(scenario, timeout=120)

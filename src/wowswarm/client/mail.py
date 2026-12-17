@@ -49,6 +49,10 @@ class MailMixin:
         self.mailbox_guid: int | None = None
         self.mails: dict[int, dict] = {}
 
+    def _reset_mail_observations(self):
+        self.mailbox_guid = None
+        self.mails.clear()
+
     def _mailbox_error(self, guid):
         obj = self.objects.get(guid)
         if obj is None or obj.kind != "gameobject":
