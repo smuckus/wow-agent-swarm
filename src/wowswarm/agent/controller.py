@@ -2053,6 +2053,43 @@ class AgentRunner:
                 )
                 self.memory.advance_journal_cursor(exchange.until)
                 continue
+            completed = [
+                quest
+                for quest in exchange.active_quests
+                if quest.get("complete") and quest.get("speak_with")
+            ]
+            if not self.client.dead and completed:
+                turn_in_names = [
+                    name for quest in completed for name in quest.get("speak_with", [])
+                ]
+                lowered_source = policy_source.lower()
+                directed_to_turn_in = any(
+                    token in lowered_source
+                    for token in ("complete_quest", "request_reward", "choose_reward")
+                ) or any(name.lower() in lowered_source for name in turn_in_names)
+                if not directed_to_turn_in:
+                    names = ", ".join(dict.fromkeys(turn_in_names))
+                    quest_ids = [quest["quest_id"] for quest in completed]
+                    error = (
+                        f"Quest {quest_ids} is complete. Turn it in to {names} with "
+                        "complete_quest and choose_reward before killing more creatures or "
+                        "exploring. Use g.nearest(name=...) and include that target name in "
+                        "the policy."
+                    )
+                    self.memory.set_model_error(error)
+                    if skill is not None:
+                        self.memory.record_skill_result(
+                            skill["name"], reason="turn_in_required", success=False
+                        )
+                    self.client.journal.record(
+                        "turn_in_required_rejected",
+                        intent=decision.intent,
+                        quest_ids=quest_ids,
+                        targets=list(dict.fromkeys(turn_in_names)),
+                        skill=skill["name"] if skill is not None else None,
+                    )
+                    self.memory.advance_journal_cursor(exchange.until)
+                    continue
             latest_episodes = self.memory.recent_episodes(1)
             latest_fingerprint = (
                 latest_episodes[-1].get("policy_fingerprint", "") if latest_episodes else ""

@@ -546,6 +546,53 @@ def test_active_quest_priority_allows_a_policy_that_names_the_target(tmp_path):
     asyncio.run(scenario())
 
 
+def test_completed_quest_rejects_more_combat_before_turn_in(tmp_path):
+    async def scenario():
+        client = offline_client()
+        me = client.objects.get(1)
+        me.fields[QUEST_LOG_START] = 783
+        me.fields[QUEST_LOG_START + 1] = 1 << 24
+        me.fields[QUEST_LOG_START + 2] = 0
+        client.quests[783] = {
+            "quest_id": 783,
+            "quest_method": 2,
+            "title": "A Threat Within",
+            "objective_text": "Speak with Marshal McBride.",
+            "objectives": [
+                {
+                    "creature_id": 0,
+                    "kill_count": 0,
+                    "required_item_id": 0,
+                    "required_item_count": 0,
+                }
+            ],
+            "objective_texts": ["", "", "", ""],
+        }
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        backend = ScriptedBackend(
+            [
+                {
+                    "action": "run_policy",
+                    "intent": "Keep fighting",
+                    "policy": "async def policy(g):\n    return await g.attack(999)\n",
+                },
+                {"action": "finish", "summary": "stopped"},
+            ]
+        )
+        runner = AgentRunner(client, backend, memory, goal="Quest")
+
+        result = await runner.run(max_model_calls=2)
+
+        assert result.policy_runs == 0
+        rejected = client.journal.query(["turn_in_required_rejected"])
+        assert len(rejected) == 1 and rejected[0]["targets"] == ["Marshal McBride"]
+        second = json.loads(backend.requests[1][1]["content"])
+        assert "Turn it in to Marshal McBride" in second["previous_model_error"]
+        memory.close()
+
+    asyncio.run(scenario())
+
+
 def test_no_visible_quest_giver_suggests_the_remembered_starting_position(tmp_path):
     async def scenario():
         client = offline_client()
