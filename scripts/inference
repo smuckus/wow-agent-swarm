@@ -13,7 +13,7 @@ fi
 command="${1:-status}"
 ollama_bin="${WOWSWARM_OLLAMA_BIN:-$(command -v ollama || true)}"
 host="${WOWSWARM_OLLAMA_HOST:-127.0.0.1:11434}"
-model="${WOWSWARM_MODEL:-qwen2.5-coder:7b}"
+model="${WOWSWARM_MODEL:-qwen2.5-coder:14b}"
 state_dir="${XDG_RUNTIME_DIR:-/tmp}/wowswarm-$(id -u)"
 pid_file="$state_dir/ollama.pid"
 log_file="$state_dir/ollama.log"
