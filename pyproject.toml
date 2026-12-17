@@ -5,6 +5,7 @@ description = "A swarm of autonomous LLM agents playing on a private WoW 1.12.1 
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "pillow>=11",
     "pymysql>=1.1",
     "wow-srp>=0.5.1",
     "wow-world-messages>=0.1.0",

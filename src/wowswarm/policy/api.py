@@ -14,6 +14,7 @@ from wowswarm.client.client import HeadlessClient
 from wowswarm.client.objects import F
 from wowswarm.client.quests import quest_target_summary
 from wowswarm.client.spells import describe_spells
+from wowswarm.policy.spatial import COMPASS, SpatialMemory
 
 ACTIONS = frozenset(
     [
@@ -115,6 +116,7 @@ class GameAPI:
     def __init__(self, client: HeadlessClient, *, last_quest_giver=None):
         self._client = client
         self._last_quest_giver = last_quest_giver
+        self._spatial = SpatialMemory(client.journal)
 
     @property
     def me(self):
@@ -164,6 +166,25 @@ class GameAPI:
         """Refresh a target by GUID while it remains visible to this client."""
         guid = _observed_guid(target)
         return copy.deepcopy(self._client.observe(guid)) if isinstance(guid, int) else None
+
+    def sightings(self, *, name=None, entry=None, limit=8):
+        """Historical locations of creatures or landmarks observed by this client."""
+        client = self._client
+        return copy.deepcopy(
+            self._spatial.sightings(
+                client.map_id, client.position, name=name, entry=entry, limit=min(limit, 12)
+            )
+        )
+
+    @property
+    def spatial(self):
+        client = self._client
+        return {
+            "explored_area_flags": client.explored_area_flags,
+            "recent_waypoints": copy.deepcopy(
+                self._spatial.waypoints(client.map_id, client.position)
+            ),
+        }
 
     @property
     def quest_log(self):
@@ -272,6 +293,23 @@ class GameAPI:
     async def move_to(self, x, y, z, stop_on_attack=False):
         return copy.deepcopy(await self._client.move_to(x, y, z, stop_on_attack=stop_on_attack))
 
+    async def move_heading(self, bearing, yards, stop_on_attack=False):
+        """Move by a compass bearing and distance, using the usual pathfinder."""
+        if (
+            bearing not in COMPASS
+            or not isinstance(yards, (int, float))
+            or not math.isfinite(yards)
+            or yards <= 0
+        ):
+            return self._client._failure("move_heading", "invalid_bearing_or_distance")
+        p = self._client.position
+        if p is None:
+            return self._client._failure("move_heading", "no_position")
+        radians = COMPASS.index(bearing) * math.pi / 4
+        return await self.move_to(
+            p.x + yards * math.cos(radians), p.y + yards * math.sin(radians), p.z, stop_on_attack
+        )
+
     async def say(self, message):
         await self._client.say(message)
         return {"result": "sent"}
@@ -323,8 +361,21 @@ SNAPSHOTS = frozenset(
         "raid_targets",
         "inventory",
         "loot_window",
+        "spatial",
     ]
 )
 METHODS = ACTIONS | frozenset(
-    ["nearby", "nearest", "observe", "journal", "log", "sleep", "move_to", "say", "invite"]
+    [
+        "nearby",
+        "nearest",
+        "observe",
+        "sightings",
+        "journal",
+        "log",
+        "sleep",
+        "move_to",
+        "move_heading",
+        "say",
+        "invite",
+    ]
 )

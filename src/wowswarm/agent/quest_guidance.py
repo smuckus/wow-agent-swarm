@@ -19,6 +19,7 @@ def quest_guidance(context: dict) -> str:
     client_state = context.get("client_state") or {}
     me = client_state.get("me") or {}
     active = context.get("active_quests") or []
+    quest_sightings = (client_state.get("spatial") or {}).get("quest_sightings") or {}
     guidance = ""
     if active:
         lines = [
@@ -65,6 +66,13 @@ def quest_guidance(context: dict) -> str:
                     f"{target['item_id']} x{target['count']}" for target in quest["item_targets"]
                 )
                 line += f" Required item entries: {ids}."
+            if sightings := quest_sightings.get(quest["quest_id"]):
+                known = ", ".join(
+                    f"{s['name'] or s['entry']} {s['yards']} yd {s['bearing']} at "
+                    f"({s['position']['x']}, {s['position']['y']}, {s['position']['z']})"
+                    for s in sightings
+                )
+                line += f" Prior client sightings to check if out of view: {known}."
             lines.append(line)
         guidance += "\n".join(lines)
         completed = [quest for quest in active if quest.get("complete")]

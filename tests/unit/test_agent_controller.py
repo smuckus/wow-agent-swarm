@@ -184,6 +184,34 @@ def test_system_prompt_is_generated_from_the_actual_policy_surface():
     assert "POLICY TEMPLATES" in prompt and "g.quest_targets" in prompt
 
 
+def test_model_receives_optional_minimap_alongside_structured_discovery(tmp_path):
+    import base64
+    import io
+
+    from PIL import Image
+
+    async def scenario():
+        client = offline_client()
+        client.objects.get(1).fields[F.PLAYER_EXPLORED_ZONES_1] = 1 << 3
+        backend = ScriptedBackend([{"action": "finish"}])
+        backend.map_image = True
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        try:
+            await AgentRunner(client, backend, memory, goal="Explore").run(max_model_calls=1)
+        finally:
+            memory.close()
+        text, image = backend.requests[0][1]["content"]
+        context = json.JSONDecoder().raw_decode(text["text"])[0]
+        assert context["client_state"]["spatial"]["explored_area_flags"] == [3]
+        prefix, payload = image["image_url"]["url"].split(",", 1)
+        assert prefix == "data:image/png;base64"
+        with Image.open(io.BytesIO(base64.b64decode(payload))) as minimap:
+            assert minimap.size == (384, 384)
+            assert minimap.getpixel((192, 192)) == (241, 250, 255)
+
+    asyncio.run(scenario())
+
+
 def test_model_context_compacts_world_data_and_refreshes_accepted_quest_objectives(tmp_path):
     async def scenario():
         client = offline_client()

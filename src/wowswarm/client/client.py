@@ -678,6 +678,9 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
             self._creature_names[entry] = m.name1
             self._named("creature", lambda o: o.entry == entry, m.name1)
 
+    def _on_SMSG_EXPLORATION_EXPERIENCE(self, m) -> None:
+        self.journal.record("area_discovered", area=int(m.area), experience=m.experience)
+
     def _on_SMSG_GAMEOBJECT_QUERY_RESPONSE(self, m) -> None:
         entry = m.entry_id & 0x7FFFFFFF
         self._pending_queries.discard(("gameobject", entry))
@@ -704,6 +707,22 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
     @property
     def me(self) -> WorldObject | None:
         return self.objects.get(self.guid) if self.guid is not None else None
+
+    @property
+    def explored_area_flags(self) -> list[int] | None:
+        """Area flags in this character's server-provided exploration bitset."""
+        me = self.me
+        if me is None:
+            return None
+        start = wm.UpdateMaskValue.PLAYER_EXPLORED_ZONES_1
+        end = wm.UpdateMaskValue.PLAYER_REST_STATE_EXPERIENCE
+        return [
+            word * 32 + bit
+            for word, field in enumerate(range(start, end))
+            if (mask := me.fields.get(field, 0))
+            for bit in range(32)
+            if mask & (1 << bit)
+        ]
 
     def nearby(self, radius: float = 50.0) -> list[dict]:
         if self.position is None:
@@ -903,6 +922,7 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
     async def _run_route(self, legs, total, at, began) -> dict:
         assert self.conn is not None and self.position is not None
         last_sent = began
+        last_sample = 0.0
         next_leg = 1
         while True:
             now = time.monotonic()
@@ -935,6 +955,9 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
                 opcode = packets.MSG_MOVE_HEARTBEAT
             self.conn.send(opcode, self._movement(packets.MOVEFLAG_FORWARD))
             await self.conn.drain()
+            if at_distance - last_sample >= 20:
+                self.journal.record("move_sample", position=self.position.rounded())
+                last_sample = at_distance
             last_sent = now
 
         self.conn.send(packets.MSG_MOVE_STOP, self._movement(packets.MOVEFLAG_NONE))

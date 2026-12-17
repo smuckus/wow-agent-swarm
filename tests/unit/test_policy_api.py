@@ -311,3 +311,46 @@ def test_observe_refreshes_the_same_target_as_it_becomes_lootable():
 
     del client.objects.objects[2]
     assert g.observe(snapshot) is None
+
+
+def test_spatial_observations_recover_sightings_and_discovery_from_the_local_client(tmp_path):
+    from wowswarm.client.objects import F, Position, WorldObject
+
+    path = tmp_path / "journal.jsonl"
+    first = HeadlessClient(ServerSettings(), "test", "test", journal_path=path)
+    first.journal.record("entered_world", map=0, position={"x": 0, "y": 0, "z": 0})
+    first.journal.record(
+        "appeared",
+        guid="0x02",
+        type="creature",
+        entry=257,
+        position={"x": 20, "y": 0, "z": 1},
+    )
+    first.journal.record("identified", guid="0x02", type="creature", name="Kobold Worker")
+    first.journal.record("move_finished", position={"x": 0, "y": 20, "z": 0})
+    first.journal.close()
+
+    client = HeadlessClient(ServerSettings(), "test", "test", journal_path=path)
+    client.map_id = 0
+    client.position = Position(0, 0, 0)
+    client.guid = 1
+    first_flag = F.PLAYER_EXPLORED_ZONES_1
+    client.objects.objects[1] = WorldObject(
+        1,
+        "player",
+        fields={first_flag: 1 << 3, first_flag + 1: 1 << 2},
+    )
+    g = GameAPI(client)
+    assert g.nearest(name="Kobold Worker") is None
+    sighting = g.sightings(entry=[257])[0]
+    assert sighting["name"] == "Kobold Worker"
+    assert sighting["position"] == {"x": 20, "y": 0, "z": 1}
+    assert sighting["bearing"] == "north" and sighting["yards"] == 20
+    assert g.spatial["recent_waypoints"][0]["bearing"] == "west"
+    assert g.spatial["explored_area_flags"] == [3, 34]
+
+    client.map_id = 1
+    client.journal.record("teleported", map=1, position={"x": 100, "y": 0, "z": 0})
+    assert g.sightings(name="Kobold Worker") == []
+    assert [point["map"] for point in g.spatial["recent_waypoints"]] == [1]
+    client.journal.close()

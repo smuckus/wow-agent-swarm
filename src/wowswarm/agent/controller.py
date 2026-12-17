@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from wowswarm.agent.activity import build_activity
 from wowswarm.agent.backend import InferenceError, InferenceUnavailable, ModelBackend
 from wowswarm.agent.memory import AgentMemory, MemoryUpdate, SkillDraft, validate_skill
+from wowswarm.agent.minimap import discovery_names, minimap_url
 from wowswarm.agent.quest_guidance import quest_guidance
 from wowswarm.client.client import ClientError, HeadlessClient
 from wowswarm.client.journal import Journal
@@ -39,6 +40,7 @@ NOISY_EVENT_KINDS = frozenset(
         "move_started",
         "move_heartbeat",
         "move_finished",
+        "move_sample",
         "melee",
         "spell_damage",
         "visibility_refresh",
@@ -146,6 +148,13 @@ OBSERVATIONS
   returns None outside view. A target dict from an earlier call never updates.
   g.me["attacking"] is the current autoattack target GUID, or None.
   Positions are {"x", "y", "z", "o"}. World +x is north and +y is west.
+- g.sightings(name=..., entry=...) gives prior client sightings on this map,
+  with coordinates, bearing and distance from here. A sighting is a place to
+  search. Use g.nearby to confirm any creature is present now.
+- g.spatial contains recent_waypoints and explored_area_flags. The flags come
+  from the character's in-game map discoveries. Waypoints show where you
+  have walked. Use them together with quest directions or sightings to pick
+  somewhere to check. g.move_heading("north", 25) walks a compass step.
 - g.inventory is a list of dictionaries with guid, numeric entry, type and
   count. Compare the numeric entry; the client does not provide display names.
 - context.client_state.visible_quest_givers includes quest_status and
@@ -220,8 +229,12 @@ support it, or reuse a client-observed waypoint for the same NPC.
 async def policy(g, name, quest_id, choice=0, dx=0, dy=0):
     npc = g.nearest(name=name, radius=150)
     if npc is None:
+        sightings = g.sightings(name=name)
         known = g.last_quest_giver
-        if known and known["name"] == name and known["map"] == g.me["map"]:
+        if sightings and sightings[0]["yards"] > 10:
+            p = sightings[0]["position"]
+            moved = await g.move_to(p["x"], p["y"], p["z"])
+        elif known and known["name"] == name and known["map"] == g.me["map"]:
             moved = await g.move_to(known["x"], known["y"], known["z"])
         else:
             p = g.me["position"]
@@ -247,10 +260,22 @@ spell from the spellbook when appropriate, such as an affordable ranged
 opener or an attack ability when you have the required resource. Use the
 observed spell id in await g.cast(spell_id, target); use autoattack as needed.
 For a next-swing ability, start autoattack before casting it.
-async def policy(g, spell_id=None, self_cast=False):
+async def policy(g, spell_id=None, self_cast=False, heading=None):
     target = g.nearest(name="PLACEHOLDER_OBSERVED_TARGET", radius=150, alive=True)
     if target is None:
-        return {"result": "target_not_observed"}
+        sightings = g.sightings(name="PLACEHOLDER_OBSERVED_TARGET")
+        if sightings and sightings[0]["yards"] > 10:
+            p = sightings[0]["position"]
+            moved = await g.move_to(p["x"], p["y"], p["z"])
+        elif heading:
+            moved = await g.move_heading(heading, 30)
+        else:
+            return {"result": "no_search_destination"}
+        if moved["result"] not in ("arrived", "partial"):
+            return moved
+        target = g.nearest(name="PLACEHOLDER_OBSERVED_TARGET", radius=150, alive=True)
+    if target is None:
+        return {"result": "searched_waypoint", "position": g.me["position"]}
     p = target["position"]
     moved = await g.move_to(p["x"], p["y"], p["z"])
     if moved["result"] != "arrived":
@@ -1499,6 +1524,7 @@ class AgentRunner:
         )[-5:]
         return {
             "me": me,
+            "spatial": self.api.spatial,
             "nearby": nearby,
             "visible_quest_givers": quest_givers,
             "current_quest_offers": current_offers,
@@ -1516,6 +1542,22 @@ class AgentRunner:
         client_state = await self._client_state()
         self._remember_journal_locations()
         active_quests = active_quest_summaries(client_state)
+        spatial = client_state["spatial"]
+        spatial["discovered_areas"] = discovery_names(
+            self.client.map_id, spatial["explored_area_flags"]
+        )
+        quest_sightings = {}
+        for quest in active_quests:
+            entries = [target["creature_id"] for target in quest["kill_targets"]]
+            names = quest["speak_with"]
+            sightings = []
+            if entries and not quest["complete"]:
+                sightings.extend(self.api.sightings(entry=entries, limit=3))
+            if names:
+                sightings.extend(self.api.sightings(name=names, limit=2))
+            if sightings:
+                quest_sightings[quest["quest_id"]] = sightings
+        spatial["quest_sightings"] = quest_sightings
         until = time.time()
         since = self.memory.journal_cursor or 0.0
         events = self.api.journal(since=since, until=until)
@@ -1726,9 +1768,22 @@ class AgentRunner:
                 + "\nCorrect the reported error explicitly. Use the suggestions and latest "
                 "client observations to adapt."
             )
+        content = json.dumps(context, ensure_ascii=False)
+        if getattr(self.backend, "map_image", False) and (url := minimap_url(client_state)):
+            content = [
+                {
+                    "type": "text",
+                    "text": (
+                        content + "\nThe image is north-up. Gold markers are numbered in "
+                        "quest_sightings order. Green shading is game map discovery; blue "
+                        "markers are places this character actually visited."
+                    ),
+                },
+                {"type": "image_url", "image_url": {"url": url}},
+            ]
         messages = [
             {"role": "system", "content": system},
-            {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
+            {"role": "user", "content": content},
         ]
         for _ in range(self.limits.max_queries_per_call + 1):
             reply = await self.backend.complete(messages)
