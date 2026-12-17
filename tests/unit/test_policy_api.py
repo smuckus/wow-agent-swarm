@@ -48,7 +48,9 @@ def test_quest_targets_snapshot_is_client_derived_and_detached():
     g = GameAPI(client)
     targets = g.quest_targets
     assert targets[783]["speak_with"] == ["Marshal McBride"]
+    assert g.quests[783]["speak_with"] == ["Marshal McBride"]
     targets[783]["speak_with"].clear()
+    g.quests[783]["speak_with"].clear()
     assert g.quest_targets[783]["speak_with"] == ["Marshal McBride"]
 
 

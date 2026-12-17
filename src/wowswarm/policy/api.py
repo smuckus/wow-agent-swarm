@@ -130,7 +130,13 @@ class GameAPI:
 
     @property
     def quests(self):
-        return copy.deepcopy(self._client.quests)
+        quests = copy.deepcopy(self._client.quests)
+        for quest_id in self._client.quest_log:
+            info = quests.get(quest_id)
+            if isinstance(info, dict):
+                for key, value in quest_target_summary(info).items():
+                    info.setdefault(key, value)
+        return quests
 
     @property
     def quest_targets(self):

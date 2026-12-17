@@ -119,7 +119,8 @@ __API_REFERENCE__
 OBSERVATIONS
 - g.me: character description, position, map, money, xp and spells.
 - g.quest_log: accepted quests by id with counters and complete/failed flags.
-- g.quests: received quest data. g.quest_info(qid) queries a known quest.
+- g.quests: received quest data plus derived objective targets.
+  g.quest_info(qid) queries a known quest.
 - g.quest_targets: client-derived summary for accepted quests with objective_text,
   speak_with, kill_targets and item_targets.
 - g.nearby(radius, **filters) and g.nearest(...) are synchronous. npc_flags
@@ -179,55 +180,58 @@ async def policy(g):
         return await g.choose_reward(npc, 783, 0)
     return result
 
-Fight an active kill target:
+Fight an active kill target. Always select a living creature first:
 async def policy(g):
-    target = g.nearest(entry=6, radius=150)
-    if target is None:
+    creatures = [o for o in g.nearby(150) if o.get("entry") == 6]
+    living = [o for o in creatures if o.get("health", 0) > 0]
+    if not living:
         objects = [o for o in g.nearby(80) if o.get("position")]
         if objects:
             far = max(objects, key=lambda o: o.get("distance", 0))
             p = far["position"]
             return await g.move_to(p["x"], p["y"], p["z"])
         return {"result": "waiting", "entry": 6}
+    target = min(living, key=lambda o: o.get("distance", 0))
     p = target["position"]
     moved = await g.move_to(p["x"], p["y"], p["z"])
     if moved["result"] != "arrived":
         return moved
-    if target.get("health", 0) > 0:
-        await g.face(target)
-        return await g.attack(target)
-    opened = await g.loot(target)
-    if opened.get("result") == "opened":
-        for item in opened.get("items", []):
-            await g.loot_item(item["slot"])
-        await g.release_loot()
-    return opened
+    await g.face(target)
+    return await g.attack(target)
 
 For an item target, infer the creature name from objective_text and nearby
 observations, then use this kill-and-loot template. For example, Tough Wolf Meat
 comes from Young Wolf:
 async def policy(g):
-    target = g.nearest(name="Young Wolf", radius=150)
-    if target is None:
-        objects = [o for o in g.nearby(80) if o.get("position")]
-        if objects:
-            far = max(objects, key=lambda o: o.get("distance", 0))
-            p = far["position"]
-            return await g.move_to(p["x"], p["y"], p["z"])
-        return {"result": "waiting", "target": "Young Wolf"}
-    p = target["position"]
-    moved = await g.move_to(p["x"], p["y"], p["z"])
-    if moved["result"] != "arrived":
-        return moved
-    if target.get("health", 0) > 0:
+    creatures = [o for o in g.nearby(150) if o.get("name") == "Young Wolf"]
+    living = [o for o in creatures if o.get("health", 0) > 0]
+    if living:
+        target = min(living, key=lambda o: o.get("distance", 0))
+        p = target["position"]
+        moved = await g.move_to(p["x"], p["y"], p["z"])
+        if moved["result"] != "arrived":
+            return moved
         await g.face(target)
         return await g.attack(target)
-    opened = await g.loot(target)
-    if opened.get("result") == "opened":
-        for item in opened.get("items", []):
-            await g.loot_item(item["slot"])
-        await g.release_loot()
-    return opened
+    dead = [o for o in creatures if o.get("health", 0) <= 0]
+    if dead:
+        target = min(dead, key=lambda o: o.get("distance", 0))
+        p = target["position"]
+        moved = await g.move_to(p["x"], p["y"], p["z"])
+        if moved["result"] != "arrived":
+            return moved
+        opened = await g.loot(target)
+        if opened.get("result") == "opened":
+            for item in opened.get("items", []):
+                await g.loot_item(item["slot"])
+            await g.release_loot()
+        return opened
+    objects = [o for o in g.nearby(80) if o.get("position")]
+    if objects:
+        far = max(objects, key=lambda o: o.get("distance", 0))
+        p = far["position"]
+        return await g.move_to(p["x"], p["y"], p["z"])
+    return {"result": "waiting", "target": "Young Wolf"}
 
 Pick up a quest from a marked giver:
 async def policy(g):
