@@ -179,11 +179,10 @@ methods taking a GUID accept an int, that hexadecimal string, or the observed
 object dictionary itself. Passing the observed object is simplest.
 `g.nearby`, `g.nearest` and `g.journal` are synchronous: do not await them.
 `g.journal(["chat"])` uses its kinds argument; there is no g.journal("events").
-`g.nearby(...)` filters use exact equality. Do not use npc_flags=2 because a
-quest giver may have other NPC flags set. Find candidates from g.nearby(radius)
-where int(unit.get("npc_flags", 0)) & 2, or a gameobject with
-unit.get("gameobject_type") == 2, and prefer one whose quest_marker is
-"yellow_exclamation".
+g.nearby(npc_flags=2) matches the quest-giver flag bit even when other NPC flags
+are also set; g.nearby(npc_flags=2, quest_marker="yellow_exclamation") selects
+visible quest givers with an available quest. Gameobject quest givers use
+gameobject_type == 2.
 For example:
 
     npc = g.nearest(name="Deputy Willem", radius=100)
@@ -595,9 +594,6 @@ def _canonical_policy_source(source: str) -> str:
 def policy_fingerprint(decision: AgentDecision, source: str) -> str:
     """Identify equivalent policy attempts without persisting raw parameters separately."""
     payload = {
-        "action": decision.action,
-        "intent": decision.intent,
-        "skill": decision.skill_name or "",
         "params": decision.params or {},
         "source": _canonical_policy_source(source),
     }
@@ -1536,7 +1532,7 @@ class AgentRunner:
             ):
                 error = (
                     "stuck_analysis rejected a repeated no-progress policy. Do not repeat the "
-                    "same source, skill parameters, or intent. Inspect g.quest_log, "
+                    "same source or skill parameters. Inspect g.quest_log, "
                     "g.quest_info and visible_quest_givers, then choose a different action."
                 )
                 self.memory.set_model_error(error)

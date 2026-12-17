@@ -137,8 +137,18 @@ def test_nearby_and_nearest_filter_only_detached_client_observations():
     client.objects.objects[3] = WorldObject(
         3, "creature", {F.UNIT_NPC_FLAGS: 0}, position=Position(6, 0, 0), name="Guard"
     )
+    client.objects.objects[4] = WorldObject(
+        4,
+        "creature",
+        {F.UNIT_NPC_FLAGS: 3},
+        position=Position(7, 0, 0),
+        name="GiverShopkeeper",
+    )
     g = GameAPI(client)
-    assert [unit["name"] for unit in g.nearby(npc_flags=2)] == ["Giver"]
+    assert [unit["name"] for unit in g.nearby(npc_flags=2)] == [
+        "Giver",
+        "GiverShopkeeper",
+    ]
     assert g.nearest(npc_flags=2)["name"] == "Giver"
     assert g.nearest(name="Guard")["name"] == "Guard"
     snapshot = g.nearby(npc_flags=2)

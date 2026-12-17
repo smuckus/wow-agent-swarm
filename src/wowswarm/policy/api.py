@@ -99,11 +99,17 @@ class GameAPI:
     def nearby(self, radius=50.0, **filters):
         observations = self._client.nearby(radius)
         if filters:
-            observations = [
-                observation
-                for observation in observations
-                if all(observation.get(field) == value for field, value in filters.items())
-            ]
+
+            def matches(observation):
+                for field, value in filters.items():
+                    if field == "npc_flags" and isinstance(value, int) and value > 0:
+                        if int(observation.get(field) or 0) & value != value:
+                            return False
+                    elif observation.get(field) != value:
+                        return False
+                return True
+
+            observations = [observation for observation in observations if matches(observation)]
         return copy.deepcopy(observations)
 
     def nearest(self, *, name=None, type=None, radius=50.0, **filters):

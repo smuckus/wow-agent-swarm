@@ -519,7 +519,17 @@ def test_policy_fingerprint_ignores_comments_and_whitespace():
         intent="Accept the quest",
         policy="async def policy(g):\n    # same code\n    return 1\n",
     )
+    renamed_intent = AgentDecision(
+        action="run_policy",
+        intent="Try the quest a different way",
+        policy=first.policy,
+    )
+    reused_skill = AgentDecision(action="run_skill", skill_name="same_code", params={})
     assert policy_fingerprint(first, first.policy) == policy_fingerprint(second, second.policy)
+    assert policy_fingerprint(first, first.policy) == policy_fingerprint(
+        renamed_intent, renamed_intent.policy
+    )
+    assert policy_fingerprint(first, first.policy) == policy_fingerprint(reused_skill, first.policy)
 
 
 def test_progress_detection_tracks_map_movement_quests_xp_and_inventory(tmp_path):
