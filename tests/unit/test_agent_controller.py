@@ -1528,6 +1528,39 @@ def test_model_queries_journal_then_runs_sandboxed_policy_and_remembers(tmp_path
     asyncio.run(scenario())
 
 
+def test_cancelling_the_controller_stops_the_running_game_action(tmp_path):
+    async def scenario():
+        client = offline_client()
+        entered = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def move_to(*args, **kwargs):
+            entered.set()
+            try:
+                await asyncio.sleep(30)
+            finally:
+                stopped.set()
+
+        client.move_to = move_to
+        memory = AgentMemory(tmp_path, agent_id="Kalore")
+        try:
+            runner = AgentRunner(client, ScriptedBackend([]), memory, goal="Explore")
+            decision = AgentDecision(
+                action="run_policy",
+                policy="async def policy(g):\n    return await g.move_to(1, 2, 3)\n",
+            )
+            task = asyncio.create_task(runner._run_policy(decision))
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=2)
+            assert stopped.is_set()
+        finally:
+            memory.close()
+
+    asyncio.run(scenario())
+
+
 def test_say_interrupts_a_long_policy_but_other_chat_does_not(tmp_path):
     async def scenario():
         client = offline_client()

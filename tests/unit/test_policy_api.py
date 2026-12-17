@@ -161,9 +161,15 @@ def test_me_enriches_client_known_spells_from_local_dbc(tmp_path, monkeypatch):
     assert spellbook[78]["name"] == "Heroic Strike"
     assert spellbook[78]["rank"] == "Rank 1"
     assert spellbook[78]["description"] == "A strong attack."
-    assert "passive" not in spellbook[78]
+    assert spellbook[78]["passive"] is False
     assert spellbook[81]["passive"] is True
-    assert spellbook[999] == {"id": 999}
+    assert spellbook[999] == {
+        "id": 999,
+        "name": "",
+        "rank": "",
+        "description": "",
+        "passive": None,
+    }
 
 
 def test_dispatch_rejects_private_and_non_api_methods():

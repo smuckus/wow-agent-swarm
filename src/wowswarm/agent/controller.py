@@ -130,9 +130,9 @@ __API_REFERENCE__
 
 OBSERVATIONS
 - g.me: character description, position, map, money, xp and learned spell ids.
-  g.me["spellbook"] describes those same ids with the client's spell name, rank,
-  tooltip and passive flag when local client data is available. Use that
-  information when deciding whether an ability is useful for the current fight.
+  g.me["spellbook"] entries have keys id, name, rank, description and passive.
+  Missing metadata has empty text fields and passive=None. Choose a useful spell
+  from the names and descriptions in context and pass its id to g.cast.
 - g.quest_log: accepted quests by id with counters and complete/failed flags.
 - g.quests: received quest data plus derived objective targets.
   g.quest_info(qid) queries a known quest.
@@ -1911,22 +1911,26 @@ class AgentRunner:
             )
             report_task = asyncio.create_task(run.wait())
             wake_task = watcher.wait()
-            done, _ = await asyncio.wait(
-                {report_task, wake_task}, return_when=asyncio.FIRST_COMPLETED
-            )
-            if report_task in done:
-                report = report_task.result()
-            else:
+            try:
+                done, _ = await asyncio.wait(
+                    {report_task, wake_task}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if report_task in done:
+                    return report_task.result().as_dict()
                 if watcher.reason in (
                     "this character was attacked",
                     "a nearby party member was attacked",
                 ):
                     self._attack_wake_ready_at = time.monotonic() + self.limits.attack_wake_cooldown
                 run.interrupt(watcher.reason)
-                report = await report_task
-            wake_task.cancel()
-            await asyncio.gather(wake_task, return_exceptions=True)
-            return report.as_dict()
+                return (await report_task).as_dict()
+            except asyncio.CancelledError:
+                run.interrupt("the controller was cancelled")
+                await run.wait()
+                raise
+            finally:
+                wake_task.cancel()
+                await asyncio.gather(report_task, wake_task, return_exceptions=True)
         finally:
             watcher.close()
 

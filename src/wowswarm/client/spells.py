@@ -108,15 +108,13 @@ def describe_spells(spell_ids: list[int]) -> list[dict]:
     result = []
     for spell_id in sorted(set(spell_ids)):
         info = catalog.get(spell_id)
-        if info is None:
-            result.append({"id": spell_id})
-            continue
-        entry = {"id": info.id, "name": info.name}
-        if info.rank:
-            entry["rank"] = info.rank
-        if info.passive:
-            entry["passive"] = True
-        if info.description:
-            entry["description"] = info.description[:160]
-        result.append(entry)
+        result.append(
+            {
+                "id": spell_id,
+                "name": info.name if info else "",
+                "rank": info.rank if info else "",
+                "description": info.description[:160] if info else "",
+                "passive": info.passive if info else None,
+            }
+        )
     return result
