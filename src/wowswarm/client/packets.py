@@ -59,6 +59,8 @@ CMSG_BUY_ITEM = 0x1A2
 CMSG_TRAINER_LIST = 0x1B0
 CMSG_TRAINER_BUY_SPELL = 0x1B2
 CMSG_BINDER_ACTIVATE = 0x1B5
+CMSG_LEARN_TALENT = 0x251
+MSG_TALENT_WIPE_CONFIRM = 0x2AA
 CMSG_BUYBACK_ITEM = 0x290
 CMSG_REPAIR_ITEM = 0x2A8
 CMSG_CAST_SPELL = 0x12E
@@ -211,6 +213,10 @@ def repair_item(vendor: int, item: int = 0) -> bytes:
 
 def trainer_spell(guid: int, offer: int) -> bytes:
     return struct.pack("<QI", guid, offer)
+
+
+def learn_talent(talent: int, requested_rank: int) -> bytes:
+    return struct.pack("<II", talent, requested_rank)
 
 
 def quest_at(guid: int, quest: int) -> bytes:
