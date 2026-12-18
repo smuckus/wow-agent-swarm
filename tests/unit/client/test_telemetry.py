@@ -152,6 +152,71 @@ def test_snapshot_includes_received_quest_objectives_and_target_labels():
     assert "objective_lines" not in quest
 
 
+def test_snapshot_derives_item_quest_progress_from_observed_inventory():
+    client = reporting_client()
+    me = client.objects.get(42)
+    base = F.PLAYER_QUEST_LOG_1_1
+    me.fields[base + 3] = 179
+    me.fields[base + 4] = 0
+    me.fields[base + 5] = 0
+    client.quests[179] = {
+        "title": "Dwarven Outfitters",
+        "objective_text": "Sten Stoutarm would like 8 pieces of Tough Wolf Meat.",
+        "objectives": [
+            {
+                "creature_id": 0,
+                "kill_count": 0,
+                "required_item_id": 750,
+                "required_item_count": 8,
+            }
+        ],
+    }
+    client._item_info[750] = {"name": "Tough Wolf Meat"}
+    item_guid = 0x4000000000000010
+    set_guid(me.fields, int(F.PLAYER_FIELD_INV_HEAD), item_guid)
+    client.objects.objects[item_guid] = WorldObject(
+        item_guid,
+        "item",
+        {F.OBJECT_ENTRY: 750, F.ITEM_STACK_COUNT: 5},
+    )
+
+    quest = next(q for q in snapshot(client)["quests"] if q["quest_id"] == 179)
+    assert quest["counts"] == [5, 0, 0, 0]
+    assert quest["complete"] is False
+    assert quest["objectives"][0]["label"] == "Tough Wolf Meat"
+
+    client.objects.objects[item_guid].fields[F.ITEM_STACK_COUNT] = 8
+    quest = next(q for q in snapshot(client)["quests"] if q["quest_id"] == 179)
+    assert quest["counts"] == [8, 0, 0, 0]
+    assert quest["complete"] is True
+
+
+def test_snapshot_includes_bounded_live_inference_state():
+    client = reporting_client()
+    client.inference_stream = {
+        "active": {
+            "id": 2,
+            "kind": "long_term_reasoning",
+            "model": "local-model",
+            "status": "streaming",
+            "text": '{"summary":',
+            "duration_seconds": 1.2,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "finish_reason": "",
+            "error": "",
+            "started_at": 10.0,
+            "updated_at": 11.2,
+        },
+        "recent": [],
+    }
+
+    inference = snapshot(client)["inference"]
+
+    assert inference["active"]["text"] == '{"summary":'
+    assert inference["active"]["kind"] == "long_term_reasoning"
+
+
 def test_publish_compacts_oversized_inventory_metadata_within_the_32_kib_bound():
     async def scenario():
         captured = []

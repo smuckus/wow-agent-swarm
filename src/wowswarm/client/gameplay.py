@@ -178,6 +178,7 @@ class GameplayMixin:
     async def attack(self, guid: int) -> dict:
         """Start autoattack. Swing errors (range/facing) arrive later in the journal."""
         async with self._actions:
+            self._last_combat_action_at = time.monotonic()
             obj = self.objects.get(guid)
             if obj is None or not obj.is_unit:
                 return self._failure("attack", "not_visible")
@@ -225,6 +226,7 @@ class GameplayMixin:
         Queued next-swing spells can remain queued after this call times out.
         """
         async with self._actions:
+            self._last_combat_action_at = time.monotonic()
             if spell not in self.spells:
                 return self._failure("cast", "not_known", spell=spell)
             if guid is not None and not self._visible_unit(guid):

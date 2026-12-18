@@ -139,6 +139,7 @@ class PolicyRun:
                 "params": _plain(params),
                 "cpu_seconds": self.limits.cpu_seconds,
                 "memory_mb": self.limits.memory_mb,
+                "timeout": self.limits.timeout,
                 **_signatures(),
             }
         )

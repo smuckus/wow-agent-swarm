@@ -5,8 +5,10 @@ from types import SimpleNamespace
 
 import wow_world_messages.vanilla as wm
 
+from wowswarm.client.client import HeadlessClient
 from wowswarm.client.journal import Journal
-from wowswarm.client.objects import ObjectManager, Position, Spline, as_float
+from wowswarm.client.objects import ObjectManager, Position, Spline, WorldObject, as_float
+from wowswarm.config import ServerSettings
 
 F = wm.UpdateMaskValue
 
@@ -68,3 +70,25 @@ def test_journal_records_queries_and_persists(tmp_path):
     j.close()
     assert [e["kind"] for e in Journal.load(path)] == ["appeared", "chat"]
     assert json.loads(path.read_text().splitlines()[0])["name"] == "Rabbit"
+
+
+def test_client_journals_vendor_flag_changes_from_unit_value_updates():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.objects.objects[2] = WorldObject(
+        2,
+        "creature",
+        fields={F.UNIT_HEALTH: 100, F.UNIT_MAXHEALTH: 100},
+        position=Position(5, 0, 0),
+    )
+    update = SimpleNamespace(
+        update_type=wm.UpdateType.VALUES,
+        guid1=2,
+        mask1=mask(UNIT_NPC_FLAGS=4),
+    )
+
+    client._on_SMSG_UPDATE_OBJECT(SimpleNamespace(objects=[update]))
+
+    changed = client.journal.query(["unit_changed"])[-1]
+    assert changed["guid"] == "0x0000000000000002"
+    assert changed["npc_flags"] == 4
+    assert client.observe(2)["is_vendor"] is True

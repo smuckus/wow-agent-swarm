@@ -1,6 +1,8 @@
 import asyncio
 import struct
 
+import wow_world_messages.vanilla as wm
+
 from wowswarm.client import packets
 from wowswarm.client.world import parse_body
 
@@ -24,6 +26,30 @@ def test_movement_info_is_28_bytes_for_plain_movement():
 def test_say_counts_bytes_not_characters():
     body = packets.say("héllo", packets.LANG_COMMON)
     assert body == struct.pack("<II", 0, 7) + "héllo".encode() + b"\0"
+
+
+def test_join_channel_and_channel_message_layouts_round_trip():
+    async def scenario():
+        body = packets.join_channel("WowSwarmViewer", "secret")
+        reader = asyncio.StreamReader()
+        reader.feed_data(body)
+        reader.feed_eof()
+        joined = await wm.CMSG_JOIN_CHANNEL.read(reader, len(body))
+        assert (joined.channel_name, joined.channel_password) == ("WowSwarmViewer", "secret")
+        assert reader.at_eof()
+
+        body = packets.channel_message("WowSwarmViewer", "WSV1:VIEW:3:Alice")
+        reader = asyncio.StreamReader()
+        reader.feed_data(body)
+        reader.feed_eof()
+        chat = await wm.CMSG_MESSAGECHAT.read(reader, len(body))
+        assert chat.chat_type is wm.ChatType.CHANNEL
+        assert chat.language is wm.Language.COMMON
+        assert chat.channel == "WowSwarmViewer"
+        assert chat.message == "WSV1:VIEW:3:Alice"
+        assert reader.at_eof()
+
+    asyncio.run(scenario())
 
 
 def test_default_language_by_faction():
@@ -50,13 +76,38 @@ def test_parse_body_known_and_unknown():
     assert asyncio.run(parse_body(0xFFFF, b"x")).error == "unknown opcode"
 
 
+def test_parse_body_accepts_successful_and_failed_sell_results():
+    sold = asyncio.run(parse_body(0x1A1, struct.pack("<QQB", 10, 20, 0)))
+    assert sold.error is None
+    assert sold.message.guid == 10 and sold.message.item == 20
+    assert sold.message.result == 0 and sold.message.reason == "sold"
+
+    rejected = asyncio.run(parse_body(0x1A1, struct.pack("<QQB", 10, 20, 2)))
+    assert rejected.error is None
+    assert rejected.message.result == 2
+    assert rejected.message.reason == "cant_sell_item"
+
+
+def test_repair_item_packet_round_trips_all_and_single_item():
+    async def scenario():
+        for item in (0, 20):
+            reader = asyncio.StreamReader()
+            reader.feed_data(packets.repair_item(10, item))
+            reader.feed_eof()
+            repair = await wm.CMSG_REPAIR_ITEM.read(reader, 0)
+            assert repair.npc == 10 and repair.item == item
+            assert reader.at_eof()
+
+    asyncio.run(scenario())
+
+
 def test_parse_body_keeps_raw_bytes_on_bad_input():
     packet = asyncio.run(parse_body(0x0A9, b"\x01"))  # truncated SMSG_UPDATE_OBJECT
     assert packet.error is not None and packet.body == b"\x01"
 
 
 def item_query_body():
-    fields = [9002, 1, 0, 0, 0, 0, 0xFFFFFFFF, 0xFFFFFFFF, 5, 1]
+    fields = [9002, 1, 0, 0, 25, 0, 0xFFFFFFFF, 0xFFFFFFFF, 5, 1]
     fields += [0] * 9 + [0]  # required-skill through container slots
     assert len(fields) == 20
     tail = (
@@ -85,6 +136,7 @@ def test_item_query_parser_accepts_all_class_and_race_flags():
     assert packet.message.name1 == "Tough Jerky"
     assert packet.message.display_id == 9002
     assert packet.message.quality == 1
+    assert packet.message.sell_price == 25
     assert packet.message.item_level == 5
     assert packet.message.required_level == 1
     assert asyncio.run(parse_body(0x058, item_query_body()[:-1])).error is not None

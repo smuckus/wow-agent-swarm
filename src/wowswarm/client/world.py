@@ -24,7 +24,7 @@ import wow_world_messages.vanilla as wm
 from wowswarm.client import packets
 from wowswarm.client.auth import CLIENT_BUILD, LoginSession
 from wowswarm.client.combat import CastResult, MeleeUpdate, SpellDamage
-from wowswarm.client.items import ItemQueryResponse
+from wowswarm.client.items import ItemQueryResponse, SellItemResponse
 from wowswarm.client.loot import LootResponse
 from wowswarm.client.mail import MailResult
 from wowswarm.client.party import read_party_member_stats
@@ -110,6 +110,8 @@ async def parse_body(opcode: int, body: bytes) -> Packet:
             message = LootResponse.unpack(body)
         elif opcode == 0x058:
             message = ItemQueryResponse.unpack(body)
+        elif opcode == 0x1A1:
+            message = SellItemResponse.unpack(body)
         elif opcode == 0x1D0:
             message = await read_xp_gain(reader)
         elif opcode == 0x05D:

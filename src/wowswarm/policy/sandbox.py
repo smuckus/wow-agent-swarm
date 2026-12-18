@@ -37,6 +37,7 @@ import resource
 import select
 import statistics
 import sys
+import time
 import traceback
 import types
 
@@ -308,12 +309,15 @@ def _unwrap(reply):
     return reply.get("value")
 
 
-def _make_game(channel, snapshots, sync_methods, async_methods):
+def _make_game(channel, snapshots, sync_methods, async_methods, deadline):
     """Build the policy's `g`: every attribute crosses the process boundary."""
     namespace = {"__slots__": ()}
 
     def snapshot(name):
         return property(lambda self: channel.call_sync(name, (), {}), doc=f"g.{name}")
+
+    def time_remaining(self):
+        return max(0.0, deadline - time.monotonic())
 
     def sync_method(name):
         def method(self, *args, **kwargs):
@@ -345,6 +349,9 @@ def _make_game(channel, snapshots, sync_methods, async_methods):
         namespace[name] = async_method(name)
     namespace["log"] = log
     namespace["sleep"] = sleep
+    namespace["time_remaining"] = property(
+        time_remaining, doc="seconds remaining before this policy's wall timeout"
+    )
     namespace["__repr__"] = lambda self: "<g>"
     return type("Game", (), namespace)()
 
@@ -426,8 +433,13 @@ def main():
         tree = check_source(start["source"], entry)
         source = start["source"]
         linecache.cache[POLICY_FILE] = (len(source), None, source.splitlines(True), POLICY_FILE)
+        deadline = time.monotonic() + max(0.0, float(start.get("timeout", 60.0)))
         game = _make_game(
-            channel, start["snapshots"], start["sync_methods"], start["async_methods"]
+            channel,
+            start["snapshots"],
+            start["sync_methods"],
+            start["async_methods"],
+            deadline,
         )
         namespace = {"__builtins__": _builtins(game), "__name__": "policy"}
         exec(compile(tree, POLICY_FILE, "exec"), namespace)

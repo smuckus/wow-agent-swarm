@@ -111,7 +111,9 @@ combat. A server-reported attack on this character or a visible party member
 within 25 yards stops the route with `MSG_MOVE_STOP` and returns
 `{"result": "interrupted"}`. The policy can then fight the pull and start the
 route again. Without the option, movement continues until it finishes or the
-server interrupts it, preserving the normal primitive behavior.
+server interrupts it, preserving the normal primitive behavior. Passing
+`max_yards` bounds the route to one travel segment and returns `partial` with
+the remaining planned distance when the destination is beyond that budget.
 
 Incoming batched movement messages are unpacked and handled in order, just like
 individual updates. Creature stop messages clear their announced motion.
@@ -308,6 +310,26 @@ Bag and slot constants follow the 1.12 protocol: bag 255 is the equipment or
 backpack directly on the player, bag slots 19 through 22 identify equipped
 containers, and items in a container use that bag slot plus the container's own
 zero-based slot. The policy API exposes GUIDs and counts rather than raw slots.
+
+`await client.destroy_item(guid, count=None)` resolves the item to a backpack or
+equipped-bag slot and sends `CMSG_DESTROYITEM`; it refuses equipped items and
+waits for the observed item removal or stack reduction.
+`await client.sell_item(guid, vendor=None, count=None)` sends `CMSG_SELL_ITEM` with the vendor and item
+GUIDs. When `vendor` is omitted it chooses the nearest visible creature marked by
+the server's vendor NPC flag. The client accepts both error responses and a
+successful inventory/money update and records the observed sale in the journal.
+Creature observations include `is_vendor` so policies can query
+`g.nearby(is_vendor=True)` rather than hard-coding NPC names.
+
+Owned item observations include `durability`, `max_durability` and `broken`
+from the client's item update fields; `item_changed` journal events carry the
+same values. Creature observations also include `can_repair` from the server's
+repair NPC flag. `await client.repair_items(vendor=None)` sends
+`CMSG_REPAIR_ITEM` with a zero item GUID to repair every damaged item the server
+can afford, while `await client.repair_item(guid, vendor=None)` targets one
+owned item. Both require a visible repairer within 5 yards, wait for observed
+durability increases and coin spend, and return the repaired/remaining items
+and `money_spent`.
 
 When an item or container object appears, the client also sends the normal
 `CMSG_ITEM_QUERY_SINGLE` request once per item entry and caches the server's

@@ -157,6 +157,28 @@ def test_quest_dialog_rewards_keep_display_ids_and_correct_trailing_fields(offer
     assert client.quests[7]["objectives"] == objectives
 
 
+def test_quest_reward_completion_clears_the_cached_reward_dialog():
+    @dataclass
+    class QuestComplete:
+        quest_id: int
+        unknown: int = 3
+        experience_reward: int = 450
+        money_reward: int = 0
+        item_rewards: list = None
+
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.dialog = {
+        "kind": "offer_reward",
+        "guid": 123,
+        "quest_id": 21,
+        "choice_item_rewards": [],
+    }
+    client._on_SMSG_QUESTGIVER_QUEST_COMPLETE(
+        QuestComplete(quest_id=21, item_rewards=[])
+    )
+    assert client.dialog is None
+
+
 def test_quest_and_gossip_requests_round_trip_with_protocol_readers():
     async def scenario():
         examples = [

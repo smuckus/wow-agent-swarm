@@ -7,14 +7,16 @@ never accepted from the policy.
 
 from __future__ import annotations
 
+import asyncio
 import struct
+import time
 from dataclasses import dataclass
 
 import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
 from wowswarm.client.gameplay import guid_text, reason_name
-from wowswarm.client.objects import F
+from wowswarm.client.objects import UNIT_NPC_FLAG_REPAIR, UNIT_NPC_FLAG_VENDOR, F
 
 MAIN_BAG = 255
 PLAYER_INVENTORY_FIELD = int(F.PLAYER_FIELD_INV_HEAD)  # GUID pairs through slot 38
@@ -59,6 +61,27 @@ ITEM_CHANGE_FIELDS = {
     int(F.ITEM_MAXDURABILITY),
     *(int(F.ITEM_SPELL_CHARGES) + offset for offset in range(MAX_ITEM_SPELL_SLOTS)),
 }
+SELL_RESULT_REASONS = {
+    0: "sold",
+    1: "cant_find_item",
+    2: "cant_sell_item",
+    3: "cant_find_vendor",
+    4: "you_dont_own_that_item",
+    5: "unknown_sell_error",
+    6: "only_empty_bag",
+}
+
+
+def _item_wear(obj) -> dict:
+    """Client-observed durability for one owned item or container."""
+    max_durability = int(obj.fields.get(int(F.ITEM_MAXDURABILITY), 0) or 0)
+    durability = int(obj.fields.get(int(F.ITEM_DURABILITY), 0) or 0)
+    durability = max(0, min(durability, max_durability)) if max_durability > 0 else 0
+    return {
+        "durability": durability,
+        "max_durability": max_durability,
+        "broken": max_durability > 0 and durability == 0,
+    }
 
 
 def _unsigned(value) -> int:
@@ -112,6 +135,7 @@ class ItemQueryResponse:
     name1: str | None = None
     display_id: int | None = None
     quality: int | None = None
+    sell_price: int | None = None
     item_level: int | None = None
     required_level: int | None = None
     container_slots: int | None = None
@@ -148,10 +172,31 @@ class ItemQueryResponse:
             name1=names[0],
             display_id=fields[0],
             quality=fields[1],
+            sell_price=fields[4],
             item_level=fields[8],
             required_level=fields[9],
             container_slots=fields[19],
         )
+
+
+@dataclass(frozen=True)
+class SellItemResponse:
+    """1.12 SMSG_SELL_ITEM; a zero result is a successful sale."""
+
+    guid: int
+    item: int
+    result: int
+
+    @classmethod
+    def unpack(cls, body: bytes) -> SellItemResponse:
+        if len(body) != 17:
+            raise ValueError("invalid sell item response length")
+        guid, item, result = struct.unpack("<QQB", body)
+        return cls(guid=guid, item=item, result=result)
+
+    @property
+    def reason(self) -> str:
+        return SELL_RESULT_REASONS.get(self.result, "unknown_sell_error")
 
 
 class ItemMixin:
@@ -189,6 +234,30 @@ class ItemMixin:
                     return bag_slot, slot
         return None
 
+    def _bag_item_position(self, item_guid: int) -> tuple[int, int] | None:
+        """Find an item position that may be destroyed from the backpack or a bag."""
+        me = self.me
+        if me is None:
+            return None
+        for slot in BACKPACK_SLOTS:
+            field = PLAYER_INVENTORY_FIELD + slot * 2
+            if self._item_field_guid(me, field) == item_guid:
+                return MAIN_BAG, slot
+        for bag_slot in BAG_SLOTS:
+            field = PLAYER_INVENTORY_FIELD + bag_slot * 2
+            bag_guid = self._item_field_guid(me, field)
+            if not bag_guid:
+                continue
+            bag = self.objects.get(bag_guid)
+            if bag is None or bag.kind != "container":
+                continue
+            count = bag.fields.get(CONTAINER_NUM_SLOTS, 0)
+            for slot in range(min(count, MAX_BAG_SLOTS)):
+                container_field = CONTAINER_FIRST_SLOT + slot * 2
+                if self._item_field_guid(bag, container_field) == item_guid:
+                    return bag_slot, slot
+        return None
+
     @property
     def inventory(self) -> list[dict]:
         """Owned item observations, including the observed stack count."""
@@ -203,6 +272,7 @@ class ItemMixin:
                     "entry": obj.entry,
                     "type": obj.kind,
                     "count": count,
+                    **_item_wear(obj),
                 }
             )
         items.sort(key=lambda item: item["guid"])
@@ -234,6 +304,7 @@ class ItemMixin:
             "category": category,
             "subtype": subtype,
             "display_id": _unsigned(m.display_id),
+            "sell_price": _unsigned(getattr(m, "sell_price", 0)),
             "item_level": _unsigned(m.item_level),
             "required_level": _unsigned(m.required_level),
             "container_slots": min(_unsigned(m.container_slots), MAX_BAG_SLOTS),
@@ -329,6 +400,18 @@ class ItemMixin:
             entry=obj.entry,
             count=obj.fields.get(int(F.ITEM_STACK_COUNT), 0) or 1,
             flags=obj.fields.get(int(F.ITEM_FLAGS), 0),
+            **_item_wear(obj),
+        )
+
+    def _on_SMSG_SELL_ITEM(self, message) -> None:
+        raw_result = getattr(message, "result", 0)
+        result = int(getattr(raw_result, "value", raw_result))
+        self.journal.record(
+            "sell_item_result",
+            vendor=guid_text(int(getattr(message, "guid", 0) or 0)),
+            item=guid_text(int(getattr(message, "item", 0) or 0)),
+            result=result,
+            reason=SELL_RESULT_REASONS.get(result, "unknown_sell_error"),
         )
 
     async def use_item(self, item: int, target: int | None = None, spell_index: int = 0) -> dict:
@@ -408,3 +491,465 @@ class ItemMixin:
                 result=result,
             )
             return data
+
+    async def destroy_item(self, item: int, count: int | None = None) -> dict:
+        """Destroy part or all of an observed bag item after player confirmation."""
+        async with self._actions:
+            obj = self.objects.get(item)
+            if obj is None or obj.kind != "item":
+                return self._failure(
+                    "destroy_item", "item_not_in_bag", item=guid_text(item)
+                )
+            position = self._bag_item_position(item)
+            if position is None:
+                return self._failure(
+                    "destroy_item", "item_not_in_bag", item=guid_text(item)
+                )
+            stack_count = obj.fields.get(int(F.ITEM_STACK_COUNT), 0) or 1
+            if count is None:
+                amount = stack_count
+            elif (
+                isinstance(count, bool)
+                or not isinstance(count, int)
+                or not 1 <= count <= stack_count
+            ):
+                return self._failure(
+                    "destroy_item",
+                    "invalid_count",
+                    item=guid_text(item),
+                    count=count,
+                )
+            else:
+                amount = count
+            if self.conn is None:
+                return self._failure(
+                    "destroy_item", "not_connected", item=guid_text(item)
+                )
+            bag_index, bag_slot = position
+            self.journal.record(
+                "action_sent",
+                action="destroy_item",
+                item=guid_text(item),
+                count=amount,
+            )
+            self.conn.send(
+                packets.CMSG_DESTROYITEM,
+                packets.destroy_item(bag_index, bag_slot, amount),
+            )
+            await self.conn.drain()
+
+            def changed() -> bool:
+                current = self.objects.get(item)
+                if current is None:
+                    return True
+                current_count = current.fields.get(int(F.ITEM_STACK_COUNT), 0) or 1
+                return current_count < stack_count
+
+            if not await self.wait_until(changed, timeout=3.0):
+                return self._failure(
+                    "destroy_item", "no_inventory_update", item=guid_text(item)
+                )
+            self.journal.record(
+                "item_destroyed",
+                item=guid_text(item),
+                entry=obj.entry,
+                count=amount,
+            )
+            return {
+                "result": "destroyed",
+                "item": guid_text(item),
+                "entry": obj.entry,
+                "count": amount,
+            }
+
+    def _resolve_sell_vendor(self, vendor: int | None) -> tuple[object | None, dict | None]:
+        if self.position is None:
+            return None, self._failure("sell_item", "no_position")
+        if vendor is None:
+            candidates = [
+                obj
+                for obj in self.objects.nearby(self.position, 10.0, exclude=self.guid)
+                if obj.kind == "creature"
+                and int(obj.fields.get(int(F.UNIT_NPC_FLAGS), 0)) & UNIT_NPC_FLAG_VENDOR
+                and int(obj.fields.get(int(F.UNIT_HEALTH), 1)) > 0
+            ]
+            if not candidates:
+                return None, self._failure("sell_item", "vendor_not_visible")
+            return candidates[0], None
+        obj = self.objects.get(vendor)
+        if (
+            obj is None
+            or obj.kind != "creature"
+            or not (
+                int(obj.fields.get(int(F.UNIT_NPC_FLAGS), 0)) & UNIT_NPC_FLAG_VENDOR
+            )
+            or int(obj.fields.get(int(F.UNIT_HEALTH), 1)) <= 0
+        ):
+            return None, self._failure(
+                "sell_item", "vendor_not_visible", vendor=guid_text(vendor)
+            )
+        position = obj.current_position()
+        distance = self.position.distance_to(position) if position is not None else None
+        if distance is None or distance > 5.0:
+            return None, self._failure(
+                "sell_item",
+                "vendor_out_of_range",
+                vendor=guid_text(vendor),
+                distance_yards=round(distance, 1) if distance is not None else None,
+            )
+        return obj, None
+
+    async def sell_item(
+        self, item: int, vendor: int | None = None, count: int | None = None
+    ) -> dict:
+        """Sell part or all of an observed bag item to a nearby vendor."""
+        async with self._actions:
+            obj = self.objects.get(item)
+            if (
+                obj is None
+                or obj.kind not in ("item", "container")
+                or self._bag_item_position(item) is None
+            ):
+                return self._failure(
+                    "sell_item", "item_not_in_bag", item=guid_text(item)
+                )
+            vendor_obj, vendor_error = self._resolve_sell_vendor(vendor)
+            if vendor_error is not None or vendor_obj is None:
+                return vendor_error or self._failure("sell_item", "vendor_not_visible")
+            stack_count = obj.fields.get(int(F.ITEM_STACK_COUNT), 0) or 1
+            if count is None:
+                amount = stack_count
+            elif (
+                isinstance(count, bool)
+                or not isinstance(count, int)
+                or not 1 <= count <= stack_count
+            ):
+                return self._failure(
+                    "sell_item",
+                    "invalid_count",
+                    item=guid_text(item),
+                    count=count,
+                )
+            else:
+                amount = count
+            if self.conn is None:
+                return self._failure("sell_item", "not_connected", item=guid_text(item))
+
+            item_text = guid_text(item)
+            vendor_text = guid_text(vendor_obj.guid)
+            me_before = self.me
+            money_before = (
+                int(me_before.fields.get(int(F.PLAYER_FIELD_COINAGE), 0))
+                if me_before is not None
+                else 0
+            )
+            response: dict[str, int | str] = {}
+
+            def observe(event: dict) -> None:
+                if (
+                    event.get("kind") == "sell_item_result"
+                    and (
+                        event.get("item") == item_text
+                        or event.get("vendor") == vendor_text
+                    )
+                ):
+                    response["result"] = int(event.get("result") or 0)
+                    response["reason"] = str(event.get("reason") or "")
+
+            unsubscribe = self.journal.subscribe(observe)
+            try:
+                self.journal.record(
+                    "action_sent",
+                    action="sell_item",
+                    vendor=vendor_text,
+                    item=item_text,
+                    count=amount,
+                )
+                self.conn.send(
+                    packets.CMSG_SELL_ITEM,
+                    packets.sell_item(int(vendor_obj.guid), int(item), amount),
+                )
+                await self.conn.drain()
+                deadline = time.monotonic() + 3.0
+                sold = False
+                money_after = money_before
+                while time.monotonic() < deadline:
+                    if response and response.get("result") != 0:
+                        return self._failure(
+                            "sell_item",
+                            str(response.get("reason") or "sell_failed"),
+                            vendor=vendor_text,
+                            item=item_text,
+                            server_result=response.get("result"),
+                        )
+                    current = self.objects.get(item)
+                    current_count = (
+                        (current.fields.get(int(F.ITEM_STACK_COUNT), 0) or 1)
+                        if current is not None
+                        else 0
+                    )
+                    sold = current is None or current_count < stack_count
+                    me_after = self.me
+                    money_after = (
+                        int(me_after.fields.get(int(F.PLAYER_FIELD_COINAGE), 0))
+                        if me_after is not None
+                        else money_before
+                    )
+                    if sold or money_after > money_before or response.get("result") == 0:
+                        break
+                    await asyncio.sleep(0.05)
+                if response and response.get("result") != 0:
+                    return self._failure(
+                        "sell_item",
+                        str(response.get("reason") or "sell_failed"),
+                        vendor=vendor_text,
+                        item=item_text,
+                        server_result=response.get("result"),
+                    )
+                if not sold and money_after <= money_before and response.get("result") != 0:
+                    return self._failure(
+                        "sell_item",
+                        "no_inventory_update",
+                        vendor=vendor_text,
+                        item=item_text,
+                    )
+                money_received = max(0, money_after - money_before)
+                self.journal.record(
+                    "item_sold",
+                    vendor=vendor_text,
+                    item=item_text,
+                    entry=obj.entry,
+                    count=amount,
+                    money_received=money_received,
+                )
+                return {
+                    "result": "sold",
+                    "vendor": vendor_text,
+                    "item": item_text,
+                    "entry": obj.entry,
+                    "count": amount,
+                    "money_received": money_received,
+                }
+            finally:
+                unsubscribe()
+
+    def _resolve_repair_vendor(
+        self, vendor: int | None, action: str
+    ) -> tuple[object | None, dict | None]:
+        if self.position is None:
+            return None, self._failure(action, "no_position")
+
+        def is_repairer(obj) -> bool:
+            return (
+                obj.kind == "creature"
+                and bool(
+                    int(obj.fields.get(int(F.UNIT_NPC_FLAGS), 0))
+                    & UNIT_NPC_FLAG_REPAIR
+                )
+                and int(obj.fields.get(int(F.UNIT_HEALTH), 1)) > 0
+            )
+
+        if vendor is None:
+            candidates = [
+                obj
+                for obj in self.objects.nearby(self.position, 10.0, exclude=self.guid)
+                if is_repairer(obj)
+            ]
+            if not candidates:
+                return None, self._failure(action, "repairer_not_visible")
+            return candidates[0], None
+        obj = self.objects.get(vendor)
+        if obj is None or not is_repairer(obj):
+            return None, self._failure(
+                action, "repairer_not_visible", vendor=guid_text(vendor)
+            )
+        position = obj.current_position()
+        distance = self.position.distance_to(position) if position is not None else None
+        if distance is None or distance > 5.0:
+            return None, self._failure(
+                action,
+                "repairer_out_of_range",
+                vendor=guid_text(vendor),
+                distance_yards=round(distance, 1) if distance is not None else None,
+            )
+        return obj, None
+
+    def _owned_repair_targets(self) -> list[tuple[object, dict]]:
+        targets = []
+        for obj in self.objects.objects.values():
+            if obj.kind not in ("item", "container"):
+                continue
+            if self._item_position(obj.guid) is None:
+                continue
+            wear = _item_wear(obj)
+            if wear["max_durability"] > 0:
+                targets.append((obj, wear))
+        return targets
+
+    def _money(self) -> int:
+        me = self.me
+        return (
+            int(me.fields.get(int(F.PLAYER_FIELD_COINAGE), 0)) if me is not None else 0
+        )
+
+    async def _repair(
+        self, vendor: int | None, item: int | None, action: str
+    ) -> dict:
+        targets: list[tuple[object, dict]]
+        if item is not None:
+            obj = self.objects.get(item)
+            if (
+                obj is None
+                or obj.kind not in ("item", "container")
+                or self._item_position(item) is None
+            ):
+                return self._failure(action, "item_not_owned", item=guid_text(item))
+            wear = _item_wear(obj)
+            if wear["max_durability"] <= 0:
+                return self._failure(
+                    action,
+                    "not_repairable",
+                    item=guid_text(item),
+                    entry=obj.entry,
+                )
+            if wear["durability"] >= wear["max_durability"]:
+                return {
+                    "result": "already_repaired",
+                    "item": guid_text(item),
+                    "entry": obj.entry,
+                    **wear,
+                }
+            targets = [(obj, wear)]
+        else:
+            targets = [
+                (obj, wear)
+                for obj, wear in self._owned_repair_targets()
+                if wear["durability"] < wear["max_durability"]
+            ]
+            if not targets:
+                return {
+                    "result": "nothing_to_repair",
+                    "repaired": [],
+                    "repaired_count": 0,
+                    "remaining": [],
+                    "remaining_count": 0,
+                    "money_spent": 0,
+                }
+
+        vendor_obj, vendor_error = self._resolve_repair_vendor(vendor, action)
+        if vendor_error is not None or vendor_obj is None:
+            return vendor_error or self._failure(action, "repairer_not_visible")
+        if self.conn is None:
+            return self._failure(action, "not_connected")
+
+        vendor_text = guid_text(vendor_obj.guid)
+        item_text = guid_text(item) if item is not None else None
+        before = {obj.guid: dict(wear) for obj, wear in targets}
+        money_before = self._money()
+        sent = {"action": action, "vendor": vendor_text, "target_count": len(targets)}
+        if item_text is not None:
+            sent["item"] = item_text
+        self.journal.record("action_sent", **sent)
+        self.conn.send(
+            packets.CMSG_REPAIR_ITEM,
+            packets.repair_item(int(vendor_obj.guid), int(item) if item is not None else 0),
+        )
+        await self.conn.drain()
+
+        deadline = time.monotonic() + 3.0
+        last_state = None
+        last_change_at = None
+        repaired_any = False
+        while time.monotonic() < deadline:
+            state = {}
+            for guid, wear in before.items():
+                current = self.objects.get(guid)
+                state[guid] = _item_wear(current) if current is not None else dict(wear)
+            signature = tuple(
+                (guid, wear["durability"]) for guid, wear in sorted(state.items())
+            )
+            if signature != last_state:
+                last_state = signature
+                if any(
+                    state[guid]["durability"] > wear["durability"]
+                    for guid, wear in before.items()
+                ):
+                    repaired_any = True
+                    last_change_at = time.monotonic()
+            if all(
+                state[guid]["durability"] >= wear["max_durability"]
+                for guid, wear in before.items()
+            ):
+                break
+            if (
+                repaired_any
+                and last_change_at is not None
+                and time.monotonic() - last_change_at >= 0.25
+            ):
+                break
+            await asyncio.sleep(0.05)
+
+        money_after = self._money()
+        money_spent = max(0, money_before - money_after)
+        repaired = []
+        remaining = []
+        for obj, wear_before in targets:
+            current = self.objects.get(obj.guid)
+            wear = _item_wear(current) if current is not None else dict(wear_before)
+            entry = {
+                "item": guid_text(obj.guid),
+                "entry": obj.entry,
+                **wear,
+            }
+            if wear["durability"] > wear_before["durability"]:
+                repaired.append(entry)
+            if wear["durability"] < wear["max_durability"]:
+                remaining.append(entry)
+
+        if not repaired:
+            failure = self._failure(
+                action,
+                "no_repair_update",
+                vendor=vendor_text,
+                remaining_count=len(remaining),
+                money=money_after,
+            )
+            if item_text is not None:
+                failure["item"] = item_text
+            return failure
+
+        result = "repaired" if not remaining else "partial"
+        self.journal.record(
+            "items_repaired",
+            vendor=vendor_text,
+            item=item_text,
+            repaired_count=len(repaired),
+            remaining_count=len(remaining),
+            money_spent=money_spent,
+        )
+        data = {
+            "result": result,
+            "vendor": vendor_text,
+            "money_spent": money_spent,
+            "repaired": repaired[:20],
+            "repaired_count": len(repaired),
+            "remaining": remaining[:20],
+            "remaining_count": len(remaining),
+        }
+        if item_text is not None:
+            final = next(
+                (entry for entry in repaired if entry["item"] == item_text),
+                repaired[0],
+            )
+            data.update(final)
+        return data
+
+    async def repair_items(self, vendor: int | None = None) -> dict:
+        """Repair all damaged owned items at a nearby repair-capable NPC."""
+        async with self._actions:
+            return await self._repair(vendor, None, "repair_items")
+
+    async def repair_item(self, item: int, vendor: int | None = None) -> dict:
+        """Repair one owned item at a nearby repair-capable NPC."""
+        async with self._actions:
+            return await self._repair(vendor, item, "repair_item")

@@ -43,6 +43,50 @@ async def policy(g, n):
     assert [e["message"] for e in client.journal.query(["policy_log"])] == report.logs
 
 
+def test_policy_runtime_exposes_vendor_discovery_and_sell_item():
+    from wowswarm.client.objects import F, Position, WorldObject
+
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.guid = 1
+    client.position = Position(0, 0, 0)
+    client.objects.objects[1] = WorldObject(1, "player")
+    client.objects.objects[2] = WorldObject(
+        2,
+        "creature",
+        fields={F.UNIT_NPC_FLAGS: 16388, F.UNIT_HEALTH: 100, F.UNIT_MAXHEALTH: 100},
+        position=Position(3, 0, 0),
+        name="Vendor",
+    )
+    g = GameAPI(client)
+    report = asyncio.run(
+        run_policy(
+            g,
+            """
+async def policy(g):
+    vendor = g.nearest(is_vendor=True, radius=5)
+    repairer = g.nearest(can_repair=True, radius=5)
+    result = await g.sell_item('0x4000000000000010', vendor=vendor)
+    repair = await g.repair_items(vendor=repairer)
+    return {
+        'visible': [unit['name'] for unit in g.visible_vendors],
+        'repairers': [unit['name'] for unit in g.visible_repairers],
+        'vendor': vendor,
+        'repairer': repairer,
+        'sale': result,
+        'repair': repair,
+    }
+""",
+        )
+    )
+    assert report.reason == "finished"
+    assert report.result["visible"] == ["Vendor"]
+    assert report.result["repairers"] == ["Vendor"]
+    assert report.result["vendor"]["is_vendor"] is True
+    assert report.result["repairer"]["can_repair"] is True
+    assert report.result["sale"]["reason"] == "item_not_in_bag"
+    assert report.result["repair"]["result"] == "nothing_to_repair"
+
+
 def test_errors_show_only_the_policys_own_traceback():
     report, _ = run("async def policy(g):\n    x = 1\n    return x / 0\n")
     assert report.reason == "error"
@@ -102,6 +146,18 @@ def test_runaway_policies_are_stopped():
 def test_system_exit_is_a_policy_error():
     report, _ = run("async def policy(g):\n    raise SystemExit(3)\n")
     assert report.reason == "error" and "SystemExit" in report.error
+
+
+def test_policy_can_observe_its_remaining_time_budget():
+    report, _ = run(
+        "async def policy(g):\n"
+        "    before = g.time_remaining\n"
+        "    await g.sleep(0.05)\n"
+        "    return {'before': before, 'after': g.time_remaining}\n",
+        timeout=5,
+    )
+    assert report.reason == "finished"
+    assert 0 < report.result["after"] < report.result["before"] <= 5
 
 
 def test_interrupt_ends_the_policy_and_keeps_its_logs():

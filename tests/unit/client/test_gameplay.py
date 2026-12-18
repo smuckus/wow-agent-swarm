@@ -428,3 +428,81 @@ def test_attack_sensitive_move_stops_at_the_server_reported_attack():
         assert struct.unpack_from("<I", sent[-1][1])[0] == packets.MOVEFLAG_NONE
 
     asyncio.run(scenario())
+
+
+def test_move_to_rejects_dead_body_but_allows_released_ghost():
+    async def scenario():
+        client = client_with_unit()
+        client.map_id = 389
+        client.run_speed = 1000.0
+        me = WorldObject(
+            1,
+            "player",
+            fields={F.UNIT_HEALTH: 0, F.PLAYER_FLAGS: 0},
+        )
+        client.objects.objects[1] = me
+        sent = []
+
+        class Connection:
+            def send(self, opcode, body):
+                sent.append((opcode, body))
+
+            async def drain(self):
+                pass
+
+        client.conn = Connection()
+
+        dead_result = await client.move_to(20, 0, 0, pathfind=False)
+
+        assert dead_result == {"result": "failed", "reason": "dead"}
+        assert sent == []
+        assert client.position.rounded() == {"x": 0.0, "y": 0.0, "z": 0.0, "o": 0.0}
+        assert client.journal.query(["move_failed"])[-1]["reason"] == "dead"
+
+        me.fields[F.PLAYER_FLAGS] = 0x10
+        ghost_result = await client.move_to(20, 0, 0, pathfind=False)
+
+        assert ghost_result["result"] == "arrived"
+        assert sent
+
+    asyncio.run(scenario())
+
+
+def test_move_to_can_stop_at_a_bounded_path_distance():
+    from wowswarm.navigation import Path
+
+    async def scenario():
+        client = client_with_unit()
+        client.map_id = 389
+        client.position = Position(0, 0, 0)
+        client.run_speed = 1000.0
+        sent = []
+
+        class Connection:
+            def send(self, opcode, body):
+                sent.append((opcode, body))
+
+            async def drain(self):
+                pass
+
+        class Navigator:
+            async def apath(self, *args, **kwargs):
+                return Path(
+                    "complete",
+                    points=[(0, 0, 0), (50, 0, 0), (100, 0, 0), (150, 0, 0)],
+                    length=150.0,
+                )
+
+        client.conn = Connection()
+        client.navigator = Navigator()
+
+        result = await client.move_to(150, 0, 0, max_yards=120)
+
+        assert result["result"] == "partial"
+        assert result["stopped"] == "step_limit"
+        assert result["planned_path_yards"] == 150.0
+        assert result["remaining_yards"] == 30.0
+        assert client.position.x == pytest.approx(120.0)
+        assert sent[-1][0] == packets.MSG_MOVE_STOP
+
+    asyncio.run(scenario())

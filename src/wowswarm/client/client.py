@@ -50,6 +50,18 @@ RACES = {m.name.lower(): m.value for m in wm.Race}
 CLASSES = {m.name.lower(): m.value for m in wm.Class}
 GENDERS = {"male": 0, "female": 1}
 
+
+def _guid_int(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            return int(text, 16) if text.lower().startswith("0x") else int(text)
+        except ValueError:
+            return None
+    return None
+
 PING_INTERVAL_S = 30.0
 HEARTBEAT_INTERVAL_S = 0.5
 MOVEMENT_SETTLE_S = 1.0  # see _let_movement_land
@@ -60,6 +72,30 @@ TURN_THRESHOLD = math.radians(3)  # smaller heading changes along a path are not
 def _angle_between(a: float, b: float) -> float:
     d = abs(a - b) % (2 * math.pi)
     return min(d, 2 * math.pi - d)
+
+
+def _limit_polyline(
+    points: list[tuple[float, float, float]], max_yards: float
+) -> tuple[list[tuple[float, float, float]], float]:
+    """Trim a route to at most ``max_yards`` of horizontal travel."""
+    total = sum(math.dist(a[:2], b[:2]) for a, b in itertools.pairwise(points))
+    if total <= max_yards + 0.5:
+        return list(points), total
+    limited = [points[0]]
+    travelled = 0.0
+    for a, b in itertools.pairwise(points):
+        segment = math.dist(a[:2], b[:2])
+        if segment <= 0:
+            continue
+        if travelled + segment >= max_yards:
+            fraction = min(1.0, max(0.0, (max_yards - travelled) / segment))
+            limited.append(
+                tuple(a[index] + (b[index] - a[index]) * fraction for index in range(3))
+            )
+            break
+        limited.append(b)
+        travelled += segment
+    return limited, total
 
 
 DEFAULT_RUN_SPEED = 7.0
@@ -99,6 +135,7 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         self._tasks: list[asyncio.Task] = []
         self._cinematic: asyncio.Task | None = None
         self._last_movement_at = -math.inf  # time.monotonic() of the last movement message
+        self._last_combat_action_at = -math.inf
         self._interrupt_movement_on_attack = False
         self._move_interrupted_locally = False
         self._waiters: list[tuple[Callable[[Packet], bool], asyncio.Future]] = []
@@ -124,6 +161,10 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         return int(time.monotonic() * 1000) & 0xFFFFFFFF or 1
 
     async def connect(self) -> None:
+        # A failed/aborted login can leave the socket and closed flag behind; make
+        # reconnect attempts reuse the same client cleanly.
+        self.journal.reopen()
+        self.closed.clear()
         s = self.settings
         self.session = await login(
             s.host, s.realmd_port, self.account, self.password, client_dir=s.client_dir
@@ -415,6 +456,7 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
                         wm.UpdateMaskValue.UNIT_POWER4,
                         wm.UpdateMaskValue.UNIT_FLAGS,
                         wm.UpdateMaskValue.UNIT_DYNAMIC_FLAGS,
+                        wm.UpdateMaskValue.UNIT_NPC_FLAGS,
                     }
                     if changed.keys() & keys:
                         self.journal.record("unit_changed", guid=f"0x{obj.guid:016X}", **stats)
@@ -626,6 +668,8 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
             "language": m.language.name.lower(),
             "message": m.message,
         }
+        if m.channel_name:
+            event["channel"] = m.channel_name
         if sender:
             event["sender_guid"] = f"0x{sender:016X}"
         if name:
@@ -735,6 +779,32 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
             observations.append(self._describe_nearby(obj))
         return observations
 
+    def recent_attacker_guids(self, *, window_seconds: float = 600.0) -> set[int]:
+        """Return units observed attacking this character in the recent journal."""
+        if self.guid is None:
+            return set()
+        own = _guid_int(self.guid)
+        since = time.time() - max(1.0, window_seconds)
+        attackers: set[int] = set()
+        for event in self.journal.query(
+            (
+                "attack_started",
+                "melee",
+                "spell_damage",
+                "unexpected_attack_interrupted",
+            ),
+            since=since,
+        ):
+            attacker = _guid_int(event.get("attacker"))
+            if attacker is None or attacker == own:
+                continue
+            if event.get("kind") != "unexpected_attack_interrupted":
+                target = _guid_int(event.get("target"))
+                if target != own:
+                    continue
+            attackers.add(attacker)
+        return attackers
+
     def observe(self, guid: int) -> dict | None:
         obj = self.objects.get(guid)
         if obj is None or obj.kind not in WORLD_KINDS:
@@ -776,6 +846,53 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         await self.conn.drain()
         self.journal.record("said", message=message)
 
+    async def join_channel(
+        self, channel: str, password: str = "", timeout: float = 5.0
+    ) -> None:
+        """Join a custom chat channel and wait for the server's join result."""
+        assert self.conn is not None
+        accepted = {
+            wm.ChatNotify.YOU_JOINED_NOTICE,
+            wm.ChatNotify.PLAYER_ALREADY_MEMBER_NOTICE,
+        }
+        failed = {
+            wm.ChatNotify.WRONG_PASSWORD_NOTICE,
+            wm.ChatNotify.WRONG_FACTION_NOTICE,
+            wm.ChatNotify.BANNED_NOTICE,
+            wm.ChatNotify.INVALID_NAME_NOTICE,
+        }
+        packet = await self._request(
+            packets.CMSG_JOIN_CHANNEL,
+            packets.join_channel(channel, password),
+            lambda p: (
+                p.name == "SMSG_CHANNEL_NOTIFY"
+                and p.message.channel_name.lower() == channel.lower()
+                and p.message.notify_type in accepted | failed
+            ),
+            timeout,
+        )
+        if packet.message.notify_type in failed:
+            raise ClientError(
+                f"could not join channel {channel!r}: {packet.message.notify_type.name}"
+            )
+        self.journal.record("channel_joined", channel=channel)
+
+    async def send_channel_message(
+        self,
+        channel: str,
+        message: str,
+        language: int | None = None,
+    ) -> None:
+        """Send one message to an already-joined custom chat channel."""
+        assert self.conn is not None
+        if language is None:
+            language = packets.default_language(self.race)
+        self.conn.send(
+            packets.CMSG_MESSAGECHAT,
+            packets.channel_message(channel, message, language),
+        )
+        await self.conn.drain()
+
     def _interrupt_movement_on_incoming_attack(self, target: int) -> None:
         """Stop an attack-sensitive route when combat reaches this nearby group."""
         if not self._interrupt_movement_on_attack:
@@ -812,9 +929,11 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         z: float,
         pathfind: bool = True,
         stop_on_attack: bool = False,
+        max_yards: float | None = None,
     ) -> dict:
         """Run to (x, y, z) the way a real client does: start, a heartbeat every 0.5 s,
-        a facing update at each turn, stop.
+        a facing update at each turn, stop. ``max_yards`` bounds a pathfind route to
+        one safe travel segment and reports the remaining planned path.
 
         With `pathfind` the route comes from the navigation service and follows the
         ground; without it the client runs in a straight line (only safe on flat,
@@ -822,12 +941,23 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         at the closest reachable point), "no_path", "failed" or "interrupted".
         """
         async with self._moving:
+            goal = Position(x, y, z)
+            if self.dead and not self.ghost:
+                return self._move_failed(goal, "failed", "dead")
             assert self.conn is not None and self.position is not None and self.map_id is not None
             start = (self.position.x, self.position.y, self.position.z)
-            goal = Position(x, y, z)
+            if max_yards is not None and (
+                isinstance(max_yards, bool)
+                or not isinstance(max_yards, (int, float))
+                or not math.isfinite(max_yards)
+                or max_yards <= 0
+            ):
+                return self._move_failed(goal, "failed", "invalid_max_yards")
             if self.position.distance_to(goal) <= 1.0:
                 return {"result": "arrived", "position": self.position.rounded()}
             status = "complete"
+            step_limited = False
+            planned_total = 0.0
             if pathfind:
                 if self.navigator is None:
                     return self._move_failed(goal, "failed", "no navigation service configured")
@@ -839,14 +969,30 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
                     return self._move_failed(goal, "no_path", path.reason or "no route")
                 points = [start, *path.points[1:]]
                 status = path.status
+                if max_yards is not None:
+                    limited, planned_total = _limit_polyline(points, float(max_yards))
+                    if planned_total > float(max_yards) + 0.5:
+                        points = limited
+                        step_limited = True
+                        status = "partial"
             else:
                 points = [start, (x, y, z)]
             previous = self._interrupt_movement_on_attack
             self._interrupt_movement_on_attack = stop_on_attack
             try:
-                result = await self._follow(points, goal)
+                result = await self._follow(points, Position(*points[-1]))
             finally:
                 self._interrupt_movement_on_attack = previous
+            if step_limited:
+                result["requested_goal"] = goal.rounded()
+                result["planned_path_yards"] = round(planned_total, 1)
+                if result["result"] == "arrived":
+                    result["result"] = "partial"
+                    result["stopped"] = "step_limit"
+                    result["max_yards"] = round(float(max_yards), 1)
+                    result["remaining_yards"] = round(
+                        max(0.0, planned_total - float(max_yards)), 1
+                    )
             if result["result"] == "arrived" and status == "partial":
                 result["result"] = "partial"
             return result

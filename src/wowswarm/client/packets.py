@@ -21,6 +21,7 @@ CMSG_ITEM_QUERY_SINGLE = 0x056
 CMSG_GAMEOBJECT_QUERY = 0x05E
 CMSG_CREATURE_QUERY = 0x060
 CMSG_MESSAGECHAT = 0x095
+CMSG_JOIN_CHANNEL = 0x097
 MSG_MOVE_START_FORWARD = 0x0B5
 MSG_MOVE_STOP = 0x0B7
 MSG_MOVE_TELEPORT_ACK = 0x0C7
@@ -43,12 +44,15 @@ CMSG_AUTH_SESSION = 0x1ED
 CMSG_SET_ACTIVE_MOVER = 0x26A
 CMSG_COMPLETE_CINEMATIC = 0x0FC
 CMSG_USE_ITEM = 0x0AB
+CMSG_DESTROYITEM = 0x111
 CMSG_GROUP_INVITE = 0x06E
 CMSG_GROUP_ACCEPT = 0x072
 CMSG_GROUP_DECLINE = 0x073
 CMSG_REQUEST_PARTY_MEMBER_STATS = 0x27F
 MSG_RAID_TARGET_UPDATE = 0x321
 CMSG_AUTOSTORE_LOOT_ITEM = 0x108
+CMSG_SELL_ITEM = 0x1A0
+CMSG_REPAIR_ITEM = 0x2A8
 CMSG_CAST_SPELL = 0x12E
 CMSG_SET_SELECTION = 0x13D
 CMSG_ATTACKSWING = 0x141
@@ -82,6 +86,8 @@ CMSG_MAIL_RETURN_TO_SENDER = 0x248
 CMSG_MAIL_DELETE = 0x249
 
 CHAT_SAY = 0x00
+CHAT_CHANNEL = 0x0E
+LANG_UNIVERSAL = 0
 LANG_ORCISH = 1
 LANG_COMMON = 7
 
@@ -166,6 +172,19 @@ def use_item(
     )
 
 
+def destroy_item(bag_index: int, bag_slot: int, amount: int = 1) -> bytes:
+    # 1.12 sends six bytes; the trailing three fields are reserved zeroes.
+    return struct.pack("<BBBBBB", bag_index, bag_slot, amount, 0, 0, 0)
+
+
+def sell_item(vendor: int, item: int, amount: int = 1) -> bytes:
+    return struct.pack("<QQB", vendor, item, amount)
+
+
+def repair_item(vendor: int, item: int = 0) -> bytes:
+    return struct.pack("<QQ", vendor, item)
+
+
 def quest_at(guid: int, quest: int) -> bytes:
     return struct.pack("<QI", guid, quest)
 
@@ -212,6 +231,18 @@ def gameobject_query(entry: int, guid: int) -> bytes:
 
 def say(message: str, language: int) -> bytes:
     return struct.pack("<II", CHAT_SAY, language) + cstring(message)
+
+
+def join_channel(channel: str, password: str = "") -> bytes:
+    return cstring(channel) + cstring(password)
+
+
+def channel_message(channel: str, message: str, language: int = LANG_COMMON) -> bytes:
+    return (
+        struct.pack("<II", CHAT_CHANNEL, language)
+        + cstring(channel)
+        + cstring(message)
+    )
 
 
 def ping(sequence: int, latency_ms: int) -> bytes:

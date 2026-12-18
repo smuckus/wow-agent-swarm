@@ -25,6 +25,8 @@ WORLD_KINDS = {"creature", "player", "gameobject", "dynamicobject", "corpse"}
 GAMEOBJECT_TYPE_ID = 0x15  # 1.12 update field, missing from the generated mask enum
 PLAYER_FLAGS_GHOST = 0x10
 UNIT_DYNFLAG_LOOTABLE = 0x01
+UNIT_NPC_FLAG_VENDOR = 0x04
+UNIT_NPC_FLAG_REPAIR = 0x4000
 
 
 def as_float(raw: int) -> float:
@@ -123,6 +125,13 @@ class WorldObject:
             if origin is not None:
                 info["distance"] = round(origin.distance_to(pos), 1)
         info.update(self.unit_stats())
+        if self.is_unit:
+            info["is_vendor"] = bool(
+                int(info.get("npc_flags") or 0) & UNIT_NPC_FLAG_VENDOR
+            )
+            info["can_repair"] = bool(
+                int(info.get("npc_flags") or 0) & UNIT_NPC_FLAG_REPAIR
+            )
         if self.is_unit and F.UNIT_HEALTH in self.fields:
             info["alive"] = info["health"] > 0
             info["lootable"] = not info["alive"] and bool(

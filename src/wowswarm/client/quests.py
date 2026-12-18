@@ -40,10 +40,24 @@ def questgiver_marker(status: str) -> str:
 
 
 _SPEAK_WITH = re.compile(
-    r"\b(?:(?:speak with|talk to|return to)|deliver\s+[^.,;:]+?\s+to)\s+"
-    r"([A-Z][A-Za-z' -]+?)(?=[.,;:]|$)",
-    re.IGNORECASE,
+    r"\b(?i:(?:speak with|speak to|talk to|return to|report to|seek out|find|locate|"
+    r"look for|meet)|(?:deliver|take|bring)\s+[^.,;:]+?\s+to)\s+"
+    r"(?:(?i:the\s+)?[A-Za-z]+\s+(?i:known as|named)\s+)?"
+    r"([A-Z][A-Za-z'\" -]+?)"
+    r"(?=\s+(?i:inside|in|at|near|outside|by|on|beside|within|between)\b|[.,;:]|$)",
 )
+
+_NPC_NEEDS_YOU = re.compile(
+    r"^\s*([A-Z][A-Za-z'\" .-]+?)\s+(?:needs|wants|asks)\s+you\b"
+)
+
+_DELIVERY_OBJECTIVE = re.compile(r"^\s*(?:take|deliver|bring)\b", re.IGNORECASE)
+
+
+def is_delivery_quest(info: dict) -> bool:
+    """Whether the quest objective is to carry a supplied item to another NPC."""
+    text = info.get("objective_text")
+    return isinstance(text, str) and bool(_DELIVERY_OBJECTIVE.match(text))
 
 
 def quest_target_summary(info: dict) -> dict:
@@ -76,15 +90,95 @@ def quest_target_summary(info: dict) -> dict:
     for part in [text, *objective_lines]:
         if part:
             speak_with.extend(match.strip() for match in _SPEAK_WITH.findall(part))
+            match = _NPC_NEEDS_YOU.match(part)
+            if match:
+                speak_with.append(match.group(1).strip())
+    speak_with = list(dict.fromkeys(speak_with))
+    lowered_text = text.strip().casefold()
+    if not speak_with:
+        speak_with_role = ""
+    elif kill_targets:
+        speak_with_role = "turn_in"
+    elif item_targets:
+        deliver_now = lowered_text.startswith(("deliver ", "take "))
+        speak_with_role = "objective" if deliver_now else "turn_in"
+    elif "then return" in lowered_text or "before returning" in lowered_text:
+        speak_with_role = "turn_in"
+    elif lowered_text.startswith(
+        (
+            "seek ",
+            "find ",
+            "locate ",
+            "look for ",
+            "speak with ",
+            "speak to ",
+            "talk to ",
+            "meet ",
+            "report to ",
+        )
+    ):
+        speak_with_role = "objective"
+    else:
+        speak_with_role = "turn_in"
     return {
         "objective_text": text,
         "objective_lines": objective_lines,
-        "speak_with": list(dict.fromkeys(speak_with)),
+        "speak_with": speak_with,
+        "speak_with_role": speak_with_role,
         "kill_creature_ids": list(dict.fromkeys(item["creature_id"] for item in kill_targets)),
         "kill_targets": kill_targets,
         "required_item_ids": list(dict.fromkeys(item["item_id"] for item in item_targets)),
         "item_targets": item_targets,
     }
+
+
+def observed_quest_counts(status: dict, info: dict, inventory: list[dict]) -> list[int]:
+    """Combine server kill counters with owned stacks for item objectives."""
+    counts = [int(count or 0) for count in (status.get("counts") or [])[:4]]
+    while len(counts) < 4:
+        counts.append(0)
+    if is_delivery_quest(info):
+        return counts
+    objectives = info.get("objectives")
+    if not isinstance(objectives, list):
+        return counts
+    for index, objective in enumerate(objectives[:4]):
+        if not isinstance(objective, dict):
+            continue
+        item_required = int(objective.get("required_item_count") or 0)
+        item_id = int(objective.get("required_item_id") or 0)
+        if not item_required or not item_id:
+            continue
+        owned = sum(
+            int(item.get("count") or 0)
+            for item in inventory
+            if int(item.get("entry") or 0) == item_id
+        )
+        counts[index] = max(counts[index], min(owned, item_required))
+    return counts
+
+
+def quest_objectives_satisfied(status: dict, info: dict, inventory: list[dict]) -> bool:
+    """Whether every kill and item requirement in a known quest is satisfied."""
+    objectives = info.get("objectives")
+    if not isinstance(objectives, list):
+        return False
+    counts = observed_quest_counts(status, info, inventory)
+    has_requirement = False
+    for index, objective in enumerate(objectives[:4]):
+        if not isinstance(objective, dict):
+            continue
+        kill_required = int(objective.get("kill_count") or 0)
+        if kill_required > 0:
+            has_requirement = True
+            if counts[index] < kill_required:
+                return False
+        item_required = int(objective.get("required_item_count") or 0)
+        if item_required > 0:
+            has_requirement = True
+            if counts[index] < item_required:
+                return False
+    return has_requirement
 
 
 def observation(value):
@@ -538,6 +632,7 @@ class QuestMixin:
         self.journal.record("questgiver_status", guid=m.guid, status=status)
 
     def _on_SMSG_QUESTGIVER_QUEST_COMPLETE(self, m):
+        self.dialog = None
         self.journal.record("quest_rewarded", **observation(m))
 
     def _on_SMSG_LOG_XPGAIN(self, m):

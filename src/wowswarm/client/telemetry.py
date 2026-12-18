@@ -10,6 +10,7 @@ import time
 from urllib.parse import urlsplit
 
 from wowswarm.client.objects import F
+from wowswarm.client.quests import observed_quest_counts, quest_objectives_satisfied
 
 
 def snapshot(client) -> dict:
@@ -17,6 +18,7 @@ def snapshot(client) -> dict:
     me = client.objects.get(client.guid)
     fields = me.fields if me else {}
     quests = []
+    inventory = client.inventory
     # Reuse the client's already-observed quest log. This sends no game requests.
     for entry in client.quest_log.values():
         quest = dict(entry)
@@ -65,6 +67,9 @@ def snapshot(client) -> dict:
                 )
             if normalized_objectives:
                 quest["objectives"] = normalized_objectives
+        quest["counts"] = observed_quest_counts(quest, known, inventory)
+        if quest_objectives_satisfied(quest, known, inventory):
+            quest["complete"] = True
         quests.append(quest)
     data = {
         "guid": str(client.guid),
@@ -82,6 +87,8 @@ def snapshot(client) -> dict:
         "quests": quests,
         "inventory": client.inventory_view,
     }
+    if isinstance(getattr(client, "inference_stream", None), dict):
+        data["inference"] = copy.deepcopy(client.inference_stream)
     if isinstance(getattr(client, "agent_status", None), dict):
         data["agent"] = copy.deepcopy(client.agent_status)
     return data
@@ -143,6 +150,24 @@ def _strip_quest_details(quests: list[dict]) -> list[dict]:
     ]
 
 
+def _compact_inference(inference: dict) -> dict:
+    def compact_entry(entry, limit: int):
+        if not isinstance(entry, dict):
+            return entry
+        compact = dict(entry)
+        if isinstance(compact.get("text"), str):
+            compact["text"] = compact["text"][-limit:]
+        return compact
+
+    return {
+        "active": compact_entry(inference.get("active"), 1500),
+        "recent": [
+            compact_entry(entry, 800)
+            for entry in (inference.get("recent") or [])[-2:]
+        ],
+    }
+
+
 async def publish(url: str, report: dict) -> None:
     """One bounded HTTP exchange. No report queue, retries, or lingering writes."""
     endpoint = urlsplit(url)
@@ -171,11 +196,17 @@ async def publish(url: str, report: dict) -> None:
     if len(body) > 32768 and isinstance(outgoing.get("quests"), list):
         outgoing["quests"] = _compact_quests(outgoing["quests"])
         body = _encode(outgoing)
+    if len(body) > 32768 and isinstance(outgoing.get("inference"), dict):
+        outgoing["inference"] = _compact_inference(outgoing["inference"])
+        body = _encode(outgoing)
     if len(body) > 32768 and outgoing.get("inventory") is not None:
         outgoing["inventory"] = None
         body = _encode(outgoing)
     if len(body) > 32768 and isinstance(outgoing.get("quests"), list):
         outgoing["quests"] = _strip_quest_details(outgoing["quests"])
+        body = _encode(outgoing)
+    if len(body) > 32768 and outgoing.get("inference") is not None:
+        outgoing["inference"] = None
         body = _encode(outgoing)
     if len(body) > 32768:
         raise ValueError("telemetry report exceeds 32 KiB")

@@ -5,7 +5,7 @@ import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
 from wowswarm.client.client import HeadlessClient
-from wowswarm.client.items import ItemQueryResponse
+from wowswarm.client.items import ItemQueryResponse, SellItemResponse
 from wowswarm.client.objects import F, Position, WorldObject
 from wowswarm.config import ServerSettings
 from wowswarm.policy import GameAPI
@@ -40,7 +40,11 @@ def item_client():
     client.objects.objects[nested] = WorldObject(
         nested, "item", {F.OBJECT_ENTRY: 159, F.ITEM_STACK_COUNT: 5}
     )
-    client.objects.objects[equipment] = WorldObject(equipment, "item", {F.OBJECT_ENTRY: 25})
+    client.objects.objects[equipment] = WorldObject(
+        equipment,
+        "item",
+        {F.OBJECT_ENTRY: 25, F.ITEM_DURABILITY: 7, F.ITEM_MAXDURABILITY: 20},
+    )
     return client, backpack, nested, equipment
 
 
@@ -58,16 +62,163 @@ def test_use_item_packet_round_trips_without_and_with_a_unit_target():
     asyncio.run(scenario())
 
 
+def test_repair_items_discovers_repairer_and_waits_for_durability_and_money():
+    async def scenario():
+        client, backpack, _, equipment = item_client()
+        client.objects.get(backpack).fields[int(F.ITEM_DURABILITY)] = 10
+        client.objects.get(backpack).fields[int(F.ITEM_MAXDURABILITY)] = 20
+        client.objects.get(equipment).fields[int(F.ITEM_DURABILITY)] = 0
+        client.objects.get(equipment).fields[int(F.ITEM_MAXDURABILITY)] = 20
+        client.objects.get(1).fields[int(F.PLAYER_FIELD_COINAGE)] = 35
+        repairer = WorldObject(
+            0x4000000000000020,
+            "creature",
+            {F.UNIT_NPC_FLAGS: 0x4000, F.UNIT_HEALTH: 100, F.UNIT_MAXHEALTH: 100},
+            position=Position(3, 0, 0),
+            name="Smith",
+        )
+        client.objects.objects[repairer.guid] = repairer
+        sent = []
+
+        def send(opcode, body):
+            sent.append((opcode, body))
+            assert body == packets.repair_item(repairer.guid, 0)
+            client.objects.get(backpack).fields[int(F.ITEM_DURABILITY)] = 20
+            client.objects.get(equipment).fields[int(F.ITEM_DURABILITY)] = 20
+            client.objects.get(1).fields[int(F.PLAYER_FIELD_COINAGE)] = 10
+
+        async def drain():
+            return None
+
+        client.conn = SimpleNamespace(send=send, drain=drain)
+        g = GameAPI(client)
+        assert [unit["name"] for unit in g.visible_repairers] == ["Smith"]
+        assert [unit["name"] for unit in g.nearby(can_repair=True)] == ["Smith"]
+
+        result = await g.repair_items()
+
+        assert result["result"] == "repaired"
+        assert result["vendor"] == "0x4000000000000020"
+        assert result["repaired_count"] == 2 and result["remaining_count"] == 0
+        assert result["money_spent"] == 25
+        assert {item["entry"] for item in result["repaired"]} == {25, 117}
+        assert all(item["durability"] == 20 for item in result["repaired"])
+        assert all(item["broken"] is False for item in result["repaired"])
+        assert sent == [(packets.CMSG_REPAIR_ITEM, packets.repair_item(repairer.guid, 0))]
+        assert client.journal.query(["items_repaired"])[-1]["money_spent"] == 25
+
+    asyncio.run(scenario())
+
+
+def test_repair_item_reports_range_equipment_and_no_op_results():
+    async def scenario():
+        client, backpack, _, equipment = item_client()
+        client.objects.get(equipment).fields[int(F.ITEM_DURABILITY)] = 0
+        client.objects.get(equipment).fields[int(F.ITEM_MAXDURABILITY)] = 20
+        client.objects.get(1).fields[int(F.PLAYER_FIELD_COINAGE)] = 15
+        repairer = WorldObject(
+            0x4000000000000020,
+            "creature",
+            {F.UNIT_NPC_FLAGS: 0x4000, F.UNIT_HEALTH: 100, F.UNIT_MAXHEALTH: 100},
+            position=Position(6, 0, 0),
+            name="Far Smith",
+        )
+        client.objects.objects[repairer.guid] = repairer
+        result = await client.repair_item(equipment, vendor=repairer.guid)
+        assert result["reason"] == "repairer_out_of_range"
+
+        repairer.position = Position(2, 0, 0)
+        sent = []
+
+        def send(opcode, body):
+            sent.append((opcode, body))
+            client.objects.get(equipment).fields[int(F.ITEM_DURABILITY)] = 20
+            client.objects.get(1).fields[int(F.PLAYER_FIELD_COINAGE)] = 5
+
+        async def drain():
+            return None
+
+        client.conn = SimpleNamespace(send=send, drain=drain)
+        repaired = await client.repair_item(equipment, vendor=repairer.guid)
+        assert repaired["result"] == "repaired"
+        assert repaired["item"] == "0x4000000000000013"
+        assert repaired["entry"] == 25 and repaired["broken"] is False
+        assert repaired["durability"] == 20 and repaired["max_durability"] == 20
+        assert repaired["money_spent"] == 10
+        assert sent == [
+            (packets.CMSG_REPAIR_ITEM, packets.repair_item(repairer.guid, equipment))
+        ]
+
+        again = await client.repair_item(equipment, vendor=repairer.guid)
+        assert again["result"] == "already_repaired" and len(sent) == 1
+        assert (await client.repair_item(backpack, vendor=repairer.guid))["reason"] == (
+            "not_repairable"
+        )
+        assert (await client.repair_items())["result"] == "nothing_to_repair"
+
+        repairer.fields[int(F.UNIT_NPC_FLAGS)] = 4
+        client.objects.get(equipment).fields[int(F.ITEM_DURABILITY)] = 0
+        assert (await client.repair_item(equipment))["reason"] == "repairer_not_visible"
+
+    asyncio.run(scenario())
+
+
+def test_destroy_item_packet_round_trips():
+    async def scenario():
+        reader = asyncio.StreamReader()
+        reader.feed_data(packets.destroy_item(255, 24, 3))
+        reader.feed_eof()
+        destroyed = await wm.CMSG_DESTROYITEM.read(reader, 0)
+        assert destroyed.bag == 255 and destroyed.slot == 24
+        assert destroyed.amount == 3
+        assert destroyed.unknown1 == destroyed.unknown2 == destroyed.unknown3 == 0
+        assert reader.at_eof()
+
+    asyncio.run(scenario())
+
+
 def test_inventory_observations_and_positions_cover_backpack_bag_and_equipment():
     client, backpack, nested, equipment = item_client()
     assert client._item_position(backpack) == (255, 24)
     assert client._item_position(nested) == (19, 2)
     assert client._item_position(equipment) == (255, 0)
     assert client.inventory == [
-        {"guid": "0x4000000000000010", "entry": 117, "type": "item", "count": 3},
-        {"guid": "0x4000000000000011", "entry": 4500, "type": "container", "count": 1},
-        {"guid": "0x4000000000000012", "entry": 159, "type": "item", "count": 5},
-        {"guid": "0x4000000000000013", "entry": 25, "type": "item", "count": 1},
+        {
+            "guid": "0x4000000000000010",
+            "entry": 117,
+            "type": "item",
+            "count": 3,
+            "durability": 0,
+            "max_durability": 0,
+            "broken": False,
+        },
+        {
+            "guid": "0x4000000000000011",
+            "entry": 4500,
+            "type": "container",
+            "count": 1,
+            "durability": 0,
+            "max_durability": 0,
+            "broken": False,
+        },
+        {
+            "guid": "0x4000000000000012",
+            "entry": 159,
+            "type": "item",
+            "count": 5,
+            "durability": 0,
+            "max_durability": 0,
+            "broken": False,
+        },
+        {
+            "guid": "0x4000000000000013",
+            "entry": 25,
+            "type": "item",
+            "count": 1,
+            "durability": 7,
+            "max_durability": 20,
+            "broken": False,
+        },
     ]
 
     g = GameAPI(client)
@@ -114,6 +265,7 @@ def test_item_queries_add_names_quality_and_display_ids_to_the_inventory_view():
             item=117,
             name1="Tough Jerky",
             quality=wm.ItemQuality.NORMAL,
+            sell_price=25,
             class_and_sub_class=wm.ItemClassAndSubClass.CHEESE_OR_BREAD_OBSOLETE,
             display_id=9002,
             item_level=5,
@@ -123,6 +275,7 @@ def test_item_queries_add_names_quality_and_display_ids_to_the_inventory_view():
     )
 
     assert jerky.name == "Tough Jerky"
+    assert client._item_info[117]["sell_price"] == 25
     assert ("item", 117) not in client._pending_queries
     assert client.inventory_view["items"]["117"] == {
         "name": "Tough Jerky",
@@ -234,10 +387,273 @@ def test_inventory_updates_are_journaled_without_exposing_slot_controls():
         client._observe_item_update(item, {int(F.ITEM_STACK_COUNT): 2})
         event = client.journal.query(["item_changed"])[-1]
         assert event["guid"] == "0x4000000000000010" and event["count"] == 2
+        assert event["durability"] == 0 and event["max_durability"] == 0
+        assert event["broken"] is False
+
+        equipment = client.objects.get(0x4000000000000013)
+        equipment.fields[int(F.ITEM_DURABILITY)] = 0
+        client._observe_item_update(equipment, {int(F.ITEM_DURABILITY): 0})
+        broken = client.journal.query(["item_changed"])[-1]
+        assert broken["durability"] == 0 and broken["max_durability"] == 20
+        assert broken["broken"] is True
 
         g = GameAPI(client)
         assert not hasattr(g, "_item_position")
         result = await g.dispatch("use_item", [999])
         assert result["reason"] == "item_not_in_inventory"
+
+    asyncio.run(scenario())
+
+
+def test_destroy_item_resolves_bag_positions_and_waits_for_server_update():
+    async def scenario():
+        client, backpack, nested, equipment = item_client()
+        sent = []
+
+        def send(opcode, body):
+            sent.append((opcode, body))
+            client.objects.remove(backpack)
+
+        async def drain():
+            return None
+
+        client.conn = SimpleNamespace(send=send, drain=drain)
+        result = await client.destroy_item(backpack)
+        assert result == {
+            "result": "destroyed",
+            "item": "0x4000000000000010",
+            "entry": 117,
+            "count": 3,
+        }
+        assert sent == [
+            (packets.CMSG_DESTROYITEM, packets.destroy_item(255, 24, 3))
+        ]
+        event = client.journal.query(["item_destroyed"])[-1]
+        assert event["item"] == "0x4000000000000010" and event["count"] == 3
+
+        sent.clear()
+
+        def send_partial(opcode, body):
+            sent.append((opcode, body))
+            client.objects.get(nested).fields[int(F.ITEM_STACK_COUNT)] = 3
+
+        client.conn = SimpleNamespace(send=send_partial, drain=drain)
+        result = await client.destroy_item(nested, count=2)
+        assert result["result"] == "destroyed" and result["count"] == 2
+        assert sent == [
+            (packets.CMSG_DESTROYITEM, packets.destroy_item(19, 2, 2))
+        ]
+
+        equipment_result = await client.destroy_item(equipment)
+        assert equipment_result["reason"] == "item_not_in_bag"
+        invalid_count = await client.destroy_item(nested, count=4)
+        assert invalid_count["reason"] == "invalid_count"
+
+    asyncio.run(scenario())
+
+
+def test_sell_item_packet_round_trips():
+    async def scenario():
+        reader = asyncio.StreamReader()
+        reader.feed_data(packets.sell_item(10, 20, 3))
+        reader.feed_eof()
+        sell = await wm.CMSG_SELL_ITEM.read(reader, 0)
+        assert sell.vendor == 10 and sell.item == 20 and sell.amount == 3
+        assert reader.at_eof()
+
+    asyncio.run(scenario())
+
+
+def test_sell_item_discovers_vendor_and_verifies_inventory_and_money():
+    async def scenario():
+        client, backpack, nested, _ = item_client()
+        vendor = WorldObject(
+            0x4000000000000020,
+            "creature",
+            {F.UNIT_NPC_FLAGS: 4, F.UNIT_HEALTH: 100, F.UNIT_MAXHEALTH: 100},
+            position=Position(2, 0, 0),
+            name="Vendor",
+        )
+        client.objects.objects[vendor.guid] = vendor
+        sent = []
+
+        def send(opcode, body):
+            sent.append((opcode, body))
+            if body == packets.sell_item(vendor.guid, backpack, 3):
+                client.objects.remove(backpack)
+                client.objects.get(1).fields[int(F.PLAYER_FIELD_COINAGE)] = 25
+            elif body == packets.sell_item(vendor.guid, nested, 2):
+                client.objects.get(nested).fields[int(F.ITEM_STACK_COUNT)] = 3
+                client.objects.get(1).fields[int(F.PLAYER_FIELD_COINAGE)] = 35
+
+        async def drain():
+            return None
+
+        client.conn = SimpleNamespace(send=send, drain=drain)
+        g = GameAPI(client)
+        visible = g.nearby(is_vendor=True)
+        assert [unit["name"] for unit in visible] == ["Vendor"]
+        assert [unit["name"] for unit in g.visible_vendors] == ["Vendor"]
+
+        sold = await g.sell_item(g.inventory[0], vendor=visible[0])
+        assert sold == {
+            "result": "sold",
+            "vendor": "0x4000000000000020",
+            "item": "0x4000000000000010",
+            "entry": 117,
+            "count": 3,
+            "money_received": 25,
+        }
+        assert sent == [
+            (
+                packets.CMSG_SELL_ITEM,
+                packets.sell_item(vendor.guid, backpack, 3),
+            )
+        ]
+        event = client.journal.query(["item_sold"])[-1]
+        assert event["item"] == "0x4000000000000010"
+        assert event["money_received"] == 25
+
+        partial = await g.sell_item(nested, count=2)
+        assert partial["result"] == "sold" and partial["count"] == 2
+        assert partial["money_received"] == 10
+        assert sent[-1] == (
+            packets.CMSG_SELL_ITEM,
+            packets.sell_item(vendor.guid, nested, 2),
+        )
+
+    asyncio.run(scenario())
+
+
+def test_sell_item_surfaces_server_rejection_and_vendor_range_errors():
+    async def scenario():
+        client, backpack, _, _ = item_client()
+        vendor = WorldObject(
+            0x4000000000000020,
+            "creature",
+            {F.UNIT_NPC_FLAGS: 4, F.UNIT_HEALTH: 100, F.UNIT_MAXHEALTH: 100},
+            position=Position(6, 0, 0),
+            name="Far Vendor",
+        )
+        client.objects.objects[vendor.guid] = vendor
+        result = await client.sell_item(backpack, vendor=vendor.guid)
+        assert result["reason"] == "vendor_out_of_range"
+
+        vendor.position = Position(2, 0, 0)
+        sent = []
+
+        def reject(opcode, body):
+            sent.append((opcode, body))
+            client._on_SMSG_SELL_ITEM(
+                SellItemResponse(guid=vendor.guid, item=backpack, result=2)
+            )
+
+        async def drain():
+            return None
+
+        client.conn = SimpleNamespace(send=reject, drain=drain)
+        result = await client.sell_item(backpack, vendor=vendor.guid)
+        assert result["reason"] == "cant_sell_item"
+        assert result["server_result"] == 2
+        assert sent == [
+            (
+                packets.CMSG_SELL_ITEM,
+                packets.sell_item(vendor.guid, backpack, 3),
+            )
+        ]
+
+        empty_client, empty_item, _, _ = item_client()
+        missing = await empty_client.sell_item(empty_item)
+        assert missing["reason"] == "vendor_not_visible"
+
+    asyncio.run(scenario())
+
+
+def test_sell_item_rejects_equipment_bad_counts_and_non_vendor_targets():
+    async def scenario():
+        client, backpack, _, equipment = item_client()
+        vendor = WorldObject(
+            0x4000000000000020,
+            "creature",
+            {F.UNIT_NPC_FLAGS: 4, F.UNIT_HEALTH: 100, F.UNIT_MAXHEALTH: 100},
+            position=Position(2, 0, 0),
+            name="Nearest Vendor",
+        )
+        farther = WorldObject(
+            0x4000000000000021,
+            "creature",
+            {F.UNIT_NPC_FLAGS: 4, F.UNIT_HEALTH: 100, F.UNIT_MAXHEALTH: 100},
+            position=Position(8, 0, 0),
+            name="Farther Vendor",
+        )
+        non_vendor = WorldObject(
+            0x4000000000000022,
+            "creature",
+            {F.UNIT_NPC_FLAGS: 0, F.UNIT_HEALTH: 100, F.UNIT_MAXHEALTH: 100},
+            position=Position(1, 0, 0),
+            name="Guard",
+        )
+        for obj in (farther, vendor, non_vendor):
+            client.objects.objects[obj.guid] = obj
+
+        assert (await client.sell_item(equipment))["reason"] == "item_not_in_bag"
+        assert (await client.sell_item(backpack, count=0))["reason"] == "invalid_count"
+        assert (await client.sell_item(backpack, count=4))["reason"] == "invalid_count"
+        assert (
+            await client.sell_item(backpack, vendor=non_vendor.guid)
+        )["reason"] == "vendor_not_visible"
+
+        sent = []
+
+        def send(opcode, body):
+            sent.append((opcode, body))
+            client.objects.remove(backpack)
+            client.objects.get(1).fields[int(F.PLAYER_FIELD_COINAGE)] = 15
+
+        async def drain():
+            return None
+
+        client.conn = SimpleNamespace(send=send, drain=drain)
+        sold = await client.sell_item(backpack)
+        assert sold["result"] == "sold" and sold["vendor"] == "0x4000000000000020"
+        assert sent == [
+            (
+                packets.CMSG_SELL_ITEM,
+                packets.sell_item(vendor.guid, backpack, 3),
+            )
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_sell_item_allows_an_empty_bag_container_in_the_backpack():
+    async def scenario():
+        client, _, _, _ = item_client()
+        pouch_guid = 0x4000000000000014
+        set_guid(client.objects.get(1).fields, 486 + 25 * 2, pouch_guid)
+        pouch = WorldObject(pouch_guid, "container", {F.OBJECT_ENTRY: 828})
+        client.objects.objects[pouch_guid] = pouch
+        vendor = WorldObject(
+            0x4000000000000020,
+            "creature",
+            {F.UNIT_NPC_FLAGS: 4, F.UNIT_HEALTH: 100, F.UNIT_MAXHEALTH: 100},
+            position=Position(2, 0, 0),
+            name="Vendor",
+        )
+        client.objects.objects[vendor.guid] = vendor
+        sent = []
+
+        def send(opcode, body):
+            sent.append((opcode, body))
+            client.objects.remove(pouch_guid)
+            client.objects.get(1).fields[int(F.PLAYER_FIELD_COINAGE)] = 5
+
+        async def drain():
+            return None
+
+        client.conn = SimpleNamespace(send=send, drain=drain)
+        sold = await client.sell_item(pouch_guid)
+        assert sold["result"] == "sold" and sold["entry"] == 828
+        assert sent == [(packets.CMSG_SELL_ITEM, packets.sell_item(vendor.guid, pouch_guid, 1))]
 
     asyncio.run(scenario())

@@ -21,6 +21,18 @@ class SpellInfo:
     rank: str
     description: str
     passive: bool
+    power_type: str = ""
+    power_cost: int = 0
+
+
+POWER_TYPES = {
+    0: "mana",
+    1: "rage",
+    2: "focus",
+    3: "energy",
+    4: "happiness",
+    5: "health",
+}
 
 
 def _read_string(strings: bytes, offset: int) -> str:
@@ -59,6 +71,9 @@ def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
             description=_read_string(strings, int(row[138])),
             # 1.12.1 Spell.dbc column 6 carries SPELL_ATTR_PASSIVE in bit 0x40.
             passive=bool(int(row[6]) & 0x40),
+            # 1.12.1 Spell.dbc offsets 0x7C and 0x80 (columns 31 and 32).
+            power_type=POWER_TYPES.get(int(row[31]), ""),
+            power_cost=int(row[32]),
         )
     return catalog
 
@@ -115,6 +130,8 @@ def describe_spells(spell_ids: list[int]) -> list[dict]:
                 "rank": info.rank if info else "",
                 "description": info.description[:160] if info else "",
                 "passive": info.passive if info else None,
+                "power_type": info.power_type if info else "",
+                "power_cost": info.power_cost if info else 0,
             }
         )
     return result
