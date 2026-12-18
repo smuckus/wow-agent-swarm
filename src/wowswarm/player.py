@@ -36,6 +36,7 @@ class PlayerAPI:
             "home": deepcopy(client.home),
             "talent_points": client.talent_points(),
             "auction": deepcopy(client.auction_house),
+            "flight": deepcopy(client.flight),
         }
 
     def events(
@@ -145,6 +146,12 @@ class PlayerAPI:
 
     async def cancel_auction(self, auctioneer: int, auction_id: int) -> dict:
         return await self._client.cancel_auction(auctioneer, auction_id)
+
+    async def flight_map(self, flightmaster: int) -> dict:
+        return await self._client.flight_map(flightmaster)
+
+    async def fly_to(self, flightmaster: int, destination_node: int) -> dict:
+        return await self._client.fly_to(flightmaster, destination_node)
 
     async def equip_item(self, item: int, slot: int | None = None) -> dict:
         return await self._client.equip_item(item, slot)

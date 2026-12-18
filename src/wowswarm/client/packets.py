@@ -101,6 +101,9 @@ CMSG_AUCTION_LIST_ITEMS = 0x258
 CMSG_AUCTION_LIST_OWNER_ITEMS = 0x259
 CMSG_AUCTION_PLACE_BID = 0x25A
 CMSG_AUCTION_LIST_BIDDER_ITEMS = 0x264
+CMSG_TAXINODE_STATUS_QUERY = 0x1AA
+CMSG_TAXIQUERYAVAILABLENODES = 0x1AC
+CMSG_ACTIVATETAXI = 0x1AD
 
 CHAT_SAY = 0x00
 CHAT_CHANNEL = 0x0E
@@ -316,6 +319,10 @@ def auction_list_bidder_items(
 
 def auction_place_bid(auctioneer: int, auction_id: int, price: int) -> bytes:
     return struct.pack("<QII", auctioneer, auction_id, price)
+
+
+def activate_taxi(flightmaster: int, source_node: int, destination_node: int) -> bytes:
+    return struct.pack("<QII", flightmaster, source_node, destination_node)
 
 
 def creature_query(entry: int, guid: int) -> bytes:

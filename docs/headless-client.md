@@ -61,6 +61,7 @@ a time `t`, a `kind`, and data. Current kinds:
 | `auction_opened`, `auction_list`, `auction_owner_list`, `auction_bidder_list` | Auctioneer session and browse/owner/bid listings |
 | `auction_listed`, `auction_bid_placed`, `auction_bought_out`, `auction_cancelled` | Auction writes and local transaction outcomes |
 | `auction_owner_notification`, `auction_bidder_notification`, `auction_removed_notification`, `auction_result` | Auction events and command results received from the server |
+| `flight_map`, `new_taxi_path`, `taxi_node_status`, `flight_started`, `flight_arrived` | Flight master maps, node discovery and taxi travel outcomes |
 | `vendor_stock`, `item_bought`, `item_sold`, `item_bought_back` | Observed vendor offers and transaction results |
 | `dialog`, `dialog_closed`, `npc_text`, `questgiver_status`, `quest_info` | NPC dialogue, gossip options and quest text received |
 | `quest_log`, `quest_accepted`, `quest_abandoned` | This character's quest log and confirmed changes |
@@ -559,6 +560,30 @@ server and the remaining value deleted at teardown.
 ```sh
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_auction.py
 ```
+
+### Phase 1 flight path baseline
+
+Creature observations include `is_flightmaster` from the server's flight master
+NPC flag. `PlayerAPI.flight_map(flightmaster)` queries the nearest-node status
+and returns only the nodes marked known by the server's taxi mask, plus direct
+destinations from that flight master. Client DBC data labels those observed
+nodes and routes with names, positions, fares and estimated flight durations;
+the API does not expose an unvisited world-wide route graph. The current map is
+exposed in `snapshot()["flight"]`.
+
+`PlayerAPI.fly_to(flightmaster, destination_node)` activates a known route from
+the open map and waits for the server's arrival teleport, returning the source
+and destination nodes, fare and observed coin spend. The baseline starts a
+disposable human beside Dungar Longdrink with the Stormwind and Sentinel Hill
+nodes known, discovers the route from the server mask, pays the exact 110-copper
+fare consumed by the flight sink, and verifies the saved arrival position and
+zero balance. It is opt-in because the flight takes about 72 seconds.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_flight_paths.py
+```
+
+For a watched run, add `--watch-scenario -s`.
 
 ## Parties and raid targets (M2)
 
