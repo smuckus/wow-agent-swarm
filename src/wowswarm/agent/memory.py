@@ -184,6 +184,11 @@ class AgentMemory:
             self._connection.execute(
                 "ALTER TABLE reflections ADD COLUMN duration_seconds REAL NOT NULL DEFAULT 0"
             )
+        self._connection.execute(
+            "DELETE FROM memories WHERE id NOT IN ("
+            "SELECT MAX(id) FROM memories GROUP BY kind, lower(trim(text))"
+            ")"
+        )
         self._connection.commit()
 
     def close(self) -> None:
@@ -219,6 +224,31 @@ class AgentMemory:
             "strategy",
             {"intent": "", "plan": [], "expectation": ""},
         )
+
+    @property
+    def work_plan(self) -> dict | None:
+        """Persistent structured multi-step plan, distinct from one policy's short plan."""
+        value = self._get("work_plan", None)
+        return value if isinstance(value, dict) else None
+
+    def save_work_plan(self, plan: dict) -> dict:
+        """Store a validated work plan and stamp it with the current turn."""
+        if not isinstance(plan, dict):
+            raise ValueError("work plan must be an object")
+        stored = dict(plan)
+        stored["updated_turn"] = self.turn
+        stored["updated_at"] = time.time()
+        self._set("work_plan", stored)
+        self._connection.commit()
+        return stored
+
+    def clear_work_plan(self) -> None:
+        self._set("work_plan", None)
+        self._connection.commit()
+
+    def clear_strategy(self) -> None:
+        self._set("strategy", {"intent": "", "plan": [], "expectation": ""})
+        self._connection.commit()
 
     def save_strategy(
         self, *, intent: str, plan: list[str], expectation: str, cursor: float
@@ -278,9 +308,22 @@ class AgentMemory:
         for update in updates:
             if update.kind not in MEMORY_KINDS or not update.text.strip():
                 continue
+            text = update.text.strip()
+            existing = self._connection.execute(
+                "SELECT id FROM memories WHERE kind = ? AND lower(trim(text)) = lower(?)"
+                " ORDER BY id DESC LIMIT 1",
+                (update.kind, text),
+            ).fetchone()
+            if existing is not None:
+                self._connection.execute(
+                    "UPDATE memories SET created = ?, turn = ?, text = ? WHERE id = ?",
+                    (now, turn, text, existing["id"]),
+                )
+                ids.append(int(existing["id"]))
+                continue
             cursor = self._connection.execute(
                 "INSERT INTO memories(created, turn, kind, text) VALUES(?, ?, ?, ?)",
-                (now, turn, update.kind, update.text.strip()),
+                (now, turn, update.kind, text),
             )
             ids.append(cursor.lastrowid)
         self._connection.commit()
@@ -288,7 +331,8 @@ class AgentMemory:
 
     def recent_memories(self, limit: int = 40) -> list[dict]:
         rows = self._connection.execute(
-            "SELECT id, created, turn, kind, text FROM memories ORDER BY id DESC LIMIT ?",
+            "SELECT id, created, turn, kind, text FROM memories "
+            "ORDER BY created DESC, id DESC LIMIT ?",
             (max(0, limit),),
         ).fetchall()
         return [dict(row) for row in reversed(rows)]

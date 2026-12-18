@@ -28,19 +28,10 @@ def quest_waypoint_hint(details: str) -> str:
     if not match:
         return ""
     direction = match.group(1).lower()
-    delta = {
-        "north": "(25, 0)",
-        "south": "(-25, 0)",
-        "east": "(0, -25)",
-        "west": "(0, 25)",
-        "northeast": "(18, -18)",
-        "northwest": "(18, 18)",
-        "southeast": "(-18, -18)",
-        "southwest": "(-18, 18)",
-    }
     return (
-        f' A {direction} step from your current position uses '
-        f'g.move_heading("{direction}", 30) (dx, dy = {delta[direction]}).'
+        f' For an unseen destination {direction} of here, use '
+        f'g.explore("{direction}", 60, stop_on_discovery=True) so the navigation mesh '
+        "chooses a reachable walkable point."
     )
 
 
@@ -66,8 +57,21 @@ def quest_guidance(context: dict) -> str:
                 line += " [objectives complete; turn in]"
             if quest.get("speak_with"):
                 names = quest["speak_with"]
-                line += f" Speak with: {', '.join(names)}."
+                role = str(quest.get("speak_with_role") or "").casefold()
+                if quest.get("complete"):
+                    line += f" Turn in to: {', '.join(names)}."
+                elif role == "turn_in":
+                    line += (
+                        f" Turn in after the objective is complete to: {', '.join(names)} "
+                        "(do not return there yet)."
+                    )
+                elif role == "objective":
+                    line += f" Seek: {', '.join(names)}."
+                else:
+                    line += f" Speak with: {', '.join(names)}."
                 if (
+                    (quest.get("complete") or role == "objective")
+                    and
                     isinstance(last_giver, dict)
                     and last_giver.get("name") in names
                     and last_giver.get("map") == current_map
@@ -96,6 +100,10 @@ def quest_guidance(context: dict) -> str:
                     f"{target['item_id']} x{target['count']}" for target in quest["item_targets"]
                 )
                 line += f" Required item entries: {ids}."
+                if not quest.get("complete"):
+                    info = client_state.get("quests", {}).get(quest["quest_id"], {})
+                    if details := info.get("details"):
+                        line += f" Quest details: {details}"
             if not quest.get("complete") and not quest.get("kill_targets"):
                 info = client_state.get("quests", {}).get(quest["quest_id"], {})
                 if hint := quest_waypoint_hint(info.get("details") or ""):

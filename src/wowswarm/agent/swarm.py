@@ -11,6 +11,7 @@ from pathlib import Path
 
 from wowswarm.agent.backend import InferenceSettings, ModelBackend, OpenAICompatibleBackend
 from wowswarm.agent.controller import AgentLimits, AgentResult, AgentRunner
+from wowswarm.agent.inference_stream import InferenceStreamBackend
 from wowswarm.agent.memory import AgentMemory
 from wowswarm.client.client import HeadlessClient
 from wowswarm.config import ServerSettings
@@ -122,7 +123,8 @@ class Swarm:
         if missing:
             raise ValueError(f"missing agent password environment variables: {', '.join(missing)}")
         resources = []
-        for spec in self.config.agents:
+        total_agents = max(1, len(self.config.agents))
+        for index, spec in enumerate(self.config.agents):
             password = self.env[spec.password_env]
             directory = self.data_dir / spec.agent_id
             directory.mkdir(parents=True, exist_ok=True)
@@ -139,12 +141,14 @@ class Swarm:
                 if self.backend_factory is not None
                 else OpenAICompatibleBackend(settings)
             )
+            backend = InferenceStreamBackend(backend, client)
             runner = AgentRunner(
                 client,
                 backend,
                 memory,
                 goal=spec.goal,
                 limits=self.limits,
+                long_term_phase=index / total_agents,
             )
             resources.append(_Resources(spec, client, memory, runner))
         return resources
@@ -152,13 +156,26 @@ class Swarm:
     @staticmethod
     async def _enter(resource: _Resources) -> None:
         spec = resource.spec
-        await resource.client.connect()
-        await resource.client.enter_world(
-            spec.character,
-            race=spec.race,
-            class_=spec.class_,
-            gender=spec.gender,
-        )
+        attempts = 4
+        for attempt in range(attempts):
+            try:
+                if attempt:
+                    reset = getattr(resource.client, "_reset_client_observations", None)
+                    if callable(reset):
+                        reset()
+                await resource.client.connect()
+                await resource.client.enter_world(
+                    spec.character,
+                    race=spec.race,
+                    class_=spec.class_,
+                    gender=spec.gender,
+                )
+                return
+            except (TimeoutError, ConnectionError, OSError):
+                await resource.client.close()
+                if attempt + 1 >= attempts:
+                    raise
+                await asyncio.sleep(min(8.0, 1.5 * (attempt + 1)))
 
     async def run(self, *, max_model_calls: int | None = None) -> dict[str, AgentResult]:
         resources = self._build()

@@ -51,6 +51,42 @@ def test_memory_persists_goal_strategy_memories_and_episodes(tmp_path):
     reopened.close()
 
 
+def test_memories_deduplicate_and_cleanup_existing_duplicates(tmp_path):
+    memory = AgentMemory(tmp_path, agent_id="Kalore")
+    first = memory.add_memories(
+        [
+            MemoryUpdate("semantic", "Killed Young Nightsabers"),
+            MemoryUpdate("semantic", "Found Sten Stoutarm"),
+        ]
+    )
+    repeated = memory.add_memories([MemoryUpdate("semantic", "Killed Young Nightsabers")])
+    assert repeated == [first[0]]
+    assert [item["text"] for item in memory.recent_memories()] == [
+        "Found Sten Stoutarm",
+        "Killed Young Nightsabers",
+    ]
+    memory.close()
+
+    db_path = tmp_path / "Kalore" / "memory.sqlite3"
+    connection = sqlite3.connect(db_path)
+    connection.execute(
+        "INSERT INTO memories(created, turn, kind, text) VALUES(1, 1, 'semantic', "
+        "'Killed Young Nightsabers')"
+    )
+    connection.execute(
+        "INSERT INTO memories(created, turn, kind, text) VALUES(2, 2, 'semantic', "
+        "'Killed Young Nightsabers')"
+    )
+    connection.commit()
+    connection.close()
+
+    reopened = AgentMemory(tmp_path, agent_id="Kalore")
+    texts = [item["text"] for item in reopened.recent_memories()]
+    assert texts.count("Killed Young Nightsabers") == 1
+    assert set(texts) == {"Killed Young Nightsabers", "Found Sten Stoutarm"}
+    reopened.close()
+
+
 def test_two_agents_cannot_see_each_others_memory(tmp_path):
     first = AgentMemory(tmp_path, agent_id="First")
     second = AgentMemory(tmp_path, agent_id="Second")
@@ -69,6 +105,53 @@ def test_two_agents_cannot_see_each_others_memory(tmp_path):
     assert first.path != second.path
     first.close()
     second.close()
+
+
+def test_memory_persists_a_structured_work_plan_across_turns_and_reopen(tmp_path):
+    memory = AgentMemory(tmp_path, agent_id="Kalore")
+    assert memory.work_plan is None
+    memory.save_strategy(
+        intent="Travel toward Goldshire",
+        plan=["Follow the southern road"],
+        expectation="A new settlement appears",
+        cursor=10.0,
+    )
+    plan = {
+        "phase": "travel",
+        "objective": "Reach Goldshire and start questing",
+        "done_when": "Marshal Dughan is observed in Goldshire",
+        "steps": [
+            {
+                "text": "Follow the southern road",
+                "done_when": "Goldshire discovered",
+                "status": "active",
+            },
+            {
+                "text": "Find Marshal Dughan",
+                "done_when": "Marshal Dughan observed",
+                "status": "pending",
+            },
+        ],
+        "current_step": 0,
+        "fallback": "Return to the last observed quest giver",
+        "assumptions": ["Goldshire lies south of the current road"],
+    }
+    stored = memory.save_work_plan(plan)
+    assert stored["updated_turn"] == 1 and stored["updated_at"] > 0
+    memory.close()
+
+    reopened = AgentMemory(tmp_path, agent_id="Kalore")
+    assert reopened.work_plan == stored
+    reopened.save_strategy(
+        intent="Continue the road",
+        plan=["Keep heading south"],
+        expectation="Reach the gate",
+        cursor=20.0,
+    )
+    advanced = reopened.save_work_plan({**reopened.work_plan, "current_step": 1})
+    assert advanced["updated_turn"] == 2 and advanced["current_step"] == 1
+    assert advanced["objective"] == "Reach Goldshire and start questing"
+    reopened.close()
 
 
 def test_long_term_memories_and_reflections_persist_without_duplicates(tmp_path):

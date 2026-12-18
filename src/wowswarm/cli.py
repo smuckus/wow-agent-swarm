@@ -25,6 +25,7 @@ from wowswarm.agent import (
     SwarmConfig,
 )
 from wowswarm.agent.archive import archive_agent, list_archives, read_timeline
+from wowswarm.agent.inference_stream import InferenceStreamBackend
 from wowswarm.client.client import ClientError, HeadlessClient
 from wowswarm.config import ServerSettings, load_env
 from wowswarm.evaluation import (
@@ -177,10 +178,10 @@ async def _run_agent(
         )
         runner = AgentRunner(
             client,
-            OpenAICompatibleBackend(inference),
+            InferenceStreamBackend(OpenAICompatibleBackend(inference), client),
             memory,
             goal=goal,
-            limits=AgentLimits(),
+            limits=AgentLimits.from_env(env),
         )
         result = await runner.run(max_model_calls=args.max_model_calls)
         print(
@@ -298,7 +299,7 @@ async def _run_swarm(
         inference=inference,
         data_dir=data_dir,
         env=env,
-        limits=AgentLimits(),
+        limits=AgentLimits.from_env(env),
     )
     results = await swarm.run(max_model_calls=args.max_model_calls)
     print(

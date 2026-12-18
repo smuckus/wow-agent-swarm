@@ -31,9 +31,14 @@ R26's roughly 30-second target instead of spending the token budget on hidden
 reasoning. For a reasoning model, `WOWSWARM_MODEL_REASONING_EFFORT` is forwarded
 as the OpenAI-compatible control when needed (for example `low` or `none`).
 `scripts/inference start` also sets Ollama's context length to 32,768 tokens by
-default so the expanded periodic-reflection context is not silently truncated;
-override it with `WOWSWARM_OLLAMA_CONTEXT_LENGTH` if the host has different VRAM.
-Restart the Ollama server after changing this setting.
+default; override it with `WOWSWARM_OLLAMA_CONTEXT_LENGTH` if the host has
+different VRAM. Ollama can pre-truncate an oversized prompt to roughly half the
+configured window when context shifting is active, which drops instructions and
+state silently. The controller budgets every normal and periodic-reflection
+prompt to `WOWSWARM_MODEL_INPUT_TOKENS` (28,000 tokens by default, leaving room
+inside a 32k model) and trims redundant history before sending it. Override that
+budget when using a model server with a different context window. Restart the
+Ollama server after changing its context setting.
 
 ```bash
 scripts/inference start
@@ -189,13 +194,33 @@ At the start of every call the controller builds a detached, client-only view:
 - the invariant goal, current intent, plan and expectation;
 - recent durable memories, distilled long-term memories and a few recent policy
   episodes from this agent's SQLite database;
+- `decision_brief`, a compact summary of active quest objective text, remaining
+  and completed objective targets, direction hints, visible quest givers and
+  concrete next constraints. When the stored work plan, strategy, reflection,
+  memories or skills mention creature targets from a completed quest, the host
+  removes those stale items from active context and adds `stale_state_review`
+  with the active quest truth and the completed quest ids whose stale guidance
+  was removed. It also reports when live state satisfies a stored step, such as
+  available bag slots after an inventory-cleanup step. The removed creature names
+  are not repeated into the prompt;
 - `stuck_analysis`, computed only from those episodes and this client's current
   observations;
 - `me`, nearby objects, quests, inventory, party, mail and dialogue observed by
   this client;
+- `quest_log_entries`: up to four canonical active-quest entries with the full
+  client-received title, level, objective text, details, completion text,
+  per-objective labels/progress, compass `direction_hints` extracted from the
+  quest text, fixed and choice reward items, money, reward spell, chain link,
+  source item, reputation and map point. The whole section is
+  capped at 10,000 compact JSON characters. Vanilla 1.12's quest-info response
+  does not include an XP reward; the client observes `experience_reward` only
+  after a quest is completed and rewarded.
 - `client_state.spatial`: the character's in-game map discoveries, recent
-  waypoints and prior quest sightings. With `WOWSWARM_MODEL_MAP_IMAGE=1`, the
-  controller also attaches the north-up minimap rendered from those same client
+  waypoints, prior quest sightings and distinct recent creature sightings with
+  their nearest position, observation count, `npc_flags` and faction. Grouping
+  by creature type keeps a nearby crowd of the same friendly NPCs from hiding
+  less common wild creatures. With `WOWSWARM_MODEL_MAP_IMAGE=1`, the controller
+  also attaches the north-up minimap rendered from those same client
   observations and local map data;
 - the previous policy's exit reason, result, logs, traceback and failed actions;
 - a deterministic summary of journal events since the previous call, including
@@ -205,7 +230,13 @@ Every part of that input is bounded. Episodes carry compact reports and event
 counts rather than their raw packet payloads, journal summaries keep scalar
 event metadata and clip large texts, quest context contains accepted quests and
 current offers with clipped descriptions, and memories and skills are limited
-and deduplicated. An invalid model reply advances the observation cursor so the
+and deduplicated. The current client-observed state is serialized as JSON with
+stable, self-describing keys: player state and spellbook, aggregated inventory
+and equipment with bag capacity, quest status and full quest-log entries,
+compact nearby entities, map/discoveries/sightings, party, mail and dialogue.
+This lets the model reason from concrete numbers and names without dumping
+duplicate raw packets or unbounded entity lists into the 32k-token window. An
+invalid model reply advances the observation cursor so the
 same large interval is not replayed on every retry. The OpenAI-compatible
 backend requests JSON mode and keeps generation bounded; `/say` messages remain
 verbatim.
@@ -220,7 +251,9 @@ normal `quest_status` request, bounded per model call, and lists them separately
 with `quest_status` and `quest_marker` values such as `yellow_exclamation` for an
 available quest. The prompt tells the agent to explore roads and settlements
 when no available marker is visible. These values come only from this client's
-server responses (R4).
+server responses (R4). Item-objective counts in `quest_log` are reconciled from
+the character's observed inventory as well, so reconnecting does not make a
+character forget Tough Wolf Meat or other collected quest items it still holds.
 
 After every policy run, the controller compares client observations from before
 and after the run: map, meaningful position movement, quest log, XP/level and
@@ -269,6 +302,11 @@ attempt's reconciled quest offers (new offers versus offers already accepted in
 `g.quest_log`). Deterministic `observed_feedback` from the last policy report is
 included alongside the compact map view, so the reflection starts from the same
 client evidence as normal turns without duplicating every coordinate projection.
+Long-term reasoning receives the same `decision_brief` and `stale_state_review`
+as normal turns. If an older work plan, reflection or episode names targets from
+a completed quest while the live quest log names different creatures, those
+stale plan and strategy items are cleared and the live active quest text is
+marked as the target authority.
 
 The prompt asks the reflection to reconcile accepted quests and dialog offers
 before choosing a fix, and to treat onward travel as a real objective when local
@@ -279,10 +317,21 @@ server data. The reflection can still call `query_journal` on the historical
 window or `inspect_skill` to read one saved skill, with up to four model calls by
 default, and should save directly when the supplied context is sufficient. It
 must finish with `save_reflection`, which contains a concise diagnosis, optional
-`memory_updates`, and an optional revised `strategy` (intent, plan and
-expectation). Generic placeholder memories are discarded. A reflection cannot
-run or finish a policy; after saving, the normal play loop resumes immediately
-and uses the revised strategy and memories.
+`memory_updates`, an optional revised `strategy` (intent, plan and expectation)
+and an optional `work_plan` update. Generic placeholder memories are discarded.
+A reflection cannot run or finish a policy; after saving, the normal play loop
+resumes immediately and uses the revised plan, strategy and memories.
+
+To prevent repeated reflections from repeating the same advice, the context
+includes a compact `previous_attempt` describing the last recorded `next_test`
+and what happened since: `episodes_since`, `progress_since`, recent intents and
+result codes. A reflection is postponed when no new policy episode has occurred
+since the previous one. If the model proposes the same `next_test` again, the
+controller rejects that reply inside the reflection exchange, sends a
+correction request, and logs `long_term_reasoning_retry`; the model must restate
+the test as a concrete direction, heading, waypoint, target or observation
+precondition for the current state (and choose a materially different approach
+when `progress_since` is false).
 
 Long-term reasoning has access to the same map information as the dashboard and
 normal agent turn, but with the broader historical view:
@@ -318,6 +367,82 @@ memories saved. If a reflection reply is invalid, the controller logs
 `long_term_reasoning_rejected`, keeps playing and waits for the next interval
 instead of repeating the bad call immediately.
 
+## Durable work plan and replanning
+
+Each agent also keeps a structured `work_plan` in its SQLite state, separate
+from the short `plan` list attached to one policy. It records a `phase`
+(`travel`, `quest`, `grind`, `turn_in`, `gear`, `profession`, `reassess` or
+`recovery`), an objective and `done_when` condition, ordered steps with their own
+`done_when` and status (`pending`, `active`, `done` or `blocked`), the current
+step, a fallback and client-grounded assumptions. The work plan survives
+restarts and is included in every normal and long-term reasoning context.
+
+The model may update the work plan through an optional `work_plan` object on
+`run_policy`, `run_skill`, `revise_policy` or `save_reflection`. Updates are
+partial and merge with the current plan, so a reflection or policy can advance
+only the changed step or phase without rewriting the rest. Policies receive a
+read-only `g.work_plan` snapshot, allowing reusable grinding, travel or turn-in
+skills to follow the current step without hardcoding every parameter.
+
+Execution is designed around repeated observation rather than one rigid
+action. The model is instructed to write bounded loops that keep checking quest
+counts, inventory, nearby objects and position until a step's `done_when` is
+met. When observations contradict the plan and no in-policy branch resolves it,
+the policy returns:
+
+```json
+{"result": "needs_replan", "reason": "inventory full", "observed": {"free_slots": 0}}
+```
+
+The controller records `replan_requested` and immediately performs a compact
+tactical replanning exchange. Its context keeps the durable plan, current
+client state and map but prunes long history, memories and skills; the host
+injects a `PLAN REPAIR MODE` instruction that asks the model to preserve
+unchanged parts of the plan, revise or switch the affected step to its fallback,
+and run one concrete policy or skill. A policy error or timeout with no observed
+progress enters the same tactical replan path. The controller also invokes a
+tactical replan when a policy finishes without progress after a dialog only
+re-offered accepted quests, or returns `quest_already_accepted` / `no_new_quest`,
+and after two consecutive no-progress policies. In that path the host highlights
+the stored plan step and asks the model to compare it with the current quest
+log, mark already-satisfied steps done and revise stale objectives instead of
+repeating them. Policy results marked `needs_replan`, `blocked` or
+`target_not_observed` are not eligible to save a reusable skill even when the
+character moved during the attempt. When a quest reward or stale turn-in leaves
+no active quests, the host marks the current quest/turn-in step done, advances
+to a later planned step if one exists, or clears the obsolete plan, and clears
+the stale strategy so the next inference does not keep repeating the finished
+turn-in. When the active quest log no longer requires a completed quest's
+targets, a stale `quest`/`turn_in`/`grind` work plan or strategy naming those
+targets is cleared and journaled as `plan_reset_stale_quest_targets`; memories
+and saved skills tied only to the completed targets are omitted from active
+context and counted in `stale_state_review`. If a reward attempt timed out after
+being sent to an NPC other than the one named by the active quest text, the host
+clears work-plan and strategy text naming that NPC, scrubs it from recent
+guidance, and points the model back to the client-observed `speak_with` target.
+
+Long-term planning and policy execution also receive client-observed
+`inventory_details`: equipped items, aggregated bag items with item names,
+quality/category and item levels, bag slot usage, and each observed stack's
+primary `guid` plus all stack GUIDs. Visible vendors carry `is_vendor` from the
+server's NPC flags and appear in `g.visible_vendors`, `client_state.visible_vendors`,
+`situation.visible_vendors`, and `decision_brief.visible_vendors`. Previously
+observed vendors remain queryable through `g.sightings(is_vendor=True)` and are
+summarized in `situation.known_vendors` and `decision_brief.known_vendors`; `g.sell_item`
+sells a bag stack to a visible vendor (or the nearest one when no vendor is
+supplied), while `g.destroy_item` can clear a bag slot when no vendor is
+available. Equipped and bag items also expose observed `durability`,
+`max_durability` and `broken` flags. Repair-capable NPCs carry `can_repair` from
+the server's repair flag and appear in `g.visible_repairers`,
+`client_state.visible_repairers`, `situation.visible_repairers` and
+`decision_brief.visible_repairers`; prior sightings are available through
+`g.sightings(can_repair=True)` and `situation.known_repairers`. Policies can call
+`g.repair_item(guid, vendor=...)` or `g.repair_items(vendor=...)` within 5 yards
+of a repairer. Broken equipped gear is also summarized in
+`situation.broken_equipment` and `decision_brief.broken_equipment`. Long-term
+reasoning also sees the observed `spellbook`. These snapshots are derived only
+from this client's update fields and normal item/spell query responses.
+
 ## Policies and early wake-ups
 
 The model writes `async def policy(g): ...` source. It runs in the existing
@@ -352,6 +477,9 @@ success requires a clean run and progress observed by the client, such as
 movement, quest or inventory changes, combat effects, or a sent message.
 A clean run without observed progress produces `no_observed_progress`.
 Saving and updating a skill use the same success rule.
+Invalid optional `save_skill` metadata never blocks execution of the policy
+itself: the policy still runs, the save is skipped, and the model receives the
+validation reason in its next context.
 
 The next model context lists only that agent's skill names, descriptions,
 declared parameters, success/failure counts and last result. It does not include
@@ -372,7 +500,12 @@ skill, the next context reports it as `saved_skill` so the agent can switch to
 
 Saved skills run through the same sandboxed policy runtime as newly written
 policies, so they receive only `g`, the same limits, and the same R27 exit
-report. Successful and unsuccessful reuse updates the skill's counters. The
+report. Each execution receives a fresh live `GameAPI`, so a skill can re-read
+`g.quest_targets`, `g.quest_log`, `g.inventory`, `g.me` and nearby observations
+inside its policy loop. Reusable hunt skills should accept a quest id and
+recompute incomplete `objective_progress` targets rather than baking fixed
+creature ids into their source. Successful and unsuccessful reuse updates the
+skill's counters. The
 live M4 coordination test saves a parameterized `/say` skill, reopens the same
 agent's memory, uses the skill under a new message, and wakes a second agent
 whose next model call receives that exact `/say` from its own journal.

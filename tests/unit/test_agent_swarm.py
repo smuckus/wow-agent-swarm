@@ -73,14 +73,15 @@ def test_swarm_enters_runs_and_closes_every_isolated_agent(monkeypatch, tmp_path
             events.append(("memory_close", self.agent_id))
 
     class FakeRunner:
-        def __init__(self, client, backend, memory, goal, limits):
+        def __init__(self, client, backend, memory, goal, limits, long_term_phase=None):
             self.client = client
             self.backend = backend
             self.goal = goal
+            self.long_term_phase = long_term_phase
 
         async def run(self, max_model_calls=None):
             await asyncio.sleep(0)
-            events.append(("run", self.client.account, self.goal))
+            events.append(("run", self.client.account, self.goal, self.long_term_phase))
             return AgentResult(
                 reason="max_model_calls",
                 model_calls=max_model_calls or 0,
@@ -109,6 +110,8 @@ def test_swarm_enters_runs_and_closes_every_isolated_agent(monkeypatch, tmp_path
     assert all(result.policy_runs == 1 for result in results.values())
     assert ("enter", "Kalore", "human", "warrior", "male") in events
     assert ("enter", "Mirote", "human", "mage", "male") in events
+    assert ("run", "ALPHA", "Find a party", 0.0) in events
+    assert ("run", "BETA", "Help the party", 0.5) in events
     assert [event for event in events if event[0] == "close"] == [
         ("close", "ALPHA"),
         ("close", "BETA"),
@@ -117,6 +120,63 @@ def test_swarm_enters_runs_and_closes_every_isolated_agent(monkeypatch, tmp_path
         ("memory_close", "ALPHA-Kalore"),
         ("memory_close", "BETA-Mirote"),
     ]
+
+
+def test_swarm_retries_a_transient_login_timeout_without_dropping_the_agent(
+    monkeypatch, tmp_path
+):
+    attempts = {"ALPHA": 0, "BETA": 0}
+    entered = []
+
+    class FakeClient:
+        def __init__(self, settings, account, password, journal_path=None):
+            self.account = account
+
+        async def connect(self):
+            attempts[self.account] += 1
+            if self.account == "BETA" and attempts[self.account] == 1:
+                raise TimeoutError("world login timed out")
+
+        async def enter_world(self, character, race, class_, gender):
+            entered.append(character)
+
+        async def close(self):
+            return None
+
+    class FakeMemory:
+        def __init__(self, directory, agent_id):
+            self.agent_id = agent_id
+
+        def close(self):
+            return None
+
+    class FakeRunner:
+        def __init__(self, client, backend, memory, goal, limits, long_term_phase=None):
+            self.client = client
+
+        async def run(self, max_model_calls=None):
+            return AgentResult(reason="max_model_calls", model_calls=1)
+
+    monkeypatch.setattr("wowswarm.agent.swarm.HeadlessClient", FakeClient)
+    monkeypatch.setattr("wowswarm.agent.swarm.AgentMemory", FakeMemory)
+    monkeypatch.setattr("wowswarm.agent.swarm.AgentRunner", FakeRunner)
+    swarm = Swarm(
+        [
+            AgentSpec("ALPHA", "Kalore", "A", "goal"),
+            AgentSpec("BETA", "Mirote", "B", "goal"),
+        ],
+        server=ServerSettings(),
+        inference=object(),
+        data_dir=tmp_path,
+        env={"A": "a", "B": "b"},
+        backend_factory=lambda spec, settings: object(),
+    )
+
+    results = asyncio.run(swarm.run(max_model_calls=1))
+
+    assert set(results) == {"ALPHA-Kalore", "BETA-Mirote"}
+    assert entered == ["Kalore", "Mirote"]
+    assert attempts == {"ALPHA": 1, "BETA": 2}
 
 
 def test_swarm_validates_all_password_envs_before_creating_agents(tmp_path):
