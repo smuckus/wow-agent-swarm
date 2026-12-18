@@ -7,17 +7,21 @@ They check real game state through authoritative sources only: the GM console
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import secrets
 import socket
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 import pymysql
 import pytest
 
 from wowswarm.client.client import ClientError, HeadlessClient
+from wowswarm.client.telemetry import publish, report_loop, snapshot
 from wowswarm.config import ServerSettings
 from wowswarm.gm import GMCommandError, SoapGM
 
@@ -41,6 +45,16 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         action="store_true",
         help="run the opt-in long gameplay scenarios",
     )
+    parser.addoption(
+        "--watch-scenario",
+        action="store_true",
+        help="attach the WoW viewer to the first character in each selected world test",
+    )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    if config.getoption("--watch-scenario") and config.getoption("numprocesses", default=0):
+        raise pytest.UsageError("--watch-scenario needs -n 0 because the viewer has one camera")
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -229,8 +243,50 @@ def random_character_name() -> str:
     return "".join(secrets.choice(_SYLLABLES) for _ in range(4)).capitalize()
 
 
+def _viewer_request(dashboard: str, guid: int | None = None) -> dict:
+    request = Request(f"{dashboard.rstrip('/')}/api/viewer")
+    if guid is not None:
+        request = Request(
+            f"{request.full_url}/attach",
+            data=json.dumps({"guid": str(guid)}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+    with urlopen(request, timeout=2) as response:
+        return json.load(response)
+
+
+async def _watch_first_character(client: HeadlessClient, dashboard: str) -> None:
+    await publish(dashboard, snapshot(client))
+    # The bridge polls the roster independently of telemetry ingestion.
+    for attempt in range(10):
+        try:
+            view = await asyncio.to_thread(_viewer_request, dashboard, client.guid)
+            break
+        except HTTPError as exc:
+            if exc.code not in (404, 503) or attempt == 9:
+                raise
+            await asyncio.sleep(0.5)
+
+    status = view
+    try:
+        async with asyncio.timeout(20):
+            while True:
+                status = await asyncio.to_thread(_viewer_request, dashboard)
+                if status.get("guid") == str(client.guid):
+                    if status.get("status") == "attached":
+                        break
+                    if status.get("status") == "failed":
+                        pytest.fail(f"Viewer attach failed: {status.get('error')}")
+                await asyncio.sleep(0.25)
+    except TimeoutError:
+        pytest.fail(f"Viewer did not attach to {client.character.name}: {status}")
+
+    print(f"Watching {client.character.name} in WoW. Scenario starts in 10 seconds.", flush=True)
+    await asyncio.sleep(10)
+
+
 @pytest.fixture
-def world(settings, temp_account, tmp_path):
+def world(settings, temp_account, tmp_path, pytestconfig):
     """Run an async scenario with headless clients on the live server:
 
         def test_x(world):
@@ -245,9 +301,15 @@ def world(settings, temp_account, tmp_path):
     if not settings.client_dir:
         pytest.skip("WOWSWARM_CLIENT_DIR is needed for the login integrity proof")
 
+    watch = pytestconfig.getoption("--watch-scenario")
+    dashboard = settings.dashboard_url
+    if watch and not dashboard:
+        pytest.fail("--watch-scenario needs a configured dashboard")
+
     def run(scenario, timeout: float = 120.0):
         async def main():
             created: list[HeadlessClient] = []
+            reports: list[asyncio.Task] = []
 
             async def new_client(
                 name: str | None = None, *, before_login=None, **character
@@ -266,6 +328,10 @@ def world(settings, temp_account, tmp_path):
                             await client.create_character(chosen, **character)
                             await asyncio.to_thread(before_login, chosen)
                         await client.enter_world(chosen, **character)
+                        if watch:
+                            reports.append(asyncio.create_task(report_loop(client, dashboard)))
+                            if len(reports) == 1:
+                                await _watch_first_character(client, dashboard)
                         return client
                     except ClientError as exc:
                         # Random names can hit the server's reserved or profane name lists.
@@ -277,6 +343,9 @@ def world(settings, temp_account, tmp_path):
             try:
                 return await asyncio.wait_for(scenario(new_client), timeout)
             finally:
+                for report in reports:
+                    report.cancel()
+                await asyncio.gather(*reports, return_exceptions=True)
                 for client in created:
                     await client.close()
 
