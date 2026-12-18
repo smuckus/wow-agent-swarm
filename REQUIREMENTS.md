@@ -18,7 +18,7 @@ A successful agent starts with only the controls and knowledge a new player has,
 ### 2.2 Agents, interface and communication
 
 - **R3. Embodiment:** each agent controls exactly one game client and character and has its own goals.
-- **R4. Information boundary:** an agent knows only what its own client receives from the server. It never sees server internals, other agents' state, or observer and dashboard data.
+- **R4. Information boundary:** An agent's runtime world knowledge comes only from what its own client receives from the server. It never sees server internals, other agents' state, or observer and dashboard data. The only runtime external lookup source is the version-locked, static game manual in R6a, which contains no live world state, other-agent state, observer data, or strategic recommendations; pretrained model knowledge remains an allowed prior (R6).
 - **R5. Communication:** agents talk to each other only through **/say** and **in-game mail**. Whisper, guild chat, party chat and other channels are unavailable.
   - **R5a. Parties are a game mechanic, not a channel:** agents may form parties for group content, but only in person. An agent can invite only a player its client currently sees within /say range, never by name. Invitations from outside that range are automatically declined. Party members' health, position and zone are visible only within the client's visibility range, like any other unit. Raid target icons apply only to visible units. No server-side matchmaking exists.
   - **R5b. Social observation and coordination:** The client exposes visible players and /say messages as first-class observations (R6). Each agent keeps private social memory of players it has observed or communicated with, conversation notes, commitments, mail threads and party history. Social events such as /say heard, a visible player entering range, a party invite, mail arrival or a player interaction wake the agent promptly; waiting and meeting skills keep the character at a rendezvous while the planner responds. A scenario may provide pre-agreed names, rendezvous and shared goals as initial common knowledge; live positions, status and plans come only from the client's observations or in-game communication (R4, R5). No server roster, dashboard state, shared social graph or out-of-band agent channel may be exposed.
@@ -45,6 +45,7 @@ A successful agent starts with only the controls and knowledge a new player has,
   - structured server errors and observed action results.
 
   An agent must not fail a task because an ordinary UI affordance has no headless equivalent. Pretrained WoW knowledge is acceptable; game-specific strategy supplied by the host is not (R27).
+- **R6a. Game manual:** The system provides a read-only, version-locked 1.12.1 game manual that the planner, reflector and skill author can query on demand. It documents controls and mechanics: how to use trainers, talents, vendors, the auction house, mailboxes, flight paths, innkeepers and hearthstones, professions, gathering, parties, loot rules and quest dialogs; what observed state fields mean; and authoritative 1.12.1 costs, cooldowns, prerequisites and limitations. Entries are compact, include version and source metadata, and are retrieved through a search/get tool rather than included wholesale in every prompt. The manual contains no quest walkthroughs, spawn coordinates, optimal routes, live world state, server or database internals, other-agent state, observer data, current prices, or recommended plans and actions. If a manual entry conflicts with a client observation, the client observation takes precedence and the discrepancy may be recorded.
 - **R7. Cooperation:** some goals can only be achieved by several agents working together, such as clearing a dungeon.
 
 ### 2.3 Memory and learning
@@ -103,6 +104,7 @@ The system separates slow reasoning, fast execution, persistent learning and eva
 |---|---|---|
 | Game server and data | VMaNGOS, navigation mesh, private client data and GM tooling | R1-R2, R14-R19, R24 |
 | Client and policy API | Player-equivalent observations and controls, event journal and structured errors | R3-R6, R25 |
+| Game manual | Version-locked, read-only 1.12.1 controls and mechanics reference, queried on demand; no live state or strategic advice | R4, R6a |
 | Real-time controller | Local skills for movement, targeting, combat, recovery, looting and services at game speed | R26 |
 | Planner and reflector | Asynchronous general reasoning model sets goals, maintains plans, retrieves memory and selects or configures skills | R9-R10, R26-R27 |
 | Skill author | Code model or planner model writes and revises reusable parameterized skills when no existing skill fits | R26-R27 |
@@ -121,7 +123,7 @@ R6 and R8 define the client interface and persistent store; they are not a per-c
 | Skill author / debugger | API contract for the relevant primitives; one new or failing skill; exact error or trace; replay and test evidence; at most a few similar skills | ~3k input, 700 output |
 | Reflection | Recent episode summaries; skill success and failure statistics; bounded world-model excerpt; quest and zone progress | ~6k input, 600 output, periodically |
 
-The full entity list, world model, event journal, memory database and all saved skill source stay outside the prompt and are available through query and inspection tools. The real-time controller reads live state continuously without consuming LLM tokens.
+The full entity list, world model, event journal, memory database and all saved skill source stay outside the prompt and are available through query and inspection tools. The real-time controller reads live state continuously without consuming LLM tokens. The game manual (R6a) is also a read-only query tool; only a few relevant compact entries enter a call, never the full manual.
 
 ### Model roles
 
@@ -148,7 +150,7 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 
 ### Phase 1: Player-equivalent interface and scripted baselines
 
-**Build:** the client and policy API surface required by R6 and R5b, including services, dialogs, equipment, inventory, trainers, talents and talent points, vendors, repair, mailboxes, visible players and /say history, party invites, social events, auction house, flight paths, hearthstones and innkeepers, professions and recipes, gathering, maps, navigation, structured errors and the event journal.
+**Build:** the client and policy API surface required by R6 and R5b, including services, dialogs, equipment, inventory, trainers, talents and talent points, vendors, repair, mailboxes, visible players and /say history, party invites, social events, auction house, flight paths, hearthstones and innkeepers, professions and recipes, gathering, maps, navigation, structured errors and the event journal. Include the read-only 1.12.1 game manual (R6a).
 
 **Exit gate:** hand-written Tier 1 policies, with no LLM, reliably:
 
@@ -158,6 +160,7 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 - use mailboxes and the auction house end to end;
 - travel by flight path and set and use a hearthstone at an innkeeper;
 - learn and craft with a profession and gather a resource node;
+- resolve a documented control or mechanics rule through the game manual without host-side task guidance;
 - accept, complete and turn in a quest chain with dangerous objectives;
 - discover a known ally at a pre-agreed landmark from nearby-player observations, exchange /say messages, and form a server-verified party in person without GM grouping or dashboard data.
 
@@ -197,10 +200,12 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 8. Which 14B-class general reasoning model and serving stack meet the five-agent quality, latency and VRAM targets on one 4090?
 9. Should agents be allowed to use the normal /who command, which exposes public names, levels, classes and zones, or should discovery rely only on local visibility and pre-agreed rendezvous?
 10. Which social responses need a fast local or small-model path rather than waiting for the full planner?
+11. Should the game manual remain limited to controls and mechanics, or should an optional static quest/world reference mode also be exposed and evaluated as a separate variable?
 
 ## 6. Risks and constraints
 
 - **Interface gaps masquerade as agent failure:** a headless agent cannot discover actions or information the client does not expose. Validate every capability with a Tier 1 baseline before evaluating an LLM (R6, R22).
+- **Manual drift and spoilers:** a stale, server-specific or walkthrough-heavy manual can mislead agents or replace discovery. Version-lock it to 1.12.1, restrict it to controls and mechanics, cite sources, and let client observations override it (R6a).
 - **Social isolation masquerades as model failure:** agents separated by geography and strict visibility rules cannot coordinate without a fair in-world rendezvous and a first-class social observation layer. Validate social scenarios with scripted Tier 1 tests before evaluating an LLM (R5b, R22).
 - **Model latency versus real-time play:** shared inference can take seconds to tens of seconds. Survival and service interactions must run locally, and planner responsiveness must not determine whether the character lives (R26).
 - **Small-model limitations:** open-weight models may struggle with long-horizon planning and code synthesis. On one 4090, a 14B Q4 model is the practical concurrent envelope for five agents; if it fails quality gates, improve decomposition, memory and skills or add GPU capacity rather than assuming a 32B or 70B model fits.

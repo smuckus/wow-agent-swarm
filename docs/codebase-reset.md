@@ -27,8 +27,9 @@ dependents are deleted.
   `GameAPI`, because those files would keep feeding the wrong design into
   prompts, examples and tests.
 - **Build new:** shared observation and event contracts, a real-time skill
-  runtime, planner/reflection context assembly, structured memory and skill
-  registry, and the Tier 2 fresh-versus-experienced evaluation harness.
+  runtime, planner/reflection context assembly, a read-only version-locked 1.12.1
+  game manual, structured memory and skill registry, and the Tier 2
+  fresh-versus-experienced evaluation harness.
 
 ## Keep as-is
 
@@ -114,7 +115,8 @@ before starting the new runtime.
    is created.
 6. **Define new contracts after the tree is clean.** Build the shared
    observation/event schema, observation snapshot, telemetry publisher,
-   inference roles and the real-time skill execution model in the clean tree.
+   inference roles, the read-only game manual and the real-time skill execution
+   model in the clean tree.
    Benchmark the live skill execution and isolation approach before
    implementing the runtime; the old per-action policy subprocess contract is
    not the starting point.
@@ -128,6 +130,7 @@ src/wowswarm/
   runtime/       # real-time controllers and skill executor
   inference/     # model backends, context assembly, token/latency metrics
   planner/       # goal planning, reflection and skill authoring
+  reference/     # read-only 1.12.1 game manual and mechanics lookup
   memory/        # structured world store and skill registry
   evaluation/    # Tier 1 baselines and Tier 2 learning trials
   dashboard/     # telemetry server and UI
