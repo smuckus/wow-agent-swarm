@@ -125,9 +125,8 @@ def main():
 
 
 def run_browser(base, bridge_requests):
-    source = "async def policy(g):\n    return '<example>'\n"
 
-    def send(index, map_id=0, x=-10, o=0, *, running=True):
+    def send(index, map_id=0, x=-10, o=0):
         report = {
             "guid": str(index),
             "name": f"Synthetic{index:03}",
@@ -184,73 +183,6 @@ def run_browser(base, bridge_requests):
             ],
         }
         if index == 99:
-            report["agent"] = {
-                "goal": "Find the tower",
-                "turn": 4,
-                "phase": "running_policy" if running else "thinking",
-                "updated_at": 1,
-                "strategy": {
-                    "intent": "Ask the nearby guard",
-                    "plan": ["Approach the guard", "Wait for an answer"],
-                    "expectation": "The guard describes the route",
-                },
-                "decision": {
-                    "action": "run_policy",
-                    "intent": "Ask the nearby guard",
-                    "summary": "",
-                    "skill": "",
-                },
-                "last_report": {
-                    "reason": "finished",
-                    "detail": "",
-                    "duration": 1.5,
-                    "result": '{"result":"waiting"}',
-                    "logs": ["watching the road"],
-                    "failed_actions": [{"action": "talk_to", "reason": "out_of_range"}],
-                },
-                "messages": [
-                    {
-                        "kind": "say",
-                        "from": "Synthetic098",
-                        "to": "",
-                        "subject": "",
-                        "text": "Meet at the tower",
-                    }
-                ],
-            }
-            report["inference"] = {
-                "active": {
-                    "id": 2,
-                    "kind": "decision",
-                    "model": "test-model",
-                    "status": "streaming",
-                    "text": '{"action":"run_policy"',
-                    "duration_seconds": 1.25,
-                    "prompt_tokens": 0,
-                    "completion_tokens": 0,
-                    "finish_reason": "",
-                    "error": "",
-                    "started_at": 1.0,
-                    "updated_at": 2.25,
-                },
-                "recent": [
-                    {
-                        "id": 1,
-                        "kind": "decision",
-                        "model": "test-model",
-                        "status": "completed",
-                        "text": '{"action":"finish"}',
-                        "duration_seconds": 2.5,
-                        "prompt_tokens": 100,
-                        "completion_tokens": 12,
-                        "finish_reason": "stop",
-                        "error": "",
-                        "started_at": 0.1,
-                        "updated_at": 2.6,
-                    }
-                ],
-            }
-            report["agent"]["policy_preview"] = {"source": source, "truncated": False}
             report["inventory"] = {
                 "items": {
                     "25": {
@@ -419,9 +351,6 @@ def run_browser(base, bridge_requests):
             page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] - 1)
             page.wait_for_timeout(400)
             expect(tooltip).to_be_visible()
-            page.locator("#selected-agent-feed").evaluate(
-                "feed => feed.dispatchEvent(new Event('scroll'))"
-            )
             page.wait_for_timeout(1200)
             expect(tooltip).to_be_visible()
             page.mouse.move(4, 4)
@@ -443,38 +372,6 @@ def run_browser(base, bridge_requests):
             expect(caption).to_have_text("Test Zone · Test Village · 1.9, 42.2")
             page.wait_for_timeout(1200)  # let the cursor finish gliding
             assert page.evaluate(pixels) != still, "cursor should move on the zone map"
-
-            page.locator("#tab-button-agent").click()
-            expect(page.locator("#tab-agent")).to_be_visible()
-            expect(page.locator("#agent-panel")).to_contain_text("Find the tower")
-            expect(page.locator("#agent-panel")).to_contain_text("talk_to: out_of_range")
-            expect(page.locator("#selected-agent-feed")).to_be_visible()
-            expect(page.locator("#selected-agent-feed")).to_contain_text("Goal: Find the tower")
-            expect(page.locator("#selected-agent-feed")).to_contain_text("run_policy")
-            assert (
-                page.locator("#selected-agent-feed").evaluate(
-                    "node => getComputedStyle(node).overflowY"
-                )
-                == "auto"
-            )
-            assert page.locator("#activity-feed").count() == 0
-            policy = page.locator("#policy-preview")
-            expect(policy.locator("code")).to_be_hidden()
-            policy.locator("summary").click()
-            expect(policy.locator("code")).to_have_text(source)
-            assert policy.locator("code").text_content() == source
-            send(99, x=-150, o=1.5, running=False)
-            expect(policy.locator("summary")).to_have_text("Last policy")
-            expect(policy.locator("code")).to_be_visible()
-            assert policy.locator("code").text_content() == source
-
-            page.locator("#tab-button-inference").click()
-            expect(page.locator("#tab-inference")).to_be_visible()
-            expect(page.locator("#tab-inference .inference-live")).to_be_visible()
-            expect(page.locator("#inference-stream")).to_contain_text('"action":"run_policy"')
-            expect(page.locator(".inference-history-item")).to_have_count(1)
-            page.locator(".inference-history-item summary").click()
-            expect(page.locator(".inference-history-text")).to_contain_text('"action":"finish"')
 
             page.locator("#tab-button-location").click()
             page.get_by_role("button", name="Whole zone").click()
@@ -502,8 +399,6 @@ def run_browser(base, bridge_requests):
             expect(page.locator("#roster button")).to_have_count(1)
             page.keyboard.press("Enter")
             expect(page.locator("#detail h2")).to_have_text("Synthetic101")
-            expect(page.locator("#tab-button-agent")).to_be_hidden()
-            expect(page.locator("#tab-button-inference")).to_be_hidden()
             page.locator("#tab-button-location").click()
             expect(page.locator("#zone-status")).to_contain_text("No zone map here")
             expect(page.locator("#zone-map")).to_be_hidden()

@@ -148,7 +148,7 @@ to `WOWSWARM_ADMIN_BIND_ADDRESS`. Both default to `127.0.0.1`.
 `scripts/server` loads `server/images.env` before `.env`; those variables pin
 both VMaNGOS images to immutable SHA-256 digests. Starting or rebuilding the
 stack therefore cannot silently select a newer upstream image. The navigation,
-dashboard and agent Dockerfiles pin their base images the same way. OS
+dashboard and runtime Dockerfiles pin their base images the same way. OS
 environment variables and values in `.env` take precedence when you need a
 private mirror.
 

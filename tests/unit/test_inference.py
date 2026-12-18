@@ -6,14 +6,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from wowswarm.agent.backend import (
+from wowswarm.inference import (
     InferenceError,
     InferenceSettings,
+    InferenceStreamBackend,
     InferenceUnavailable,
     ModelReply,
     OpenAICompatibleBackend,
 )
-from wowswarm.agent.inference_stream import InferenceStreamBackend
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -184,17 +184,16 @@ def test_streaming_backend_emits_accumulated_sse_content(streaming_inference_ser
     assert StreamHandler.requests[0]["stream"] is True
 
 
-def test_inference_stream_backend_exposes_active_and_recent_generations():
-    client = SimpleNamespace(agent_status={"phase": "thinking"})
+def test_inference_stream_backend_publishes_active_and_recent_generations():
+    updates = []
 
     class StreamingBackend:
         settings = SimpleNamespace(model="local-model")
-        map_image = True
 
         async def complete_stream(self, messages, on_delta):
             on_delta('{"action":')
             await asyncio.sleep(0.01)
-            assert client.inference_stream["active"]["text"] == '{"action":'
+            assert updates[-1]["active"]["text"] == '{"action":'
             on_delta('{"action":"finish"}')
             return ModelReply(
                 '{"action":"finish"}',
@@ -203,17 +202,19 @@ def test_inference_stream_backend_exposes_active_and_recent_generations():
                 finish_reason="stop",
             )
 
-    backend = InferenceStreamBackend(StreamingBackend(), client)
+    backend = InferenceStreamBackend(StreamingBackend(), kind="planner", on_update=updates.append)
 
     reply = asyncio.run(backend.complete([]))
 
-    assert reply.content == '{"action":"finish"}' and backend.map_image
-    state = client.inference_stream
+    assert reply.content == '{"action":"finish"}'
+    state = backend.snapshot()
     assert state["active"] is None
+    assert updates[0]["active"]["status"] == "streaming"
+    assert updates[-1] == state
     assert state["recent"] == [
         {
             "id": 1,
-            "kind": "decision",
+            "kind": "planner",
             "model": "served-model",
             "status": "completed",
             "text": '{"action":"finish"}',
@@ -229,19 +230,35 @@ def test_inference_stream_backend_exposes_active_and_recent_generations():
 
 
 def test_inference_stream_backend_records_stream_errors():
-    client = SimpleNamespace()
+    updates = []
 
     class BrokenBackend:
         async def complete_stream(self, messages, on_delta):
             on_delta("partial")
             raise InferenceUnavailable("server offline")
 
-    backend = InferenceStreamBackend(BrokenBackend(), client)
+    backend = InferenceStreamBackend(BrokenBackend(), on_update=updates.append)
 
     with pytest.raises(InferenceUnavailable, match="server offline"):
         asyncio.run(backend.complete([]))
 
-    assert client.inference_stream["active"] is None
-    recent = client.inference_stream["recent"][0]
+    state = backend.snapshot()
+    assert state["active"] is None
+    recent = state["recent"][0]
     assert recent["status"] == "error"
     assert recent["error"] == "InferenceUnavailable: server offline"
+    assert updates[-1] == state
+
+
+def test_inference_stream_observer_failure_does_not_break_generation():
+    class Backend:
+        async def complete(self, messages):
+            return ModelReply("ok", model="local")
+
+    def broken_observer(_state):
+        raise OSError("dashboard offline")
+
+    backend = InferenceStreamBackend(Backend(), on_update=broken_observer)
+
+    assert asyncio.run(backend.complete([])).content == "ok"
+    assert backend.snapshot()["recent"][0]["status"] == "completed"

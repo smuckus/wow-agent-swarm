@@ -1,8 +1,8 @@
-"""Client-derived zone and world map views for agent reasoning.
+"""Bounded zone and world map views derived only from client observations.
 
-The dashboard renders the same geographic data in a browser. Agents use these
-bounded projections so long-term reasoning can compare current position, visited
-routes and quest sightings on both the zone frame and the continent frame.
+The dashboard renders the same geographic data in a browser. These projections
+let perception compare current position, visited routes and quest sightings on
+both the zone frame and the continent frame.
 """
 
 from __future__ import annotations
@@ -67,12 +67,12 @@ def _position(value: object) -> dict | None:
     )
 
 
-def _route_points(client_state: dict, route: list[dict] | None) -> list[dict]:
-    me = client_state.get("me") or {}
+def _route_points(observation: dict, route: list[dict] | None) -> list[dict]:
+    me = observation.get("me") or {}
     map_id = me.get("map")
     source = route
     if source is None:
-        spatial = client_state.get("spatial") or {}
+        spatial = observation.get("spatial") or {}
         source = list(reversed(spatial.get("recent_waypoints") or []))
     points = []
     for item in source:
@@ -115,8 +115,8 @@ def _frame_bounds(frame: WorldMapArea | None) -> dict | None:
     }
 
 
-def _quest_sightings(client_state: dict) -> list[dict]:
-    spatial = client_state.get("spatial") or {}
+def _quest_sightings(observation: dict) -> list[dict]:
+    spatial = observation.get("spatial") or {}
     sightings = []
     for quest_id, items in (spatial.get("quest_sightings") or {}).items():
         for item in items or []:
@@ -282,16 +282,16 @@ def _subzone_locations(
 
 
 def build_map_view(
-    client_state: dict,
+    observation: dict,
     *,
     route: list[dict] | None = None,
     data_dir: str | Path | None = None,
 ) -> dict:
     """Describe the current zone and continent frames using client-only observations."""
-    me = client_state.get("me") or {}
+    me = observation.get("me") or {}
     position = _position(me.get("position"))
     map_id = me.get("map") if isinstance(me.get("map"), int) else None
-    spatial = client_state.get("spatial") or {}
+    spatial = observation.get("spatial") or {}
     flags = spatial.get("explored_area_flags") or []
     lookup = _lookup(data_dir)
     location = lookup.locate(map_id, position) if lookup is not None and position else None
@@ -302,8 +302,8 @@ def build_map_view(
         else None
     )
     world_frame = lookup.frames.get((map_id, 0)) if lookup and map_id is not None else None
-    points = _route_points(client_state, route)
-    sightings = _quest_sightings(client_state)
+    points = _route_points(observation, route)
+    sightings = _quest_sightings(observation)
     discovered_areas = spatial.get("discovered_areas") or _discovered_areas(lookup, map_id, flags)
     discovered_zones = _discovered_zones(lookup, map_id, flags)
     flagged_area_ids = (
@@ -463,13 +463,13 @@ def _draw_character(
 
 
 def zone_map_url(
-    client_state: dict,
+    observation: dict,
     *,
     route: list[dict] | None = None,
     data_dir: str | Path | None = None,
 ) -> str | None:
     """Render the current zone map, using client map art when present."""
-    view = build_map_view(client_state, route=route, data_dir=data_dir)
+    view = build_map_view(observation, route=route, data_dir=data_dir)
     zone = view["zone_map"]
     lookup = _lookup(data_dir)
     map_id, zone_id = zone.get("map"), zone.get("zone_id")
@@ -543,7 +543,7 @@ def zone_map_url(
 
 
 def world_map_url(
-    client_state: dict,
+    observation: dict,
     *,
     route: list[dict] | None = None,
     data_dir: str | Path | None = None,
@@ -565,9 +565,9 @@ def world_map_url(
     if not panels:
         return None
 
-    view = build_map_view(client_state, route=route, data_dir=data_dir)
-    points = _route_points(client_state, route)
-    sightings = _quest_sightings(client_state)
+    view = build_map_view(observation, route=route, data_dir=data_dir)
+    points = _route_points(observation, route)
+    sightings = _quest_sightings(observation)
     current_map = view.get("map")
     current_position = view.get("position")
     panel_width, panel_height, header = 400, 267, 22

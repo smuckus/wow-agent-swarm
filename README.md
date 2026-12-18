@@ -1,20 +1,37 @@
 # wow-agent-swarm
 
-A private WoW Classic (1.12.1) server populated by a swarm of autonomous LLM agents, each controlling its own game client. Agents start out knowing only what a new player knows, build up long-term memory, and can talk to each other only through `/say` and in-game mail.
+A private WoW Classic (1.12.1) server being rebuilt for a swarm of autonomous
+LLM agents, each controlling its own client and character. Agents will start
+with only the information a new player receives and communicate only through
+in-game channels.
 
-Status: M2, M3, M4 and M5 complete. Persistent local-model agents write and debug sandboxed policies, save private reusable skills, survive outages, and coordinate through client-visible `/say` and in-game mail. Five agents concurrently form an in-person party and clear every boss in one shared Ragefire Chasm instance. See [REQUIREMENTS.md](REQUIREMENTS.md) for the plan,
-[docs/server-setup.md](docs/server-setup.md) to run the server and tests,
-[docs/headless-client.md](docs/headless-client.md) for the game client, and
-[docs/policy-api.md](docs/policy-api.md) for policies and their runtime, and
-[docs/evaluations.md](docs/evaluations.md) for repeatable local-model metrics.
-[docs/cloud-deployment.md](docs/cloud-deployment.md) describes the
-provider-neutral Linux/cloud Compose deployment, including the containerized
-agent supervisor.
-The [player agent](docs/agent.md) runs one persistent character with a local
-OpenAI-compatible model, memory and sandboxed policies.
-The [character dashboard](docs/dashboard.md) shows client observations at
-[localhost:8091](http://localhost:8091).
-The [graphical viewer](docs/viewer.md) lets a normal WoW 1.12.1 client follow a
-selected agent as an invisible GM, driven by the dashboard and a small addon.
+The codebase is at the reset boundary defined in
+[docs/codebase-reset.md](docs/codebase-reset.md). The old prompt-driven agent
+loop, memory schema, swarm supervisor and policy runtime have been removed.
+The retained foundation is ready for the new runtime:
+
+- the VMaNGOS server, navigation service, GM/SOAP and server console tooling;
+- the headless 1.12.1 protocol client and its server-verified test harness;
+- the character dashboard and optional graphical GM viewer;
+- the OpenAI-compatible inference client and its explicit stream observer;
+- reusable evaluation metering, disposable-account and anticheat support; and
+- map rendering in the client-only perception layer.
+
+See [REQUIREMENTS.md](REQUIREMENTS.md) for the target architecture and roadmap.
+The next implementation work starts from clean observation, inference and
+real-time skill contracts rather than porting the deleted controller.
+
+## Documentation
+
+- [docs/server-setup.md](docs/server-setup.md) — run VMaNGOS locally and run the
+  server-verified tests.
+- [docs/headless-client.md](docs/headless-client.md) — the retained protocol
+  client and its observations and actions.
+- [docs/dashboard.md](docs/dashboard.md) — the character telemetry dashboard.
+- [docs/viewer.md](docs/viewer.md) — the graphical GM viewer bridge and addon.
+- [docs/cloud-deployment.md](docs/cloud-deployment.md) — provider-neutral
+  Compose deployment for the server stack and viewer.
+- [docs/inference-benchmark.md](docs/inference-benchmark.md) — the measured
+  single-RTX-4090 serving budget.
 
 > This repository never contains game client files or data extracted from them.

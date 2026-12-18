@@ -6,7 +6,7 @@ ROOT = Path(__file__).parents[2]
 def test_viewer_overlay_is_optional_private_and_reuses_the_runtime_image():
     overlay = (ROOT / "server" / "compose.viewer.yaml").read_text()
 
-    assert "dockerfile: services/agent/Dockerfile" in overlay
+    assert "dockerfile: services/runtime/Dockerfile" in overlay
     assert 'command: ["viewer", "run"]' in overlay
     assert "WOWSWARM_VIEWER_BRIDGE_ACCOUNT: ${WOWSWARM_VIEWER_BRIDGE_ACCOUNT:?" in overlay
     assert "WOWSWARM_VIEWER_BRIDGE_PASSWORD: ${WOWSWARM_VIEWER_BRIDGE_PASSWORD:?" in overlay
@@ -25,10 +25,7 @@ def test_scripts_server_can_select_the_viewer_overlay():
     script = (ROOT / "scripts" / "server").read_text()
 
     assert 'viewer)  compose -f "$repo/server/compose.viewer.yaml" "$@" ;;' in script
-    assert (
-        'all)     compose -f "$repo/server/compose.agents.yaml" '
-        '-f "$repo/server/compose.viewer.yaml" "$@" ;;'
-    ) in script
+    assert 'all)     compose -f "$repo/server/compose.viewer.yaml" "$@" ;;' in script
     assert "scripts/server viewer ..." in script
 
 

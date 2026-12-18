@@ -4,7 +4,7 @@ import struct
 
 from PIL import Image
 
-from wowswarm.agent.map_views import build_map_view, world_map_url, zone_map_url
+from wowswarm.perception.map_views import build_map_view, world_map_url, zone_map_url
 
 
 def _write_areas(root):

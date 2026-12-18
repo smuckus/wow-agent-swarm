@@ -1,12 +1,14 @@
-"""Bounded live inference observations for the character dashboard."""
+"""Bounded live inference observations published through an explicit callback."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import time
+from collections.abc import Callable
 
-from wowswarm.agent.backend import ModelBackend, ModelReply
+from wowswarm.inference.backend import ModelBackend, ModelReply
 
 MAX_ACTIVE_TEXT = 6000
 MAX_RECENT_TEXT = 2500
@@ -23,52 +25,44 @@ def _uint(value) -> int:
 
 
 class InferenceStreamBackend:
-    """Expose one agent's model generation without changing controller behavior."""
+    """Track active and recent model calls, publishing immutable snapshots."""
 
-    def __init__(self, backend: ModelBackend, client) -> None:
+    def __init__(
+        self,
+        backend: ModelBackend,
+        *,
+        kind: str = "inference",
+        on_update: Callable[[dict], None] | None = None,
+    ) -> None:
         self.backend = backend
-        self.client = client
+        self.kind = kind[:32] if isinstance(kind, str) and kind else "inference"
+        self.on_update = on_update
         self._next_id = 1
-        self._fallback_state = {"active": None, "recent": []}
-        state = self._state()
-        state.setdefault("active", None)
-        if not isinstance(state.get("recent"), list):
-            state["recent"] = []
+        self._state: dict = {"active": None, "recent": []}
 
-    @property
-    def map_image(self) -> bool:
-        return bool(getattr(self.backend, "map_image", False))
+    def snapshot(self) -> dict:
+        """Return a detached copy of the current active and recent calls."""
+        return copy.deepcopy(self._state)
 
-    def _state(self) -> dict:
-        try:
-            state = getattr(self.client, "inference_stream", None)
-            if not isinstance(state, dict):
-                state = {"active": None, "recent": []}
-                self.client.inference_stream = state
-            return state
-        except (AttributeError, TypeError):
-            return self._fallback_state
-
-    def _kind(self) -> str:
-        status = getattr(self.client, "agent_status", None)
-        phase = status.get("phase") if isinstance(status, dict) else ""
-        if phase == "long_term_reasoning":
-            return "long_term_reasoning"
-        if phase == "thinking":
-            return "decision"
-        return "inference"
+    def _publish(self) -> None:
+        if self.on_update is None:
+            return
+        with contextlib.suppress(Exception):
+            # Observability is best effort and must never break inference.
+            self.on_update(self.snapshot())
 
     def _model(self) -> str:
         settings = getattr(self.backend, "settings", None)
         return str(getattr(settings, "model", "") or "")[:80]
 
     def _update_active(self, call_id: int, text: str, duration: float) -> None:
-        state = self._state()
+        state = self._state
         active = state.get("active")
         if isinstance(active, dict) and active.get("id") == call_id:
             active["text"] = text
             active["duration_seconds"] = duration
             active["updated_at"] = time.time()
+            self._publish()
 
     def _finish(
         self,
@@ -80,7 +74,7 @@ class InferenceStreamBackend:
         reply: ModelReply | None = None,
         error: str = "",
     ) -> None:
-        state = self._state()
+        state = self._state
         active = state.get("active")
         active = active if isinstance(active, dict) else {}
         usage = reply.usage if reply is not None and isinstance(reply.usage, dict) else {}
@@ -108,16 +102,17 @@ class InferenceStreamBackend:
             recent = state["recent"] = []
         recent.append(entry)
         del recent[:-MAX_RECENT_CALLS]
+        self._publish()
 
     async def complete(self, messages: list[dict]) -> ModelReply:
-        state = self._state()
+        state = self._state
         call_id = self._next_id
         self._next_id += 1
         started = time.monotonic()
         now = time.time()
         active = {
             "id": call_id,
-            "kind": self._kind(),
+            "kind": self.kind,
             "model": self._model(),
             "status": "streaming",
             "text": "",
@@ -130,6 +125,7 @@ class InferenceStreamBackend:
             "updated_at": now,
         }
         state["active"] = active
+        self._publish()
         loop = asyncio.get_running_loop()
         last_push = 0.0
 

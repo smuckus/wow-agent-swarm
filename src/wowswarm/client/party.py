@@ -1,7 +1,7 @@
 """In-person parties and visibility-filtered party observations.
 
 The server sends party state beyond what a character can see. This client
-enforces R5a before anything reaches its journal or policy snapshot: invitations
+enforces R5a before anything reaches its journal or observation snapshot: invitations
 need a visible inviter within /say range, and party stats plus raid targets are
 kept only for units currently present in the client's object set.
 """
@@ -176,7 +176,7 @@ class PartyMixin:
         self._party_member_stats: dict[int, dict] = {}
         self._visible_raid_targets: dict[int, int] = {}
         # Packet-level counters let tests prove that a broadcast arrived and was
-        # filtered. They are deliberately not exposed through the policy API.
+        # filtered before entering the observation snapshot.
         self._discarded_party_member_updates = 0
         self._discarded_raid_targets = 0
         self._party_actions = asyncio.Lock()
@@ -285,8 +285,7 @@ class PartyMixin:
     async def invite(self, guid: int) -> dict:
         """Invite a player this client sees within /say range.
 
-        Callers provide a unit GUID from their own observation. ``GameAPI.invite``
-        additionally requires the detached unit object and resolves its GUID here.
+        Callers provide a unit GUID from their own observation.
         """
         async with self._party_actions:
             obj, error = self._party_player_in_say_range(guid)
@@ -346,7 +345,7 @@ class PartyMixin:
 
     # The one unavoidable protocol bypass: an unsolicited invitation carries a
     # name and no GUID, so this trusted client can only exercise the server's
-    # remote-invite path directly. It is not part of GameAPI or its dispatcher.
+    # remote-invite path directly. It is not part of the public action surface.
     async def _send_group_invite_to_name(self, name: str) -> None:
         assert self.conn is not None
         self.conn.send(packets.CMSG_GROUP_INVITE, packets.cstring(name))

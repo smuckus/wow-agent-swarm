@@ -11,10 +11,10 @@ scripts/server compose up -d --build --no-deps dashboard
 ```
 
 The dashboard lists **reporting headless clients**, not every account or character
-in the game database. Clients report automatically after entering the world when
-created with the default `ServerSettings`. Existing client processes must restart
-to pick up this code. Regular WoW clients do not report; an addon bridge is a
-separate follow-up.
+in the game database. A future runtime publishes telemetry explicitly through
+`wowswarm.client.telemetry`; entering the world does not start background
+reporting. Regular WoW clients do not report; the optional viewer bridge is
+separate from telemetry ingestion.
 
 When the optional [graphical viewer](viewer.md) overlay is running, selecting a
 reporting character also offers a **Watch in WoW** button. The dashboard forwards
@@ -64,9 +64,7 @@ the container. JavaScript runs in the viewer's browser.
 Select a character to open a tabbed inspector: **Character** shows health,
 resources, experience, active quest count and a paper-doll gear pane around a
 class-colored figure; **Bags** shows the backpack and equipped bag grids;
-**Location** shows the zone map with the character's cursor; **Agent** appears
-when agent activity is reported; **Inference** appears for agent-controlled
-characters and streams the model output currently being generated; and **Quests**
+**Location** shows the zone map with the character's cursor; and **Quests**
 shows the 20-slot quest log.
 Tabs support click and keyboard navigation (arrow keys, Home and End). For
 active quests, the client requests the quest template with the normal
@@ -78,18 +76,6 @@ When the server leaves an item objective's counter at zero, the client derives
 that row's progress from observed bag stacks and marks the quest complete once
 all kill and item requirements are satisfied. The dashboard never requests quest
 data from the server. Zero active quests is shown as an empty log.
-
-## Live inference stream
-
-When an agent uses the OpenAI-compatible inference backend, the client request
-uses server-sent streaming. A bounded wrapper records the accumulated generated
-text, model name, call kind, elapsed time and token usage when supplied by the
-server. The **Inference** tab shows the active generation as it arrives through
-the normal telemetry snapshots and keeps the latest four completed or failed
-generations below it. Prompt text, credentials and API keys are not sent; only
-the model's generated output and bounded call metadata are included. A backend
-that does not support streaming still records completed calls, while the active
-token view remains empty until the next streaming-capable call.
 
 ## Inventory and item icons
 
@@ -141,29 +127,6 @@ short note instead. The browser fetches each zone once
 (`GET /api/zones/<map>/<zone>`); the dashboard caches up to 16 sampled zones (at
 most 320 columns, ~55 KB for The Barrens).
 
-When the selected character is controlled by `AgentRunner`, the inspector also
-shows bounded agent activity below the zone map: its goal, current turn and
-phase, plan and expectation, the latest decision, the last policy's exit
-reason/duration/result, logs and failed actions. Expand **Running policy** to
-read the source currently executing, including the source of a saved skill.
-After execution it stays available under **Last policy**, and an open preview
-stays open. Previews show up to 6,000 characters and may be omitted from large
-telemetry reports. A dedicated, scrollable **Long-term reasoning** journal shows
-each completed reflection turn with its summary, diagnosis, concrete next test,
-model-call count, memory writes, strategy update and duration. The same events
-also appear in the **Agent feed**, and an in-progress reflection is indicated by
-the `long term reasoning` phase badge and journal status. The inspector pane is
-wider on desktop so these logs are easier to read, with independently scrolling
-journal and feed areas. A compact, scrollable **Agent
-feed** contains that character's new goal, plan, status, decision,
-policy-result and communication entries. Repeated one-second snapshots are
-deduplicated; only meaningful changes append a line. Each in-memory history is
-bounded to the newest 100 entries, remains isolated by character, and follows
-the bottom while the reader is already at the bottom. This data comes only from
-the agent's own memory and client journal (R4, R13); credentials, other agents'
-memories and host files never enter the payload. The map has no overlay feed and
-remains unobstructed.
-
 ## Cadence and load
 
 - Clients send one full snapshot per second, bounded to 32 KiB. This includes the
@@ -204,7 +167,7 @@ only to the dashboard. Game credentials and nearby objects are never reported.
 | Setting | Default | Purpose |
 |---|---|---|
 | `WOWSWARM_DASHBOARD_PORT` | `8091` | Host port published by Compose |
-| `WOWSWARM_DASHBOARD_URL` | `http://127.0.0.1:8091` | Base URL used by headless clients; empty disables telemetry |
+| `WOWSWARM_DASHBOARD_URL` | `http://127.0.0.1:8091` | Explicit telemetry publisher target; empty disables publishing |
 | `WOWSWARM_DASHBOARD_DATA_DIR` | unset outside Compose; `/data` in container | Extracted data root for zone labels |
 | `WOWSWARM_DASHBOARD_ART_DIR` | `<data dir>/zone-art` | Map art from `scripts/server zone-art` |
 | `WOWSWARM_DASHBOARD_ICON_DIR` | `<data dir>/item-icons` | Item icons from `scripts/server item-icons` |
@@ -214,8 +177,8 @@ only to the dashboard. Game credentials and nearby objects are never reported.
 
 Clients running inside the Compose network can use `http://dashboard:8091`.
 If changing the published port, also set the client URL. Clients outside Docker
-need an address they can reach. `ServerSettings(dashboard_url=None)` disables
-reporting for an individual client.
+need an address they can reach. A runtime must schedule
+`wowswarm.client.telemetry.report_loop` explicitly to publish.
 
 Like the other local services, this dashboard assumes a trusted local machine.
 There is no authentication; don't expose its port to an untrusted network.

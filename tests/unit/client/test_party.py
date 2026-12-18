@@ -3,12 +3,12 @@ from types import SimpleNamespace
 
 import wow_world_messages.vanilla as wm
 
+from wowswarm.client import packets
 from wowswarm.client.client import HeadlessClient
 from wowswarm.client.objects import F, Position, WorldObject
 from wowswarm.client.party import SAY_RANGE, PartyMemberStats
 from wowswarm.client.world import parse_body
 from wowswarm.config import ServerSettings
-from wowswarm.policy import GameAPI
 
 
 class FakeConnection:
@@ -35,31 +35,38 @@ def player_client(*players):
     return client
 
 
-def test_invites_use_an_observed_player_object_and_enforce_say_range():
+def test_invites_use_an_observed_player_guid_and_enforce_say_range():
     async def scenario():
         client = player_client((2, "Near", 10), (3, "Far", SAY_RANGE + 1))
-        g = GameAPI(client)
+        client.objects.objects[20] = WorldObject(20, "creature", position=Position(2, 0, 0))
 
-        assert (await g.dispatch("invite", ["Near"]))["reason"] == "invalid_unit"
-        assert (await g.invite({"guid": "0x0000000000000002", "type": "creature"}))[
-            "reason"
-        ] == "invalid_unit"
-        assert (await g.invite({"guid": "0x0000000000000003", "type": "player"}))[
-            "reason"
-        ] == "out_of_say_range"
+        assert (await client.invite(999))["reason"] == "not_visible"
+        assert (await client.invite(20))["reason"] == "not_player"
+        assert (await client.invite(3))["reason"] == "out_of_say_range"
         assert client.conn.sent == []
 
-        calls = []
+        requests = []
 
-        async def invite(guid):
-            calls.append(guid)
-            return {"result": "invited", "name": "Near"}
+        async def request(opcode, body, predicate, timeout):
+            requests.append((opcode, body))
+            packet = SimpleNamespace(
+                name="SMSG_PARTY_COMMAND_RESULT",
+                message=SimpleNamespace(
+                    operation=wm.PartyOperation.INVITE,
+                    member="Near",
+                    result=wm.PartyResult.SUCCESS,
+                ),
+            )
+            assert predicate(packet)
+            return packet
 
-        client.invite = invite
-        assert (await g.invite({"guid": "0x0000000000000002", "type": "player"}))[
-            "result"
-        ] == "invited"
-        assert calls == [2]
+        client._request = request
+        assert await client.invite(2) == {
+            "result": "invited",
+            "target": "0x0000000000000002",
+            "name": "Near",
+        }
+        assert requests == [(packets.CMSG_GROUP_INVITE, packets.cstring("Near"))]
 
     asyncio.run(scenario())
 

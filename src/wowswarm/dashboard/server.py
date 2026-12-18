@@ -24,8 +24,6 @@ MAX_ICON = 128 << 10
 MAX_ICON_MANIFEST = 4 << 20
 MAX_ICON_MANIFEST_ENTRIES = 50000
 MAX_CHARACTERS = 1000
-MAX_ACTIVITY_PER_CHARACTER = 100
-MAX_POLICY_PREVIEW = 6000
 MAX_VIEWER_BODY = 4096
 MAX_VIEWER_RESPONSE = 16384
 VIEWER_TIMEOUT = 2.0
@@ -34,259 +32,11 @@ MAX_INVENTORY_ITEMS = 320
 MAX_INVENTORY_SLOTS = 64
 MAX_INVENTORY_BAGS = 5
 EQUIPMENT_SLOT_COUNT = 19
-MAX_REASONING = 8
-MAX_REASONING_SUMMARY = 600
-MAX_REASONING_DIAGNOSIS = 400
-MAX_REASONING_NEXT_TEST = 400
-MAX_INFERENCE_ACTIVE_TEXT = 6000
-MAX_INFERENCE_RECENT_TEXT = 2500
-MAX_INFERENCE_RECENT = 4
 STALE_AFTER = 5
 EXPIRE_AFTER = 120
 ITEM_QUALITIES = frozenset(
     {"", "poor", "normal", "uncommon", "rare", "epic", "legendary", "artifact"}
 )
-AGENT_PHASES = frozenset(
-    {
-        "starting",
-        "thinking",
-        "long_term_reasoning",
-        "running_policy",
-        "paused_game",
-        "paused_inference",
-        "finished",
-        "stopped",
-    }
-)
-
-
-def _bounded_string(value, name: str, maximum: int, *, empty: bool = True) -> str:
-    if not isinstance(value, str) or len(value) > maximum or (not empty and not value):
-        raise ValueError(f"invalid agent {name}")
-    return value
-
-
-def validate_agent_activity(value) -> dict | None:
-    if value is None:
-        return None
-    if not isinstance(value, dict) or value.keys() - {
-        "policy_preview",
-        "running_policy",
-        "reasoning",
-    } != {
-        "goal",
-        "turn",
-        "phase",
-        "updated_at",
-        "strategy",
-        "decision",
-        "last_report",
-        "messages",
-    }:
-        raise ValueError("invalid agent activity")
-    turn = value["turn"]
-    updated_at = value["updated_at"]
-    if type(turn) is not int or not 0 <= turn < 2**31:
-        raise ValueError("invalid agent turn")
-    if type(updated_at) not in (int, float) or not math.isfinite(updated_at) or updated_at <= 0:
-        raise ValueError("invalid agent updated_at")
-    if not isinstance(value["phase"], str) or value["phase"] not in AGENT_PHASES:
-        raise ValueError("invalid agent phase")
-
-    policy_fields = value.keys() & {"policy_preview", "running_policy"}
-    policy = None
-    if policy_fields:
-        if len(policy_fields) != 1:
-            raise ValueError("invalid policy preview")
-        policy = value[next(iter(policy_fields))]
-        if (
-            not isinstance(policy, dict)
-            or set(policy) != {"source", "truncated"}
-            or type(policy["truncated"]) is not bool
-        ):
-            raise ValueError("invalid policy preview")
-        _bounded_string(policy["source"], "policy source", MAX_POLICY_PREVIEW, empty=False)
-
-    strategy = value["strategy"]
-    if not isinstance(strategy, dict) or set(strategy) != {"intent", "plan", "expectation"}:
-        raise ValueError("invalid agent strategy")
-    plan = strategy["plan"]
-    if not isinstance(plan, list) or len(plan) > 10:
-        raise ValueError("invalid agent plan")
-
-    decision = value["decision"]
-    if decision is not None:
-        if not isinstance(decision, dict) or set(decision) != {
-            "action",
-            "intent",
-            "summary",
-            "skill",
-        }:
-            raise ValueError("invalid agent decision")
-        _bounded_string(decision["action"], "decision action", 32, empty=False)
-        _bounded_string(decision["intent"], "decision intent", 500)
-        _bounded_string(decision["summary"], "decision summary", 500)
-        _bounded_string(decision["skill"], "decision skill", 64)
-
-    report = value["last_report"]
-    if report is not None:
-        if not isinstance(report, dict) or set(report) != {
-            "reason",
-            "detail",
-            "duration",
-            "result",
-            "logs",
-            "failed_actions",
-        }:
-            raise ValueError("invalid agent report")
-        _bounded_string(report["reason"], "report reason", 64, empty=False)
-        _bounded_string(report["detail"], "report detail", 500)
-        _bounded_string(report["result"], "report result", 1000)
-        duration = report["duration"]
-        if type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0:
-            raise ValueError("invalid agent report duration")
-        logs = report["logs"]
-        if not isinstance(logs, list) or len(logs) > 8:
-            raise ValueError("invalid agent report logs")
-        for line in logs:
-            _bounded_string(line, "report log", 500)
-        failures = report["failed_actions"]
-        if not isinstance(failures, list) or len(failures) > 8:
-            raise ValueError("invalid agent failures")
-        for failure in failures:
-            if not isinstance(failure, dict) or set(failure) != {"action", "reason"}:
-                raise ValueError("invalid agent failure")
-            _bounded_string(failure["action"], "failure action", 64)
-            _bounded_string(failure["reason"], "failure reason", 200)
-
-    messages = value["messages"]
-    if not isinstance(messages, list) or len(messages) > 12:
-        raise ValueError("invalid agent messages")
-    for message in messages:
-        if not isinstance(message, dict) or set(message) != {
-            "kind",
-            "from",
-            "to",
-            "subject",
-            "text",
-        }:
-            raise ValueError("invalid agent message")
-        if message["kind"] not in ("say", "mail"):
-            raise ValueError("invalid agent message kind")
-        _bounded_string(message["from"], "message sender", 128)
-        _bounded_string(message["to"], "message recipient", 128)
-        _bounded_string(message["subject"], "message subject", 200)
-        _bounded_string(message["text"], "message text", 300)
-
-    reasoning = value.get("reasoning", [])
-    if not isinstance(reasoning, list) or len(reasoning) > MAX_REASONING:
-        raise ValueError("invalid agent reasoning")
-    for entry in reasoning:
-        if not isinstance(entry, dict) or set(entry) != {
-            "turn",
-            "t",
-            "summary",
-            "diagnosis",
-            "next_test",
-            "memory_updates",
-            "strategy_updated",
-            "model_turns",
-            "duration_seconds",
-        }:
-            raise ValueError("invalid agent reasoning entry")
-        if type(entry["turn"]) is not int or not 0 <= entry["turn"] < 2**31:
-            raise ValueError("invalid agent reasoning turn")
-        if type(entry["t"]) not in (int, float) or not math.isfinite(entry["t"]) or entry["t"] < 0:
-            raise ValueError("invalid agent reasoning time")
-        _bounded_string(entry["summary"], "reasoning summary", MAX_REASONING_SUMMARY)
-        _bounded_string(entry["diagnosis"], "reasoning diagnosis", MAX_REASONING_DIAGNOSIS)
-        _bounded_string(entry["next_test"], "reasoning next test", MAX_REASONING_NEXT_TEST)
-        if type(entry["memory_updates"]) is not int or not 0 <= entry["memory_updates"] <= 100:
-            raise ValueError("invalid agent reasoning memory updates")
-        if type(entry["strategy_updated"]) is not bool:
-            raise ValueError("invalid agent reasoning strategy flag")
-        if type(entry["model_turns"]) is not int or not 1 <= entry["model_turns"] <= 8:
-            raise ValueError("invalid agent reasoning model turns")
-        if (
-            type(entry["duration_seconds"]) not in (int, float)
-            or not math.isfinite(entry["duration_seconds"])
-            or entry["duration_seconds"] < 0
-        ):
-            raise ValueError("invalid agent reasoning duration")
-
-    return {
-        "goal": _bounded_string(value["goal"], "goal", 500, empty=False),
-        "turn": turn,
-        "phase": value["phase"],
-        "updated_at": updated_at,
-        "strategy": {
-            "intent": _bounded_string(strategy["intent"], "strategy intent", 500),
-            "plan": [_bounded_string(step, "plan step", 500) for step in plan],
-            "expectation": _bounded_string(strategy["expectation"], "strategy expectation", 500),
-        },
-        "decision": copy.deepcopy(decision),
-        "last_report": copy.deepcopy(report),
-        "messages": copy.deepcopy(messages),
-        "reasoning": copy.deepcopy(reasoning),
-        **({"policy_preview": policy.copy()} if policy is not None else {}),
-    }
-
-
-def validate_inference(value) -> dict | None:
-    if value is None:
-        return None
-    if not isinstance(value, dict) or set(value) != {"active", "recent"}:
-        raise ValueError("invalid inference stream")
-
-    def validate_entry(entry, maximum_text: int) -> dict:
-        if not isinstance(entry, dict) or set(entry) != {
-            "id",
-            "kind",
-            "model",
-            "status",
-            "text",
-            "duration_seconds",
-            "prompt_tokens",
-            "completion_tokens",
-            "finish_reason",
-            "error",
-            "started_at",
-            "updated_at",
-        }:
-            raise ValueError("invalid inference entry")
-        if type(entry["id"]) is not int or not 0 < entry["id"] < 2**32:
-            raise ValueError("invalid inference id")
-        for key, maximum in (("kind", 32), ("model", 80), ("finish_reason", 32), ("error", 300)):
-            if not isinstance(entry[key], str) or len(entry[key]) > maximum:
-                raise ValueError(f"invalid inference {key}")
-        if entry["status"] not in ("streaming", "completed", "error"):
-            raise ValueError("invalid inference status")
-        if not isinstance(entry["text"], str) or len(entry["text"]) > maximum_text:
-            raise ValueError("invalid inference text")
-        for key in ("prompt_tokens", "completion_tokens"):
-            if type(entry[key]) is not int or not 0 <= entry[key] < 2**32:
-                raise ValueError(f"invalid inference {key}")
-        for key in ("duration_seconds", "started_at", "updated_at"):
-            if (
-                type(entry[key]) not in (int, float)
-                or not math.isfinite(entry[key])
-                or entry[key] < 0
-            ):
-                raise ValueError(f"invalid inference {key}")
-        return copy.deepcopy(entry)
-
-    active = value["active"]
-    if active is not None:
-        active = validate_entry(active, MAX_INFERENCE_ACTIVE_TEXT)
-        if active["status"] != "streaming":
-            raise ValueError("invalid active inference status")
-    recent = value["recent"]
-    if not isinstance(recent, list) or len(recent) > MAX_INFERENCE_RECENT:
-        raise ValueError("invalid recent inferences")
-    return {
-        "active": active,
-        "recent": [validate_entry(entry, MAX_INFERENCE_RECENT_TEXT) for entry in recent],
-    }
 
 
 def _valid_icon_filename(value) -> bool:
@@ -394,119 +144,6 @@ def validate_inventory(value) -> dict | None:
             }
         )
     return {"items": items, "equipment": normalized_equipment, "bags": normalized_bags}
-
-
-def _clip_feed(text: str) -> str:
-    return text[:500]
-
-
-def _overlap(old: list[dict], new: list[dict]) -> int:
-    for size in range(min(len(old), len(new)), 0, -1):
-        if old[-size:] == new[:size]:
-            return size
-    return 0
-
-
-def _activity_changes(previous: dict | None, current: dict) -> list[tuple[str, str]]:
-    agent = current.get("agent")
-    if agent is None:
-        return []
-    old = previous.get("agent") if previous else None
-    changes: list[tuple[str, str]] = []
-    if old is None or old["goal"] != agent["goal"]:
-        changes.append(("goal", _clip_feed(f"Goal: {agent['goal']}")))
-
-    strategy = agent["strategy"]
-    strategy_changed = old is None or (
-        old["strategy"]["intent"],
-        old["strategy"]["plan"],
-        old["strategy"]["expectation"],
-    ) != (strategy["intent"], strategy["plan"], strategy["expectation"])
-    if strategy_changed and (strategy["intent"] or strategy["plan"] or strategy["expectation"]):
-        text = strategy["intent"] or "Plan updated"
-        if strategy["plan"]:
-            text += " · " + " → ".join(strategy["plan"])
-        if strategy["expectation"]:
-            text += f" · expects: {strategy['expectation']}"
-        changes.append(("plan", _clip_feed(text)))
-
-    if old is not None and old["phase"] != agent["phase"]:
-        text = agent["phase"].replace("_", " ")
-        if strategy["intent"]:
-            text += f": {strategy['intent']}"
-        changes.append(("status", _clip_feed(text)))
-
-    reasoning = agent.get("reasoning") or []
-    old_reasoning = (old or {}).get("reasoning") or []
-    if old is None:
-        new_reasoning = reasoning[-2:]
-    else:
-        overlap = _overlap(old_reasoning, reasoning)
-        new_reasoning = (
-            reasoning[overlap:]
-            if overlap
-            else ([] if old_reasoning == reasoning else reasoning[-2:])
-        )
-    for entry in new_reasoning[-4:]:
-        text = f"Turn {entry['turn']}: {entry['summary']}"
-        if entry["diagnosis"]:
-            text += f" · diagnosis: {entry['diagnosis']}"
-        if entry["next_test"]:
-            text += f" · next test: {entry['next_test']}"
-        details = []
-        if entry["memory_updates"]:
-            count = entry["memory_updates"]
-            details.append(f"{count} {'memory' if count == 1 else 'memories'}")
-        if entry["strategy_updated"]:
-            details.append("strategy revised")
-        if details:
-            text += f" ({', '.join(details)})"
-        changes.append(("reasoning", _clip_feed(text)))
-
-    decision = agent["decision"]
-    if decision is not None and (old is None or old["decision"] != decision):
-        text = decision["action"]
-        if decision["skill"]:
-            text += f" using {decision['skill']}"
-        if decision["intent"]:
-            text += f": {decision['intent']}"
-        if decision["summary"]:
-            text += f" — {decision['summary']}"
-        changes.append(("decision", _clip_feed(text)))
-
-    report = agent["last_report"]
-    if report is not None and (old is None or old["last_report"] != report):
-        text = f"{report['reason']} in {report['duration']:.2f}s"
-        if report["detail"]:
-            text += f": {report['detail']}"
-        if report["result"]:
-            text += f" → {report['result']}"
-        if report["failed_actions"]:
-            text += " · failures: " + ", ".join(
-                f"{item['action']} ({item['reason']})" for item in report["failed_actions"][-3:]
-            )
-        changes.append(("policy", _clip_feed(text)))
-
-    messages = agent["messages"]
-    if old is None:
-        new_messages = messages[-3:]
-    else:
-        overlap = _overlap(old["messages"], messages)
-        new_messages = (
-            messages[overlap:]
-            if overlap
-            else ([] if old["messages"] == messages else messages[-3:])
-        )
-    for message in new_messages[-6:]:
-        if message["kind"] == "say":
-            text = f"{message['from'] or 'someone'} said: {message['text']}"
-        elif message["to"]:
-            text = f"mail to {message['to']}: {message['subject']} — {message['text']}"
-        else:
-            sender = message["from"] or "someone"
-            text = f"mail from {sender}: {message['subject']} — {message['text']}"
-        changes.append((message["kind"], _clip_feed(text)))
-    return changes
 
 
 def validate(report: object) -> dict:
@@ -618,9 +255,7 @@ def validate(report: object) -> dict:
         "stats": stats,
         "quests": normalized_quests,
         "inventory": validate_inventory(report.get("inventory")),
-        "inference": validate_inference(report.get("inference")),
     }
-    data["agent"] = validate_agent_activity(report.get("agent"))
     return data
 
 
@@ -628,14 +263,11 @@ class Store:
     def __init__(self, areas: AreaLookup | None = None):
         self.areas = areas
         self.entries: dict[str, tuple[float, float, dict]] = {}
-        self.activity_history: dict[str, list[dict]] = {}
-        self._next_feed_id = 1
 
     def prune(self, now: float) -> None:
         for guid, (seen, _, _) in list(self.entries.items()):
             if now - seen >= EXPIRE_AFTER:
                 del self.entries[guid]
-                self.activity_history.pop(guid, None)
 
     def put(self, report: object) -> None:
         data = validate(report)
@@ -645,23 +277,6 @@ class Store:
         self.prune(now)
         if data["guid"] not in self.entries and len(self.entries) >= MAX_CHARACTERS:
             raise OverflowError("character limit reached")
-        previous = self.entries.get(data["guid"])
-        for kind, text in _activity_changes(previous[2] if previous else None, data):
-            history = self.activity_history.setdefault(data["guid"], [])
-            history.append(
-                {
-                    "id": self._next_feed_id,
-                    "received_at": received,
-                    "guid": data["guid"],
-                    "name": data["name"],
-                    "kind": kind,
-                    "text": text,
-                }
-            )
-            self._next_feed_id += 1
-        history = self.activity_history.get(data["guid"])
-        if history is not None and len(history) > MAX_ACTIVITY_PER_CHARACTER:
-            del history[:-MAX_ACTIVITY_PER_CHARACTER]
         self.entries[data["guid"]] = (now, received, data)
 
     def read(self, guid: str | None = None) -> list[dict] | dict | None:
@@ -674,15 +289,8 @@ class Store:
             age = round(now - seen, 1)
             row = data | {"age_seconds": age, "stale": age >= STALE_AFTER, "received_at": received}
             if guid is not None:
-                row["activity_history"] = copy.deepcopy(self.activity_history.get(guid, []))
                 return row
-            rows.append(
-                {
-                    k: v
-                    for k, v in row.items()
-                    if k not in ("quests", "stats", "agent", "inventory", "inference")
-                }
-            )
+            rows.append({k: v for k, v in row.items() if k not in ("quests", "stats", "inventory")})
         return None if guid is not None else sorted(rows, key=lambda r: r["name"].lower())
 
 

@@ -106,14 +106,11 @@ character by moving it along its facing at run speed until the next update, so
 these must agree with that, or the character jumps on their screens. Speed is
 measured along the ground; climbing does not slow a runner.
 
-`move_to(..., stop_on_attack=True)` lets a policy make a route sensitive to
-combat. A server-reported attack on this character or a visible party member
-within 25 yards stops the route with `MSG_MOVE_STOP` and returns
-`{"result": "interrupted"}`. The policy can then fight the pull and start the
-route again. Without the option, movement continues until it finishes or the
-server interrupts it, preserving the normal primitive behavior. Passing
 `max_yards` bounds the route to one travel segment and returns `partial` with
 the remaining planned distance when the destination is beyond that budget.
+Incoming attacks remain client observations in the journal; combat- and
+threat-aware movement belongs to the new runtime rather than the protocol
+client.
 
 Incoming batched movement messages are unpacked and handled in order, just like
 individual updates. Creature stop messages clear their announced motion.
@@ -150,9 +147,9 @@ message, or the server could save the character a few steps short.
 
 ## Combat and loot (M2)
 
-The client exposes controls for policies to compose; it does not choose targets,
-chase enemies or run a combat rotation. These are client primitives; the `g` API
-and sandboxed policy runtime are still to come.
+The client exposes controls for the runtime and skills to compose; it does not
+choose targets, chase enemies or run a combat rotation. The new runtime will be
+built on these primitives.
 
 ```python
 # Choose a unit from the objects this client can currently see.
@@ -309,7 +306,7 @@ ordinary item updates and appear as `item_changed` events plus the next
 Bag and slot constants follow the 1.12 protocol: bag 255 is the equipment or
 backpack directly on the player, bag slots 19 through 22 identify equipped
 containers, and items in a container use that bag slot plus the container's own
-zero-based slot. The policy API exposes GUIDs and counts rather than raw slots.
+zero-based slot. The client exposes GUIDs and counts rather than raw slots.
 
 `await client.destroy_item(guid, count=None)` resolves the item to a backpack or
 equipped-bag slot and sends `CMSG_DESTROYITEM`; it refuses equipped items and
@@ -318,8 +315,8 @@ waits for the observed item removal or stack reduction.
 GUIDs. When `vendor` is omitted it chooses the nearest visible creature marked by
 the server's vendor NPC flag. The client accepts both error responses and a
 successful inventory/money update and records the observed sale in the journal.
-Creature observations include `is_vendor` so policies can query
-`g.nearby(is_vendor=True)` rather than hard-coding NPC names.
+Creature observations include `is_vendor` so callers can query
+`client.nearby()` and filter on `is_vendor` rather than hard-coding NPC names.
 
 Owned item observations include `durability`, `max_durability` and `broken`
 from the client's item update fields; `item_changed` journal events carry the
@@ -335,17 +332,16 @@ When an item or container object appears, the client also sends the normal
 `CMSG_ITEM_QUERY_SINGLE` request once per item entry and caches the server's
 name, quality, type, level requirements and display ID. This metadata is derived
 only from server replies (R4). `client.inventory_view` arranges the observed
-equipment, backpack and equipped-bag slots for dashboard telemetry; the policy
-API's `g.inventory` list and item GUIDs remain unchanged.
+equipment, backpack and equipped-bag slots for dashboard telemetry;
+`client.inventory` keeps the owned item list and GUIDs.
 
 ## Parties and raid targets (M2)
 
 The client implements the in-person party rule (REQUIREMENTS.md R5a) on top of
 the ordinary group protocol. `/say` reaches 25 yards. `invite(guid)` requires a
-player currently in the client's object set and within that range; the policy
-facade takes the whole observed player object so a caller cannot name someone
-it has not seen. `accept_invite()` and `decline_invite()` act only on an
-invitation this client received.
+player GUID from the client's object set and within that range, so a caller
+cannot name someone it has not seen. `accept_invite()` and `decline_invite()`
+act only on an invitation this client received.
 
 `SMSG_GROUP_INVITE` carries only a sender name, with no GUID. The client
 resolves that name against players it currently sees within 25 yards. If there
@@ -354,7 +350,7 @@ journal event, so a remote invitation is unavailable to the agent.
 `SMSG_GROUP_LIST` in this protocol excludes the receiving character; the client
 adds its own already-known identity so `client.party` contains the complete
 roster. Group-type and leadership changes are retained, while party chat is
-never exposed by the policy facade.
+not exposed by a client action.
 
 The server sends party stats for members outside visibility and group-wide raid
 target updates. The client accepts those packets so the connection stays in

@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from wowswarm.client.client import HeadlessClient
-from wowswarm.policy import GameAPI
+from wowswarm.client.objects import F
 
 pytestmark = pytest.mark.server
 
@@ -23,9 +23,8 @@ def test_repair_item_restores_durability_and_pays_the_server_cost(
 
     async def scenario(new_client):
         first = await new_client(class_="warrior")
-        first_g = GameAPI(first)
         assert await first.wait_until(
-            lambda: any(item.get("max_durability", 0) > 0 for item in first_g.inventory),
+            lambda: any(item.get("max_durability", 0) > 0 for item in first.inventory),
             15,
         )
         character_name = first.character.name
@@ -77,23 +76,22 @@ def test_repair_item_restores_durability_and_pays_the_server_cost(
         await client.connect()
         try:
             await client.enter_world(character_name, class_="warrior")
-            g = GameAPI(client)
-            assert await client.wait_until(lambda: bool(g.visible_repairers), 15)
             assert await client.wait_until(
-                lambda: any(
-                    item.get("broken") is True for item in g.inventory_details["equipment"]
-                ),
+                lambda: any(unit.get("can_repair") for unit in client.nearby(40)), 15
+            )
+            assert await client.wait_until(
+                lambda: any(item.get("broken") is True for item in client.inventory),
                 10,
             )
-            broken = next(
-                item for item in g.inventory_details["equipment"] if item.get("broken") is True
-            )
-            result = await g.repair_item(broken["guid"])
+            broken = next(item for item in client.inventory if item.get("broken") is True)
+            result = await client.repair_item(int(broken["guid"], 16))
             assert result["result"] == "repaired", result
             assert result["durability"] == weapon["max_durability"]
             assert result["broken"] is False
             assert 0 < result["money_spent"] <= 100
-            assert g.me["money"] == 100 - result["money_spent"]
+            assert client.me.fields.get(int(F.PLAYER_FIELD_COINAGE), 0) == (
+                100 - result["money_spent"]
+            )
             assert client.journal.query(["items_repaired"])[-1]["repaired_count"] == 1
 
             await asyncio.to_thread(
