@@ -202,6 +202,138 @@ def test_kill_objective_updates_the_log_journal_and_server(world, query, gm, eve
     world(scenario, timeout=180)
 
 
+async def fight_sarkoth(player: PlayerAPI, target: dict) -> int:
+    guid = int(target["guid"], 16)
+    pos = target["position"]
+    move = await player.move_to(pos["x"], pos["y"], pos["z"])
+    assert move["result"] == "arrived", move
+    await player.face(guid)
+    attack = await player.attack(guid)
+    assert attack["result"] == "started", attack
+
+    # Rank 1 Sinister Strike is a starting rogue ability that costs 45 energy.
+    sinister_strike = 1752
+    loop = asyncio.get_running_loop()
+    next_cast = loop.time()
+    async with asyncio.timeout(45):
+        while True:
+            snapshot = player.snapshot()
+            assert snapshot["character"]["alive"], snapshot["character"]
+            current = next(
+                (unit for unit in snapshot["nearby"] if unit["guid"] == target["guid"]), None
+            )
+            assert current is not None, target
+            if not current["alive"]:
+                return guid
+            if current["distance"] > 4:
+                pos = current["position"]
+                move = await player.move_to(pos["x"], pos["y"], pos["z"])
+                assert move["result"] == "arrived", move
+            await player.face(guid)
+            if snapshot["character"]["energy"] >= 45 and loop.time() >= next_cast:
+                cast = await player.cast(sinister_strike, guid)
+                assert cast["result"] == "launched" or cast.get("reason") == "target_dead", cast
+                next_cast = loop.time() + 1.5
+            await asyncio.sleep(0.25)
+
+
+async def sarkoth_bounty(player: PlayerAPI) -> dict:
+    questgiver = "Hana'zua"
+    hana = await approach_visible_npc(player, questgiver)
+    rendezvous = player.snapshot()["character"]["position"]
+    opened = await player.talk_to(hana)
+    assert opened["result"] == "opened", opened
+    quest = next(
+        q["quest_id"] for q in player.snapshot()["quests"].values() if q["title"] == "Sarkoth"
+    )
+    info = await player.quest_info(quest)
+    assert info["result"] == "read", info
+    required = info["objectives"][0]["required_item_id"]
+    assert info["objectives"][0]["required_item_count"] == 1
+    accepted = await player.accept_quest(hana, quest)
+    assert accepted["result"] == "accepted", accepted
+    incomplete = await player.complete_quest(hana, quest)
+    assert incomplete.get("completable") == "not_completable", incomplete
+
+    # Hana'zua's dialogue points south to the plateau. Scout from his position.
+    steps = 0
+    async with asyncio.timeout(80):
+        while True:
+            snapshot = player.snapshot(radius=100)
+            target = next(
+                (
+                    unit
+                    for unit in snapshot["nearby"]
+                    if unit.get("name") == "Sarkoth" and unit.get("alive")
+                ),
+                None,
+            )
+            if target is not None:
+                break
+            if steps < 6:
+                pos = snapshot["character"]["position"]
+                move = await player.move_to(pos["x"] - 20, pos["y"], pos["z"])
+                assert move["result"] in ("arrived", "partial"), move
+                steps += 1
+            else:
+                # The previous run may have killed Sarkoth recently.
+                await asyncio.sleep(0.5)
+
+    corpse = await fight_sarkoth(player, target)
+    loot = await player.loot(corpse)
+    assert loot["result"] == "opened", loot
+    slot = next(item["slot"] for item in loot["items"] if item["item"] == required)
+    taken = await player.loot_item(slot)
+    assert taken["result"] == "stored", taken
+    await player.release_loot()
+
+    move = await player.move_to(rendezvous["x"], rendezvous["y"], rendezvous["z"])
+    assert move["result"] == "arrived", move
+    hana = await approach_visible_npc(player, questgiver)
+    turn_in = await player.complete_quest(hana, quest)
+    if turn_in.get("kind") == "request_items":
+        turn_in = await player.request_reward(hana, quest)
+    assert turn_in.get("kind") == "offer_reward", turn_in
+    reward = await player.choose_reward(hana, quest)
+    assert reward["result"] == "rewarded" and reward["experience_reward"] > 0, reward
+    return reward
+
+
+def test_sarkoth_single_kill_baseline(world, db, eventually, saveall):
+    def prepare(name):
+        eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
+        # Start beside the quest giver. Only level and starting position are preset.
+        with db("characters").cursor() as cursor:
+            cursor.execute(
+                "UPDATE characters SET level = 6, position_x = %s, "
+                "position_y = %s, position_z = %s "
+                "WHERE name = %s",
+                (-398.0, -4114.0, 50.29, name),
+            )
+
+    async def scenario(new_client):
+        client = await new_client(race="orc", class_="rogue", before_login=prepare)
+        player = PlayerAPI(client)
+        reward = await sarkoth_bounty(player)
+        assert reward["quest_id"] == 790
+        await asyncio.to_thread(
+            eventually,
+            "characters",
+            "SELECT qs.rewarded, c.xp FROM character_queststatus qs "
+            "JOIN characters c ON c.guid = qs.guid WHERE c.name = %s AND qs.quest = 790",
+            client.character.name,
+            check=lambda rows: (
+                bool(rows)
+                and rows[0]["rewarded"] == 1
+                and rows[0]["xp"] >= reward["experience_reward"]
+            ),
+            before=saveall,
+        )
+        assert not player.events(("unparsed", "client_error"))
+
+    world(scenario, timeout=150)
+
+
 def test_gossip_contains_the_npcs_text_and_visible_options(world):
     async def scenario(new_client):
         client = await new_client(class_="paladin")
