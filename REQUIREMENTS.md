@@ -24,7 +24,7 @@ A successful agent starts with only the controls and knowledge a new player has,
   - **R5b. Social observation and coordination:** The client exposes visible players and /say messages as first-class observations (R6). Each agent keeps private social memory of players it has observed or communicated with, conversation notes, commitments, mail threads and party history. Social events such as /say heard, a visible player entering range, a party invite, mail arrival or a player interaction wake the agent promptly; waiting and meeting skills keep the character at a rendezvous while the planner responds. A scenario may provide pre-agreed names, rendezvous and shared goals as initial common knowledge; live positions, status and plans come only from the client's observations or in-game communication (R4, R5). No server roster, dashboard state, shared social graph or out-of-band agent channel may be exposed.
 - **R6. Starting knowledge and player-equivalent interface:** agents start with roughly what a new player knows: how to use the controls and observe events. The headless client and policy API must expose the client-observed information and interaction primitives a player gets through the normal game UI:
 
-  - character sheet, equipment, inventory and item stats;
+  - character sheet, equipment, inventory, item use (including quest items) and item stats;
   - spellbook, costs, cooldowns and usable abilities;
   - quests, full dialog, offers, rewards and quest log;
   - vendors (stock, purchase, sale, buyback and repair);
@@ -150,12 +150,13 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 
 ### Phase 1: Player-equivalent interface and scripted baselines
 
-**Build:** the client and policy API surface required by R6 and R5b, including services, dialogs, equipment, inventory, trainers, talents and talent points, vendors, repair, mailboxes, visible players and /say history, party invites, social events, auction house, flight paths, hearthstones and innkeepers, professions and recipes, gathering, maps, navigation, structured errors and the event journal. Include the read-only 1.12.1 game manual (R6a).
+**Build:** the client and policy API surface required by R6 and R5b, including services, dialogs, equipment, inventory, item use in and out of combat (including quest items), trainers, talents and talent points, vendors, repair, mailboxes, visible players and /say history, party invites, social events, auction house, flight paths, hearthstones and innkeepers, professions and recipes, gathering, maps, navigation, structured errors and the event journal. Include the read-only 1.12.1 game manual (R6a).
 
 **Exit gate:** hand-written Tier 1 policies, with no LLM, reliably:
 
 - travel between settlements and through dangerous areas;
 - pull and fight single targets, retreat from bad pulls, rest and recover;
+- use items in and out of combat, including consumables and quest items;
 - buy, sell, repair, manage inventory and equipment, train abilities, and spend a talent point;
 - use mailboxes and the auction house end to end;
 - travel by flight path and set and use a hearthstone at an innkeeper;
