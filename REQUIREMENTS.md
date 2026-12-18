@@ -33,26 +33,30 @@ A successful agent starts with only the controls and knowledge a new player has,
   - mailboxes (inbox, sending, attachments, money, COD, postage, return and delete);
   - auction houses (browse/search, bid, buyout, listing, cancellation, deposits and proceeds);
   - flight masters and known flight routes (route discovery, cost, travel and arrival);
+  - boats, zeppelins and trams (observed docks, schedules, boarding, riding and arrival);
+  - portals and instance entrances (visible entrances, activation, requirements and observed map transition or destination);
   - innkeepers and hearthstones (home binding, rest state, hearthstone use and cooldown);
   - professions and recipes (learning, requirements, crafting and skill-ups);
   - gathering (resource nodes, required profession/tool, gathering, looting, depletion and respawn);
   - nearby visible players and social units (name, level, class/race, faction, health/power, distance, position, target and combat state);
   - optional public /who directory results (name, level, class/race and zone only, with no coordinates or private state);
   - in-person social interactions such as inspect and trade where supported;
-  - loot, world interaction and game objects;
-  - maps, navigation and discovered locations;
+  - loot, world interaction and game objects, including readable travel signs and landmarks;
+  - maps, navigation, discovered locations and client-observed travel clues;
   - party state within client visibility and /say;
   - structured server errors and observed action results.
 
   An agent must not fail a task because an ordinary UI affordance has no headless equivalent. Pretrained WoW knowledge is acceptable; game-specific strategy supplied by the host is not (R27).
-- **R6a. Game manual:** The system provides a read-only, version-locked 1.12.1 game manual that the planner, reflector and skill author can query on demand. It documents controls and mechanics: how to use trainers, talents, vendors, the auction house, mailboxes, flight paths, innkeepers and hearthstones, professions, gathering, parties, loot rules and quest dialogs; what observed state fields mean; and authoritative 1.12.1 costs, cooldowns, prerequisites and limitations. Entries are compact, include version and source metadata, and are retrieved through a search/get tool rather than included wholesale in every prompt. The manual contains no quest walkthroughs, spawn coordinates, optimal routes, live world state, server or database internals, other-agent state, observer data, current prices, or recommended plans and actions. If a manual entry conflicts with a client observation, the client observation takes precedence and the discrepancy may be recorded.
+- **R6a. Game manual:** The system provides a read-only, version-locked 1.12.1 game manual that the planner, reflector and skill author can query on demand. It documents controls and mechanics: how to use trainers, talents, vendors, the auction house, mailboxes, flight paths, boats, zeppelins and trams, portals, innkeepers and hearthstones, professions, gathering, parties, road signs, loot rules and quest dialogs; what observed state fields mean; and authoritative 1.12.1 costs, cooldowns, prerequisites and limitations. Entries are compact, include version and source metadata, and are retrieved through a search/get tool rather than included wholesale in every prompt. The manual contains no quest walkthroughs, specific travel connections or schedules, spawn coordinates, optimal routes, live world state, server or database internals, other-agent state, observer data, current prices, or recommended plans and actions. If a manual entry conflicts with a client observation, the client observation takes precedence and the discrepancy may be recorded.
+- **R6b. Discovered travel knowledge:** The client exposes route clues and mode-specific travel actions through the player-equivalent interface, but agents start without a preloaded network of destinations and transport connections. Road signs, landmarks, NPC directions, flight masters, docks, transport sightings, portals and the outcomes of successful or failed travel attempts supply connections, destinations, costs, schedules and requirements. These observations are journal events so exploration and transit skills can react promptly. Learned travel facts retain their source, confidence and recency (R8) and are never filled in from server topology or hidden world data (R4, R27).
 - **R7. Cooperation:** some goals can only be achieved by several agents working together, such as clearing a dungeon.
 
 ### 2.3 Memory and learning
 
 - **R8. Structured persistent memory:** each agent has persistent long-term memory that survives restarts, including:
 
-  - a client-grounded world model of discovered locations, NPCs and services, quests, creatures, hazards and routes, with source, confidence and recency;
+  - a client-grounded world model of discovered locations, NPCs and services, quests, creatures and hazards, with source, confidence and recency;
+  - a travel graph of discovered road, flight, boat, zeppelin, tram, portal and personal teleport connections, including known or partially known endpoints, directionality, costs, schedules, requirements, evidence, confidence and recency;
   - social memory of players observed or communicated with, conversation notes, commitments, mail threads and party history;
   - parameterized skills with preconditions, expected effects, known failure modes and success/failure history;
   - queryable episodic evidence from the client journal and past policies.
@@ -89,8 +93,8 @@ A successful agent starts with only the controls and knowledge a new player has,
 ### 2.7 Control and execution
 
 - **R25. Retrospective perception:** at each model call, an agent can review what its client observed since the previous call. It receives a summary and can query the underlying events in detail. The journal contains only data the client received (R4).
-- **R26. Agent-written control with real-time execution:** the agent controls its character through policies and reusable skills it writes, selects or revises. Movement, targeting, combat, looting, threat response, resting and recovery, and service interactions run continuously at game speed in local controllers and must not wait for an LLM call. LLM planning, reflection and skill synthesis run asynchronously and event-driven: normally about once every 1-2 minutes per agent during active play, with earlier replanning when a skill finishes, blocks or reports needs_replan, or when a social event such as a /say message, party invite, mail arrival or visible player needs a response. Wakeups below 30 seconds are burst targets only when inference batching can sustain them. Inference latency must never leave a character idle in danger; local controllers continue executing or move to a safe state while the planner works. Plans and skills hand back a structured status: done, progress or needs_replan.
-- **R27. Debuggable control and clean host boundary:** when a policy or skill ends, the agent learns why (finished, error, timeout or interrupted) and receives its own log output, every failed action with the server's reason, and the observed state change, so it can debug and improve its code. The host and runtime may provide generic mechanics (observation serialization, pathfinding, event handling, API validation, sandboxing and generic safety wake-ups), but must not encode game-specific strategy, quest or NPC interpretation, or goal/plan reconciliation that would otherwise count as agent learning.
+- **R26. Agent-written control with real-time execution:** the agent controls its character through policies and reusable skills it writes, selects or revises. Movement, road following, multi-modal transit, targeting, combat, looting, threat response, resting and recovery, and service interactions run continuously at game speed in local controllers and must not wait for an LLM call. LLM planning, reflection and skill synthesis run asynchronously and event-driven: normally about once every 1-2 minutes per agent during active play, with earlier replanning when a skill finishes, blocks or reports needs_replan, or when a social or travel event such as a /say message, party invite, mail arrival, visible player, travel clue, transport arrival or portal observation needs a response. Wakeups below 30 seconds are burst targets only when inference batching can sustain them. Inference latency must never leave a character idle in danger; local controllers continue executing or move to a safe state while the planner works. Plans and skills hand back a structured status: done, progress or needs_replan.
+- **R27. Debuggable control and clean host boundary:** when a policy or skill ends, the agent learns why (finished, error, timeout or interrupted) and receives its own log output, every failed action with the server's reason, and the observed state change, so it can debug and improve its code. The host and runtime may provide generic mechanics (observation serialization, pathfinding, mode-specific transit execution, event handling, API validation, sandboxing and generic safety wake-ups), but must not encode game-specific strategy, undiscovered destinations or route connections, quest or NPC interpretation, or goal/plan reconciliation that would otherwise count as agent learning.
 
 ### 2.8 Economic constraints
 
@@ -103,9 +107,9 @@ The system separates slow reasoning, fast execution, persistent learning and eva
 | Layer | Responsibility | Requirements |
 |---|---|---|
 | Game server and data | VMaNGOS, navigation mesh, private client data and GM tooling | R1-R2, R14-R19, R24 |
-| Client and policy API | Player-equivalent observations and controls, event journal and structured errors | R3-R6, R25 |
+| Client and policy API | Player-equivalent observations, travel clues and controls, event journal and structured errors | R3-R6, R6b, R25 |
 | Game manual | Version-locked, read-only 1.12.1 controls and mechanics reference, queried on demand; no live state or strategic advice | R4, R6a |
-| Real-time controller | Local skills for movement, targeting, combat, recovery, looting and services at game speed | R26 |
+| Real-time controller | Local skills for movement, road following, multi-modal transit, targeting, combat, recovery, looting and services at game speed | R26 |
 | Planner and reflector | Asynchronous general reasoning model sets goals, maintains plans, retrieves memory and selects or configures skills | R9-R10, R26-R27 |
 | Skill author | Code model or planner model writes and revises reusable parameterized skills when no existing skill fits | R26-R27 |
 | Memory and learning | Structured world model, skill library with outcome statistics, episodic evidence and reflection | R8-R11 |
@@ -150,7 +154,7 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 
 ### Phase 1: Player-equivalent interface and scripted baselines
 
-**Build:** the client and policy API surface required by R6 and R5b, including services, dialogs, equipment, inventory, item use in and out of combat (including quest items), trainers, talents and talent points, vendors, repair, mailboxes, visible players and /say history, party invites, social events, auction house, flight paths, hearthstones and innkeepers, professions and recipes, gathering, maps, navigation, structured errors and the event journal. Include the read-only 1.12.1 game manual (R6a).
+**Build:** the client and policy API surface required by R6, R6b and R5b, including services, dialogs, equipment, inventory, item use in and out of combat (including quest items), trainers, talents and talent points, vendors, repair, mailboxes, visible players and /say history, party invites, social events, auction house, road following, travel signs and NPC directions, flight paths, boats, zeppelins and trams, portals, hearthstones and innkeepers, professions and recipes, gathering, maps, navigation, discovered travel connections, structured errors and the event journal. Include the read-only 1.12.1 game manual (R6a).
 
 **Exit gate:** hand-written Tier 1 policies, with no LLM, reliably:
 
@@ -159,7 +163,9 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 - use items in and out of combat, including consumables and quest items;
 - buy, sell, repair, manage inventory and equipment, train abilities, and spend a talent point;
 - use mailboxes and the auction house end to end;
-- travel by flight path and set and use a hearthstone at an innkeeper;
+- discover road, flight, scheduled transport and portal connections from in-world signs, NPC directions, flight masters, docks, observed transports and portals, and record each connection with its source rather than using seeded route data;
+- follow a discovered road, take a discovered flight path, wait for and ride a discovered boat, zeppelin or tram, and traverse a discovered portal;
+- set and use a hearthstone at an innkeeper;
 - learn and craft with a profession and gather a resource node;
 - resolve a documented control or mechanics rule through the game manual without host-side task guidance;
 - accept, complete and turn in a quest chain with dangerous objectives;
@@ -167,7 +173,7 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 
 ### Phase 2: Real-time skill runtime and single-agent baseline
 
-**Build:** local skill execution at game speed, including combat, threat assessment, pulling, fleeing, resting, recovery, path following, service visits and looting; durable work plans with structured done, progress and needs_replan statuses; event-driven planner wake-ups; bounded context assembly and parallel inference serving for at least five agents; a skill library with preconditions, effects and metrics; and a sandboxed debugger with replayable diagnostics.
+**Build:** local skill execution at game speed, including combat, threat assessment, pulling, fleeing, resting, recovery, route discovery, road following, multi-modal transit, service visits and looting; durable work plans with structured done, progress and needs_replan statuses; event-driven planner wake-ups; bounded context assembly and parallel inference serving for at least five agents; a skill library with preconditions, effects and metrics; and a sandboxed debugger with replayable diagnostics.
 
 **Exit gate:** a single LLM agent clears the Phase 1 benchmark with no developer intervention, within an agreed death and time budget, and recovers from restarts without repeating the same failure indefinitely.
 
@@ -208,6 +214,7 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 - **Interface gaps masquerade as agent failure:** a headless agent cannot discover actions or information the client does not expose. Validate every capability with a Tier 1 baseline before evaluating an LLM (R6, R22).
 - **Manual drift and spoilers:** a stale, server-specific or walkthrough-heavy manual can mislead agents or replace discovery. Version-lock it to 1.12.1, restrict it to controls and mechanics, cite sources, and let client observations override it (R6a).
 - **Social isolation masquerades as model failure:** agents separated by geography and strict visibility rules cannot coordinate without a fair in-world rendezvous and a first-class social observation layer. Validate social scenarios with scripted Tier 1 tests before evaluating an LLM (R5b, R22).
+- **Preloaded routes masquerade as discovery:** a global travel oracle would erase exploration and route learning. Supply only client-observed travel clues and generic route mechanics, keep discovered connections in per-agent memory with their evidence, and validate travel from a starting state with no route knowledge (R4, R6b, R8, R22, R27).
 - **Model latency versus real-time play:** shared inference can take seconds to tens of seconds. Survival and service interactions must run locally, and planner responsiveness must not determine whether the character lives (R26).
 - **Small-model limitations:** open-weight models may struggle with long-horizon planning and code synthesis. On one 4090, a 14B Q4 model is the practical concurrent envelope for five agents; if it fails quality gates, improve decomposition, memory and skills or add GPU capacity rather than assuming a 32B or 70B model fits.
 - **Confounded learning:** pretrained WoW knowledge and developer interventions can mimic learning. Compare fresh and experienced agents with frozen code, held-out tasks and recorded interventions (R22).
