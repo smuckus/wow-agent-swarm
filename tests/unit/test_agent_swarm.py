@@ -122,9 +122,7 @@ def test_swarm_enters_runs_and_closes_every_isolated_agent(monkeypatch, tmp_path
     ]
 
 
-def test_swarm_retries_a_transient_login_timeout_without_dropping_the_agent(
-    monkeypatch, tmp_path
-):
+def test_swarm_retries_a_transient_login_timeout_without_dropping_the_agent(monkeypatch, tmp_path):
     attempts = {"ALPHA": 0, "BETA": 0}
     entered = []
 

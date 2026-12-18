@@ -51,9 +51,7 @@ def _art_dir(data_dir: str | Path | None = None) -> Path | None:
     return None
 
 
-def _art_path(
-    map_id: int, area_id: int, *, data_dir: str | Path | None = None
-) -> Path | None:
+def _art_path(map_id: int, area_id: int, *, data_dir: str | Path | None = None) -> Path | None:
     art_dir = _art_dir(data_dir)
     path = art_dir / f"{map_id}-{area_id}.jpg" if art_dir else None
     return path if path is not None and path.is_file() else None
@@ -64,10 +62,9 @@ def _position(value: object) -> dict | None:
         return None
     if not all(isinstance(value.get(axis), (int, float)) for axis in ("x", "y", "z")):
         return None
-    return {
-        axis: round(float(value[axis]), 2)
-        for axis in ("x", "y", "z")
-    } | ({"o": round(float(value["o"]), 4)} if isinstance(value.get("o"), (int, float)) else {})
+    return {axis: round(float(value[axis]), 2) for axis in ("x", "y", "z")} | (
+        {"o": round(float(value["o"]), 4)} if isinstance(value.get("o"), (int, float)) else {}
+    )
 
 
 def _route_points(client_state: dict, route: list[dict] | None) -> list[dict]:
@@ -307,25 +304,27 @@ def build_map_view(
     world_frame = lookup.frames.get((map_id, 0)) if lookup and map_id is not None else None
     points = _route_points(client_state, route)
     sightings = _quest_sightings(client_state)
-    discovered_areas = spatial.get("discovered_areas") or _discovered_areas(
-        lookup, map_id, flags
-    )
+    discovered_areas = spatial.get("discovered_areas") or _discovered_areas(lookup, map_id, flags)
     discovered_zones = _discovered_zones(lookup, map_id, flags)
-    flagged_area_ids = {
-        area.id
-        for flag in flags
-        if (area := lookup.by_flag.get((map_id, flag))) is not None
-    } if lookup is not None and map_id is not None else set()
+    flagged_area_ids = (
+        {area.id for flag in flags if (area := lookup.by_flag.get((map_id, flag))) is not None}
+        if lookup is not None and map_id is not None
+        else set()
+    )
     current_area_id = location.get("area_id") if location else None
     visible_area_ids = set(flagged_area_ids)
     if current_area_id is not None:
         visible_area_ids.add(int(current_area_id))
-    discovered_zone_ids = {
-        zone.id
-        for flag in flags
-        if (area := lookup.by_flag.get((map_id, flag))) is not None
-        and (zone := lookup.zone_of(area)) is not None
-    } if lookup is not None and map_id is not None else set()
+    discovered_zone_ids = (
+        {
+            zone.id
+            for flag in flags
+            if (area := lookup.by_flag.get((map_id, flag))) is not None
+            and (zone := lookup.zone_of(area)) is not None
+        }
+        if lookup is not None and map_id is not None
+        else set()
+    )
     if zone_id is not None:
         discovered_zone_ids.add(int(zone_id))
 
@@ -337,21 +336,13 @@ def build_map_view(
         "subzone": location.get("subzone") if location else None,
         "bounds": _frame_bounds(zone_frame),
         "position": _project(zone_frame, position) if zone_frame and position else None,
-        "discovered_subzones": _discovered_subzones(
-            lookup, map_id, zone_id, flagged_area_ids
-        ),
-        "subzones": _subzone_locations(
-            lookup, map_id, zone_id, zone_frame, visible_area_ids
-        ),
+        "discovered_subzones": _discovered_subzones(lookup, map_id, zone_id, flagged_area_ids),
+        "subzones": _subzone_locations(lookup, map_id, zone_id, zone_frame, visible_area_ids),
         "discovered_areas": discovered_areas,
         "visited_points": _project_points(zone_frame, points),
-        "quest_sightings": _project_points(
-            zone_frame, sightings, extra={"kind": "quest_sighting"}
-        ),
+        "quest_sightings": _project_points(zone_frame, sightings, extra={"kind": "quest_sighting"}),
         "map_art_available": bool(
-            map_id is not None
-            and zone_id
-            and _art_path(map_id, zone_id, data_dir=data_dir)
+            map_id is not None and zone_id and _art_path(map_id, zone_id, data_dir=data_dir)
         ),
     }
     world_map = {
@@ -593,13 +584,9 @@ def world_map_url(
                     )
                 image.paste(panel, (x0, y0))
             except OSError:
-                draw.rectangle(
-                    (x0, y0, x0 + panel_width, y0 + panel_height), fill="#20313f"
-                )
+                draw.rectangle((x0, y0, x0 + panel_width, y0 + panel_height), fill="#20313f")
         else:
-            draw.rectangle(
-                (x0, y0, x0 + panel_width, y0 + panel_height), fill="#20313f"
-            )
+            draw.rectangle((x0, y0, x0 + panel_width, y0 + panel_height), fill="#20313f")
         if frame is not None:
             for offset in range(1, 4):
                 sx = x0 + round(panel_width * offset / 4)
@@ -609,9 +596,7 @@ def world_map_url(
             map_points = [point for point in points if point.get("map") == map_id]
             projected = _project_points(frame, map_points)
             map_sightings = [
-                point
-                for point in sightings
-                if _project(frame, point["position"]) is not None
+                point for point in sightings if _project(frame, point["position"]) is not None
             ]
             projected_sightings = _project_points(
                 frame, map_sightings, extra={"kind": "quest_sighting"}

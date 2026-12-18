@@ -136,16 +136,14 @@ def test_map_view_projects_zone_and_world_from_client_observations(tmp_path):
         "Test Zone",
         "Neighbor Zone",
     ]
-    assert all(
-        item["percent"] == [50.0, 50.0] for item in world["discovered_zone_locations"]
-    )
+    assert all(item["percent"] == [50.0, 50.0] for item in world["discovered_zone_locations"])
 
     state["spatial"]["explored_area_flags"] = []
     undiscovered = build_map_view(state, route=route, data_dir=data_dir)
     assert undiscovered["zone_map"]["discovered_subzones"] == []
-    assert [
-        item["name"] for item in undiscovered["world_map"]["discovered_zone_locations"]
-    ] == ["Test Zone"]
+    assert [item["name"] for item in undiscovered["world_map"]["discovered_zone_locations"]] == [
+        "Test Zone"
+    ]
 
     zone_url = zone_map_url(state, route=route, data_dir=data_dir)
     world_url = world_map_url(state, route=route, data_dir=data_dir)

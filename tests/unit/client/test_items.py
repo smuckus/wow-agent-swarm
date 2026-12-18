@@ -145,9 +145,7 @@ def test_repair_item_reports_range_equipment_and_no_op_results():
         assert repaired["entry"] == 25 and repaired["broken"] is False
         assert repaired["durability"] == 20 and repaired["max_durability"] == 20
         assert repaired["money_spent"] == 10
-        assert sent == [
-            (packets.CMSG_REPAIR_ITEM, packets.repair_item(repairer.guid, equipment))
-        ]
+        assert sent == [(packets.CMSG_REPAIR_ITEM, packets.repair_item(repairer.guid, equipment))]
 
         again = await client.repair_item(equipment, vendor=repairer.guid)
         assert again["result"] == "already_repaired" and len(sent) == 1
@@ -425,9 +423,7 @@ def test_destroy_item_resolves_bag_positions_and_waits_for_server_update():
             "entry": 117,
             "count": 3,
         }
-        assert sent == [
-            (packets.CMSG_DESTROYITEM, packets.destroy_item(255, 24, 3))
-        ]
+        assert sent == [(packets.CMSG_DESTROYITEM, packets.destroy_item(255, 24, 3))]
         event = client.journal.query(["item_destroyed"])[-1]
         assert event["item"] == "0x4000000000000010" and event["count"] == 3
 
@@ -440,9 +436,7 @@ def test_destroy_item_resolves_bag_positions_and_waits_for_server_update():
         client.conn = SimpleNamespace(send=send_partial, drain=drain)
         result = await client.destroy_item(nested, count=2)
         assert result["result"] == "destroyed" and result["count"] == 2
-        assert sent == [
-            (packets.CMSG_DESTROYITEM, packets.destroy_item(19, 2, 2))
-        ]
+        assert sent == [(packets.CMSG_DESTROYITEM, packets.destroy_item(19, 2, 2))]
 
         equipment_result = await client.destroy_item(equipment)
         assert equipment_result["reason"] == "item_not_in_bag"
@@ -544,9 +538,7 @@ def test_sell_item_surfaces_server_rejection_and_vendor_range_errors():
 
         def reject(opcode, body):
             sent.append((opcode, body))
-            client._on_SMSG_SELL_ITEM(
-                SellItemResponse(guid=vendor.guid, item=backpack, result=2)
-            )
+            client._on_SMSG_SELL_ITEM(SellItemResponse(guid=vendor.guid, item=backpack, result=2))
 
         async def drain():
             return None
@@ -599,9 +591,9 @@ def test_sell_item_rejects_equipment_bad_counts_and_non_vendor_targets():
         assert (await client.sell_item(equipment))["reason"] == "item_not_in_bag"
         assert (await client.sell_item(backpack, count=0))["reason"] == "invalid_count"
         assert (await client.sell_item(backpack, count=4))["reason"] == "invalid_count"
-        assert (
-            await client.sell_item(backpack, vendor=non_vendor.guid)
-        )["reason"] == "vendor_not_visible"
+        assert (await client.sell_item(backpack, vendor=non_vendor.guid))[
+            "reason"
+        ] == "vendor_not_visible"
 
         sent = []
 

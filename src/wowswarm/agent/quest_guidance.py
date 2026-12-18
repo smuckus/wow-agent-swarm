@@ -29,7 +29,7 @@ def quest_waypoint_hint(details: str) -> str:
         return ""
     direction = match.group(1).lower()
     return (
-        f' For an unseen destination {direction} of here, use '
+        f" For an unseen destination {direction} of here, use "
         f'g.explore("{direction}", 60, stop_on_discovery=True) so the navigation mesh '
         "chooses a reachable walkable point."
     )
@@ -71,8 +71,7 @@ def quest_guidance(context: dict) -> str:
                     line += f" Speak with: {', '.join(names)}."
                 if (
                     (quest.get("complete") or role == "objective")
-                    and
-                    isinstance(last_giver, dict)
+                    and isinstance(last_giver, dict)
                     and last_giver.get("name") in names
                     and last_giver.get("map") == current_map
                     and all(

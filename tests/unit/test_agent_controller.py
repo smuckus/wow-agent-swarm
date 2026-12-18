@@ -165,8 +165,7 @@ def test_decision_parser_wraps_bare_policy_expressions():
         )
     )
     assert move.policy == (
-        "async def policy(g):\n"
-        "    return await g.move_to(-6321.9, 323.0, 378.1)\n"
+        "async def policy(g):\n    return await g.move_to(-6321.9, 323.0, 378.1)\n"
     )
     compile(move.policy, "<repaired-policy>", "exec")
 
@@ -186,11 +185,7 @@ def test_decision_parser_wraps_bare_policy_expressions():
             {
                 "action": "run_policy",
                 "intent": "Attack target",
-                "policy": (
-                    "g.face(target)\n"
-                    "g.attack(target)\n"
-                    "return {'result': 'started'}"
-                ),
+                "policy": ("g.face(target)\ng.attack(target)\nreturn {'result': 'started'}"),
             }
         )
     )
@@ -225,9 +220,7 @@ def test_decision_parser_accepts_source_alias_for_run_policy():
 
 def test_decision_parser_repairs_an_action_key_wrapper():
     source = "async def policy(g):\n    return {'result': 'ok'}\n"
-    wrapped_string = parse_decision(
-        json.dumps({"run_policy": source, "intent": "Test"})
-    )
+    wrapped_string = parse_decision(json.dumps({"run_policy": source, "intent": "Test"}))
     assert wrapped_string.action == "run_policy"
     assert wrapped_string.intent == "Test"
     assert wrapped_string.policy == source
@@ -278,14 +271,10 @@ def test_decision_parser_repairs_top_level_move_to_and_rejects_schema_confusions
         )
     )
     assert move.action == "run_policy"
-    assert move.policy == (
-        "async def policy(g):\n    return await g.move_to(12.5, -4, 30)\n"
-    )
+    assert move.policy == ("async def policy(g):\n    return await g.move_to(12.5, -4, 30)\n")
 
     with pytest.raises(DecisionError, match="GameAPI method"):
-        parse_decision(
-            json.dumps({"action": "move_to", "target": {"entry": 707}})
-        )
+        parse_decision(json.dumps({"action": "move_to", "target": {"entry": 707}}))
     with pytest.raises(DecisionError, match="bare skill description"):
         parse_decision(
             json.dumps(
@@ -310,10 +299,7 @@ def test_decision_parser_repairs_top_level_move_to_and_rejects_schema_confusions
 
 def test_policy_async_contract_conflict_detects_await_mistakes():
     conflict = _policy_async_contract_conflict(
-        "async def policy(g):\n"
-        "    g.talk_to(npc)\n"
-        "    await g.nearby()\n"
-        "    return g.attack(npc)\n"
+        "async def policy(g):\n    g.talk_to(npc)\n    await g.nearby()\n    return g.attack(npc)\n"
     )
     assert conflict == {
         "missing_await": ["talk_to", "attack"],
@@ -377,9 +363,7 @@ def test_decision_parser_repairs_unterminated_apostrophe_in_policy_string():
     compile(decision.policy, "<repaired-policy>", "exec")
 
     valid = 'async def policy(g):\n    return "a" + "b"\n'
-    assert parse_decision(
-        json.dumps({"action": "run_policy", "policy": valid})
-    ).policy == valid
+    assert parse_decision(json.dumps({"action": "run_policy", "policy": valid})).policy == valid
     invalid_skill = parse_decision(
         '{"action":"run_policy","policy":"async def policy(g): pass",'
         '"save_skill":{"name":"Bad Name","description":"x","parameters":[]}}'
@@ -389,9 +373,7 @@ def test_decision_parser_repairs_unterminated_apostrophe_in_policy_string():
 
 
 def test_long_term_reflection_parser_only_allows_research_and_saving():
-    query = parse_long_term_reflection(
-        '{"action":"query_journal","kinds":["chat"],"limit":5}'
-    )
+    query = parse_long_term_reflection('{"action":"query_journal","kinds":["chat"],"limit":5}')
     assert query.action == "query_journal"
 
     reflection = parse_long_term_reflection(
@@ -668,9 +650,7 @@ def test_policy_diagnosis_explains_early_combat_return_and_quest_list_mismatch()
     assert any("no new offer" in note for note in no_new)
     assert any("not currently in g.quest_log" in note for note in not_in_log)
     assert any("hit its time limit" in note for note in timed_out)
-    assert any(
-        "during combat" in note and "timeout=120" in note for note in combat_timeout
-    )
+    assert any("during combat" in note and "timeout=120" in note for note in combat_timeout)
 
 
 def test_policy_diagnosis_reconciles_a_reoffered_accepted_quest():
@@ -710,9 +690,7 @@ def test_policy_diagnosis_reconciles_a_reoffered_accepted_quest():
 
     already = {
         "result": {"result": "failed", "reason": "already_in_log"},
-        "failed_actions": [
-            {"action": "accept_quest", "reason": "already_in_log", "args": [3521]}
-        ],
+        "failed_actions": [{"action": "accept_quest", "reason": "already_in_log", "args": [3521]}],
         "progress": {"changed": False, "changes": []},
     }
     already_notes = diagnose_policy_report(already, active_quest_ids={3521})
@@ -746,8 +724,7 @@ def test_policy_diagnosis_surfaces_runtime_errors_and_wrong_turn_in_npc():
         }
     )
     assert any(
-        "g.inventory entries contain guid" in note
-        and "g.inventory_details['items']" in note
+        "g.inventory entries contain guid" in note and "g.inventory_details['items']" in note
         for note in inventory_shape
     )
 
@@ -755,8 +732,7 @@ def test_policy_diagnosis_surfaces_runtime_errors_and_wrong_turn_in_npc():
         {
             "reason": "error",
             "error": (
-                "AttributeError: 'dict' object has no attribute "
-                "'suggested_target_waypoint'\n"
+                "AttributeError: 'dict' object has no attribute 'suggested_target_waypoint'\n"
             ),
             "progress": {"changed": False, "changes": []},
         }
@@ -793,8 +769,7 @@ def test_policy_diagnosis_surfaces_runtime_errors_and_wrong_turn_in_npc():
         ],
     )
     assert any(
-        "Melithar Staghelm" in note and "Conservator Ilthalaine" in note
-        for note in wrong_npc
+        "Melithar Staghelm" in note and "Conservator Ilthalaine" in note for note in wrong_npc
     )
 
     bad_cast = diagnose_policy_report(
@@ -810,16 +785,12 @@ def test_policy_diagnosis_surfaces_runtime_errors_and_wrong_turn_in_npc():
             ],
         }
     )
-    assert any(
-        "cast was rejected" in note and "g.me['spellbook']" in note for note in bad_cast
-    )
+    assert any("cast was rejected" in note and "g.me['spellbook']" in note for note in bad_cast)
     no_power = diagnose_policy_report(
         {
             "reason": "finished",
             "progress": {"changed": True, "changes": ["combat"]},
-            "failed_actions": [
-                {"action": "cast", "reason": "no_power", "args": [78]}
-            ],
+            "failed_actions": [{"action": "cast", "reason": "no_power", "args": [78]}],
         }
     )
     assert any(
@@ -830,14 +801,10 @@ def test_policy_diagnosis_surfaces_runtime_errors_and_wrong_turn_in_npc():
         {
             "reason": "finished",
             "progress": {"changed": True, "changes": ["combat"]},
-            "failed_actions": [
-                {"action": "cast", "reason": "bad_targets", "args": [635]}
-            ],
+            "failed_actions": [{"action": "cast", "reason": "bad_targets", "args": [635]}],
         }
     )
-    assert any(
-        "cast was rejected" in note and "friendly target" in note for note in wrong_target
-    )
+    assert any("cast was rejected" in note and "friendly target" in note for note in wrong_target)
     assert any("g.cast(spell_id, target)" in note for note in wrong_target)
     missing_attack = diagnose_policy_report(
         {
@@ -884,9 +851,7 @@ def test_policy_diagnosis_surfaces_runtime_errors_and_wrong_turn_in_npc():
         active_quests=[
             {
                 "quest_id": 459,
-                "objective_progress": [
-                    {"kind": "item", "label": "Fel Moss", "complete": False}
-                ],
+                "objective_progress": [{"kind": "item", "label": "Fel Moss", "complete": False}],
             }
         ],
     )
@@ -903,9 +868,7 @@ def test_policy_diagnosis_surfaces_runtime_errors_and_wrong_turn_in_npc():
         active_quests=[
             {
                 "quest_id": 459,
-                "objective_progress": [
-                    {"kind": "item", "label": "Fel Moss", "complete": False}
-                ],
+                "objective_progress": [{"kind": "item", "label": "Fel Moss", "complete": False}],
             }
         ],
     )
@@ -1020,9 +983,7 @@ def test_policy_diagnosis_handles_active_quest_list_and_cast_timeout_fight_exit(
     )
 
     assert any(
-        "active quest(s) [54]" in note
-        and "g.complete_quest" in note
-        and "[62]" in note
+        "active quest(s) [54]" in note and "g.complete_quest" in note and "[62]" in note
         for note in dialog
     )
     assert any("cast timed out" in note and "autoattacking" in note for note in fight)
@@ -1157,10 +1118,13 @@ def test_next_test_repeat_detection_catches_extended_paraphrase():
         "different target to grind XP and gear."
     )
     assert _next_test_is_repeat(previous, repeated) is True
-    assert _next_test_is_repeat(
-        previous,
-        "Move north 60 yards toward the visible quest giver and re-check nearby targets.",
-    ) is False
+    assert (
+        _next_test_is_repeat(
+            previous,
+            "Move north 60 yards toward the visible quest giver and re-check nearby targets.",
+        )
+        is False
+    )
 
 
 def test_reflection_rejection_options_use_client_observed_state():
@@ -1189,8 +1153,7 @@ def test_reflection_rejection_options_use_client_observed_state():
     assert any("g.explore('south'" in option for option in options)
     assert any("g.explore('northwest'" in option for option in options)
     assert any(
-        "Sten Stoutarm" in option
-        and "g.move_to(-6214.85, 328.18, 383.67)" in option
+        "Sten Stoutarm" in option and "g.move_to(-6214.85, 328.18, 383.67)" in option
         for option in options
     )
     assert any("g.move_to(10, 20, 30)" in option and "Mine" in option for option in options)
@@ -1238,8 +1201,7 @@ def test_reflection_rejection_options_use_client_observed_state():
         }
     )
     assert any(
-        "talk to the nearby last observed quest giver 'Sten Stoutarm' without moving"
-        in option
+        "talk to the nearby last observed quest giver 'Sten Stoutarm' without moving" in option
         for option in no_open_dialog
     )
     assert not any("g.move_to(-6214.85" in option for option in no_open_dialog)
@@ -1304,8 +1266,7 @@ def test_diagnose_policy_report_explains_dialog_offer_keys():
         }
     )
     assert any(
-        "g.dialog has no 'available_quests'" in note
-        and "g.accept_quest(npc, quest_id)" in note
+        "g.dialog has no 'available_quests'" in note and "g.accept_quest(npc, quest_id)" in note
         for note in notes
     )
 
@@ -1557,9 +1518,7 @@ def test_live_decision_brief_turns_an_open_active_quest_list_into_complete_quest
             "quest_id": 54,
             "title": "Report to Goldshire",
             "complete": False,
-            "objective_text": (
-                "Take Marshal McBride's Documents to Marshal Dughan in Goldshire."
-            ),
+            "objective_text": ("Take Marshal McBride's Documents to Marshal Dughan in Goldshire."),
             "kill_targets": [],
             "item_targets": [{"item_id": 745, "count": 1}],
             "objective_progress": [],
@@ -1688,17 +1647,13 @@ def test_context_and_brief_surface_discoverable_vendors(tmp_path):
             context, _, _, _ = await runner._context()
             assert context["client_state"]["visible_vendors"][0]["name"] == "Vendor"
             assert context["situation"]["visible_vendors"][0]["name"] == "Vendor"
-            assert context["situation"]["known_vendors"][0]["name"] == (
-                "Previously Seen Vendor"
-            )
+            assert context["situation"]["known_vendors"][0]["name"] == ("Previously Seen Vendor")
             assert [unit["name"] for unit in runner.api.visible_vendors] == ["Vendor"]
             assert [unit["name"] for unit in runner.api.sightings(is_vendor=True)] == [
                 "Previously Seen Vendor"
             ]
             assert [unit["name"] for unit in runner.api.visible_quest_givers] == ["Giver"]
-            brief = runner._live_decision_brief(
-                context["active_quests"], context["situation"]
-            )
+            brief = runner._live_decision_brief(context["active_quests"], context["situation"])
             assert brief["visible_vendors"][0]["name"] == "Vendor"
             assert brief["known_vendors"][0]["name"] == "Previously Seen Vendor"
             prompt = system_prompt()
@@ -1753,12 +1708,8 @@ def test_context_and_brief_surface_broken_gear_and_discoverable_repairers(tmp_pa
             context, _, _, _ = await runner._context()
             assert context["client_state"]["visible_repairers"][0]["name"] == "Smith"
             assert context["situation"]["visible_repairers"][0]["name"] == "Smith"
-            assert context["situation"]["broken_equipment"][0]["name"] == (
-                "Worn Shortsword"
-            )
-            brief = runner._live_decision_brief(
-                context["active_quests"], context["situation"]
-            )
+            assert context["situation"]["broken_equipment"][0]["name"] == ("Worn Shortsword")
+            brief = runner._live_decision_brief(context["active_quests"], context["situation"])
             assert brief["visible_repairers"][0]["name"] == "Smith"
             assert brief["broken_equipment"][0]["entry"] == 25
             assert brief["repairer_waypoint"]["name"] == "Smith"
@@ -1838,9 +1789,9 @@ def test_context_compaction_keeps_one_remembered_repairer_for_broken_gear():
 
     assert "duplicate_state_prune" in steps
     if "situation" in compacted:
-        assert [
-            item["name"] for item in compacted["situation"].get("known_repairers", [])
-        ] == ["Near Smith"]
+        assert [item["name"] for item in compacted["situation"].get("known_repairers", [])] == [
+            "Near Smith"
+        ]
     assert [item["name"] for item in compacted["decision_brief"]["known_repairers"]] == [
         "Near Smith"
     ]
@@ -1971,9 +1922,7 @@ def test_spell_cast_conflict_rejects_passive_and_placeholder_spells(monkeypatch)
 
     def fake_describe(spell_ids):
         return [
-            {"id": spell_id, **catalog[spell_id]}
-            for spell_id in spell_ids
-            if spell_id in catalog
+            {"id": spell_id, **catalog[spell_id]} for spell_id in spell_ids if spell_id in catalog
         ]
 
     monkeypatch.setattr("wowswarm.agent.controller.describe_spells", fake_describe)
@@ -2574,13 +2523,11 @@ def test_runner_tells_the_model_not_to_reaccept_quests_already_in_the_log(tmp_pa
         feedback = json.loads(
             system.split("CURRENT HOST FEEDBACK (highest priority for this decision):\n", 1)[
                 1
-                ].split("\nUse the observations", 1)[0]
+            ].split("\nUse the observations", 1)[0]
         )
         assert feedback["active_quest_ids_in_log"] == [7]
         assert "already accepted" in feedback["quest_state_note"]
-        assert context["active_quests"][0]["objective_text"] == (
-            "Kill 10 Kobold Vermin."
-        )
+        assert context["active_quests"][0]["objective_text"] == ("Kill 10 Kobold Vermin.")
         memory.close()
 
     asyncio.run(scenario())
@@ -3026,11 +2973,11 @@ def test_model_receives_accepted_quest_observations(tmp_path):
                 "title": "A Threat Within",
                 "objective_text": "Speak with Marshal McBride.",
                 "objective_lines": [],
-                    "direction_hints": [],
+                "direction_hints": [],
                 "counts": [0, 0, 0, 0],
                 "complete": False,
                 "speak_with": ["Marshal McBride"],
-                    "speak_with_role": "objective",
+                "speak_with_role": "objective",
                 "kill_targets": [],
                 "item_targets": [],
                 "objective_progress": [],
@@ -3127,10 +3074,7 @@ def test_full_quest_log_entries_stay_within_the_context_budget():
         _item_info={},
         objects=SimpleNamespace(objects={}),
     )
-    quest_log = {
-        quest_id: {"counts": [0, 0, 0, 0], "complete": False}
-        for quest_id in range(1, 7)
-    }
+    quest_log = {quest_id: {"counts": [0, 0, 0, 0], "complete": False} for quest_id in range(1, 7)}
     full_quests = {
         quest_id: {
             "quest_id": quest_id,
@@ -3186,8 +3130,7 @@ def test_objective_target_conflict_flags_only_the_finished_creature_id():
         }
     ]
     both = _objective_target_conflict(
-        "async def policy(g):\n"
-        "    return g.nearest(entry=[2031, 1984], alive=True, radius=150)\n",
+        "async def policy(g):\n    return g.nearest(entry=[2031, 1984], alive=True, radius=150)\n",
         {},
         active_quests,
     )
@@ -3195,8 +3138,7 @@ def test_objective_target_conflict_flags_only_the_finished_creature_id():
     assert [item["creature_id"] for item in both["remaining"]] == [2031]
 
     only_remaining = _objective_target_conflict(
-        "async def policy(g):\n"
-        "    return g.nearest(entry=[2031], alive=True, radius=150)\n",
+        "async def policy(g):\n    return g.nearest(entry=[2031], alive=True, radius=150)\n",
         {},
         active_quests,
     )
@@ -3317,8 +3259,7 @@ def test_runner_rejects_an_inventory_item_queried_as_a_world_target(tmp_path):
                     "action": "run_policy",
                     "intent": "Search for Fel Moss",
                     "policy": (
-                        "async def policy(g):\n"
-                        "    return g.nearest(name='Fel Moss', radius=150)\n"
+                        "async def policy(g):\n    return g.nearest(name='Fel Moss', radius=150)\n"
                     ),
                 },
                 {"action": "finish", "summary": "stopped"},
@@ -3341,20 +3282,16 @@ def test_runner_rejects_an_inventory_item_queried_as_a_world_target(tmp_path):
 
 def test_unknown_policy_api_conflict_flags_only_nonexistent_game_attributes():
     gather = _unknown_policy_api_conflict(
-        "async def policy(g):\n"
-        "    return await g.gather('Fel Moss')\n"
+        "async def policy(g):\n    return await g.gather('Fel Moss')\n"
     )
     face_target = _unknown_policy_api_conflict(
-        "async def policy(g, target):\n"
-        "    return await g.face_target(target)\n"
+        "async def policy(g, target):\n    return await g.face_target(target)\n"
     )
     visible_givers = _unknown_policy_api_conflict(
-        "async def policy(g):\n"
-        "    return g.visible_quest_givers\n"
+        "async def policy(g):\n    return g.visible_quest_givers\n"
     )
     interact_with = _unknown_policy_api_conflict(
-        "async def policy(g, npc):\n"
-        "    return g.interact_with(npc)\n"
+        "async def policy(g, npc):\n    return g.interact_with(npc)\n"
     )
     valid = _unknown_policy_api_conflict(
         "async def policy(g, target):\n"
@@ -3388,10 +3325,7 @@ def test_runner_rejects_a_hallucinated_policy_method_before_execution(tmp_path):
                 {
                     "action": "run_policy",
                     "intent": "Gather Fel Moss",
-                    "policy": (
-                        "async def policy(g):\n"
-                        "    return await g.gather('Fel Moss')\n"
-                    ),
+                    "policy": ("async def policy(g):\n    return await g.gather('Fel Moss')\n"),
                 },
                 {"action": "finish", "summary": "stopped"},
             ]
@@ -3434,10 +3368,7 @@ def test_runner_supports_visible_quest_giver_snapshot(tmp_path):
                 {
                     "action": "run_policy",
                     "intent": "Find a quest giver",
-                    "policy": (
-                        "async def policy(g):\n"
-                        "    return g.visible_quest_givers\n"
-                    ),
+                    "policy": ("async def policy(g):\n    return g.visible_quest_givers\n"),
                 },
                 {"action": "finish", "summary": "stopped"},
             ]
@@ -3481,14 +3412,9 @@ def test_inventory_full_policy_must_free_a_slot_before_choose_reward():
     report = {
         "reason": "finished",
         "result": {"result": "failed", "reason": "inventory_full"},
-        "failed_actions": [
-            {"action": "choose_reward", "reason": "inventory_full"}
-        ],
+        "failed_actions": [{"action": "choose_reward", "reason": "inventory_full"}],
     }
-    retry = (
-        "async def policy(g):\n"
-        "    return await g.choose_reward(npc, 459, 0)\n"
-    )
+    retry = "async def policy(g):\n    return await g.choose_reward(npc, 459, 0)\n"
     assert _inventory_full_unhandled_conflict(retry, report) == (
         "choose_reward_without_slot_cleanup"
     )
@@ -3513,9 +3439,7 @@ def test_live_decision_brief_frontloads_inventory_cleanup_after_full_error(tmp_p
     last_report = {
         "reason": "finished",
         "result": {"result": "failed", "reason": "inventory_full"},
-        "failed_actions": [
-            {"action": "choose_reward", "reason": "inventory_full"}
-        ],
+        "failed_actions": [{"action": "choose_reward", "reason": "inventory_full"}],
         "progress": {"changed": True, "changes": ["position"]},
     }
     try:
@@ -3573,22 +3497,14 @@ def test_satisfied_inventory_cleanup_plan_is_retired_from_live_bag_space(tmp_pat
             cursor=0.0,
         )
         still_full = runner._reconcile_satisfied_inventory_plan(
-            {
-                "inventory_details": {
-                    "bags": {"used_slots": 16, "total_slots": 16, "free_slots": 0}
-                }
-            }
+            {"inventory_details": {"bags": {"used_slots": 16, "total_slots": 16, "free_slots": 0}}}
         )
         assert still_full == {}
         assert memory.work_plan is not None
         assert memory.strategy["intent"].startswith("Free up inventory")
 
         review = runner._reconcile_satisfied_inventory_plan(
-            {
-                "inventory_details": {
-                    "bags": {"used_slots": 10, "total_slots": 16, "free_slots": 6}
-                }
-            }
+            {"inventory_details": {"bags": {"used_slots": 10, "total_slots": 16, "free_slots": 6}}}
         )
         assert review["inventory_cleanup_satisfied"] is True
         assert review["inventory_free_slots"] == 6
@@ -3647,11 +3563,7 @@ def test_satisfied_inventory_cleanup_matches_free_up_a_bag_slot_phrasing(tmp_pat
         )
 
         review = runner._reconcile_satisfied_inventory_plan(
-            {
-                "inventory_details": {
-                    "bags": {"used_slots": 13, "total_slots": 16, "free_slots": 3}
-                }
-            }
+            {"inventory_details": {"bags": {"used_slots": 13, "total_slots": 16, "free_slots": 3}}}
         )
 
         assert review["inventory_cleanup_satisfied"] is True
@@ -3688,9 +3600,7 @@ def test_repair_retry_without_income_is_rejected_until_selling_first():
         "remaining_count": 4,
     }
     destroy_first = (
-        "async def policy(g):\n"
-        "    await g.destroy_item('0x1')\n"
-        "    return await g.repair_items()\n"
+        "async def policy(g):\n    await g.destroy_item('0x1')\n    return await g.repair_items()\n"
     )
     assert _repair_funding_unhandled_conflict(destroy_first, report, 7) is not None
     sell_first = (
@@ -3700,10 +3610,7 @@ def test_repair_retry_without_income_is_rejected_until_selling_first():
     )
     assert _repair_funding_unhandled_conflict(sell_first, report, 7) is None
     assert _repair_funding_unhandled_conflict(retry, report, 20) is None
-    explore_only = (
-        "async def policy(g):\n"
-        "    return await g.explore('north')\n"
-    )
+    explore_only = "async def policy(g):\n    return await g.explore('north')\n"
     assert _repair_funding_unhandled_conflict(explore_only, report, 7) is None
     sell_after_repair = (
         "async def policy(g):\n"
@@ -3716,9 +3623,10 @@ def test_repair_retry_without_income_is_rejected_until_selling_first():
         "result": None,
         "failed_actions": [],
     }
-    assert _repair_funding_unhandled_conflict(
-        retry, intervening_error, 7, recent_reports=[report]
-    ) == conflict
+    assert (
+        _repair_funding_unhandled_conflict(retry, intervening_error, 7, recent_reports=[report])
+        == conflict
+    )
     succeeded_after = {
         "reason": "finished",
         "result": {"result": "repaired", "money_spent": 8},
@@ -3761,11 +3669,7 @@ def test_satisfied_inventory_objective_clears_remaining_cleanup_steps(tmp_path):
             }
         )
         review = runner._reconcile_satisfied_inventory_plan(
-            {
-                "inventory_details": {
-                    "bags": {"used_slots": 15, "total_slots": 16, "free_slots": 1}
-                }
-            }
+            {"inventory_details": {"bags": {"used_slots": 15, "total_slots": 16, "free_slots": 1}}}
         )
         assert review["inventory_cleanup_satisfied"] is True
         assert review["work_plan_cleared"] is True
@@ -3783,12 +3687,7 @@ def test_inventory_cleanup_satisfied_rejects_destroy_item_but_allows_selling(tmp
     sell = "async def policy(g):\n    await g.sell_item('0x1')\n"
     assert _inventory_cleanup_satisfied_conflict(destroy, brief) == "destroy_item"
     assert _inventory_cleanup_satisfied_conflict(sell, brief) is None
-    assert (
-        _inventory_cleanup_satisfied_conflict(
-            destroy, {**brief, "inventory_full": True}
-        )
-        is None
-    )
+    assert _inventory_cleanup_satisfied_conflict(destroy, {**brief, "inventory_full": True}) is None
     assert _inventory_cleanup_satisfied_conflict(destroy, {}) is None
 
     async def scenario():
@@ -3826,8 +3725,7 @@ def test_inventory_cleanup_satisfied_rejects_destroy_item_but_allows_selling(tmp
 def test_dangerous_route_requires_explicit_attack_handling():
     brief = {"attack_awareness_required": True}
     plain = (
-        "async def policy(g):\n"
-        "    return await g.explore('south', 120, stop_on_discovery=True)\n"
+        "async def policy(g):\n    return await g.explore('south', 120, stop_on_discovery=True)\n"
     )
     fight_through = (
         "async def policy(g):\n"
@@ -4451,8 +4349,7 @@ def test_runner_surfaces_quest_text_direction_hints_for_travel(tmp_path):
                     "action": "run_policy",
                     "intent": "Find Talin Keeneye",
                     "policy": (
-                        "async def policy(g):\n"
-                        "    return {'result': 'target_not_observed'}\n"
+                        "async def policy(g):\n    return {'result': 'target_not_observed'}\n"
                     ),
                 },
                 {"action": "finish", "summary": "done"},
@@ -4540,8 +4437,7 @@ def test_runner_elevates_completed_quests_for_turn_in(tmp_path):
             "quest_method": 2,
             "title": "Dwarven Outfitters",
             "objective_text": (
-                "Sten Stoutarm would like 8 pieces of Tough Wolf Meat. "
-                "Return to Sten Stoutarm."
+                "Sten Stoutarm would like 8 pieces of Tough Wolf Meat. Return to Sten Stoutarm."
             ),
             "objectives": [
                 {
@@ -4679,8 +4575,7 @@ def test_runner_advances_a_multi_step_plan_after_a_quest_reward(tmp_path):
                     "action": "run_policy",
                     "intent": "Turn in the completed quest",
                     "policy": (
-                        "async def policy(g):\n"
-                        "    return {'result': 'rewarded', 'quest_id': 179}\n"
+                        "async def policy(g):\n    return {'result': 'rewarded', 'quest_id': 179}\n"
                     ),
                 },
                 {"action": "finish", "summary": "done"},
@@ -4728,8 +4623,7 @@ def test_runner_closes_a_completed_turn_in_sequence(tmp_path):
                     "action": "run_policy",
                     "intent": "Turn in the completed quest",
                     "policy": (
-                        "async def policy(g):\n"
-                        "    return {'result': 'rewarded', 'quest_id': 179}\n"
+                        "async def policy(g):\n    return {'result': 'rewarded', 'quest_id': 179}\n"
                     ),
                 },
                 {"action": "finish", "summary": "done"},
@@ -4788,8 +4682,7 @@ def test_runner_closes_quest_acceptance_steps_and_preserves_the_next_objective(t
                     "action": "run_policy",
                     "intent": "Accept The Boar Hunter",
                     "policy": (
-                        "async def policy(g):\n"
-                        "    return {'result': 'accepted', 'quest_id': 183}\n"
+                        "async def policy(g):\n    return {'result': 'accepted', 'quest_id': 183}\n"
                     ),
                 },
                 {"action": "finish", "summary": "done"},
@@ -4838,9 +4731,7 @@ def test_runner_periodically_reflects_with_expanded_history_and_retains_memories
         memory.add_memories(
             [MemoryUpdate("semantic", f"recent lesson {index}") for index in range(18)]
         )
-        memory.add_long_term_memories(
-            [MemoryUpdate("semantic", "Earlier durable lesson")]
-        )
+        memory.add_long_term_memories([MemoryUpdate("semantic", "Earlier durable lesson")])
         memory.save_work_plan(
             {
                 "phase": "travel",
@@ -4875,9 +4766,7 @@ def test_runner_periodically_reflects_with_expanded_history_and_retains_memories
                     "summary": "Stop repeating the field route and try the east road.",
                     "diagnosis": "The repeated route stays inside the already-visited field.",
                     "next_test": "Move to an unvisited map waypoint and re-check sightings.",
-                    "memory_updates": [
-                        {"kind": "semantic", "text": "The north road loops back"}
-                    ],
+                    "memory_updates": [{"kind": "semantic", "text": "The north road loops back"}],
                     "strategy": {
                         "intent": "Take the east road",
                         "plan": ["Leave the field", "Follow the east road"],
@@ -4963,9 +4852,7 @@ def test_runner_periodically_reflects_with_expanded_history_and_retains_memories
         assert memory.recent_reflections()[0]["duration_seconds"] >= 0.0
         assert memory.recent_reflections()[0]["context_stats"]["context_chars"] > 0
         assert memory.recent_reflections()[0]["context_stats"]["work_plan_updated"] is True
-        assert memory.recent_reflections()[0]["context_stats"]["section_chars"][
-            "situation"
-        ] > 0
+        assert memory.recent_reflections()[0]["context_stats"]["section_chars"]["situation"] > 0
         assert memory.work_plan["phase"] == "travel"
         assert memory.work_plan["objective"] == "Follow the east road to a new quest area"
         assert memory.work_plan["steps"][0]["text"] == "Explore the road"
@@ -4975,9 +4862,7 @@ def test_runner_periodically_reflects_with_expanded_history_and_retains_memories
             "plan": ["Leave the field", "Follow the east road"],
             "expectation": "A new quest giver appears",
         }
-        assert "The north road loops back" in {
-            item["text"] for item in memory.long_term_memories()
-        }
+        assert "The north road loops back" in {item["text"] for item in memory.long_term_memories()}
         reflected = client.journal.query(["long_term_reasoning"])
         assert len(reflected) == 1
         assert reflected[0]["diagnosis"] == (
@@ -5000,7 +4885,7 @@ def test_runner_periodically_reflects_with_expanded_history_and_retains_memories
         feedback = json.loads(
             system.split("CURRENT HOST FEEDBACK (highest priority for this decision):\n", 1)[
                 1
-                ].split("\nUse the observations", 1)[0]
+            ].split("\nUse the observations", 1)[0]
         )
         assert feedback["reflection_followup"]["next_test"] == (
             "Move to an unvisited map waypoint and re-check sightings."
@@ -5105,9 +4990,7 @@ def test_runner_persists_work_plan_and_runs_tactical_replan_after_unexpected_sta
         last_result = memory.recent_episodes()[-1]["report"]["result"]
         assert last_result == {"result": "replanned", "plan_phase": "reassess", "current_step": 0}
 
-        events = client.journal.query(
-            ["work_plan_updated", "replan_requested", "replan_handled"]
-        )
+        events = client.journal.query(["work_plan_updated", "replan_requested", "replan_handled"])
         assert [event["kind"] for event in events].count("replan_requested") == 1
         assert [event["kind"] for event in events].count("replan_handled") == 1
         assert [event["kind"] for event in events].count("work_plan_updated") == 2
@@ -5272,8 +5155,7 @@ def test_long_term_reasoning_retries_an_unchanged_next_test(tmp_path, progress_c
 
         retry_request = backend.requests[1]
         assert any(
-            "reflection_rejected" in str(message.get("content", ""))
-            for message in retry_request
+            "reflection_rejected" in str(message.get("content", "")) for message in retry_request
         )
         retry_text = "\n".join(str(message.get("content", "")) for message in retry_request)
         assert "Marshal McBride" in retry_text
@@ -5419,9 +5301,7 @@ def test_long_term_reasoning_waits_for_new_evidence_after_a_reflection(tmp_path)
     )
     now[0] = 1400.0
     assert runner._long_term_reasoning_due() is False
-    memory.save_strategy(
-        intent="Search north", plan=[], expectation="landmark", cursor=10.0
-    )
+    memory.save_strategy(intent="Search north", plan=[], expectation="landmark", cursor=10.0)
     memory.record_episode(
         summary={"event_count": 1},
         report={"reason": "finished", "progress": {"changed": False, "changes": []}},
@@ -5673,8 +5553,7 @@ def test_quest_target_summary_reads_delivery_and_kill_objectives():
     assert quest_target_summary(report_to_goldshire)["speak_with"] == ["Marshal Dughan"]
     needs_you = {
         "objective_text": (
-            "Conservator Ilthalaine needs you to kill 7 Mangy Nightsabers and "
-            "7 Thistle Boars."
+            "Conservator Ilthalaine needs you to kill 7 Mangy Nightsabers and 7 Thistle Boars."
         )
     }
     assert quest_target_summary(needs_you)["speak_with"] == ["Conservator Ilthalaine"]
@@ -5695,9 +5574,7 @@ def test_quest_target_summary_reads_delivery_and_kill_objectives():
         "objective_text": "Locate Grelin Whitebeard in Coldridge Valley.",
     }
     assert quest_target_summary(locate_npc)["speak_with"] == ["Grelin Whitebeard"]
-    assert _quest_direction_hints({"details": "The trolls are in the southern cave."}) == [
-        "south"
-    ]
+    assert _quest_direction_hints({"details": "The trolls are in the southern cave."}) == ["south"]
 
 
 def test_stuck_analysis_detects_repeated_failures_and_resets_after_progress():
@@ -5913,9 +5790,7 @@ def test_runner_restores_recent_death_history_from_journal_file(tmp_path):
     try:
         runner = AgentRunner(client, ScriptedBackend([]), memory, goal="Complete a quest")
         events = runner._death_journal_events_since(now - 1000)
-        observations = _recent_death_observations(
-            events, memory.recent_episodes(12)
-        )
+        observations = _recent_death_observations(events, memory.recent_episodes(12))
         assert [item["position"] for item in observations] == [
             [-6508.8, 300.8, 370.4],
             [-6524.1, 300.8, 370.4],
@@ -6230,10 +6105,7 @@ def test_character_dying_during_inference_overrides_stale_policy(tmp_path):
                 {
                     "action": "run_policy",
                     "intent": "Keep attacking",
-                    "policy": (
-                        "async def policy(g):\n"
-                        "    return {'result': 'still_fighting'}\n"
-                    ),
+                    "policy": ("async def policy(g):\n    return {'result': 'still_fighting'}\n"),
                 }
             ],
             client,
@@ -6499,10 +6371,7 @@ def test_runner_blocks_movement_into_a_recent_death_zone(tmp_path):
                 {
                     "action": "run_policy",
                     "intent": "Return to the target",
-                    "policy": (
-                        "async def policy(g, x):\n"
-                        "    return await g.move_to(x, 50, 10)\n"
-                    ),
+                    "policy": ("async def policy(g, x):\n    return await g.move_to(x, 50, 10)\n"),
                     "params": {"x": 100},
                 },
                 {"action": "finish", "summary": "stopped"},
@@ -6534,9 +6403,7 @@ def test_death_hazard_clusters_cover_spread_out_repeated_deaths():
         {"map": 0, "position": [-6472.1, 363.1, 377.3]},
         {"map": 0, "position": [-6435.5, 458.1, 385.7]},
     ]
-    clusters = _death_hazard_clusters(
-        events, map_id=0, base_radius_yards=35.0
-    )
+    clusters = _death_hazard_clusters(events, map_id=0, base_radius_yards=35.0)
     assert len(clusters) == 1
     assert clusters[0]["death_count"] == 3
     assert clusters[0]["radius_yards"] > 100.0
@@ -6751,24 +6618,25 @@ def test_completed_quest_npc_guidance_is_retired_for_active_item_quest(tmp_path)
                 {
                     "phase": "quest",
                     "objective": "Complete Iverron's Antidote by collecting the listed items",
-                    "steps": [
-                        {"text": "Collect Hyacinth Mushrooms", "status": "active"}
-                    ],
+                    "steps": [{"text": "Collect Hyacinth Mushrooms", "status": "active"}],
                     "current_step": 0,
                 }
             )
-            assert runner._reconcile_completed_npc_guidance(
-                [
-                    {
-                        "quest_id": 3521,
-                        "title": "Iverron's Antidote",
-                        "objective_text": client.quests[3521]["objective_text"],
-                        "complete": False,
-                        "objective_progress": [],
-                    }
-                ],
-                turn=2,
-            ) == {}
+            assert (
+                runner._reconcile_completed_npc_guidance(
+                    [
+                        {
+                            "quest_id": 3521,
+                            "title": "Iverron's Antidote",
+                            "objective_text": client.quests[3521]["objective_text"],
+                            "complete": False,
+                            "objective_progress": [],
+                        }
+                    ],
+                    turn=2,
+                )
+                == {}
+            )
             assert memory.work_plan is not None
         finally:
             memory.close()
@@ -6802,9 +6670,7 @@ def test_recovery_plan_is_cleared_for_a_healthy_safe_active_quest(tmp_path):
             {
                 "quest_id": 170,
                 "complete": False,
-                "objective_progress": [
-                    {"kind": "kill", "creature_id": 707, "complete": False}
-                ],
+                "objective_progress": [{"kind": "kill", "creature_id": 707, "complete": False}],
             }
         ]
         assert runner._reconcile_recovery_plan(safe_quest) is True
@@ -6817,9 +6683,7 @@ def test_recovery_plan_is_cleared_for_a_healthy_safe_active_quest(tmp_path):
             {
                 "quest_id": 218,
                 "complete": False,
-                "objective_progress": [
-                    {"kind": "item", "creature_id": 0, "complete": False}
-                ],
+                "objective_progress": [{"kind": "item", "creature_id": 0, "complete": False}],
             }
         ]
         assert runner._reconcile_recovery_plan(item_only_quest) is False
@@ -7074,13 +6938,16 @@ def test_death_zone_policy_conflict_skips_dead_only_recovery_branch():
         "        return {'result': 'recovered'}\n"
         "    return await g.explore('east', 120)\n"
     )
-    assert _death_zone_policy_conflict(
-        dead_only,
-        hazards,
-        map_id=0,
-        current_position=(-6240.0, 331.0, 382.0),
-        radius_yards=35.0,
-    ) is None
+    assert (
+        _death_zone_policy_conflict(
+            dead_only,
+            hazards,
+            map_id=0,
+            current_position=(-6240.0, 331.0, 382.0),
+            radius_yards=35.0,
+        )
+        is None
+    )
 
     alive_branch = (
         "async def policy(g):\n"
@@ -7117,10 +6984,7 @@ def test_runner_rejects_revising_a_route_blocked_by_a_death_loop(tmp_path):
             )
             client.journal.record("resurrected", t=recorded + 2)
         memory = AgentMemory(tmp_path, agent_id="Kalore")
-        previous_policy = (
-            "async def policy(g):\n"
-            "    return await g.move_to(100, 50, 10)\n"
-        )
+        previous_policy = "async def policy(g):\n    return await g.move_to(100, 50, 10)\n"
         turn = memory.save_strategy(
             intent="Approach the cave",
             plan=[],
@@ -7132,9 +6996,7 @@ def test_runner_rejects_revising_a_route_blocked_by_a_death_loop(tmp_path):
             report={
                 "reason": "finished",
                 "result": {"result": "failed", "reason": "recent_death_zone"},
-                "failed_actions": [
-                    {"action": "move_to", "reason": "recent_death_zone"}
-                ],
+                "failed_actions": [{"action": "move_to", "reason": "recent_death_zone"}],
                 "progress": {"changed": False, "changes": []},
             },
             policy=previous_policy,
@@ -7495,8 +7357,9 @@ def test_noop_revision_feedback_hides_stale_source_and_requests_a_fresh_policy(t
             assert "made no change" in rejected["reason"]
             system = backend.requests[1][0]["content"]
             feedback = json.loads(
-                system.split("CURRENT HOST FEEDBACK (highest priority for this decision):\n", 1)[1]
-                .split("\nThe previous reply was rejected", 1)[0]
+                system.split("CURRENT HOST FEEDBACK (highest priority for this decision):\n", 1)[
+                    1
+                ].split("\nThe previous reply was rejected", 1)[0]
             )
             assert "fresh run_policy" in feedback["policy_revision_failure"]
             context = json.loads(backend.requests[1][1]["content"])
@@ -7645,9 +7508,7 @@ def test_productive_movement_policy_is_replayed_within_the_policy_budget(tmp_pat
             "    p = g.me['position']\n"
             "    return await g.move_to(p['x'] + 10, p['y'], p['z'])\n"
         )
-        decision = AgentDecision(
-            action="run_policy", intent="Travel", policy=source, timeout=30.0
-        )
+        decision = AgentDecision(action="run_policy", intent="Travel", policy=source, timeout=30.0)
         try:
             report = await runner._run_policy(decision)
             assert report["continuations"] == 3
@@ -7685,9 +7546,7 @@ def test_completed_arrived_policy_is_not_replayed(tmp_path):
             "    p = g.me['position']\n"
             "    return await g.move_to(p['x'] + 10, p['y'], p['z'])\n"
         )
-        decision = AgentDecision(
-            action="run_policy", intent="Explore", policy=source, timeout=30.0
-        )
+        decision = AgentDecision(action="run_policy", intent="Explore", policy=source, timeout=30.0)
         try:
             report = await runner._run_policy(decision)
             assert report["continuations"] == 0
@@ -7726,9 +7585,7 @@ def test_explored_policy_is_replayed_until_the_continuation_budget(tmp_path):
             "    await g.move_to(p['x'] + 10, p['y'], p['z'])\n"
             "    return {'result': 'explored'}\n"
         )
-        decision = AgentDecision(
-            action="run_policy", intent="Explore", policy=source, timeout=30.0
-        )
+        decision = AgentDecision(action="run_policy", intent="Explore", policy=source, timeout=30.0)
         try:
             report = await runner._run_policy(decision)
             assert report["continuations"] == 2
@@ -7742,9 +7599,7 @@ def test_explored_policy_is_replayed_until_the_continuation_budget(tmp_path):
 def test_policy_combat_intent_is_detected_from_actions_and_observation_checks():
     assert _policy_expects_combat("async def policy(g):\n    return 1\n") is False
     assert (
-        _policy_expects_combat(
-            "async def policy(g):\n    return await g.move_to(1, 2, 3)\n"
-        )
+        _policy_expects_combat("async def policy(g):\n    return await g.move_to(1, 2, 3)\n")
         is False
     )
     assert (
@@ -7753,29 +7608,10 @@ def test_policy_combat_intent_is_detected_from_actions_and_observation_checks():
         )
         is True
     )
-    assert (
-        _policy_expects_combat(
-            "async def policy(g):\n    return await g.attack(2)\n"
-        )
-        is True
-    )
-    assert (
-        _policy_expects_combat(
-            "async def policy(g):\n    return await g.cast(585, 2)\n"
-        )
-        is True
-    )
-    assert (
-        _policy_expects_combat(
-            "async def policy(g):\n    return g.me['attackers']\n"
-        )
-        is True
-    )
-    plain_attack = (
-        "async def policy(g):\n"
-        "    await g.attack(2)\n"
-        "    return {'result': 'started'}\n"
-    )
+    assert _policy_expects_combat("async def policy(g):\n    return await g.attack(2)\n") is True
+    assert _policy_expects_combat("async def policy(g):\n    return await g.cast(585, 2)\n") is True
+    assert _policy_expects_combat("async def policy(g):\n    return g.me['attackers']\n") is True
+    plain_attack = "async def policy(g):\n    await g.attack(2)\n    return {'result': 'started'}\n"
     handled_attack = (
         "async def policy(g):\n"
         "    await g.move_to(1, 2, 3, stop_on_attack=True)\n"
@@ -7803,9 +7639,7 @@ def test_policy_movement_through_attacks_detection_respects_stop_on_attack():
         is True
     )
     assert (
-        _policy_moves_through_attacks(
-            "async def policy(g):\n    return await g.move_to(1, 2, 3)\n"
-        )
+        _policy_moves_through_attacks("async def policy(g):\n    return await g.move_to(1, 2, 3)\n")
         is True
     )
     assert (
@@ -7820,12 +7654,7 @@ def test_policy_movement_through_attacks_detection_respects_stop_on_attack():
         )
         is False
     )
-    assert (
-        _policy_moves_through_attacks(
-            "async def policy(g):\n    await g.sleep(1)\n"
-        )
-        is False
-    )
+    assert _policy_moves_through_attacks("async def policy(g):\n    await g.sleep(1)\n") is False
 
 
 def test_unexpected_attack_interrupts_noncombat_policy_but_not_combat_policy(tmp_path):
@@ -7834,9 +7663,7 @@ def test_unexpected_attack_interrupts_noncombat_policy_but_not_combat_policy(tmp
         memory = AgentMemory(tmp_path, agent_id="Kalore")
         runner = AgentRunner(client, ScriptedBackend([]), memory, goal="Explore")
         travel_source = (
-            "async def policy(g):\n"
-            "    await g.sleep(5)\n"
-            "    return {'result': 'finished'}\n"
+            "async def policy(g):\n    await g.sleep(5)\n    return {'result': 'finished'}\n"
         )
         travel = AgentDecision(
             action="run_policy",
@@ -7858,9 +7685,7 @@ def test_unexpected_attack_interrupts_noncombat_policy_but_not_combat_policy(tmp
             timeout=5.0,
         )
         try:
-            travel_task = asyncio.create_task(
-                runner._run_policy(travel, source=travel_source)
-            )
+            travel_task = asyncio.create_task(runner._run_policy(travel, source=travel_source))
             await asyncio.sleep(0.05)
             client.journal.record(
                 "melee",
@@ -7880,9 +7705,7 @@ def test_unexpected_attack_interrupts_noncombat_policy_but_not_combat_policy(tmp
                 for note in diagnose_policy_report(travel_report)
             )
 
-            combat_task = asyncio.create_task(
-                runner._run_policy(combat, source=combat_source)
-            )
+            combat_task = asyncio.create_task(runner._run_policy(combat, source=combat_source))
             await asyncio.sleep(0.05)
             client.journal.record(
                 "melee",
@@ -8070,9 +7893,7 @@ def test_policy_with_nonrepeatable_action_is_not_replayed(tmp_path):
             "    p = g.me['position']\n"
             "    return await g.move_to(p['x'] + 10, p['y'], p['z'])\n"
         )
-        decision = AgentDecision(
-            action="run_policy", intent="Travel", policy=source, timeout=30.0
-        )
+        decision = AgentDecision(action="run_policy", intent="Travel", policy=source, timeout=30.0)
         try:
             report = await runner._run_policy(decision)
             assert report["continuations"] == 0
@@ -8083,9 +7904,7 @@ def test_policy_with_nonrepeatable_action_is_not_replayed(tmp_path):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize(
-    "action", ["sell_item", "destroy_item", "repair_item", "repair_items"]
-)
+@pytest.mark.parametrize("action", ["sell_item", "destroy_item", "repair_item", "repair_items"])
 def test_inventory_mutating_action_is_not_replayed(tmp_path, action):
     async def scenario():
         client = offline_client()
@@ -8113,9 +7932,7 @@ def test_inventory_mutating_action_is_not_replayed(tmp_path, action):
             "    p = g.me['position']\n"
             "    return await g.move_to(p['x'] + 10, p['y'], p['z'])\n"
         )
-        decision = AgentDecision(
-            action="run_policy", intent="Travel", policy=source, timeout=30.0
-        )
+        decision = AgentDecision(action="run_policy", intent="Travel", policy=source, timeout=30.0)
         try:
             report = await runner._run_policy(decision)
             assert report["continuations"] == 0
@@ -8490,9 +8307,7 @@ def test_low_health_wakes_idle_policy_but_not_autoattack_loop(tmp_path):
                     "action": "run_policy",
                     "intent": "Wait",
                     "policy": (
-                        "async def policy(g):\n"
-                        "    g.log('waiting')\n"
-                        "    await g.sleep(30)\n"
+                        "async def policy(g):\n    g.log('waiting')\n    await g.sleep(30)\n"
                     ),
                 },
                 {"action": "finish", "summary": "done"},
@@ -8507,9 +8322,7 @@ def test_low_health_wakes_idle_policy_but_not_autoattack_loop(tmp_path):
             limits=AgentLimits(wake_on_low_health=True),
         )
         task = asyncio.create_task(runner.run(max_model_calls=2))
-        assert await client.wait_until(
-            lambda: len(client.journal.query(["policy_log"])) >= 2
-        )
+        assert await client.wait_until(lambda: len(client.journal.query(["policy_log"])) >= 2)
         client.journal.record(
             "unit_changed",
             guid="0x0000000000000001",
@@ -8581,9 +8394,7 @@ def test_default_runner_still_wakes_when_the_character_dies(tmp_path):
                     "action": "run_policy",
                     "intent": "Wait",
                     "policy": (
-                        "async def policy(g):\n"
-                        "    g.log('waiting')\n"
-                        "    await g.sleep(30)\n"
+                        "async def policy(g):\n    g.log('waiting')\n    await g.sleep(30)\n"
                     ),
                 },
                 {"action": "finish", "summary": "done"},
@@ -8619,9 +8430,7 @@ def test_death_recovery_policy_is_not_interrupted_by_zero_health_events(tmp_path
         memory = AgentMemory(tmp_path, agent_id="Kalore")
         runner = AgentRunner(client, ScriptedBackend([]), memory, goal="Recover")
         source = (
-            "async def policy(g):\n"
-            "    await g.sleep(0.2)\n"
-            "    return {'result': 'recovered'}\n"
+            "async def policy(g):\n    await g.sleep(0.2)\n    return {'result': 'recovered'}\n"
         )
         decision = AgentDecision(
             action="run_policy",
@@ -8657,9 +8466,7 @@ def test_second_death_transition_interrupts_an_active_recovery_policy(tmp_path):
         memory = AgentMemory(tmp_path, agent_id="Kalore")
         runner = AgentRunner(client, ScriptedBackend([]), memory, goal="Recover")
         source = (
-            "async def policy(g):\n"
-            "    await g.sleep(0.4)\n"
-            "    return {'result': 'recovered'}\n"
+            "async def policy(g):\n    await g.sleep(0.4)\n    return {'result': 'recovered'}\n"
         )
         decision = AgentDecision(
             action="run_policy",
@@ -8902,10 +8709,7 @@ def test_invalid_save_skill_is_skipped_without_blocking_policy(tmp_path):
                 {
                     "action": "run_policy",
                     "intent": "Run despite invalid optional skill metadata",
-                    "policy": (
-                        "async def policy(g):\n"
-                        "    return {'result': 'checked'}\n"
-                    ),
+                    "policy": ("async def policy(g):\n    return {'result': 'checked'}\n"),
                     "save_skill": {
                         "name": "check_target",
                         "description": "Check a target",
@@ -8915,9 +8719,7 @@ def test_invalid_save_skill_is_skipped_without_blocking_policy(tmp_path):
             ]
         )
         try:
-            result = await AgentRunner(client, backend, memory, goal="Check").run(
-                max_model_calls=1
-            )
+            result = await AgentRunner(client, backend, memory, goal="Check").run(max_model_calls=1)
             assert result.last_report["result"] == {"result": "checked"}
             assert memory.list_skills() == []
             assert "save_skill" in (memory.last_model_error or "")
@@ -8939,8 +8741,7 @@ def test_no_progress_policy_does_not_persist_claimed_memory_updates(tmp_path):
                     "action": "run_policy",
                     "intent": "Turn in the delivery quest",
                     "policy": (
-                        "async def policy(g):\n"
-                        "    return {'result': 'target_not_observed'}\n"
+                        "async def policy(g):\n    return {'result': 'target_not_observed'}\n"
                     ),
                     "memory_updates": [
                         {
@@ -9388,20 +9189,26 @@ def test_model_can_inspect_its_own_skill_source_before_updating_it(tmp_path):
 
 
 def test_policy_succeeded_rejects_failed_search_even_after_movement():
-    assert _policy_succeeded(
-        {
-            "reason": "finished",
-            "result": {"result": "target_not_observed"},
-            "progress": {"changed": True, "changes": ["position"], "moved_yards": 24.0},
-        }
-    ) is False
-    assert _policy_succeeded(
-        {
-            "reason": "finished",
-            "result": {"result": "loot_checked"},
-            "progress": {"changed": True, "changes": ["position", "inventory"]},
-        }
-    ) is True
+    assert (
+        _policy_succeeded(
+            {
+                "reason": "finished",
+                "result": {"result": "target_not_observed"},
+                "progress": {"changed": True, "changes": ["position"], "moved_yards": 24.0},
+            }
+        )
+        is False
+    )
+    assert (
+        _policy_succeeded(
+            {
+                "reason": "finished",
+                "result": {"result": "loot_checked"},
+                "progress": {"changed": True, "changes": ["position", "inventory"]},
+            }
+        )
+        is True
+    )
 
 
 def test_inferred_objective_labels_distinguish_completed_and_active_creatures():
@@ -9420,8 +9227,7 @@ def test_inferred_objective_labels_distinguish_completed_and_active_creatures():
     new = _inferred_objective_labels(
         {
             "objective_text": (
-                "Conservator Ilthalaine needs you to kill 7 Mangy Nightsabers and "
-                "7 Thistle Boars."
+                "Conservator Ilthalaine needs you to kill 7 Mangy Nightsabers and 7 Thistle Boars."
             ),
             "objectives": [
                 {"creature_id": 2032, "kill_count": 7},
@@ -9475,9 +9281,7 @@ def test_live_decision_brief_offers_observed_route_anchor_after_stalled_search(
         }
     ]
     situation = {
-        "active_quests": [
-            {"quest_id": 21, "visible_matches": [], "prior_sightings": []}
-        ],
+        "active_quests": [{"quest_id": 21, "visible_matches": [], "prior_sightings": []}],
         "recent_route_waypoints": [
             {
                 "yards": 34.3,
@@ -9508,8 +9312,7 @@ def test_live_decision_brief_offers_observed_route_anchor_after_stalled_search(
         assert brief["low_health"] == {"current": 20, "max": 100}
         assert any("Health is low (20/100)" in line for line in brief["required_next"])
         assert any(
-            "Observed route anchor: 87.9 yards northeast" in line
-            for line in brief["required_next"]
+            "Observed route anchor: 87.9 yards northeast" in line for line in brief["required_next"]
         )
         assert any(
             "repeated south (x3)" in line and "prefer a different heading" in line
@@ -9524,19 +9327,13 @@ def test_live_decision_brief_offers_observed_route_anchor_after_stalled_search(
                 "progress": {"changed": False, "moved_yards": 0.0},
             },
         )
-        assert not any(
-            "repeated south" in line for line in fresh_brief["required_next"]
-        )
+        assert not any("repeated south" in line for line in fresh_brief["required_next"])
     finally:
         memory.close()
 
 
 def test_recent_explore_headings_counts_explicit_policy_directions():
-    west_policy = (
-        "async def policy(g):\n"
-        "    heading = 'west'\n"
-        "    await g.explore(heading, 60)\n"
-    )
+    west_policy = "async def policy(g):\n    heading = 'west'\n    await g.explore(heading, 60)\n"
     episodes = [
         {"policy": west_policy},
         {"policy": west_policy},
@@ -9788,9 +9585,7 @@ def test_policy_diagnosis_explains_inventory_full_reward_failure():
             "progress": {"changed": True, "changes": ["position"]},
         }
     )
-    assert any(
-        "every bag slot is full" in note and "g.destroy_item" in note for note in notes
-    )
+    assert any("every bag slot is full" in note and "g.destroy_item" in note for note in notes)
     entry_confusion = diagnose_policy_report(
         {
             "reason": "finished",
@@ -9830,9 +9625,7 @@ def test_policy_diagnosis_explains_inventory_full_reward_failure():
         {
             "reason": "finished",
             "result": {"result": "failed", "reason": "invalid_arguments"},
-            "failed_actions": [
-                {"action": "talk_to", "reason": "invalid_arguments"}
-            ],
+            "failed_actions": [{"action": "talk_to", "reason": "invalid_arguments"}],
             "progress": {"changed": False, "changes": []},
         }
     )
@@ -9849,8 +9642,7 @@ def test_policy_diagnosis_explains_inventory_full_reward_failure():
         }
     )
     assert any(
-        "No vendor was within reach" in note and "g.destroy_item" in note
-        for note in vendor_missing
+        "No vendor was within reach" in note and "g.destroy_item" in note for note in vendor_missing
     )
     invalid_count = diagnose_policy_report(
         {
@@ -9863,8 +9655,7 @@ def test_policy_diagnosis_explains_inventory_full_reward_failure():
         }
     )
     assert any(
-        "aggregates multiple stacks" in note and "omit count" in note
-        for note in invalid_count
+        "aggregates multiple stacks" in note and "omit count" in note for note in invalid_count
     )
     unconfirmed = diagnose_policy_report(
         {
@@ -9884,9 +9675,7 @@ def test_policy_diagnosis_explains_inventory_full_reward_failure():
     assert "no vendor was reachable" in _policy_replan_reason(
         {
             "reason": "finished",
-            "failed_actions": [
-                {"action": "sell_item", "reason": "vendor_not_visible"}
-            ],
+            "failed_actions": [{"action": "sell_item", "reason": "vendor_not_visible"}],
         }
     )
     repair_missing = diagnose_policy_report(
@@ -9904,8 +9693,7 @@ def test_policy_diagnosis_explains_inventory_full_reward_failure():
         }
     )
     assert any(
-        "No repair-capable NPC was within reach" in note
-        and "can_repair=True" in note
+        "No repair-capable NPC was within reach" in note and "can_repair=True" in note
         for note in repair_missing
     )
     repair_unfunded = diagnose_policy_report(
@@ -9930,9 +9718,7 @@ def test_policy_diagnosis_explains_inventory_full_reward_failure():
     assert "no repair was observed" in _policy_replan_reason(
         {
             "reason": "finished",
-            "failed_actions": [
-                {"action": "repair_items", "reason": "no_repair_update"}
-            ],
+            "failed_actions": [{"action": "repair_items", "reason": "no_repair_update"}],
         }
     )
 
@@ -10047,12 +9833,8 @@ def test_false_hostility_policy_conflict_requires_npc_flags_and_observed_threat(
         "        return\n"
     )
     assert _false_hostility_policy_conflict(concrete_target) is None
-    assert (
-        _false_hostility_policy_conflict(policy, active_attackers=True) is None
-    )
-    assert (
-        _false_hostility_policy_conflict(policy, recent_attackers=True) is None
-    )
+    assert _false_hostility_policy_conflict(policy, active_attackers=True) is None
+    assert _false_hostility_policy_conflict(policy, recent_attackers=True) is None
     observed_threat = (
         "async def policy(g):\n"
         "    attackers = g.nearby(alive=True, recent_attacker=True)\n"
@@ -10092,10 +9874,7 @@ def test_live_decision_brief_reassesses_false_hostility_stop(tmp_path):
         brief = runner._live_decision_brief(active_quests, situation, last_report=report)
         assert "npc_flags" in brief["hostility_reassessment"]
         assert "never a hostility test" in brief["policy_instruction"]
-        assert any(
-            "instead of returning needs_replan" in line
-            for line in brief["required_next"]
-        )
+        assert any("instead of returning needs_replan" in line for line in brief["required_next"])
         plan_brief = runner._live_decision_brief(
             active_quests,
             situation,
@@ -10111,9 +9890,7 @@ def test_live_decision_brief_reassesses_false_hostility_stop(tmp_path):
                 "last_seen_seconds_ago": 42.0,
             }
         ]
-        with_history = runner._live_decision_brief(
-            active_quests, situation, last_report=report
-        )
+        with_history = runner._live_decision_brief(active_quests, situation, last_report=report)
         assert with_history["recent_attackers"][0]["name"] == "Frostmane Troll Whelp"
         assert "Frostmane Troll Whelp (42s ago)" in with_history["policy_instruction"]
     finally:
@@ -10240,9 +10017,10 @@ def test_model_exchange_replans_stale_hostile_premise_only_without_observed_atta
             replan_reason = context["replan_request"]["reason"]
             assert "plan text mentions hostiles" in replan_reason
             assert "no active attacker or recent attack" in replan_reason
-            assert "No active attacker is observed" in context["decision_brief"][
-                "hostility_reassessment"
-            ]
+            assert (
+                "No active attacker is observed"
+                in context["decision_brief"]["hostility_reassessment"]
+            )
         finally:
             memory.close()
 
@@ -10326,9 +10104,7 @@ def test_live_decision_brief_excludes_targets_inside_recent_death_area(tmp_path)
         "direct_target_match": True,
     }
     situation = {
-        "active_quests": [
-            {"quest_id": 218, "observed_creature_matches": [cave, safe]}
-        ],
+        "active_quests": [{"quest_id": 218, "observed_creature_matches": [cave, safe]}],
         "visible_quest_givers": [],
         "health": {"current": 96, "max": 96},
     }
@@ -10342,15 +10118,10 @@ def test_live_decision_brief_excludes_targets_inside_recent_death_area(tmp_path)
         assert "g.move_to(-6508.8, 300.8, 370.5)" not in brief["policy_instruction"]
         assert "-6508.8" not in json.dumps(brief)
         assert brief["unsafe_recent_death_targets"][0]["name"] == "Grik'nir the Cold"
-        assert any(
-            "inside a recorded recent death area" in line
-            for line in brief["required_next"]
-        )
+        assert any("inside a recorded recent death area" in line for line in brief["required_next"])
 
         only_unsafe = {
-            "active_quests": [
-                {"quest_id": 218, "observed_creature_matches": [cave]}
-            ],
+            "active_quests": [{"quest_id": 218, "observed_creature_matches": [cave]}],
             "visible_quest_givers": [],
             "health": {"current": 96, "max": 96},
         }
@@ -10425,9 +10196,7 @@ def test_live_decision_brief_suppresses_heading_that_hit_recent_death_zone(tmp_p
         fresh = runner._live_decision_brief(active_quests, situation)
         assert fresh["preferred_heading"] == "south"
 
-        blocked = runner._live_decision_brief(
-            active_quests, situation, last_report=report
-        )
+        blocked = runner._live_decision_brief(active_quests, situation, last_report=report)
         assert "preferred_heading" not in blocked
         assert blocked["unsafe_preferred_heading"] == "south"
         assert blocked["blocked_explore_headings"] == ["south"]
@@ -10534,10 +10303,7 @@ def test_blocked_explore_heading_policy_conflict_rejects_hardcoded_fallback():
         "    return await g.explore(direction, 120)\n"
     )
     assert _blocked_explore_heading_policy_conflict(adaptive, blocked) is None
-    skill = (
-        "async def policy(g, heading):\n"
-        "    return await g.explore(heading, 120)\n"
-    )
+    skill = "async def policy(g, heading):\n    return await g.explore(heading, 120)\n"
     assert _blocked_explore_heading_policy_conflict(
         skill, blocked, params={"heading": "south"}
     ) == {"action": "explore", "headings": ["south"]}
@@ -10558,13 +10324,11 @@ def test_talk_to_name_policy_conflict_requires_observed_target():
         "action": "talk_to",
         "name": "Sten Stoutarm",
     }
-    skill = (
-        "async def policy(g, target):\n"
-        "    return await g.talk_to(target)\n"
-    )
-    assert _talk_to_name_policy_conflict(
-        skill, params={"target": "Marshal McBride"}
-    ) == {"action": "talk_to", "name": "Marshal McBride"}
+    skill = "async def policy(g, target):\n    return await g.talk_to(target)\n"
+    assert _talk_to_name_policy_conflict(skill, params={"target": "Marshal McBride"}) == {
+        "action": "talk_to",
+        "name": "Marshal McBride",
+    }
     resolved = (
         "async def policy(g):\n"
         "    npc = g.nearest(name='Deputy Willem', radius=150)\n"
@@ -10592,8 +10356,7 @@ def test_runner_rejects_talk_to_name_before_execution(tmp_path):
                     "action": "run_policy",
                     "intent": "Talk to Deputy Willem",
                     "policy": (
-                        "async def policy(g):\n"
-                        "    return await g.talk_to('Deputy Willem')\n"
+                        "async def policy(g):\n    return await g.talk_to('Deputy Willem')\n"
                     ),
                 },
                 {"action": "finish", "summary": "stopped"},
@@ -10625,9 +10388,7 @@ def test_runner_rejects_missing_await_before_execution(tmp_path):
                     "action": "run_policy",
                     "intent": "Talk to nearby giver",
                     "policy": (
-                        "async def policy(g):\n"
-                        "    npc = g.nearest(entry=658)\n"
-                        "    g.talk_to(npc)\n"
+                        "async def policy(g):\n    npc = g.nearest(entry=658)\n    g.talk_to(npc)\n"
                     ),
                 },
                 {"action": "finish", "summary": "stopped"},
@@ -10692,9 +10453,7 @@ def test_runner_rejects_hardcoded_death_blocked_explore_heading(tmp_path):
         try:
             result = await runner.run(max_model_calls=2)
             assert result.policy_runs == 0
-            rejected = client.journal.query(
-                ["blocked_explore_heading_policy_rejected"]
-            )[-1]
+            rejected = client.journal.query(["blocked_explore_heading_policy_rejected"])[-1]
             assert rejected["headings"] == ["east"]
             assert "blocked heading" in (memory.last_model_error or "")
         finally:
@@ -10838,9 +10597,7 @@ def test_observed_quest_creature_match_supersedes_stale_heading_search_memory(tm
             "policy": "async def policy(g):\n    return await g.explore('southwest', 120)\n",
         }
     ]
-    stuck = {
-        "last_intent": "Explore southwest from the current position to search for Grik'nir."
-    }
+    stuck = {"last_intent": "Explore southwest from the current position to search for Grik'nir."}
     reflection = {
         "summary": "Explore southwest to find the target.",
         "diagnosis": "The target is not visible.",
@@ -10872,9 +10629,7 @@ def test_observed_quest_creature_match_supersedes_stale_heading_search_memory(tm
         assert stuck["superseded_by_observed_match"]
         assert reflection["superseded_by_observed_match"]
         assert "g.sightings" in reflection["next_test"]
-        assert [item["text"] for item in memories] == [
-            "Observed Grik'nir the Cold in a cave."
-        ]
+        assert [item["text"] for item in memories] == ["Observed Grik'nir the Cold in a cave."]
         reset = client.journal.query(["observed_quest_match_plan_reset"])[-1]
         assert reset["sources"] == ["work_plan", "strategy"]
         assert reset["observed_matches"] == ["Grik'nir the Cold"]
@@ -10912,9 +10667,7 @@ def test_live_decision_brief_prioritizes_visible_target_combat(tmp_path):
         "active_quests": [
             {
                 "quest_id": 457,
-                "visible_matches": [
-                    {"name": "Thistle Boar", "entry": 1985, "distance": 20.0}
-                ],
+                "visible_matches": [{"name": "Thistle Boar", "entry": 1985, "distance": 20.0}],
                 "prior_sightings": [
                     {
                         "name": "Thistle Boar",
@@ -10936,9 +10689,7 @@ def test_live_decision_brief_prioritizes_visible_target_combat(tmp_path):
         assert "suggested_target_waypoint" not in brief
         assert "preferred_heading" not in brief
         assert "g.attack" in brief["policy_instruction"]
-        assert any(
-            "Visible target match(es)" in line for line in brief["required_next"]
-        )
+        assert any("Visible target match(es)" in line for line in brief["required_next"])
     finally:
         memory.close()
 
@@ -10961,12 +10712,15 @@ def test_policy_diagnosis_flags_found_but_unattacked_live_target():
         }
     )
     assert any("without attacking it" in note for note in named)
-    assert _policy_replan_reason(
-        {
-            "result": {"result": "target_found", "target": "Thistle Boar"},
-            "progress": {"changed": True, "changes": ["position"]},
-        }
-    ) == "target observed but not engaged"
+    assert (
+        _policy_replan_reason(
+            {
+                "result": {"result": "target_found", "target": "Thistle Boar"},
+                "progress": {"changed": True, "changes": ["position"]},
+            }
+        )
+        == "target observed but not engaged"
+    )
 
 
 def test_target_sighting_distinguishes_quest_objectives_from_later_turn_ins():
@@ -10994,24 +10748,27 @@ def test_target_sighting_distinguishes_quest_objectives_from_later_turn_ins():
         "item_targets": [],
         "kill_targets": [],
     }
-    assert _nearest_target_sighting(
-        [item_quest],
-        [
-            {
-                "quest_id": 47,
-                "visible_matches": [],
-                "prior_sightings": [
-                    {
-                        "name": 'Remy "Two Times"',
-                        "entry": 1000,
-                        "yards": 20.0,
-                        "bearing": "north",
-                        "position": {"x": 20.0, "y": 0.0, "z": 0.0},
-                    }
-                ],
-            }
-        ],
-    ) is None
+    assert (
+        _nearest_target_sighting(
+            [item_quest],
+            [
+                {
+                    "quest_id": 47,
+                    "visible_matches": [],
+                    "prior_sightings": [
+                        {
+                            "name": 'Remy "Two Times"',
+                            "entry": 1000,
+                            "yards": 20.0,
+                            "bearing": "north",
+                            "position": {"x": 20.0, "y": 0.0, "z": 0.0},
+                        }
+                    ],
+                }
+            ],
+        )
+        is None
+    )
     seek_sighting = _nearest_target_sighting(
         [seek_quest],
         [
@@ -11136,8 +10893,7 @@ def test_related_area_sightings_anchor_active_quest_to_prior_landmark(tmp_path):
             assert "g.move_to(-8817.2, -226.9, 83.2)" in brief["policy_instruction"]
             assert "g.nearest(entry=[80])" in brief["policy_instruction"]
             assert any(
-                "Prior client sightings at the same landmark" in line
-                and "Kobold Worker" in line
+                "Prior client sightings at the same landmark" in line and "Kobold Worker" in line
                 for line in brief["required_next"]
             )
         finally:
@@ -11247,8 +11003,7 @@ def test_wrong_turn_in_npc_guidance_is_removed_after_a_rejected_reward(tmp_path)
             "quest_method": 2,
             "title": "The Balance of Nature",
             "objective_text": (
-                "Conservator Ilthalaine needs you to kill 7 Mangy Nightsabers and "
-                "7 Thistle Boars."
+                "Conservator Ilthalaine needs you to kill 7 Mangy Nightsabers and 7 Thistle Boars."
             ),
             "objectives": [
                 {"creature_id": 2032, "kill_count": 7},
@@ -11322,9 +11077,7 @@ def test_active_quest_supersedes_a_generic_quest_giver_search_plan(tmp_path):
             "objective_text": "Seek out the dryad known as Tarindrella.",
             "objectives": [],
         }
-        client.journal.record(
-            "entered_world", map=0, position={"x": 0, "y": 0, "z": 0}
-        )
+        client.journal.record("entered_world", map=0, position={"x": 0, "y": 0, "z": 0})
         client.journal.record(
             "appeared",
             guid="0x1234",
@@ -11333,9 +11086,7 @@ def test_active_quest_supersedes_a_generic_quest_giver_search_plan(tmp_path):
             name="Tarindrella",
             position={"x": 25, "y": 0, "z": 0},
         )
-        client.journal.record(
-            "identified", guid="0x1234", type="creature", name="Tarindrella"
-        )
+        client.journal.record("identified", guid="0x1234", type="creature", name="Tarindrella")
         memory = AgentMemory(tmp_path, agent_id="Kalore")
         memory.save_strategy(
             intent="Find a yellow_exclamation quest giver",
@@ -11371,9 +11122,7 @@ def test_active_quest_supersedes_a_generic_quest_giver_search_plan(tmp_path):
             assert context["active_quest_plan_reset"]["active_quest_ids"] == [458]
             assert context["active_quests"][0]["speak_with"] == ["Tarindrella"]
             assert context["recent_episodes"][-1]["intent"] == "[superseded by active quest]"
-            brief = runner._live_decision_brief(
-                context["active_quests"], context["situation"]
-            )
+            brief = runner._live_decision_brief(context["active_quests"], context["situation"])
             assert brief["suggested_target_waypoint"]["name"] == "Tarindrella"
             assert brief["suggested_target_waypoint"]["purpose"] == "interact"
             assert "g.move_to(25.0, 0.0, 0.0)" in brief["policy_instruction"]
@@ -11537,10 +11286,7 @@ def test_premature_turn_in_guidance_is_removed_and_not_treated_as_combat(tmp_pat
                 "progress": {"changed": True, "changes": ["position"]},
                 "failed_actions": [],
             },
-            policy=(
-                "async def policy(g):\n"
-                "    return g.sightings(name='Tarindrella')\n"
-            ),
+            policy=("async def policy(g):\n    return g.sightings(name='Tarindrella')\n"),
             policy_fingerprint="premature-turn-in",
             intent="Move to Tarindrella",
         )
@@ -11570,9 +11316,7 @@ def test_runner_reconciles_stale_completed_quest_guidance(tmp_path):
         client.map_id = 1
         client.character = SimpleNamespace(name="Cedric")
         client.position = Position(10287.1, 837.64, 1333.47)
-        me = WorldObject(
-            1, "player", name="Cedric", fields={F.PLAYER_EXPLORED_ZONES_1: 0}
-        )
+        me = WorldObject(1, "player", name="Cedric", fields={F.PLAYER_EXPLORED_ZONES_1: 0})
         client.objects.objects[1] = me
         me.fields[QUEST_LOG_START] = 457
         client.quests[457] = {
@@ -11580,8 +11324,7 @@ def test_runner_reconciles_stale_completed_quest_guidance(tmp_path):
             "quest_method": 2,
             "title": "The Balance of Nature",
             "objective_text": (
-                "Conservator Ilthalaine needs you to kill 7 Mangy Nightsabers and "
-                "7 Thistle Boars."
+                "Conservator Ilthalaine needs you to kill 7 Mangy Nightsabers and 7 Thistle Boars."
             ),
             "objectives": [
                 {
@@ -11615,9 +11358,7 @@ def test_runner_reconciles_stale_completed_quest_guidance(tmp_path):
         client.journal.record("quest_rewarded", quest_id=456)
         client.journal.record("quest_accepted", quest_id=457)
         client.journal.record("appeared", type="creature", entry=2031, name="Young Nightsaber")
-        client.journal.record(
-            "appeared", type="creature", entry=1984, name="Young Thistle Boar"
-        )
+        client.journal.record("appeared", type="creature", entry=1984, name="Young Thistle Boar")
         client._creature_names = {
             2031: "Young Nightsaber",
             1984: "Young Thistle Boar",
@@ -11652,11 +11393,7 @@ def test_runner_reconciles_stale_completed_quest_guidance(tmp_path):
             [MemoryUpdate("semantic", "Killed Young Nightsabers and Young Thistle Boars")]
         )
         memory.add_memories(
-            [
-                MemoryUpdate(
-                    "semantic", "Turned in The Balance of Nature to Conservator Ilthalaine"
-                )
-            ]
+            [MemoryUpdate("semantic", "Turned in The Balance of Nature to Conservator Ilthalaine")]
         )
         memory.save_skill(
             SkillDraft(

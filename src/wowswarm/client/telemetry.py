@@ -123,9 +123,7 @@ def _compact_quests(quests: list[dict]) -> list[dict]:
         if isinstance(item.get("objective_text"), str):
             item["objective_text"] = item["objective_text"][:120]
         if isinstance(item.get("objective_lines"), list):
-            item["objective_lines"] = [
-                str(line)[:64] for line in item["objective_lines"][:4]
-            ]
+            item["objective_lines"] = [str(line)[:64] for line in item["objective_lines"][:4]]
         if isinstance(item.get("objectives"), list):
             item["objectives"] = [
                 {**objective, "label": str(objective.get("label", ""))[:24]}
@@ -161,10 +159,7 @@ def _compact_inference(inference: dict) -> dict:
 
     return {
         "active": compact_entry(inference.get("active"), 1500),
-        "recent": [
-            compact_entry(entry, 800)
-            for entry in (inference.get("recent") or [])[-2:]
-        ],
+        "recent": [compact_entry(entry, 800) for entry in (inference.get("recent") or [])[-2:]],
     }
 
 

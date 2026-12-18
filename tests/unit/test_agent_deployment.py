@@ -36,9 +36,7 @@ def test_agent_overlay_supplies_read_only_map_data_and_the_image_flag():
     assert "WOWSWARM_DATA_DIR: /map-data" in overlay
     assert "/mangosd/extracted-data/maps:/map-data/mangosd/extracted-data/maps:ro" in overlay
     for dbc in ("AreaTable.dbc", "WorldMapArea.dbc"):
-        assert (
-            f"/5875/dbc/{dbc}:/map-data/mangosd/extracted-data/5875/dbc/{dbc}:ro" in overlay
-        )
+        assert f"/5875/dbc/{dbc}:/map-data/mangosd/extracted-data/5875/dbc/{dbc}:ro" in overlay
     assert "/dashboard/zone-art:/map-data/dashboard/zone-art:ro" in overlay
 
 

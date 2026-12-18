@@ -126,12 +126,8 @@ class WorldObject:
                 info["distance"] = round(origin.distance_to(pos), 1)
         info.update(self.unit_stats())
         if self.is_unit:
-            info["is_vendor"] = bool(
-                int(info.get("npc_flags") or 0) & UNIT_NPC_FLAG_VENDOR
-            )
-            info["can_repair"] = bool(
-                int(info.get("npc_flags") or 0) & UNIT_NPC_FLAG_REPAIR
-            )
+            info["is_vendor"] = bool(int(info.get("npc_flags") or 0) & UNIT_NPC_FLAG_VENDOR)
+            info["can_repair"] = bool(int(info.get("npc_flags") or 0) & UNIT_NPC_FLAG_REPAIR)
         if self.is_unit and F.UNIT_HEALTH in self.fields:
             info["alive"] = info["health"] > 0
             info["lootable"] = not info["alive"] and bool(

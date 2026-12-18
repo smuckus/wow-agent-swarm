@@ -126,9 +126,7 @@ def test_delivery_quest_inventory_does_not_mark_the_quest_complete():
         "quest_id": 54,
         "quest_method": 2,
         "title": "Report to Goldshire",
-        "objective_text": (
-            "Take Marshal McBride's Documents to Marshal Dughan in Goldshire."
-        ),
+        "objective_text": ("Take Marshal McBride's Documents to Marshal Dughan in Goldshire."),
         "objectives": [
             {
                 "creature_id": 0,
@@ -389,9 +387,7 @@ def test_move_to_forwards_the_attack_sensitive_route_option():
         client = HeadlessClient(ServerSettings(), "test", "test")
         calls = []
 
-        async def move_to(
-            x, y, z, *, pathfind=True, stop_on_attack=False, max_yards=None
-        ):
+        async def move_to(x, y, z, *, pathfind=True, stop_on_attack=False, max_yards=None):
             calls.append((x, y, z, pathfind, stop_on_attack, max_yards))
             return {"result": "interrupted"}
 
@@ -569,9 +565,7 @@ def test_policy_nearby_marks_units_observed_attacking_self():
     by_name = {unit["name"]: unit for unit in g.nearby()}
     assert by_name["Observed Attacker"]["recent_attacker"] is True
     assert by_name["Unobserved Unit"]["recent_attacker"] is False
-    assert [unit["name"] for unit in g.nearby(recent_attacker=True)] == [
-        "Observed Attacker"
-    ]
+    assert [unit["name"] for unit in g.nearby(recent_attacker=True)] == ["Observed Attacker"]
     assert g.nearest(name="Observed Attacker")["recent_attacker"] is True
     assert g.observe(by_name["Observed Attacker"])["recent_attacker"] is True
 
@@ -1021,8 +1015,7 @@ def test_inventory_details_summarizes_equipment_items_and_bag_capacity():
         ],
     }
     required = {
-        item["entry"]: item["required_by_active_quest"]
-        for item in g.inventory_details["items"]
+        item["entry"]: item["required_by_active_quest"] for item in g.inventory_details["items"]
     }
     assert required == {117: True, 159: False}
 
@@ -1039,9 +1032,7 @@ def test_inventory_details_includes_guids_for_backpack_bag_containers():
     field = int(F.PLAYER_FIELD_INV_HEAD) + 25 * 2
     me.fields[field] = pouch_guid & 0xFFFFFFFF
     me.fields[field + 1] = pouch_guid >> 32
-    client.objects.objects[pouch_guid] = WorldObject(
-        pouch_guid, "container", {F.OBJECT_ENTRY: 828}
-    )
+    client.objects.objects[pouch_guid] = WorldObject(pouch_guid, "container", {F.OBJECT_ENTRY: 828})
 
     details = GameAPI(client).inventory_details
     pouch = next(item for item in details["items"] if item["entry"] == 828)
@@ -1119,9 +1110,7 @@ def test_explore_uses_terrain_heights_headings_and_discoveries():
             points = [start]
             for index in range(1, steps + 1):
                 ratio = index / steps
-                points.append(
-                    (start[0] + dx * ratio, start[1] + dy * ratio, end[2])
-                )
+                points.append((start[0] + dx * ratio, start[1] + dy * ratio, end[2]))
             return Path("complete", points=points, length=distance)
 
     def make_client(*, block_north=False, discover_after_first_move=False):
@@ -1185,6 +1174,7 @@ def test_explore_uses_terrain_heights_headings_and_discoveries():
     assert asyncio.run(GameAPI(client).explore("sideways", 60))["reason"] == (
         "invalid_bearing_or_distance"
     )
-    assert asyncio.run(GameAPI(client).explore("north", 60, stop_on_attack="yes"))[
-        "reason"
-    ] == "invalid_stop_on_attack"
+    assert (
+        asyncio.run(GameAPI(client).explore("north", 60, stop_on_attack="yes"))["reason"]
+        == "invalid_stop_on_attack"
+    )

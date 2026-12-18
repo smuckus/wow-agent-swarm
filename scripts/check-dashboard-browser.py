@@ -353,9 +353,7 @@ def run_browser(base, bridge_requests):
             page.get_by_role("button", name="Synthetic099", exact=False).click()
             expect(page.locator("#detail h2")).to_have_text("Synthetic099")
             expect(page.locator("#inspector-tabs")).to_be_visible()
-            expect(page.locator("#tab-button-character")).to_have_attribute(
-                "aria-selected", "true"
-            )
+            expect(page.locator("#tab-button-character")).to_have_attribute("aria-selected", "true")
             expect(page.locator("#tab-character")).to_be_visible()
             expect(page.locator("#tab-bags")).to_be_hidden()
             expect(page.locator("#tab-character .metric")).to_have_count(4)
@@ -364,12 +362,10 @@ def run_browser(base, bridge_requests):
             expect(
                 page.locator("#tab-character .character-sheet .item-slot.occupied")
             ).to_have_count(1)
-            expect(
-                page.locator("#tab-character .gear-bottom .item-slot.occupied")
-            ).to_have_count(1)
-            expect(
-                page.locator("#tab-character .character-sheet .item-slot.empty")
-            ).to_have_count(18)
+            expect(page.locator("#tab-character .gear-bottom .item-slot.occupied")).to_have_count(1)
+            expect(page.locator("#tab-character .character-sheet .item-slot.empty")).to_have_count(
+                18
+            )
             expect(page.locator(".watch-button")).to_be_visible()
             expect(page.locator(".watch-button")).to_have_text("Watch in WoW")
             page.locator(".watch-button").click()
@@ -400,9 +396,13 @@ def run_browser(base, bridge_requests):
 
             inventory = page.locator("#inventory-panel")
             expect(inventory).to_be_visible()
-            expect(inventory.locator(".bag-grid").first.locator(".item-slot.occupied")).to_have_count(1)
+            expect(
+                inventory.locator(".bag-grid").first.locator(".item-slot.occupied")
+            ).to_have_count(1)
             expect(inventory.locator(".bag-grid").first.locator(".item-count")).to_have_text("3")
-            expect(inventory.locator(".bag-grid").nth(1).locator(".item-slot.occupied")).to_have_count(1)
+            expect(
+                inventory.locator(".bag-grid").nth(1).locator(".item-slot.occupied")
+            ).to_have_count(1)
             real_icon = inventory.locator(".bag-grid img.item-icon").first
             expect(real_icon).to_be_visible()
             assert real_icon.evaluate("img => img.complete && img.naturalWidth > 0")

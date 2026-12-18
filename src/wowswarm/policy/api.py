@@ -103,9 +103,7 @@ def _observed_position(value):
     else:
         return None
     if not all(
-        isinstance(item, (int, float))
-        and not isinstance(item, bool)
-        and math.isfinite(item)
+        isinstance(item, (int, float)) and not isinstance(item, bool) and math.isfinite(item)
         for item in coordinates
     ):
         return None
@@ -255,11 +253,7 @@ class GameAPI:
             if event.get("target") != own:
                 continue
             attacker = event.get("attacker")
-            if (
-                isinstance(attacker, str)
-                and attacker != own
-                and attacker not in attacker_guids
-            ):
+            if isinstance(attacker, str) and attacker != own and attacker not in attacker_guids:
                 attacker_guids.append(attacker)
         if not attacker_guids:
             return []
@@ -370,9 +364,7 @@ class GameAPI:
                     if query in str(item.get("name") or "").casefold()
                 ]
         if radius is not None:
-            matches = [
-                item for item in matches if float(item.get("yards") or 0.0) <= float(radius)
-            ]
+            matches = [item for item in matches if float(item.get("yards") or 0.0) <= float(radius)]
         return copy.deepcopy(matches[:limit])
 
     @property
@@ -486,8 +478,7 @@ class GameAPI:
             [
                 unit
                 for unit in self._client.nearby(40)
-                if unit.get("quest_status") is not None
-                or unit.get("quest_marker") is not None
+                if unit.get("quest_status") is not None or unit.get("quest_marker") is not None
             ]
         )
 
@@ -654,16 +645,16 @@ class GameAPI:
                 broken = False
             items.append(
                 {
-                "entry": entry,
-                "count": count,
-                **item_fields(entry),
-                "durability": durability,
-                "max_durability": max_durability,
-                "broken": broken,
-                "guid": (guids or [None])[0],
-                "guids": guids,
-                "required_by_active_quest": entry in required_entries,
-            }
+                    "entry": entry,
+                    "count": count,
+                    **item_fields(entry),
+                    "durability": durability,
+                    "max_durability": max_durability,
+                    "broken": broken,
+                    "guid": (guids or [None])[0],
+                    "guids": guids,
+                    "required_by_active_quest": entry in required_entries,
+                }
             )
         return copy.deepcopy(
             {
@@ -746,9 +737,7 @@ class GameAPI:
                 )
             x, y, z = position
         elif not all(
-            isinstance(value, (int, float))
-            and not isinstance(value, bool)
-            and math.isfinite(value)
+            isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
             for value in (x, y, z)
         ):
             return self._client._failure(
@@ -763,9 +752,8 @@ class GameAPI:
             or max_yards <= 0
         ):
             return self._client._failure("move_to", "invalid_max_yards")
-        if (
-            self._movement_guard is not None
-            and all(isinstance(value, (int, float)) for value in (x, y, z))
+        if self._movement_guard is not None and all(
+            isinstance(value, (int, float)) for value in (x, y, z)
         ):
             blocked = self._movement_guard(x, y, z)
             if blocked:
@@ -850,9 +838,7 @@ class GameAPI:
             p.x + yards * math.cos(radians), p.y + yards * math.sin(radians), p.z, stop_on_attack
         )
 
-    async def explore(
-        self, bearing, yards=60, stop_on_discovery=True, stop_on_attack=False
-    ):
+    async def explore(self, bearing, yards=60, stop_on_discovery=True, stop_on_attack=False):
         """Scout a compass heading using terrain heights and reachable navmesh paths.
 
         The model chooses the heading; the navigation service chooses a walkable
@@ -899,14 +885,10 @@ class GameAPI:
                 for distance in distances:
                     tx = start[0] + distance * math.cos(angle)
                     ty = start[1] + distance * math.sin(angle)
-                    ground_z = await navigator.aheight(
-                        map_id, (tx, ty, start[2]), search=1000.0
-                    )
+                    ground_z = await navigator.aheight(map_id, (tx, ty, start[2]), search=1000.0)
                     if ground_z is None:
                         continue
-                    path = await navigator.apath(
-                        map_id, start, (tx, ty, ground_z), step=2.0
-                    )
+                    path = await navigator.apath(map_id, start, (tx, ty, ground_z), step=2.0)
                     if not path.found:
                         continue
                     end = path.points[-1]
@@ -946,9 +928,7 @@ class GameAPI:
         moved_yards = 0.0
         current = client.position
         for chunk in chunks:
-            result = await self.move_to(
-                chunk[0], chunk[1], chunk[2], stop_on_attack=stop_on_attack
-            )
+            result = await self.move_to(chunk[0], chunk[1], chunk[2], stop_on_attack=stop_on_attack)
             current = client.position or current
             if current is not None:
                 moved_yards = math.dist(start[:2], (current.x, current.y))

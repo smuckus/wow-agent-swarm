@@ -39,9 +39,7 @@ def discovery_names(
     ]
 
 
-def minimap_url(
-    client_state: dict, *, data_dir: str | Path | None = None
-) -> str | None:
+def minimap_url(client_state: dict, *, data_dir: str | Path | None = None) -> str | None:
     me = client_state.get("me") or {}
     origin = me.get("position")
     if origin is None:

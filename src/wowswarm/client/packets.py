@@ -238,11 +238,7 @@ def join_channel(channel: str, password: str = "") -> bytes:
 
 
 def channel_message(channel: str, message: str, language: int = LANG_COMMON) -> bytes:
-    return (
-        struct.pack("<II", CHAT_CHANNEL, language)
-        + cstring(channel)
-        + cstring(message)
-    )
+    return struct.pack("<II", CHAT_CHANNEL, language) + cstring(channel) + cstring(message)
 
 
 def ping(sequence: int, latency_ms: int) -> bytes:
