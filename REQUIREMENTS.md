@@ -76,7 +76,7 @@ A successful agent starts with only the controls and knowledge a new player has,
 ### 2.7 Control and execution
 
 - **R25. Retrospective perception:** at each model call, an agent can review what its client observed since the previous call. It receives a summary and can query the underlying events in detail. The journal contains only data the client received (R4).
-- **R26. Agent-written control with real-time execution:** the agent controls its character through policies and reusable skills it writes, selects or revises. Movement, targeting, combat, looting, threat response, resting and recovery, and service interactions run continuously at game speed in local controllers and must not wait for an LLM call. LLM planning, reflection and skill synthesis run asynchronously on a configurable cadence (nominally about 30 seconds when a new decision is needed) and must not leave a character idle in a dangerous area. Plans and skills hand back a structured status: done, progress or needs_replan.
+- **R26. Agent-written control with real-time execution:** the agent controls its character through policies and reusable skills it writes, selects or revises. Movement, targeting, combat, looting, threat response, resting and recovery, and service interactions run continuously at game speed in local controllers and must not wait for an LLM call. LLM planning, reflection and skill synthesis run asynchronously and event-driven: normally about once every 1-2 minutes per agent during active play, with earlier replanning when a skill finishes, blocks or reports needs_replan. Wakeups below 30 seconds are burst targets only when inference batching can sustain them. Inference latency must never leave a character idle in danger; local controllers continue executing or move to a safe state while the planner works. Plans and skills hand back a structured status: done, progress or needs_replan.
 - **R27. Debuggable control and clean host boundary:** when a policy or skill ends, the agent learns why (finished, error, timeout or interrupted) and receives its own log output, every failed action with the server's reason, and the observed state change, so it can debug and improve its code. The host and runtime may provide generic mechanics (observation serialization, pathfinding, event handling, API validation, sandboxing and generic safety wake-ups), but must not encode game-specific strategy, quest or NPC interpretation, or goal/plan reconciliation that would otherwise count as agent learning.
 
 ### 2.8 Economic constraints
@@ -92,11 +92,43 @@ The system separates slow reasoning, fast execution, persistent learning and eva
 | Game server and data | VMaNGOS, navigation mesh, private client data and GM tooling | R1-R2, R14-R19, R24 |
 | Client and policy API | Player-equivalent observations and controls, event journal and structured errors | R3-R6, R25 |
 | Real-time controller | Local skills for movement, targeting, combat, recovery, looting and services at game speed | R26 |
-| Planner and skill author | Asynchronous LLM sets goals, maintains plans, selects or configures skills and writes or revises reusable skills | R9-R10, R26-R27 |
+| Planner and reflector | Asynchronous general reasoning model sets goals, maintains plans, retrieves memory and selects or configures skills | R9-R10, R26-R27 |
+| Skill author | Code model or planner model writes and revises reusable parameterized skills when no existing skill fits | R26-R27 |
 | Memory and learning | Structured world model, skill library with outcome statistics, episodic evidence and reflection | R8-R11 |
 | Evaluation and observability | Scripted Tier 1 baselines, fresh-versus-experienced trials, dashboard and GM tools | R12-R13, R20-R24 |
 
 The real-time controller handles survival without waiting for inference. The planner handles strategy, prioritization and skill creation. The runtime supplies generic control and observation mechanics; all game-specific decisions and learned knowledge belong to the agent.
+
+### Context assembly
+
+R6 and R8 define the client interface and persistent store; they are not a per-call prompt payload. The runtime keeps the complete client state, journal and memory, and each inference receives a bounded, task-scoped projection plus query tools.
+
+| Call | What the model receives | Target budget |
+|---|---|---|
+| Planner / replanner | Goal and current plan step; compact self, location, quest and relevant entity state; health, resources, immediate equipment or inventory issues and attackers; open service or dialog state; previous skill outcome and errors; top relevant memory facts and matching skills | ~4k input, 350 output |
+| Skill author / debugger | API contract for the relevant primitives; one new or failing skill; exact error or trace; replay and test evidence; at most a few similar skills | ~3k input, 700 output |
+| Reflection | Recent episode summaries; skill success and failure statistics; bounded world-model excerpt; quest and zone progress | ~6k input, 600 output, periodically |
+
+The full entity list, world model, event journal, memory database and all saved skill source stay outside the prompt and are available through query and inspection tools. The real-time controller reads live state continuously without consuming LLM tokens.
+
+### Model roles
+
+- **Planner and reflector:** a general instruction-following reasoning model with reliable tool use and structured output. Model quality is decided by the frozen benchmark; a code-specialized model is not the default planner.
+- **Skill author and debugger:** a code-specialized model when needed, such as an available 14B coder for small parameterized Python skills. It is optional if the planner model proves reliable at short skill edits.
+- **Real-time controller:** no LLM. Local skills execute at game speed and keep the character safe while a planner call is in flight.
+- **Visual perception (optional):** a vision-language model only if rendered screenshots or a visual UI become an input channel.
+
+Models remain swappable (R16-R17) and are selected by benchmark results for each role.
+
+### Inference budget on one RTX 4090
+
+The reference deployment is one 24 GB RTX 4090 serving at least five agents. Measurements with a 14B Q4_K_M model give about 8.15 GB of weights, 6.14 GB of f16 KV cache for a 32k context (192 KiB per token), approximately 3,000-4,000 tok/s prefill and 55 tok/s single-stream decode. At the budgets above, a planner call takes about 7.7 seconds of GPU time, a reflection about 13 seconds and a skill edit about 14 seconds.
+
+At five agents, assume 2.5 planner calls per minute across the swarm (one per agent every two minutes), plus 0.5 reflections and 0.5 skill edits per minute. That is roughly 33 seconds of GPU work per minute, or about 55% of one serialized 14B stream, leaving headroom for bursts. One planner call per agent every 60 seconds reaches about 52 seconds per minute (87%, tight without batching); one every 30 seconds reaches about 90 seconds per minute (150%, not feasible on one 14B stream).
+
+The inference server therefore uses continuous batching with 2-4 parallel slots, keeping total KV capacity around 32k (for example, four slots at 8k or two at 16k). It keeps the model loaded and targets 50-60% average GPU utilization with p95 planner latency below roughly 20 seconds, while local skills continue or disengage safely during the wait. A 32B Q4 model leaves too little VRAM for concurrent five-agent service, and a 70B Q4 model does not fit on one 4090. If a separate coder model is needed, a 14B planner plus a 7B coder fits only with tighter context and slot budgets; do not plan on two concurrent 14B models.
+
+These are capacity targets, not evidence that a 14B planner is smart enough. The Phase 2-3 benchmark must measure planner quality, skill-author quality, p50/p95 latency and GPU utilization on the target 4090. If 14B quality fails, the remedies are better task decomposition, memory and skills, or additional GPU capacity.
 
 ## 4. Roadmap
 
@@ -116,7 +148,7 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 
 ### Phase 2: Real-time skill runtime and single-agent baseline
 
-**Build:** local skill execution at game speed, including combat, threat assessment, pulling, fleeing, resting, recovery, path following, service visits and looting; durable work plans with structured done, progress and needs_replan statuses; event-driven planner wake-ups; a skill library with preconditions, effects and metrics; and a sandboxed debugger with replayable diagnostics.
+**Build:** local skill execution at game speed, including combat, threat assessment, pulling, fleeing, resting, recovery, path following, service visits and looting; durable work plans with structured done, progress and needs_replan statuses; event-driven planner wake-ups; bounded context assembly and parallel inference serving for at least five agents; a skill library with preconditions, effects and metrics; and a sandboxed debugger with replayable diagnostics.
 
 **Exit gate:** a single LLM agent clears the Phase 1 benchmark with no developer intervention, within an agreed death and time budget, and recovers from restarts without repeating the same failure indefinitely.
 
@@ -147,12 +179,13 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 5. Do agents keep their memory when their character is deleted and recreated ("reincarnation")?
 6. What is the target maximum swarm size beyond five agents?
 7. What monthly budget and hosting provider will satisfy R14-R19?
+8. Which 14B-class general reasoning model and serving stack meet the five-agent quality, latency and VRAM targets on one 4090?
 
 ## 6. Risks and constraints
 
 - **Interface gaps masquerade as agent failure:** a headless agent cannot discover actions or information the client does not expose. Validate every capability with a Tier 1 baseline before evaluating an LLM (R6, R22).
 - **Model latency versus real-time play:** shared inference can take seconds to tens of seconds. Survival and service interactions must run locally, and planner responsiveness must not determine whether the character lives (R26).
-- **Small-model limitations:** open-weight models may struggle with long-horizon planning and code synthesis. Keep contexts bounded, skills small and decisions auditable.
+- **Small-model limitations:** open-weight models may struggle with long-horizon planning and code synthesis. On one 4090, a 14B Q4 model is the practical concurrent envelope for five agents; if it fails quality gates, improve decomposition, memory and skills or add GPU capacity rather than assuming a 32B or 70B model fits.
 - **Confounded learning:** pretrained WoW knowledge and developer interventions can mimic learning. Compare fresh and experienced agents with frozen code, held-out tasks and recorded interventions (R22).
 - **Memory volume is not learning:** large episode logs or prose reflections without retrieval, revision and observed behavior change do not produce learning (R8-R9).
 - **Developer entanglement:** host-side game logic can quietly replace the capability being measured. Enforce the R27 boundary and treat domain strategy in the runtime as a design failure.
