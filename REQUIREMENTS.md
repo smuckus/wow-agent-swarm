@@ -42,13 +42,13 @@ A successful agent starts with only the controls and knowledge a new player has,
   - optional public /who directory results (name, level, class/race and zone only, with no coordinates or private state);
   - in-person social interactions such as inspect and trade where supported;
   - loot, world interaction and game objects, including readable travel signs and landmarks;
-  - maps, navigation, discovered locations and client-observed travel clues;
+  - maps, navigation, nearby roads and junctions, discovered locations and client-observed travel clues;
   - party state within client visibility and /say;
   - structured server errors and observed action results.
 
   An agent must not fail a task because an ordinary UI affordance has no headless equivalent. Pretrained WoW knowledge is acceptable; game-specific strategy supplied by the host is not (R27).
 - **R6a. Game manual:** The system provides a read-only, version-locked 1.12.1 game manual that the planner, reflector and skill author can query on demand. It documents controls and mechanics: how to use trainers, talents, vendors, the auction house, mailboxes, flight paths, boats, zeppelins and trams, portals, innkeepers and hearthstones, professions, gathering, parties, road signs, loot rules and quest dialogs; what observed state fields mean; and authoritative 1.12.1 costs, cooldowns, prerequisites and limitations. Entries are compact, include version and source metadata, and are retrieved through a search/get tool rather than included wholesale in every prompt. The manual contains no quest walkthroughs, specific travel connections or schedules, spawn coordinates, optimal routes, live world state, server or database internals, other-agent state, observer data, current prices, or recommended plans and actions. If a manual entry conflicts with a client observation, the client observation takes precedence and the discrepancy may be recorded.
-- **R6b. Discovered travel knowledge:** The client exposes route clues and mode-specific travel actions through the player-equivalent interface, but agents start without a preloaded network of destinations and transport connections. Road signs, landmarks, NPC directions, flight masters, docks, transport sightings, portals and the outcomes of successful or failed travel attempts supply connections, destinations, costs, schedules and requirements. These observations are journal events so exploration and transit skills can react promptly. Learned travel facts retain their source, confidence and recency (R8) and are never filled in from server topology or hidden world data (R4, R27).
+- **R6b. Discovered travel knowledge:** The client exposes basic road visibility, local road following and mode-specific travel actions through the player-equivalent interface, so an agent can follow a road without knowing its destination, but agents start without a preloaded network of destinations and transport connections. Road signs, landmarks, NPC directions, flight masters, docks, transport sightings, portals and the outcomes of successful or failed travel attempts supply connections, destinations, costs, schedules and requirements. These observations are journal events so exploration and transit skills can react promptly. Learned travel facts retain their source, confidence and recency (R8) and are never filled in from server topology or hidden world data (R4, R27).
 - **R7. Cooperation:** some goals can only be achieved by several agents working together, such as clearing a dungeon.
 
 ### 2.3 Memory and learning
@@ -154,17 +154,18 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 
 ### Phase 1: Player-equivalent interface and scripted baselines
 
-**Build:** the client and policy API surface required by R6, R6b and R5b, including services, dialogs, equipment, inventory, item use in and out of combat (including quest items), trainers, talents and talent points, vendors, repair, mailboxes, visible players and /say history, party invites, social events, auction house, road following, travel signs and NPC directions, flight paths, boats, zeppelins and trams, portals, hearthstones and innkeepers, professions and recipes, gathering, maps, navigation, discovered travel connections, structured errors and the event journal. Include the read-only 1.12.1 game manual (R6a).
+**Build:** the client and policy API surface required by R6, R6b and R5b, including services, dialogs, equipment, inventory, item use in and out of combat (including quest items), trainers, talents and talent points, vendors, repair, mailboxes, visible players and /say history, party invites, social events, auction house, road visibility and following, travel signs and NPC directions, flight paths, boats, zeppelins and trams, portals, hearthstones and innkeepers, professions and recipes, gathering, maps, navigation, discovered travel connections, structured errors and the event journal. Include the read-only 1.12.1 game manual (R6a).
 
 **Exit gate:** hand-written Tier 1 policies, with no LLM, reliably:
 
 - travel between settlements and through dangerous areas;
+- see and follow a visible road through junctions and zone transitions without prior knowledge of its destination, using it to reach and discover the next settlement;
 - pull and fight single targets, retreat from bad pulls, rest and recover;
 - use items in and out of combat, including consumables and quest items;
 - buy, sell, repair, manage inventory and equipment, train abilities, and spend a talent point;
 - use mailboxes and the auction house end to end;
 - discover road, flight, scheduled transport and portal connections from in-world signs, NPC directions, flight masters, docks, observed transports and portals, and record each connection with its source rather than using seeded route data;
-- follow a discovered road, take a discovered flight path, wait for and ride a discovered boat, zeppelin or tram, and traverse a discovered portal;
+- take a discovered flight path, wait for and ride a discovered boat, zeppelin or tram, and traverse a discovered portal;
 - set and use a hearthstone at an innkeeper;
 - learn and craft with a profession and gather a resource node;
 - resolve a documented control or mechanics rule through the game manual without host-side task guidance;
@@ -214,7 +215,7 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 - **Interface gaps masquerade as agent failure:** a headless agent cannot discover actions or information the client does not expose. Validate every capability with a Tier 1 baseline before evaluating an LLM (R6, R22).
 - **Manual drift and spoilers:** a stale, server-specific or walkthrough-heavy manual can mislead agents or replace discovery. Version-lock it to 1.12.1, restrict it to controls and mechanics, cite sources, and let client observations override it (R6a).
 - **Social isolation masquerades as model failure:** agents separated by geography and strict visibility rules cannot coordinate without a fair in-world rendezvous and a first-class social observation layer. Validate social scenarios with scripted Tier 1 tests before evaluating an LLM (R5b, R22).
-- **Preloaded routes masquerade as discovery:** a global travel oracle would erase exploration and route learning. Supply only client-observed travel clues and generic route mechanics, keep discovered connections in per-agent memory with their evidence, and validate travel from a starting state with no route knowledge (R4, R6b, R8, R22, R27).
+- **Preloaded routes masquerade as discovery:** exposing a global travel oracle would erase exploration and route learning. Provide basic road visibility and local road following as navigation mechanics, but make named destinations and transport connections come from client-observed travel clues and keep discovered connections in per-agent memory with their evidence. Validate travel from a starting state with no route knowledge (R4, R6b, R8, R22, R27).
 - **Model latency versus real-time play:** shared inference can take seconds to tens of seconds. Survival and service interactions must run locally, and planner responsiveness must not determine whether the character lives (R26).
 - **Small-model limitations:** open-weight models may struggle with long-horizon planning and code synthesis. On one 4090, a 14B Q4 model is the practical concurrent envelope for five agents; if it fails quality gates, improve decomposition, memory and skills or add GPU capacity rather than assuming a 32B or 70B model fits.
 - **Confounded learning:** pretrained WoW knowledge and developer interventions can mimic learning. Compare fresh and experienced agents with frozen code, held-out tasks and recorded interventions (R22).
