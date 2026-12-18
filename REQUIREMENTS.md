@@ -28,9 +28,15 @@ A successful agent starts with only the controls and knowledge a new player has,
   - quests, full dialog, offers, rewards and quest log;
   - vendors (stock, purchase, sale, buyback and repair);
   - trainers (offers, costs, requirements and training);
+  - mailboxes (inbox, sending, attachments, money, COD, postage, return and delete);
+  - auction houses (browse/search, bid, buyout, listing, cancellation, deposits and proceeds);
+  - flight masters and known flight routes (route discovery, cost, travel and arrival);
+  - innkeepers and hearthstones (home binding, rest state, hearthstone use and cooldown);
+  - professions and recipes (learning, requirements, crafting and skill-ups);
+  - gathering (resource nodes, required profession/tool, gathering, looting, depletion and respawn);
   - loot, world interaction and game objects;
   - maps, navigation and discovered locations;
-  - party state within client visibility, mail and /say;
+  - party state within client visibility and /say;
   - structured server errors and observed action results.
 
   An agent must not fail a task because an ordinary UI affordance has no headless equivalent. Pretrained WoW knowledge is acceptable; game-specific strategy supplied by the host is not (R27).
@@ -122,13 +128,13 @@ Models remain swappable (R16-R17) and are selected by benchmark results for each
 
 ### Inference budget on one RTX 4090
 
-The reference deployment is one 24 GB RTX 4090 serving at least five agents. Measurements with a 14B Q4_K_M model give about 8.15 GB of weights, 6.14 GB of f16 KV cache for a 32k context (192 KiB per token), approximately 3,000-4,000 tok/s prefill and 55 tok/s single-stream decode. At the budgets above, a planner call takes about 7.7 seconds of GPU time, a reflection about 13 seconds and a skill edit about 14 seconds.
+The reference deployment is one 24 GiB RTX 4090 serving at least five agents. The measured benchmark in [docs/inference-benchmark.md](docs/inference-benchmark.md) found that a 14B Q4_K_M model uses about 8.1 GiB of weights and 6 GiB of f16 KV cache for a 32k total context, with roughly 5,000 tok/s prefill and 73 tok/s single-stream decode. Four 8k slots fit in approximately 16.3 GiB of GPU memory, leaving 7.3 GiB free. A 350-token 14B decode takes about 5.3 seconds, so a full-budget planner call is roughly 6 seconds on one serialized stream.
 
-At five agents, assume 2.5 planner calls per minute across the swarm (one per agent every two minutes), plus 0.5 reflections and 0.5 skill edits per minute. That is roughly 33 seconds of GPU work per minute, or about 55% of one serialized 14B stream, leaving headroom for bursts. One planner call per agent every 60 seconds reaches about 52 seconds per minute (87%, tight without batching); one every 30 seconds reaches about 90 seconds per minute (150%, not feasible on one 14B stream).
+At five agents, assume 2.5 planner calls per minute across the swarm (one per agent every two minutes), plus 0.5 reflections and 0.5 skill edits per minute. Estimating from the measured call times plus occasional skill edits gives about 20-25 GPU-seconds per minute (33-42% of one stream). Five planner calls per minute is workable with short outputs; ten planner calls per minute with full 350-token outputs reaches about 110% of one serialized stream, so a fixed 30-second cadence for every agent is not safe on one 14B GPU.
 
-The inference server therefore uses continuous batching with 2-4 parallel slots, keeping total KV capacity around 32k (for example, four slots at 8k or two at 16k). It keeps the model loaded and targets 50-60% average GPU utilization with p95 planner latency below roughly 20 seconds, while local skills continue or disengage safely during the wait. A 32B Q4 model leaves too little VRAM for concurrent five-agent service, and a 70B Q4 model does not fit on one 4090. If a separate coder model is needed, a 14B planner plus a 7B coder fits only with tighter context and slot budgets; do not plan on two concurrent 14B models.
+The inference server therefore uses continuous batching with four 8k slots, keeps the model loaded and targets 50-60% average GPU utilization with p95 planner latency below about 20 seconds. With Ollama, set OLLAMA_NUM_PARALLEL=4 and OLLAMA_CONTEXT_LENGTH=8192 together: Ollama treats context length per slot, and 32768 with four slots spilled KV cache to CPU. Set OLLAMA_MAX_LOADED_MODELS=1 for single-model service. The benchmark measured five-request planner burst p95 at about 12-14 seconds and five-request reflection burst p95 at about 20-21 seconds. A 32B Q4 model leaves too little VRAM for concurrent five-agent service, and a 70B Q4 model does not fit on one 4090. A 7B Q4 model uses about 8.3 GiB and is roughly twice as fast, but requires task-quality validation before becoming the default planner.
 
-These are capacity targets, not evidence that a 14B planner is smart enough. The Phase 2-3 benchmark must measure planner quality, skill-author quality, p50/p95 latency and GPU utilization on the target 4090. If 14B quality fails, the remedies are better task decomposition, memory and skills, or additional GPU capacity.
+These are capacity measurements, not evidence that a 14B planner is smart enough. The Phase 2-3 benchmark must measure planner quality, skill-author quality, p50/p95 latency and GPU utilization on the target 4090. If 14B quality fails, the remedies are better task decomposition, memory and skills, or additional GPU capacity.
 
 ## 4. Roadmap
 
@@ -136,13 +142,16 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 
 ### Phase 1: Player-equivalent interface and scripted baselines
 
-**Build:** the client and policy API surface required by R6, including services, dialogs, equipment, inventory, trainers, vendors, repair, maps, navigation, structured errors and the event journal.
+**Build:** the client and policy API surface required by R6, including services, dialogs, equipment, inventory, trainers, vendors, repair, mailboxes, auction house, flight paths, hearthstones and innkeepers, professions and recipes, gathering, maps, navigation, structured errors and the event journal.
 
 **Exit gate:** hand-written Tier 1 policies, with no LLM, reliably:
 
 - travel between settlements and through dangerous areas;
 - pull and fight single targets, retreat from bad pulls, rest and recover;
 - buy, sell, repair, manage inventory and equipment, and train abilities;
+- use mailboxes and the auction house end to end;
+- travel by flight path and set and use a hearthstone at an innkeeper;
+- learn and craft with a profession and gather a resource node;
 - accept, complete and turn in a quest chain with dangerous objectives;
 - form a party in person using /say.
 
