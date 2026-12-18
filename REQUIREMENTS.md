@@ -29,6 +29,7 @@ A successful agent starts with only the controls and knowledge a new player has,
   - quests, full dialog, offers, rewards and quest log;
   - vendors (stock, purchase, sale, buyback and repair);
   - trainers (offers, costs, requirements and training);
+  - talents and talent points (available and spent points, class talent trees, prerequisites, ranks, current effects, spending points and class-trainer respec);
   - mailboxes (inbox, sending, attachments, money, COD, postage, return and delete);
   - auction houses (browse/search, bid, buyout, listing, cancellation, deposits and proceeds);
   - flight masters and known flight routes (route discovery, cost, travel and arrival);
@@ -147,13 +148,13 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 
 ### Phase 1: Player-equivalent interface and scripted baselines
 
-**Build:** the client and policy API surface required by R6 and R5b, including services, dialogs, equipment, inventory, trainers, vendors, repair, mailboxes, visible players and /say history, party invites, social events, auction house, flight paths, hearthstones and innkeepers, professions and recipes, gathering, maps, navigation, structured errors and the event journal.
+**Build:** the client and policy API surface required by R6 and R5b, including services, dialogs, equipment, inventory, trainers, talents and talent points, vendors, repair, mailboxes, visible players and /say history, party invites, social events, auction house, flight paths, hearthstones and innkeepers, professions and recipes, gathering, maps, navigation, structured errors and the event journal.
 
 **Exit gate:** hand-written Tier 1 policies, with no LLM, reliably:
 
 - travel between settlements and through dangerous areas;
 - pull and fight single targets, retreat from bad pulls, rest and recover;
-- buy, sell, repair, manage inventory and equipment, and train abilities;
+- buy, sell, repair, manage inventory and equipment, train abilities, and spend a talent point;
 - use mailboxes and the auction house end to end;
 - travel by flight path and set and use a hearthstone at an innkeeper;
 - learn and craft with a profession and gather a resource node;
