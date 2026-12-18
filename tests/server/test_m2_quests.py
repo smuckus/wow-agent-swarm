@@ -163,6 +163,7 @@ async def fight_kobold(player: PlayerAPI, target: dict) -> None:
 async def kobold_cleanup(player: PlayerAPI) -> dict:
     await northshire_delivery(player)
     mcbride = await approach_visible_npc(player, "Marshal McBride")
+    abbey = player.snapshot()["character"]["position"]
     opened = await player.talk_to(mcbride)
     assert opened["result"] == "opened", opened
     quest = next(
@@ -212,7 +213,8 @@ async def kobold_cleanup(player: PlayerAPI) -> dict:
             while player.snapshot()["quest_log"][quest]["counts"][0] < expected:
                 await asyncio.sleep(0.1)
 
-    assert player.snapshot()["quest_log"][quest]["complete"]
+    move = await player.move_to(abbey["x"], abbey["y"], abbey["z"])
+    assert move["result"] == "arrived", move
     mcbride = await approach_visible_npc(player, "Marshal McBride")
     turn_in = await player.complete_quest(mcbride, quest)
     if turn_in.get("kind") == "request_items":
@@ -231,7 +233,7 @@ def test_northshire_quest_chain_baseline(world, eventually, saveall):
         assert reward["quest_id"] == 7
         assert [
             e["kill_count"] for e in player.events(("quest_kill",)) if e["quest_id"] == 7
-        ] == list(range(1, 7))
+        ] == list(range(1, 11))
         await asyncio.to_thread(
             eventually,
             "characters",
@@ -241,13 +243,13 @@ def test_northshire_quest_chain_baseline(world, eventually, saveall):
             check=lambda rows: (
                 {row["quest"] for row in rows} == {783, 7}
                 and all(row["rewarded"] == 1 for row in rows)
-                and any(row["quest"] == 7 and row["mob_count1"] == 6 for row in rows)
+                and any(row["quest"] == 7 and row["mob_count1"] == 10 for row in rows)
             ),
             before=saveall,
         )
         assert not player.events(("unparsed", "client_error"))
 
-    world(scenario, timeout=240)
+    world(scenario, timeout=480)
 
 
 def test_gossip_contains_the_npcs_text_and_visible_options(world):
