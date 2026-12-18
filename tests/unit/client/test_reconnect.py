@@ -29,6 +29,7 @@ def test_reconnect_observation_reset_discards_stale_world_and_pc_windows():
     client.auction_house = {"guid": 2, "house": "stormwind"}
     client._auction_listings = {1: {}}
     client._auction_bids = {1: 50}
+    client.flight = {"guid": 2, "current_node": 2}
 
     client._reset_client_observations()
 
@@ -43,6 +44,7 @@ def test_reconnect_observation_reset_discards_stale_world_and_pc_windows():
     assert client.home is None
     assert client.auction_house is None
     assert client._auction_listings == {} and client._auction_bids == {}
+    assert client.flight is None
 
 
 def test_journal_can_reopen_for_reconnect_events_and_keeps_history(tmp_path):

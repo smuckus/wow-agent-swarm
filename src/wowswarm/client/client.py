@@ -29,6 +29,7 @@ from wowswarm.client import packets
 from wowswarm.client.auction import AuctionMixin
 from wowswarm.client.auth import LoginSession, login
 from wowswarm.client.binding import BindingMixin
+from wowswarm.client.flight import FlightMixin
 from wowswarm.client.gameplay import GameplayMixin
 from wowswarm.client.items import ItemMixin
 from wowswarm.client.journal import Journal
@@ -117,6 +118,7 @@ class HeadlessClient(
     BindingMixin,
     TalentMixin,
     AuctionMixin,
+    FlightMixin,
 ):
     def __init__(
         self,
@@ -164,6 +166,7 @@ class HeadlessClient(
         self._reset_trainer_observations()
         self._reset_binding_observations()
         self._reset_auction_observations()
+        self._reset_flight_observations()
 
     # ---------------------------------------------------------------- connection
 
@@ -338,6 +341,7 @@ class HeadlessClient(
         self._reset_trainer_observations()
         self._reset_binding_observations()
         self._reset_auction_observations()
+        self._reset_flight_observations()
 
     async def reconnect(self) -> None:
         """Reconnect this same account and character after a game-server outage.
