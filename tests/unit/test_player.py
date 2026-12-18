@@ -30,3 +30,14 @@ def test_player_snapshot_and_events_are_detached_from_client_state():
     assert player.snapshot()["quests"][783]["objectives"] == ["Talk to Marshal McBride"]
     assert player.snapshot()["dialog"]["quests"] == [{"quest_id": 783}]
     assert player.events(("dialog",))[0]["dialog"]["quests"] == [{"quest_id": 783}]
+
+
+def test_player_api_exposes_local_speech_only():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    for chat_type in ("say", "monster_say", "party", "whisper", "guild", "channel"):
+        client.journal.record("chat", chat_type=chat_type)
+    client.journal.record("party_invite", name="Ally")
+
+    player = PlayerAPI(client)
+    assert [event["chat_type"] for event in player.events(("chat",))] == ["say", "monster_say"]
+    assert [event["kind"] for event in player.events()] == ["chat", "chat", "party_invite"]

@@ -281,6 +281,22 @@ reward. The test checks the saved kill count and both quest rewards.
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_quests.py::test_northshire_quest_chain_baseline
 ```
 
+### Phase 1 rendezvous API
+
+The player snapshot also includes party membership and pending invitations.
+Members' live details follow the client's visibility rules. Players use
+`say` and read local speech in the journal. `invite` takes a visible player's
+GUID and enforces /say range. `accept_invite` responds to a pending invitation.
+
+The Northshire rendezvous baseline gives the two characters each other's names.
+Each walks to Deputy Willem, discovers the other through nearby observations,
+and exchanges /say messages before forming a party. The test verifies party
+membership in the server database.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_parties.py::test_northshire_rendezvous_baseline
+```
+
 ## Mail (M2)
 
 Mail is available at a visible mailbox (`gameobject_type == 19`) within five
