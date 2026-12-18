@@ -256,23 +256,28 @@ async def sarkoth_bounty(player: PlayerAPI) -> dict:
     assert incomplete.get("completable") == "not_completable", incomplete
 
     # Hana'zua's dialogue points south to the plateau. Scout from his position.
-    for _ in range(6):
-        snapshot = player.snapshot(radius=100)
-        target = next(
-            (
-                unit
-                for unit in snapshot["nearby"]
-                if unit.get("name") == "Sarkoth" and unit.get("alive")
-            ),
-            None,
-        )
-        if target is not None:
-            break
-        pos = snapshot["character"]["position"]
-        move = await player.move_to(pos["x"] - 20, pos["y"], pos["z"])
-        assert move["result"] in ("arrived", "partial"), move
-    else:
-        raise AssertionError("Sarkoth did not come into view south of Hana'zua")
+    steps = 0
+    async with asyncio.timeout(80):
+        while True:
+            snapshot = player.snapshot(radius=100)
+            target = next(
+                (
+                    unit
+                    for unit in snapshot["nearby"]
+                    if unit.get("name") == "Sarkoth" and unit.get("alive")
+                ),
+                None,
+            )
+            if target is not None:
+                break
+            if steps < 6:
+                pos = snapshot["character"]["position"]
+                move = await player.move_to(pos["x"] - 20, pos["y"], pos["z"])
+                assert move["result"] in ("arrived", "partial"), move
+                steps += 1
+            else:
+                # The previous run may have killed Sarkoth recently.
+                await asyncio.sleep(0.5)
 
     corpse = await fight_sarkoth(player, target)
     loot = await player.loot(corpse)
@@ -326,7 +331,7 @@ def test_sarkoth_single_kill_baseline(world, db, eventually, saveall):
         )
         assert not player.events(("unparsed", "client_error"))
 
-    world(scenario)
+    world(scenario, timeout=150)
 
 
 def test_gossip_contains_the_npcs_text_and_visible_options(world):
