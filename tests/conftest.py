@@ -176,13 +176,24 @@ def _anticheat_log_size(settings: ServerSettings) -> int | None:
     return path.stat().st_size if path else None
 
 
+def _physical_movement_cheat(line: str) -> bool:
+    if "Cheat " not in line:
+        return False
+    verdict = line.split("Cheat ", 1)[1].split(",", 1)[0]
+    return any(item and not item.startswith("Botting(") for item in verdict.split("/"))
+
+
 def _check_movement_referee(
     settings: ServerSettings, accounts: list[str], log_start: int | None
 ) -> None:
     """The server runs its movement checks in log-only mode (server/config/mangosd.conf)
     and logs a verdict line naming the account for anything a real client could not do:
     moving too fast, teleporting, climbing walls, flying, skipping heartbeats and so on.
-    No test character may cause one. Verdicts are made every 4 s and at disconnect."""
+    No test character may cause one. Verdicts are made every 4 s and at disconnect.
+
+    The Botting heuristic is excluded: it flags a low turn-packet ratio over five
+    minutes, which an intentionally scripted path follower cannot satisfy. The
+    physical movement checks still apply to every character."""
     path = _anticheat_log(settings)
     if not accounts or path is None or log_start is None:
         return
@@ -190,11 +201,10 @@ def _check_movement_referee(
     with path.open("rb") as f:
         f.seek(log_start)
         new = f.read().decode(errors="replace")
-    flagged = [
-        line
-        for line in new.splitlines()
-        if "Cheat " in line and any(f"[{account}:" in line for account in accounts)
-    ]
+    flagged = []
+    for line in new.splitlines():
+        if _physical_movement_cheat(line) and any(f"[{account}:" in line for account in accounts):
+            flagged.append(line)
     if flagged:
         pytest.fail("the server's movement checks flagged this test:\n" + "\n".join(flagged))
 

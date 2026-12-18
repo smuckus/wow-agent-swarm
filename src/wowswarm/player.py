@@ -5,6 +5,7 @@ from copy import deepcopy
 
 from wowswarm.client.client import HeadlessClient
 from wowswarm.client.spells import describe_spells
+from wowswarm.roads import DEFAULT_ROAD_VIEW_RADIUS
 
 
 class PlayerAPI:
@@ -37,6 +38,7 @@ class PlayerAPI:
             "talent_points": client.talent_points(),
             "auction": deepcopy(client.auction_house),
             "flight": deepcopy(client.flight),
+            "roads": client.nearby_roads(radius),
         }
 
     def events(
@@ -60,6 +62,30 @@ class PlayerAPI:
         self, x: float, y: float, z: float, *, max_yards: float | None = None
     ) -> dict:
         return await self._client.move_to(x, y, z, max_yards=max_yards)
+
+    def nearby_roads(self, radius: float = DEFAULT_ROAD_VIEW_RADIUS) -> dict:
+        return self._client.nearby_roads(radius)
+
+    async def follow_road(
+        self,
+        heading: float | None = None,
+        *,
+        max_yards: float = 50.0,
+        stop_at_junction: bool = True,
+    ) -> dict:
+        return await self._client.follow_road(
+            heading, max_yards=max_yards, stop_at_junction=stop_at_junction
+        )
+
+    async def travel_road_to(
+        self,
+        x: float,
+        y: float,
+        z: float | None = None,
+        *,
+        max_yards: float | None = None,
+    ) -> dict:
+        return await self._client.travel_road_to(x, y, z, max_yards=max_yards)
 
     async def face(self, guid: int) -> dict:
         return await self._client.face(guid)

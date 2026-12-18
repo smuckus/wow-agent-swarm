@@ -91,6 +91,7 @@ Then start `WoW.exe` and log in. GM characters are invulnerable by default
 | Task | Command |
 |---|---|
 | Start / stop | `scripts/server up` / `scripts/server down` |
+| Prebake road segments from the copied terrain MPQs | `scripts/server roads` |
 | Follow the world server log | `scripts/server logs mangosd` |
 | Run a GM command | `scripts/server gm server info` |
 | Show image references | `scripts/server images` |
@@ -111,7 +112,8 @@ in `tests/conftest.py` give each test:
 - `saveall`: flush online characters to the database before asserting.
 - `temp_account`: create throwaway accounts that are deleted afterwards. The test
   fails if the server's movement checks flagged any of them (read from
-  `Anticheat.log` under `WOWSWARM_DATA_DIR`).
+  `Anticheat.log` under `WOWSWARM_DATA_DIR`). The Botting heuristics are ignored
+  for these scripted clients; physical movement checks still apply.
 - `eventually`: poll a query until it holds; `before=` runs ahead of each try,
   for example a `saveall`.
 - `world`: run an async scenario with headless clients (docs/headless-client.md).
@@ -132,6 +134,23 @@ WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_
 The scenario starts a level-5 dwarf paladin outside the cave with its
 prerequisite quests complete and the journal quest active. She fights in and
 out, loots Grik'nir's journal, and claims the reward from Grelin Whitebeard.
+
+The road baseline also uses `--long-scenarios` because its five characters run
+roughly 2,200 yards between Goldshire and Sentinel Hill. See
+`docs/headless-client.md` for its command, assertions and the road baker.
+
+### Prebaked roads
+
+`scripts/server roads` reads the copied `patch.MPQ` and `terrain.MPQ` client
+archives, the extracted liquid maps and the area tables, then writes compact
+road graphs to `WOWSWARM_DATA_DIR/mangosd/extracted-data/roads/`. Runtime clients
+only load those files; they never decode MPQs or run image processing during
+play. Pass a zone name or `map-area` with `--only` to rebake one zone, for
+example `scripts/server roads --only "Elwynn Forest"`.
+
+The road files contain geometry and a tile index only. They have no town names,
+destinations or transport connections (REQUIREMENTS.md R4, R6b, R27), and they
+remain outside the repository with the other private client data (R24).
 
 ### Keep tests economically neutral (R28)
 

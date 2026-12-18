@@ -49,6 +49,7 @@ from wowswarm.client.trainer import TrainerMixin
 from wowswarm.client.world import Packet, WorldConnection
 from wowswarm.config import ServerSettings
 from wowswarm.navigation import NavigationError, Navigator
+from wowswarm.roads import DEFAULT_ROAD_VIEW_RADIUS, RoadBook
 
 RACES = {m.name.lower(): m.value for m in wm.Race}
 CLASSES = {m.name.lower(): m.value for m in wm.Class}
@@ -72,6 +73,8 @@ HEARTBEAT_INTERVAL_S = 0.5
 MOVEMENT_SETTLE_S = 1.0  # see _let_movement_land
 CINEMATIC_SKIP_DELAY_S = 1.5  # a player can press Escape after a moment
 TURN_THRESHOLD = math.radians(3)  # smaller heading changes along a path are not turns
+ROAD_WAYPOINT_YARDS = 75.0  # pathfinding legs along a prebaked road
+ROAD_ARRIVAL_YARDS = 5.0  # an innkeeper/building target may sit just off the mesh
 
 
 def _angle_between(a: float, b: float) -> float:
@@ -99,6 +102,43 @@ def _limit_polyline(
         limited.append(b)
         travelled += segment
     return limited, total
+
+
+def _road_waypoints(
+    points: list[list[float]] | list[tuple[float, float]],
+    spacing: float,
+) -> list[tuple[float, float]]:
+    """Sample a 2D road polyline into pathfinding waypoints."""
+    clean: list[tuple[float, float]] = []
+    for point in points:
+        xy = (float(point[0]), float(point[1]))
+        if not clean or math.dist(clean[-1], xy) > 0.05:
+            clean.append(xy)
+    if len(clean) <= 1:
+        return clean
+    cumulative = [0.0]
+    for a, b in itertools.pairwise(clean):
+        cumulative.append(cumulative[-1] + math.dist(a, b))
+    total = cumulative[-1]
+    if total <= spacing:
+        return [clean[0], clean[-1]]
+    waypoints: list[tuple[float, float]] = []
+    distance = 0.0
+    segment = 0
+    while distance < total - 1e-6:
+        while segment < len(clean) - 2 and cumulative[segment + 1] < distance:
+            segment += 1
+        start = cumulative[segment]
+        end = cumulative[segment + 1]
+        fraction = 0.0 if end <= start else (distance - start) / (end - start)
+        a, b = clean[segment], clean[segment + 1]
+        waypoints.append((a[0] + (b[0] - a[0]) * fraction, a[1] + (b[1] - a[1]) * fraction))
+        distance += spacing
+    if not waypoints or math.dist(waypoints[-1], clean[-1]) > 0.05:
+        waypoints.append(clean[-1])
+    else:
+        waypoints[-1] = clean[-1]
+    return waypoints
 
 
 DEFAULT_RUN_SPEED = 7.0
@@ -132,6 +172,7 @@ class HeadlessClient(
         self.password = password
         self.journal = Journal(journal_path)
         self.navigator = Navigator(settings.navigation_url) if settings.navigation_url else None
+        self.road_book = RoadBook(settings.data_dir)
         self.objects = ObjectManager()
 
         self.session: LoginSession | None = None
@@ -791,6 +832,31 @@ class HeadlessClient(
             observations.append(self._describe_nearby(obj))
         return observations
 
+    def nearby_roads(self, radius: float = DEFAULT_ROAD_VIEW_RADIUS) -> dict:
+        """Return local prebaked road segments and junctions around this character."""
+        if self.map_id is None or self.position is None:
+            return {
+                "available": False,
+                "reason": "not_in_world",
+                "segments": [],
+                "junctions": [],
+                "endpoints": [],
+            }
+        if (
+            isinstance(radius, bool)
+            or not isinstance(radius, (int, float))
+            or not math.isfinite(radius)
+            or radius <= 0
+        ):
+            return {
+                "available": False,
+                "reason": "invalid_radius",
+                "segments": [],
+                "junctions": [],
+                "endpoints": [],
+            }
+        return self.road_book.nearby(self.map_id, self.position.x, self.position.y, float(radius))
+
     def recent_attacker_guids(self, *, window_seconds: float = 600.0) -> set[int]:
         """Return units observed attacking this character in the recent journal."""
         if self.guid is None:
@@ -981,6 +1047,357 @@ class HeadlessClient(
                     result["remaining_yards"] = round(max(0.0, planned_total - float(max_yards)), 1)
             if result["result"] == "arrived" and status == "partial":
                 result["result"] = "partial"
+            return result
+
+    async def _road_height_hint(self, x: float, y: float, reference_z: float) -> float | None:
+        assert self.navigator is not None and self.map_id is not None
+        try:
+            return await self.navigator.aheight(self.map_id, (x, y, reference_z), search=200.0)
+        except NavigationError:
+            return None
+
+    async def _plan_road_movement(
+        self,
+        road_points: list[list[float]] | list[tuple[float, float]],
+        *,
+        offroad_goal: tuple[float, float, float | None] | None = None,
+    ) -> tuple[list[tuple[float, float, float]] | None, dict]:
+        assert self.navigator is not None and self.map_id is not None and self.position is not None
+        start = (self.position.x, self.position.y, self.position.z)
+        waypoints = _road_waypoints(road_points, ROAD_WAYPOINT_YARDS)
+        if not waypoints:
+            return None, {"reason": "no_road"}
+        targets: list[tuple[float, float, float | None, str]] = [
+            (x, y, None, "road") for x, y in waypoints
+        ]
+        if offroad_goal is not None:
+            gx, gy, gz = offroad_goal
+            offset = math.dist((gx, gy), waypoints[-1]) > 0.25
+            height_differs = gz is not None and abs(gz - start[2]) > 0.25
+            if offset or height_differs:
+                targets.append((gx, gy, gz, "goal"))
+
+        last_road_index = max(
+            (index for index, target in enumerate(targets) if target[3] == "road"),
+            default=-1,
+        )
+        current = start
+        combined = [start]
+        partial = False
+        legs = 0
+        skipped = 0
+        index = 0
+        while index < len(targets):
+            tx, ty, tz, kind = targets[index]
+            if math.dist((tx, ty), current[:2]) <= 0.25:
+                index += 1
+                continue
+            goal_z = tz if tz is not None else current[2]
+            try:
+                path = await self.navigator.apath(self.map_id, current, (tx, ty, goal_z))
+            except NavigationError as exc:
+                return None, {"reason": str(exc)}
+            if tz is None and (path.status != "complete" or (kind == "goal" and not path.found)):
+                hinted = await self._road_height_hint(tx, ty, current[2])
+                if hinted is not None and abs(hinted - goal_z) > 0.1:
+                    try:
+                        retry = await self.navigator.apath(self.map_id, current, (tx, ty, hinted))
+                    except NavigationError as exc:
+                        return None, {"reason": str(exc)}
+                    if retry.status == "complete" or (kind == "goal" and retry.found):
+                        path = retry
+            if kind == "road" and path.status != "complete":
+                if index < last_road_index and skipped < 2:
+                    index += 1
+                    skipped += 1
+                    continue
+                if path.found and index == last_road_index:
+                    partial = True
+                else:
+                    return None, {"reason": path.reason or "no route along road"}
+            elif kind == "goal":
+                if not path.found:
+                    return None, {"reason": path.reason or "no route to destination"}
+                if path.status != "complete":
+                    partial = True
+            elif path.status != "complete":
+                if path.found and index == last_road_index:
+                    partial = True
+                else:
+                    return None, {"reason": path.reason or "no route along road"}
+            points = list(path.points)
+            if not points:
+                index += 1
+                continue
+            if len(combined) == 1:
+                points[0] = current
+            for point in points:
+                if math.dist(point[:2], combined[-1][:2]) > 0.05:
+                    combined.append(point)
+            current = combined[-1]
+            legs += 1
+            skipped = 0
+            index += 1
+            if partial and kind == "road":
+                break
+        return combined, {"partial": partial, "legs": legs}
+
+    async def follow_road(
+        self,
+        heading: float | None = None,
+        *,
+        max_yards: float = 50.0,
+        stop_at_junction: bool = True,
+    ) -> dict:
+        """Follow the nearby road in one local direction.
+
+        The heading is in radians, using the same convention as position
+        orientation and movement packets. If omitted, the character's current
+        facing is used. Following stops at the next junction by default; passing
+        stop_at_junction=False continues along the straightest branch.
+        """
+        async with self._moving:
+            if self.conn is None or self.position is None or self.map_id is None:
+                return {"result": "failed", "reason": "not_in_world"}
+            if self.dead and not self.ghost:
+                return {"result": "failed", "reason": "dead"}
+            if (
+                isinstance(max_yards, bool)
+                or not isinstance(max_yards, (int, float))
+                or not math.isfinite(max_yards)
+                or max_yards <= 0
+            ):
+                self.journal.record(
+                    "road_failed",
+                    action="follow",
+                    reason="invalid_max_yards",
+                    position=self.position.rounded(),
+                )
+                return {"result": "failed", "reason": "invalid_max_yards"}
+            if heading is not None and (
+                isinstance(heading, bool)
+                or not isinstance(heading, (int, float))
+                or not math.isfinite(heading)
+            ):
+                self.journal.record(
+                    "road_failed",
+                    action="follow",
+                    reason="invalid_heading",
+                    position=self.position.rounded(),
+                )
+                return {"result": "failed", "reason": "invalid_heading"}
+            if self.navigator is None:
+                self.journal.record(
+                    "road_failed",
+                    action="follow",
+                    reason="no navigation service configured",
+                    position=self.position.rounded(),
+                )
+                return {"result": "failed", "reason": "no navigation service configured"}
+            desired_heading = (
+                float(heading) if heading is not None else float(self.position.orientation)
+            )
+            trace = self.road_book.trace(
+                self.map_id,
+                self.position.x,
+                self.position.y,
+                desired_heading,
+                max_yards=float(max_yards),
+                stop_at_junction=stop_at_junction,
+            )
+            if not trace.get("found"):
+                reason = trace.get("reason", "no_nearby_road")
+                self.journal.record(
+                    "road_failed",
+                    action="follow",
+                    reason=reason,
+                    position=self.position.rounded(),
+                )
+                return {"result": "no_road", "reason": reason, "position": self.position.rounded()}
+            planned, info = await self._plan_road_movement(trace["points"])
+            if planned is None:
+                reason = info.get("reason", "no route along road")
+                self.journal.record(
+                    "road_failed",
+                    action="follow",
+                    reason=reason,
+                    position=self.position.rounded(),
+                )
+                return {"result": "no_path", "reason": reason, "position": self.position.rounded()}
+            goal_position = Position(*planned[-1])
+            self.journal.record(
+                "road_started",
+                action="follow",
+                road_yards=trace["distance"],
+                stopped=trace["stopped"],
+                segments=trace["segments"],
+                heading=round(desired_heading, 4),
+            )
+            result = await self._follow(planned, goal_position)
+            if result["result"] == "arrived":
+                if trace["stopped"] == "max_yards" or info.get("partial"):
+                    result["result"] = "partial"
+                result["stopped"] = trace["stopped"]
+                if trace["stopped"] == "junction":
+                    result["junction"] = trace.get("junction")
+            result.update(
+                {
+                    "road_distance": trace["distance"],
+                    "segments": trace["segments"],
+                    "entry": trace["entry"],
+                    "start_distance": trace["start_distance"],
+                }
+            )
+            self.journal.record(
+                "road_finished",
+                action="follow",
+                result=result["result"],
+                position=self.position.rounded(),
+                road_yards=trace["distance"],
+                stopped=trace["stopped"],
+            )
+            return result
+
+    async def travel_road_to(
+        self,
+        x: float,
+        y: float,
+        z: float | None = None,
+        *,
+        max_yards: float | None = None,
+    ) -> dict:
+        """Travel along prebaked roads toward a world position.
+
+        The destination may be a few dozen yards from the road (for example an
+        innkeeper inside a building); the final approach uses the navigation
+        service. The route itself contains only geometry, not destination names.
+        """
+        async with self._moving:
+            if self.conn is None or self.position is None or self.map_id is None:
+                return {"result": "failed", "reason": "not_in_world"}
+            if self.dead and not self.ghost:
+                return {"result": "failed", "reason": "dead"}
+            invalid_xy = any(
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                for value in (x, y)
+            )
+            invalid_z = z is not None and (
+                isinstance(z, bool) or not isinstance(z, (int, float)) or not math.isfinite(z)
+            )
+            if invalid_xy or invalid_z:
+                return {"result": "failed", "reason": "invalid_destination"}
+            if max_yards is not None and (
+                isinstance(max_yards, bool)
+                or not isinstance(max_yards, (int, float))
+                or not math.isfinite(max_yards)
+                or max_yards <= 0
+            ):
+                return {"result": "failed", "reason": "invalid_max_yards"}
+            goal = Position(float(x), float(y), 0.0 if z is None else float(z))
+            current = self.position
+            if math.hypot(x - current.x, y - current.y) <= 1.0 and (
+                z is None or abs(z - current.z) <= 1.0
+            ):
+                return {"result": "arrived", "position": current.rounded()}
+            if self.navigator is None:
+                self.journal.record(
+                    "road_failed",
+                    action="travel",
+                    reason="no navigation service configured",
+                    position=current.rounded(),
+                )
+                return {"result": "failed", "reason": "no navigation service configured"}
+            route = self.road_book.route(self.map_id, current.x, current.y, float(x), float(y))
+            if not route.get("found"):
+                reason = route.get("reason", "no_nearby_road")
+                self.journal.record(
+                    "road_failed",
+                    action="travel",
+                    goal=goal.rounded(),
+                    reason=reason,
+                    position=current.rounded(),
+                )
+                return {"result": "no_road", "reason": reason, "position": current.rounded()}
+            road_points = [(float(p[0]), float(p[1])) for p in route["points"]]
+            original_distance = float(route["distance"])
+            step_limited = False
+            if max_yards is not None and original_distance > float(max_yards) + 0.5:
+                limited, _ = _limit_polyline(
+                    [(px, py, 0.0) for px, py in road_points], float(max_yards)
+                )
+                if len(limited) >= 2:
+                    road_points = [(p[0], p[1]) for p in limited]
+                step_limited = True
+            offroad_goal = (
+                None if step_limited else (float(x), float(y), None if z is None else float(z))
+            )
+            planned, info = await self._plan_road_movement(road_points, offroad_goal=offroad_goal)
+            if planned is None:
+                reason = info.get("reason", "no route along road")
+                self.journal.record(
+                    "road_failed",
+                    action="travel",
+                    goal=goal.rounded(),
+                    reason=reason,
+                    position=current.rounded(),
+                )
+                return {"result": "no_path", "reason": reason, "position": current.rounded()}
+            self.journal.record(
+                "road_started",
+                action="travel",
+                goal=goal.rounded(),
+                road_yards=round(original_distance, 1),
+                segments=len(route["segments"]),
+                start_distance=route["start_distance"],
+                goal_distance=route["goal_distance"],
+            )
+            result = await self._follow(planned, Position(*planned[-1]))
+            if result["result"] == "arrived":
+                distance_to_goal = math.hypot(self.position.x - x, self.position.y - y)
+                if step_limited:
+                    result["result"] = "partial"
+                    result["stopped"] = "max_yards"
+                    result["requested_goal"] = goal.rounded()
+                    result["planned_path_yards"] = round(original_distance, 1)
+                    result["max_yards"] = round(float(max_yards), 1)
+                    result["remaining_yards"] = round(
+                        max(0.0, original_distance - float(max_yards)), 1
+                    )
+                else:
+                    if info.get("partial"):
+                        result["result"] = "partial"
+                    result["distance_to_goal"] = round(distance_to_goal, 2)
+                    if result["result"] == "partial" and distance_to_goal <= ROAD_ARRIVAL_YARDS:
+                        result["result"] = "arrived"
+                        result["arrived_near"] = True
+                    elif result["result"] == "arrived" and distance_to_goal > ROAD_ARRIVAL_YARDS:
+                        result["result"] = "partial"
+            result.update(
+                {
+                    "road_distance": round(original_distance, 1),
+                    "road_segments": len(route["segments"]),
+                    "start_distance": route["start_distance"],
+                    "goal_distance": route["goal_distance"],
+                    "entry": [
+                        round(float(route["points"][0][0]), 2),
+                        round(float(route["points"][0][1]), 2),
+                    ],
+                    "exit": [
+                        round(float(road_points[-1][0]), 2),
+                        round(float(road_points[-1][1]), 2),
+                    ],
+                }
+            )
+            self.journal.record(
+                "road_finished",
+                action="travel",
+                result=result["result"],
+                position=self.position.rounded(),
+                road_yards=round(original_distance, 1),
+                segments=len(route["segments"]),
+            )
             return result
 
     def _move_failed(self, goal: Position, result: str, reason: str) -> dict:
