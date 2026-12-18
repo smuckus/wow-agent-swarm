@@ -105,6 +105,39 @@ class PlayerAPI:
     async def buyback_item(self, item: int, vendor: int) -> dict:
         return await self._client.buyback_item(item, vendor)
 
+    async def mailbox(self, guid: int) -> dict:
+        return await self._client.mailbox(guid)
+
+    async def send_mail(
+        self,
+        mailbox: int,
+        recipient: str,
+        subject: str,
+        body: str,
+        *,
+        money: int = 0,
+        item: int = 0,
+        cod: int = 0,
+    ) -> dict:
+        return await self._client.send_mail(
+            mailbox, recipient, subject, body, money=money, item=item, cod=cod
+        )
+
+    async def read_mail(self, mail: int) -> dict:
+        return await self._client.read_mail(mail)
+
+    async def take_mail_money(self, mail: int) -> dict:
+        return await self._client.take_mail_money(mail)
+
+    async def take_mail_item(self, mail: int) -> dict:
+        return await self._client.take_mail_item(mail)
+
+    async def delete_mail(self, mail: int) -> dict:
+        return await self._client.delete_mail(mail)
+
+    async def return_mail(self, mail: int) -> dict:
+        return await self._client.return_mail(mail)
+
     async def say(self, message: str) -> None:
         await self._client.say(message)
 
