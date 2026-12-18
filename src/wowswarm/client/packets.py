@@ -44,6 +44,8 @@ CMSG_AUTH_SESSION = 0x1ED
 CMSG_SET_ACTIVE_MOVER = 0x26A
 CMSG_COMPLETE_CINEMATIC = 0x0FC
 CMSG_USE_ITEM = 0x0AB
+CMSG_AUTOEQUIP_ITEM = 0x10A
+CMSG_SWAP_ITEM = 0x10C
 CMSG_DESTROYITEM = 0x111
 CMSG_GROUP_INVITE = 0x06E
 CMSG_GROUP_ACCEPT = 0x072
@@ -54,6 +56,11 @@ CMSG_AUTOSTORE_LOOT_ITEM = 0x108
 CMSG_LIST_INVENTORY = 0x19E
 CMSG_SELL_ITEM = 0x1A0
 CMSG_BUY_ITEM = 0x1A2
+CMSG_TRAINER_LIST = 0x1B0
+CMSG_TRAINER_BUY_SPELL = 0x1B2
+CMSG_BINDER_ACTIVATE = 0x1B5
+CMSG_LEARN_TALENT = 0x251
+MSG_TALENT_WIPE_CONFIRM = 0x2AA
 CMSG_BUYBACK_ITEM = 0x290
 CMSG_REPAIR_ITEM = 0x2A8
 CMSG_CAST_SPELL = 0x12E
@@ -87,6 +94,13 @@ CMSG_MAIL_TAKE_ITEM = 0x246
 CMSG_MAIL_MARK_AS_READ = 0x247
 CMSG_MAIL_RETURN_TO_SENDER = 0x248
 CMSG_MAIL_DELETE = 0x249
+MSG_AUCTION_HELLO = 0x255
+CMSG_AUCTION_SELL_ITEM = 0x256
+CMSG_AUCTION_REMOVE_ITEM = 0x257
+CMSG_AUCTION_LIST_ITEMS = 0x258
+CMSG_AUCTION_LIST_OWNER_ITEMS = 0x259
+CMSG_AUCTION_PLACE_BID = 0x25A
+CMSG_AUCTION_LIST_BIDDER_ITEMS = 0x264
 
 CHAT_SAY = 0x00
 CHAT_CHANNEL = 0x0E
@@ -180,6 +194,14 @@ def destroy_item(bag_index: int, bag_slot: int, amount: int = 1) -> bytes:
     return struct.pack("<BBBBBB", bag_index, bag_slot, amount, 0, 0, 0)
 
 
+def auto_equip_item(bag_index: int, bag_slot: int) -> bytes:
+    return struct.pack("<BB", bag_index, bag_slot)
+
+
+def swap_item(dest_bag: int, dest_slot: int, src_bag: int, src_slot: int) -> bytes:
+    return struct.pack("<BBBB", dest_bag, dest_slot, src_bag, src_slot)
+
+
 def sell_item(vendor: int, item: int, amount: int = 1) -> bytes:
     return struct.pack("<QQB", vendor, item, amount)
 
@@ -194,6 +216,14 @@ def buyback_item(vendor: int, slot: int) -> bytes:
 
 def repair_item(vendor: int, item: int = 0) -> bytes:
     return struct.pack("<QQ", vendor, item)
+
+
+def trainer_spell(guid: int, offer: int) -> bytes:
+    return struct.pack("<QI", guid, offer)
+
+
+def learn_talent(talent: int, requested_rank: int) -> bytes:
+    return struct.pack("<II", talent, requested_rank)
 
 
 def quest_at(guid: int, quest: int) -> bytes:
@@ -226,6 +256,66 @@ def send_mail(
         + cstring(body)
         + struct.pack("<IIQIIQB", 41, 0, item, money, cod, 0, 0)
     )
+
+
+def auction_sell_item(
+    auctioneer: int,
+    item: int,
+    starting_bid: int,
+    buyout: int,
+    duration_minutes: int,
+) -> bytes:
+    return struct.pack("<QQIII", auctioneer, item, starting_bid, buyout, duration_minutes)
+
+
+def auction_remove_item(auctioneer: int, auction_id: int) -> bytes:
+    return struct.pack("<QI", auctioneer, auction_id)
+
+
+def auction_list_items(
+    auctioneer: int,
+    *,
+    start: int = 0,
+    name: str = "",
+    min_level: int = 0,
+    max_level: int = 0,
+    item_slot: int = 0xFFFFFFFF,
+    main_category: int = 0xFFFFFFFF,
+    sub_category: int = 0xFFFFFFFF,
+    quality: int = 0xFFFFFFFF,
+    usable: int = 0,
+) -> bytes:
+    return (
+        struct.pack("<QI", auctioneer, start)
+        + cstring(name)
+        + struct.pack(
+            "<BBIIIIB",
+            min_level,
+            max_level,
+            item_slot,
+            main_category,
+            sub_category,
+            quality,
+            usable,
+        )
+    )
+
+
+def auction_list_owner_items(auctioneer: int, start: int = 0) -> bytes:
+    return struct.pack("<QI", auctioneer, start)
+
+
+def auction_list_bidder_items(
+    auctioneer: int, start: int = 0, outbid_ids: list[int] | None = None
+) -> bytes:
+    outbid_ids = list(outbid_ids or [])
+    return struct.pack("<QII", auctioneer, start, len(outbid_ids)) + b"".join(
+        struct.pack("<I", auction_id) for auction_id in outbid_ids
+    )
+
+
+def auction_place_bid(auctioneer: int, auction_id: int, price: int) -> bytes:
+    return struct.pack("<QII", auctioneer, auction_id, price)
 
 
 def creature_query(entry: int, guid: int) -> bytes:

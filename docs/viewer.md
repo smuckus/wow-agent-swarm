@@ -125,6 +125,34 @@ rejoins the channel or the agent returns after a disconnect. The bridge accepts
 only character names present in the current non-stale dashboard roster and
 rejects arbitrary commands.
 
+## Watch live tests
+
+Log into the invisible GM viewer with the addon enabled. Select a live
+pytest scenario and run it with `--watch-scenario -n 0 -s`. For example:
+
+```bash
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --watch-scenario -n 0 -s \
+  tests/server/test_m2_quests.py::test_northshire_delivery_baseline
+```
+
+The test publishes its disposable characters to the dashboard, attaches the
+camera to the first one, and waits for the addon to acknowledge the attach.
+The terminal prints the character name and gives you ten seconds before the
+gameplay starts. You can switch to another reporting character in the
+dashboard during a multi-character test. For long scenarios, also pass
+`--long-scenarios`.
+
+Use these selectors with the same command:
+
+| Scenario | Pytest selector |
+| --- | --- |
+| Northshire delivery | `tests/server/test_m2_quests.py::test_northshire_delivery_baseline` |
+| Sarkoth combat and loot | `tests/server/test_m2_quests.py::test_sarkoth_single_kill_baseline` |
+| In-person rendezvous | `tests/server/test_m2_parties.py::test_northshire_rendezvous_baseline` |
+| Vendor purchase, sale, and buyback | `tests/server/test_m2_vendor.py` |
+| Mailbox delivery and read | `tests/server/test_m2_mail.py::test_text_mail_is_delivered_read_and_deleted` |
+| The Stolen Journal | `tests/server/test_stolen_journal.py` with `--long-scenarios` |
+
 ## HTTP API
 
 The dashboard exposes:

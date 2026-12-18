@@ -1,8 +1,7 @@
 """Read static spell metadata from the local 1.12.1 client DBC.
 
-The model only sees spell ids that this client owns from ``SMSG_INITIAL_SPELLS``.
-This lookup gives those ids human-readable names without consulting the world
-server or a character database.
+Callers pass spell IDs observed in the character's spellbook or trainer
+dialog. This lookup gives those IDs names and costs from the local client data.
 """
 
 from __future__ import annotations
@@ -78,11 +77,11 @@ def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
     return catalog
 
 
-def _default_catalog_path() -> Path | None:
+def _default_catalog_path(data_dir: str | None) -> Path | None:
     explicit = os.environ.get("WOWSWARM_SPELL_DBC")
     if explicit:
         return Path(explicit)
-    data_dir = os.environ.get("WOWSWARM_DATA_DIR")
+    data_dir = data_dir or os.environ.get("WOWSWARM_DATA_DIR")
     if not data_dir:
         return None
     root = Path(data_dir)
@@ -106,8 +105,8 @@ def _cached_catalog(path_text: str, mtime_ns: int) -> dict[int, SpellInfo]:
         return {}
 
 
-def _catalog() -> dict[int, SpellInfo]:
-    path = _default_catalog_path()
+def _catalog(data_dir: str | None) -> dict[int, SpellInfo]:
+    path = _default_catalog_path(data_dir)
     if path is None:
         return {}
     try:
@@ -117,9 +116,9 @@ def _catalog() -> dict[int, SpellInfo]:
     return _cached_catalog(str(path.resolve()), mtime_ns)
 
 
-def describe_spells(spell_ids: list[int]) -> list[dict]:
-    """Return detached spellbook observations for client-observed spell ids."""
-    catalog = _catalog()
+def describe_spells(spell_ids: list[int], *, data_dir: str | None = None) -> list[dict]:
+    """Return detached metadata for spell ids observed from the server."""
+    catalog = _catalog(data_dir)
     result = []
     for spell_id in sorted(set(spell_ids)):
         info = catalog.get(spell_id)

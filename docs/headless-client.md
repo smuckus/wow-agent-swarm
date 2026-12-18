@@ -51,10 +51,16 @@ a time `t`, a `kind`, and data. Current kinds:
 | `said`, `move_started`, `move_finished`, `move_interrupted`, `move_failed` | The client's own actions |
 | `targeted`, `faced`, `action_sent`, `action_failed` | Combat/loot controls and failures, including server reasons |
 | `spellbook`, `spell_learned`, `spell_removed` | Spells the server says the character knows |
+| `trainer_offers`, `spell_trained` | Trainer offers and confirmed training purchases |
 | `unit_changed`, `attack_started`, `attack_stopped`, `melee` | Health/resources/flags and melee combat observed nearby |
 | `cast_started`, `spell_launched`, `spell_damage` | Casting, hits/misses and spell damage observed nearby |
 | `loot_opened`, `loot_removed`, `loot_closed`, `money_looted`, `item_received` | Loot windows, removed slots and received items/money |
-| `item_changed`, `item_use_result` | Inventory stack/charge/durability changes and server-accepted item use |
+| `item_changed`, `item_use_result`, `item_equipped`, `item_unequipped` | Inventory stack/charge/durability changes, accepted item use and equipment moves |
+| `bindpoint`, `player_bound`, `home_bound` | Home bind location, confirming innkeeper and completed bind action |
+| `talent_learned`, `talent_reset` | A learned talent rank or completed class-trainer respec |
+| `auction_opened`, `auction_list`, `auction_owner_list`, `auction_bidder_list` | Auctioneer session and browse/owner/bid listings |
+| `auction_listed`, `auction_bid_placed`, `auction_bought_out`, `auction_cancelled` | Auction writes and local transaction outcomes |
+| `auction_owner_notification`, `auction_bidder_notification`, `auction_removed_notification`, `auction_result` | Auction events and command results received from the server |
 | `vendor_stock`, `item_bought`, `item_sold`, `item_bought_back` | Observed vendor offers and transaction results |
 | `dialog`, `dialog_closed`, `npc_text`, `questgiver_status`, `quest_info` | NPC dialogue, gossip options and quest text received |
 | `quest_log`, `quest_accepted`, `quest_abandoned` | This character's quest log and confirmed changes |
@@ -363,6 +369,17 @@ zero-based slot. The client exposes GUIDs and counts rather than raw slots.
 `await client.destroy_item(guid, count=None)` resolves the item to a backpack or
 equipped-bag slot and sends `CMSG_DESTROYITEM`; it refuses equipped items and
 waits for the observed item removal or stack reduction.
+
+`client.equipment` returns the 19 equipment slots in normal paperdoll order,
+with `slot`, `slot_name`, GUID, entry, stack count, durability and any received
+item metadata. `await client.equip_item(item_guid, slot=None)` equips a carried
+item. Without a slot it sends `CMSG_AUTOEQUIP_ITEM` and waits for the server to
+choose the destination; with a slot it sends `CMSG_SWAP_ITEM` to that exact
+equipment position. `await client.unequip_item(item_guid)` moves an equipped item
+into the first empty backpack slot, or into an empty slot in an equipped bag
+when the backpack is full. Equipment moves wait for the server's item-position
+update and return failures such as `item_cant_be_equipped`.
+
 `await client.sell_item(guid, vendor=None, count=None)` sends `CMSG_SELL_ITEM` with the vendor and item
 GUIDs. When `vendor` is omitted it chooses the nearest visible creature marked by
 the server's vendor NPC flag. The client accepts both error responses and a
@@ -408,6 +425,139 @@ character 25 copper for the purchase and removes the items at teardown.
 
 ```sh
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_vendor.py
+```
+
+### Phase 1 trainer baseline
+
+Creature observations include `is_trainer` from the server's trainer NPC flag.
+`PlayerAPI.spellbook()` returns the names, ranks, descriptions and resource costs
+of the spell IDs this character received from the server. The player snapshot
+includes the same table under `spellbook`.
+
+`PlayerAPI.list_trainer(trainer)` opens a visible trainer within 5 yards. Each
+offer contains the trainer's offer ID, name and rank when client DBC data is
+available, state (`available`, `unavailable` or `known`), copper price, level
+and skill requirements, required spells, and whether the offer is a primary
+profession first rank and can currently be learned.
+`PlayerAPI.train_spell(trainer, offer)` buys an offer from the last list opened
+for that trainer. It waits for `SMSG_TRAINER_BUY_SUCCEEDED` or
+`SMSG_TRAINER_BUY_FAILED`; server failures such as `unavailable`,
+`not_enough_money` and `not_enough_skill` are returned as structured reasons.
+
+In 1.12, an offer ID identifies the trainer's teaching spell and can differ from
+the castable spellbook ID. For example, Brother Sammuel's Devotion Aura offer is
+`1875`, which teaches spellbook spell `465`. The `spell_learned` journal event
+and `spellbook()` expose the castable ID after training.
+
+The baseline opens Brother Sammuel's trainer screen on a disposable level-4
+paladin, verifies the available abilities and requirements, and trains Devotion
+Aura, Blessing of Might and Judgement. The fixture funds exactly their 210
+copper total; the normal training fees consume it, and tests verify the saved
+spellbook rows and zero balance before teardown removes the account.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_trainer.py
+```
+
+### Phase 1 equipment baseline
+
+The equipment baseline uses a fresh human warrior's normal starting gear. The
+script unequips `Recruit's Pants`, confirms the server rejects placing them in
+the head slot, equips them back automatically, then unequips and explicitly
+equips the `Worn Wooden Shield` in the off-hand slot. The test verifies each
+intermediate equipment position in the saved server database. It injects no
+money or items and removes the disposable character at teardown.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_equipment.py
+```
+
+### Phase 1 innkeeper and Hearthstone baseline
+
+Creature observations include `is_innkeeper` from the server's innkeeper NPC
+flag. The client records its home bind from `SMSG_BINDPOINTUPDATE` as
+`client.home` (also exposed as `snapshot()["home"]`), including map, area,
+rounded position and the confirming binder once bound.
+
+`PlayerAPI.bind_home(innkeeper)` sends `CMSG_BINDER_ACTIVATE` for a visible,
+living innkeeper within 5 yards and waits for `SMSG_PLAYERBOUND` from that NPC.
+`PlayerAPI.use_item(item_guid)` exposes the normal item-use control, including
+Hearthstones and quest items. A Hearthstone cast completes through the normal
+spell-start, cast-time, spell-launch and teleport observations; the client's
+position is updated when the server acknowledges the near teleport.
+
+The baseline starts a disposable human warrior beside Innkeeper Farley in
+Goldshire, binds home, verifies the saved `character_homebind` row, walks 10
+yards away, and uses the starting Hearthstone. It waits for the teleport back to
+the bound position and verifies the saved cooldown row for spell `8690`. No
+money or items are injected, and teardown removes the account.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_hearthstone.py
+```
+
+### Phase 1 talent baseline
+
+`PlayerAPI.talents()` reads the local 1.12.1 `Talent.dbc`, `TalentTab.dbc` and
+`Spell.dbc` files and returns the character class's observed talent trees. The
+result includes available, spent and total talent points; each tab's spent
+points; and every talent's tier, column, current rank, maximum rank, rank spell
+IDs, effects, prerequisites, required points in the tree and current
+`can_learn`/`blocked_reasons` state. `snapshot()["talent_points"]` provides the
+small available/spent/total summary for polling loops.
+
+`PlayerAPI.learn_talent(talent, rank=None)` requests the next rank through
+`CMSG_LEARN_TALENT`, waits for the corresponding `SMSG_LEARNED_SPELL`, and
+reports the updated available points. Client-side prerequisite checks come from
+the static client data and the spellbook the server supplied; the server remains
+authoritative for the actual purchase.
+
+Choosing the class trainer's unlearn option through `talk_to` and
+`select_gossip` returns a `talent_wipe_confirm` screen with the server-quoted
+copper cost. `PlayerAPI.confirm_talent_respec(trainer)` sends
+`MSG_TALENT_WIPE_CONFIRM` and waits for the server to restore the free talent
+points, then removes the known talent rank spells from the local spellbook.
+
+Two live baselines cover this flow. A disposable level-10 warrior spends its
+earned point on Improved Heroic Strike and verifies the saved spell row. A
+second warrior, funded with exactly the 1-gold respec fee, spends a point and
+respecs at Lyria Du Lac; the normal server sink consumes the fee, the talent is
+removed, and the point returns. Both accounts are deleted at teardown.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_talents.py
+```
+
+### Phase 1 auction house baseline
+
+Creature observations include `is_auctioneer` from the server's auctioneer NPC
+flag. `PlayerAPI.open_auction(auctioneer)` opens the house and records the
+current house in `snapshot()["auction"]`. `list_auctions(auctioneer, name=...,
+start=...)` browses or searches the catalogue, including item names resolved by
+the normal client item-query exchange. `list_my_auctions` and
+`list_bid_auctions` return the owner's and bidder's listing pages.
+
+`sell_auction_item(auctioneer, item_guid, starting_bid, buyout, duration)` lists
+a carried item; `duration` uses the client's three choices in minutes
+(`120`, `480`, `1440`) and the result reports the observed `deposit_paid`.
+`bid_auction(auctioneer, auction_id, price)` places a bid or buys out the
+listing when the price reaches its buyout; the result distinguishes
+`bid_placed` from `bought_out`. `cancel_auction(auctioneer, auction_id)` removes
+an owner listing. Owner and bidder notifications and raw command results are
+journaled as they arrive.
+
+The live baseline uses two disposable human characters at Auctioneer Jaxon in
+Stormwind. The seller lists a starting `Worn Shortsword` at a 50-copper bid and
+100-copper buyout (1-copper deposit), lists and cancels the starting jerky stack,
+and the buyer searches, bids 50, then buys out for 100. Both walk to the nearest
+mailbox and collect the server's auction mails: the buyer receives the sword and
+the seller receives the canceled jerky plus 96 copper proceeds after the normal
+5-copper auction cut. The test verifies the saved balances and auction rows;
+all funded copper remains on disposable accounts, with the cut consumed by the
+server and the remaining value deleted at teardown.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_auction.py
 ```
 
 ## Parties and raid targets (M2)

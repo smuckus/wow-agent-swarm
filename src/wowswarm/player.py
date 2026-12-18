@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from copy import deepcopy
 
 from wowswarm.client.client import HeadlessClient
+from wowswarm.client.spells import describe_spells
 
 
 class PlayerAPI:
@@ -13,7 +14,7 @@ class PlayerAPI:
         self._client = client
 
     def snapshot(self, *, radius: float = 50.0) -> dict:
-        """Return a detached view of the character, nearby objects and quest UI."""
+        """Return a detached view of the character's observations and current UI."""
         client = self._client
         me = client.me
         character = me.describe() if me is not None else None
@@ -23,13 +24,18 @@ class PlayerAPI:
             character["money"] = client.money
         return {
             "character": character,
+            "spellbook": self.spellbook(),
             "nearby": client.nearby(radius),
             "dialog": deepcopy(client.dialog),
             "quests": deepcopy(client.quests),
             "quest_log": client.quest_log,
             "party": client.party,
             "inventory": client.carried_inventory,
+            "equipment": client.equipment,
             "buyback": client.buyback,
+            "home": deepcopy(client.home),
+            "talent_points": client.talent_points(),
+            "auction": deepcopy(client.auction_house),
         }
 
     def events(
@@ -75,6 +81,9 @@ class PlayerAPI:
     async def talk_to(self, guid: int) -> dict:
         return await self._client.talk_to(guid)
 
+    async def select_gossip(self, guid: int, option: int, code: str | None = None) -> dict:
+        return await self._client.select_gossip(guid, option, code)
+
     async def quest_details(self, guid: int, quest: int) -> dict:
         return await self._client.quest_details(guid, quest)
 
@@ -104,6 +113,101 @@ class PlayerAPI:
 
     async def buyback_item(self, item: int, vendor: int) -> dict:
         return await self._client.buyback_item(item, vendor)
+
+    async def open_auction(self, auctioneer: int) -> dict:
+        return await self._client.open_auction(auctioneer)
+
+    async def list_auctions(self, auctioneer: int, name: str = "", *, start: int = 0) -> dict:
+        return await self._client.list_auctions(auctioneer, name, start=start)
+
+    async def list_my_auctions(self, auctioneer: int, start: int = 0) -> dict:
+        return await self._client.list_my_auctions(auctioneer, start)
+
+    async def list_bid_auctions(
+        self, auctioneer: int, start: int = 0, outbid_ids: list[int] | None = None
+    ) -> dict:
+        return await self._client.list_bid_auctions(auctioneer, start, outbid_ids)
+
+    async def sell_auction_item(
+        self,
+        auctioneer: int,
+        item: int,
+        starting_bid: int,
+        buyout: int = 0,
+        duration_minutes: int = 480,
+    ) -> dict:
+        return await self._client.sell_auction_item(
+            auctioneer, item, starting_bid, buyout, duration_minutes
+        )
+
+    async def bid_auction(self, auctioneer: int, auction_id: int, price: int) -> dict:
+        return await self._client.bid_auction(auctioneer, auction_id, price)
+
+    async def cancel_auction(self, auctioneer: int, auction_id: int) -> dict:
+        return await self._client.cancel_auction(auctioneer, auction_id)
+
+    async def equip_item(self, item: int, slot: int | None = None) -> dict:
+        return await self._client.equip_item(item, slot)
+
+    async def unequip_item(self, item: int) -> dict:
+        return await self._client.unequip_item(item)
+
+    async def use_item(self, item: int, target: int | None = None, spell_index: int = 0) -> dict:
+        return await self._client.use_item(item, target, spell_index)
+
+    def spellbook(self) -> list[dict]:
+        return describe_spells(list(self._client.spells), data_dir=self._client.settings.data_dir)
+
+    async def list_trainer(self, trainer: int) -> dict:
+        return await self._client.list_trainer(trainer)
+
+    async def train_spell(self, trainer: int, offer: int) -> dict:
+        return await self._client.train_spell(trainer, offer)
+
+    async def bind_home(self, innkeeper: int) -> dict:
+        return await self._client.bind_home(innkeeper)
+
+    def talents(self) -> dict:
+        return self._client.talents()
+
+    async def learn_talent(self, talent: int, rank: int | None = None) -> dict:
+        return await self._client.learn_talent(talent, rank)
+
+    async def confirm_talent_respec(self, trainer: int) -> dict:
+        return await self._client.confirm_talent_respec(trainer)
+
+    async def mailbox(self, guid: int) -> dict:
+        return await self._client.mailbox(guid)
+
+    async def send_mail(
+        self,
+        mailbox: int,
+        recipient: str,
+        subject: str,
+        body: str,
+        *,
+        money: int = 0,
+        item: int = 0,
+        cod: int = 0,
+    ) -> dict:
+        return await self._client.send_mail(
+            mailbox, recipient, subject, body, money=money, item=item, cod=cod
+        )
+
+    async def read_mail(self, mail: int) -> dict:
+        return await self._client.read_mail(mail)
+
+    async def take_mail_money(self, mail: int) -> dict:
+        return await self._client.take_mail_money(mail)
+
+    async def take_mail_item(self, mail: int) -> dict:
+        return await self._client.take_mail_item(mail)
+
+    async def delete_mail(self, mail: int) -> dict:
+        return await self._client.delete_mail(mail)
+
+    async def return_mail(self, mail: int) -> dict:
+        return await self._client.return_mail(mail)
 
     async def say(self, message: str) -> None:
         await self._client.say(message)

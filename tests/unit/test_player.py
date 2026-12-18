@@ -1,5 +1,8 @@
+import struct
+
 from wowswarm.client.client import HeadlessClient
-from wowswarm.client.objects import Position, WorldObject
+from wowswarm.client.items import PLAYER_INVENTORY_FIELD
+from wowswarm.client.objects import F, Position, WorldObject
 from wowswarm.config import ServerSettings
 from wowswarm.player import PlayerAPI
 
@@ -12,8 +15,15 @@ def test_player_snapshot_and_events_are_detached_from_client_state():
     client.objects.objects[1] = WorldObject(1, "player", position=Position(1, 0, 0))
     client.objects.objects[2] = WorldObject(2, "creature", position=Position(5, 0, 0))
     client.objects.objects[3] = WorldObject(3, "creature", position=Position(15, 0, 0))
+    pants = 0x4000000000000011
+    client.objects.objects[1].fields[PLAYER_INVENTORY_FIELD + 6 * 2] = pants & 0xFFFFFFFF
+    client.objects.objects[1].fields[PLAYER_INVENTORY_FIELD + 6 * 2 + 1] = pants >> 32
+    client.objects.objects[1].fields[F.PLAYER_CHARACTER_POINTS1] = 2
+    client.objects.objects[pants] = WorldObject(pants, "item", {F.OBJECT_ENTRY: 39})
     client.quests[783] = {"objectives": ["Talk to Marshal McBride"]}
     client.dialog = {"quests": [{"quest_id": 783}]}
+    client.home = {"area": "goldshire", "position": {"x": 1, "y": 2, "z": 3}}
+    client.auction_house = {"guid": 2, "house": "stormwind"}
     event = client.journal.record("dialog", dialog=client.dialog)
     client.journal.record("quest_accepted", quest_id=783)
 
@@ -21,14 +31,26 @@ def test_player_snapshot_and_events_are_detached_from_client_state():
     snapshot = player.snapshot(radius=5)
     assert snapshot["character"]["position"] == client.position.rounded()
     assert [int(unit["guid"], 16) for unit in snapshot["nearby"]] == [2]
+    assert snapshot["equipment"][6]["guid"] == "0x4000000000000011"
+    assert snapshot["home"]["area"] == "goldshire"
+    assert snapshot["auction"] == {"guid": 2, "house": "stormwind"}
+    assert snapshot["talent_points"] == {
+        "available_points": 2,
+        "spent_points": 0,
+        "total_points": 2,
+    }
     events = player.events(("dialog",), since=event["t"], until=event["t"])
     assert len(events) == 1
 
     snapshot["quests"][783]["objectives"].clear()
     snapshot["dialog"]["quests"].clear()
     events[0]["dialog"]["quests"].clear()
+    snapshot["home"]["area"] = "changed"
+    snapshot["auction"]["house"] = "changed"
     assert player.snapshot()["quests"][783]["objectives"] == ["Talk to Marshal McBride"]
     assert player.snapshot()["dialog"]["quests"] == [{"quest_id": 783}]
+    assert player.snapshot()["home"]["area"] == "goldshire"
+    assert player.snapshot()["auction"]["house"] == "stormwind"
     assert player.events(("dialog",))[0]["dialog"]["quests"] == [{"quest_id": 783}]
 
 
@@ -41,3 +63,54 @@ def test_player_api_exposes_local_speech_only():
     player = PlayerAPI(client)
     assert [event["chat_type"] for event in player.events(("chat",))] == ["say", "monster_say"]
     assert [event["kind"] for event in player.events()] == ["chat", "chat", "party_invite"]
+
+
+def test_player_spellbook_reads_static_client_metadata_from_the_data_dir(tmp_path, monkeypatch):
+    monkeypatch.delenv("WOWSWARM_SPELL_DBC", raising=False)
+    path = tmp_path / "mangosd/extracted-data/5875/dbc/Spell.dbc"
+    path.parent.mkdir(parents=True)
+    strings = bytearray(b"\0")
+
+    def string_offset(text):
+        offset = len(strings)
+        strings.extend(text.encode() + b"\0")
+        return offset
+
+    row = [0] * 139
+    row[0] = 78
+    row[120] = string_offset("Heroic Strike")
+    row[129] = string_offset("Rank 1")
+    row[138] = string_offset("A strong attack.")
+    row[31] = 1
+    row[32] = 15
+    path.write_bytes(
+        struct.pack("<4s4I", b"WDBC", 1, 139, 139 * 4, len(strings))
+        + struct.pack("<139I", *row)
+        + strings
+    )
+
+    client = HeadlessClient(ServerSettings(data_dir=str(tmp_path)), "test", "test")
+    client.spells = {999, 78}
+    player = PlayerAPI(client)
+
+    assert player.spellbook() == [
+        {
+            "id": 78,
+            "name": "Heroic Strike",
+            "rank": "Rank 1",
+            "description": "A strong attack.",
+            "passive": False,
+            "power_type": "rage",
+            "power_cost": 15,
+        },
+        {
+            "id": 999,
+            "name": "",
+            "rank": "",
+            "description": "",
+            "passive": None,
+            "power_type": "",
+            "power_cost": 0,
+        },
+    ]
+    assert player.snapshot()["spellbook"] == player.spellbook()
