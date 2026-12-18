@@ -55,7 +55,7 @@ a time `t`, a `kind`, and data. Current kinds:
 | `unit_changed`, `attack_started`, `attack_stopped`, `melee` | Health/resources/flags and melee combat observed nearby |
 | `cast_started`, `spell_launched`, `spell_damage` | Casting, hits/misses and spell damage observed nearby |
 | `loot_opened`, `loot_removed`, `loot_closed`, `money_looted`, `item_received` | Loot windows, removed slots and received items/money |
-| `item_changed`, `item_use_result` | Inventory stack/charge/durability changes and server-accepted item use |
+| `item_changed`, `item_use_result`, `item_equipped`, `item_unequipped` | Inventory stack/charge/durability changes, accepted item use and equipment moves |
 | `vendor_stock`, `item_bought`, `item_sold`, `item_bought_back` | Observed vendor offers and transaction results |
 | `dialog`, `dialog_closed`, `npc_text`, `questgiver_status`, `quest_info` | NPC dialogue, gossip options and quest text received |
 | `quest_log`, `quest_accepted`, `quest_abandoned` | This character's quest log and confirmed changes |
@@ -364,6 +364,17 @@ zero-based slot. The client exposes GUIDs and counts rather than raw slots.
 `await client.destroy_item(guid, count=None)` resolves the item to a backpack or
 equipped-bag slot and sends `CMSG_DESTROYITEM`; it refuses equipped items and
 waits for the observed item removal or stack reduction.
+
+`client.equipment` returns the 19 equipment slots in normal paperdoll order,
+with `slot`, `slot_name`, GUID, entry, stack count, durability and any received
+item metadata. `await client.equip_item(item_guid, slot=None)` equips a carried
+item. Without a slot it sends `CMSG_AUTOEQUIP_ITEM` and waits for the server to
+choose the destination; with a slot it sends `CMSG_SWAP_ITEM` to that exact
+equipment position. `await client.unequip_item(item_guid)` moves an equipped item
+into the first empty backpack slot, or into an empty slot in an equipped bag
+when the backpack is full. Equipment moves wait for the server's item-position
+update and return failures such as `item_cant_be_equipped`.
+
 `await client.sell_item(guid, vendor=None, count=None)` sends `CMSG_SELL_ITEM` with the vendor and item
 GUIDs. When `vendor` is omitted it chooses the nearest visible creature marked by
 the server's vendor NPC flag. The client accepts both error responses and a
@@ -441,6 +452,19 @@ spellbook rows and zero balance before teardown removes the account.
 
 ```sh
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_trainer.py
+```
+
+### Phase 1 equipment baseline
+
+The equipment baseline uses a fresh human warrior's normal starting gear. The
+script unequips `Recruit's Pants`, confirms the server rejects placing them in
+the head slot, equips them back automatically, then unequips and explicitly
+equips the `Worn Wooden Shield` in the off-hand slot. The test verifies each
+intermediate equipment position in the saved server database. It injects no
+money or items and removes the disposable character at teardown.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_equipment.py
 ```
 
 ## Parties and raid targets (M2)

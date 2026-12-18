@@ -44,6 +44,8 @@ CMSG_AUTH_SESSION = 0x1ED
 CMSG_SET_ACTIVE_MOVER = 0x26A
 CMSG_COMPLETE_CINEMATIC = 0x0FC
 CMSG_USE_ITEM = 0x0AB
+CMSG_AUTOEQUIP_ITEM = 0x10A
+CMSG_SWAP_ITEM = 0x10C
 CMSG_DESTROYITEM = 0x111
 CMSG_GROUP_INVITE = 0x06E
 CMSG_GROUP_ACCEPT = 0x072
@@ -180,6 +182,14 @@ def use_item(
 def destroy_item(bag_index: int, bag_slot: int, amount: int = 1) -> bytes:
     # 1.12 sends six bytes; the trailing three fields are reserved zeroes.
     return struct.pack("<BBBBBB", bag_index, bag_slot, amount, 0, 0, 0)
+
+
+def auto_equip_item(bag_index: int, bag_slot: int) -> bytes:
+    return struct.pack("<BB", bag_index, bag_slot)
+
+
+def swap_item(dest_bag: int, dest_slot: int, src_bag: int, src_slot: int) -> bytes:
+    return struct.pack("<BBBB", dest_bag, dest_slot, src_bag, src_slot)
 
 
 def sell_item(vendor: int, item: int, amount: int = 1) -> bytes:

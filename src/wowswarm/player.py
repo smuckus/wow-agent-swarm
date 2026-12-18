@@ -31,6 +31,7 @@ class PlayerAPI:
             "quest_log": client.quest_log,
             "party": client.party,
             "inventory": client.carried_inventory,
+            "equipment": client.equipment,
             "buyback": client.buyback,
         }
 
@@ -106,6 +107,12 @@ class PlayerAPI:
 
     async def buyback_item(self, item: int, vendor: int) -> dict:
         return await self._client.buyback_item(item, vendor)
+
+    async def equip_item(self, item: int, slot: int | None = None) -> dict:
+        return await self._client.equip_item(item, slot)
+
+    async def unequip_item(self, item: int) -> dict:
+        return await self._client.unequip_item(item)
 
     def spellbook(self) -> list[dict]:
         return describe_spells(list(self._client.spells), data_dir=self._client.settings.data_dir)
