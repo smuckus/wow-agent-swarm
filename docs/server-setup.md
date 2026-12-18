@@ -119,6 +119,20 @@ in `tests/conftest.py` give each test:
 They skip when no server is reachable, so CI (which has no game data yet) runs
 only the lint and unit tests.
 
+### Long gameplay scenarios
+
+Pass `--long-scenarios` to run multi-stage live scenarios. They are skipped
+during ordinary pytest runs. For example, this runs *The Stolen Journal*
+against a configured realm.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_stolen_journal.py
+```
+
+The scenario starts a level-5 dwarf paladin outside the cave with its
+prerequisite quests complete and the journal quest active. She fights in and
+out, loots Grik'nir's journal, and claims the reward from Grelin Whitebeard.
+
 ### Keep tests economically neutral (R28)
 
 Setup money and items belong only to disposable test characters and must be

@@ -32,6 +32,7 @@ packages = ["src/wowswarm"]
 testpaths = ["tests"]
 markers = [
     "server: needs a running server (scripts/server up); skipped when none is reachable unless WOWSWARM_REQUIRE_SERVER=1",
+    "long_scenario: multi-stage gameplay scenario, enabled by --long-scenarios",
 ]
 # Tests run on 8 workers (pytest-xdist): server tests mostly wait on the game, and each
 # uses its own accounts and characters. `-n 0` runs them one at a time.

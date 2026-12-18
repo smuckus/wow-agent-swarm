@@ -46,8 +46,10 @@ class PlayerAPI:
             ]
         )
 
-    async def move_to(self, x: float, y: float, z: float) -> dict:
-        return await self._client.move_to(x, y, z)
+    async def move_to(
+        self, x: float, y: float, z: float, *, max_yards: float | None = None
+    ) -> dict:
+        return await self._client.move_to(x, y, z, max_yards=max_yards)
 
     async def face(self, guid: int) -> dict:
         return await self._client.face(guid)
@@ -55,7 +57,7 @@ class PlayerAPI:
     async def attack(self, guid: int) -> dict:
         return await self._client.attack(guid)
 
-    async def cast(self, spell: int, guid: int) -> dict:
+    async def cast(self, spell: int, guid: int | None = None) -> dict:
         return await self._client.cast(spell, guid)
 
     async def loot(self, guid: int) -> dict:
