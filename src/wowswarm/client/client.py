@@ -313,6 +313,7 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         self._movement_flags = 0
         self._last_movement_at = -math.inf
         self._move_interrupted = False
+        self._vendor_inventory = None
         self._reset_gameplay_observations()
         self._reset_quest_observations()
         self._reset_mail_observations()

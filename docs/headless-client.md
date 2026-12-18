@@ -55,6 +55,7 @@ a time `t`, a `kind`, and data. Current kinds:
 | `cast_started`, `spell_launched`, `spell_damage` | Casting, hits/misses and spell damage observed nearby |
 | `loot_opened`, `loot_removed`, `loot_closed`, `money_looted`, `item_received` | Loot windows, removed slots and received items/money |
 | `item_changed`, `item_use_result` | Inventory stack/charge/durability changes and server-accepted item use |
+| `vendor_stock`, `item_bought`, `item_sold` | Observed vendor offers and purchase or sale results |
 | `dialog`, `dialog_closed`, `npc_text`, `questgiver_status`, `quest_info` | NPC dialogue, gossip options and quest text received |
 | `quest_log`, `quest_accepted`, `quest_abandoned` | This character's quest log and confirmed changes |
 | `quest_kill`, `quest_item`, `quest_complete`, `quest_failed`, `quest_rewarded`, `xp_gained` | Objective credit, completion, failures and rewards |
@@ -225,8 +226,8 @@ await client.abandon_quest(quest_id)  # removes an active quest
 `talk_to` opens the server's gossip, quest list, quest details, required-items
 or reward screen. Gossip includes its text variants and visible `options`;
 `select_gossip(npc_guid, option_id, code=None)` selects a received option that
-leads to another dialogue screen. Vendor and trainer transactions are not
-implemented. `quest_status(npc_guid)` queries the NPC's quest marker. NPCs
+leads to another dialogue screen. Merchant stock and transactions use the vendor
+controls described below. `quest_status(npc_guid)` queries the NPC's quest marker. NPCs
 must be visible, and interactions still require the game's normal range.
 Quest-giving game objects use the normal game-object interaction packet.
 The result includes both the server status and a normal-client marker name such
@@ -385,6 +386,26 @@ name, quality, type, level requirements and display ID. This metadata is derived
 only from server replies (R4). `client.inventory_view` arranges the observed
 equipment, backpack and equipped-bag slots for dashboard telemetry;
 `client.inventory` keeps the owned item list and GUIDs.
+
+### Phase 1 vendor baseline
+
+`PlayerAPI.list_vendor_stock(vendor)` opens a visible merchant within 5 yards.
+Each row includes the item entry, name when received, available stock, copper
+price per bundle, and bundle size. Unlimited stock is represented by `None`.
+`buy_item(vendor, entry, bundles=1)` buys from the open catalogue and returns
+the server-confirmed item count. Use `sell_item(item_guid, vendor, count=None)`
+to sell a carried stack or part of a stack. The player snapshot exposes copper
+and the items currently equipped or in the character's bags.
+
+The baseline buys one bundle of water from Brother Danil, receives a server
+rejection when attempting a second purchase without funds, then sells the
+bundle. The test verifies the saved balance and inventory after both
+transactions. The disposable-account fixture gives the character 25 copper
+for the purchase and removes the resale proceeds at teardown.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_vendor.py
+```
 
 ## Parties and raid targets (M2)
 

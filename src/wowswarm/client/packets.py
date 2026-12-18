@@ -51,7 +51,9 @@ CMSG_GROUP_DECLINE = 0x073
 CMSG_REQUEST_PARTY_MEMBER_STATS = 0x27F
 MSG_RAID_TARGET_UPDATE = 0x321
 CMSG_AUTOSTORE_LOOT_ITEM = 0x108
+CMSG_LIST_INVENTORY = 0x19E
 CMSG_SELL_ITEM = 0x1A0
+CMSG_BUY_ITEM = 0x1A2
 CMSG_REPAIR_ITEM = 0x2A8
 CMSG_CAST_SPELL = 0x12E
 CMSG_SET_SELECTION = 0x13D
@@ -179,6 +181,10 @@ def destroy_item(bag_index: int, bag_slot: int, amount: int = 1) -> bytes:
 
 def sell_item(vendor: int, item: int, amount: int = 1) -> bytes:
     return struct.pack("<QQB", vendor, item, amount)
+
+
+def buy_item(vendor: int, item: int, bundles: int = 1) -> bytes:
+    return struct.pack("<QIBB", vendor, item, bundles, 0)
 
 
 def repair_item(vendor: int, item: int = 0) -> bytes:
