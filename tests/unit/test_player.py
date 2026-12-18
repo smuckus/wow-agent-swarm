@@ -18,6 +18,7 @@ def test_player_snapshot_and_events_are_detached_from_client_state():
     pants = 0x4000000000000011
     client.objects.objects[1].fields[PLAYER_INVENTORY_FIELD + 6 * 2] = pants & 0xFFFFFFFF
     client.objects.objects[1].fields[PLAYER_INVENTORY_FIELD + 6 * 2 + 1] = pants >> 32
+    client.objects.objects[1].fields[F.PLAYER_CHARACTER_POINTS1] = 2
     client.objects.objects[pants] = WorldObject(pants, "item", {F.OBJECT_ENTRY: 39})
     client.quests[783] = {"objectives": ["Talk to Marshal McBride"]}
     client.dialog = {"quests": [{"quest_id": 783}]}
@@ -31,6 +32,11 @@ def test_player_snapshot_and_events_are_detached_from_client_state():
     assert [int(unit["guid"], 16) for unit in snapshot["nearby"]] == [2]
     assert snapshot["equipment"][6]["guid"] == "0x4000000000000011"
     assert snapshot["home"]["area"] == "goldshire"
+    assert snapshot["talent_points"] == {
+        "available_points": 2,
+        "spent_points": 0,
+        "total_points": 2,
+    }
     events = player.events(("dialog",), since=event["t"], until=event["t"])
     assert len(events) == 1
 

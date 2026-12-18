@@ -18,6 +18,7 @@ QUEST_LOG_SLOTS = 20
 QUEST_LOG_STRIDE = 3
 DIALOG_KINDS = {
     "SMSG_GOSSIP_MESSAGE": "gossip",
+    "MSG_TALENT_WIPE_CONFIRM_Server": "talent_wipe_confirm",
     "SMSG_QUESTGIVER_QUEST_LIST": "quest_list",
     "SMSG_QUESTGIVER_QUEST_DETAILS": "quest_details",
     "SMSG_QUESTGIVER_REQUEST_ITEMS": "request_items",
@@ -357,7 +358,7 @@ class QuestMixin:
 
     @staticmethod
     def _dialog_guid(m):
-        return getattr(m, "guid", getattr(m, "npc", None))
+        return getattr(m, "guid", getattr(m, "npc", getattr(m, "wiping_npc", None)))
 
     def _is_dialog_reply(self, p, guid):
         return p.name in DIALOG_KINDS and self._dialog_guid(p.message) == guid
@@ -577,6 +578,9 @@ class QuestMixin:
         data["guid"] = data.pop("npc", data.get("guid"))
         if kind == "gossip":
             data["options"] = data.pop("gossips")
+        elif kind == "talent_wipe_confirm":
+            data["guid"] = data.pop("wiping_npc")
+            data["cost"] = data.pop("cost_in_copper")
         return {"kind": kind, **data}
 
     def _set_dialog(self, kind, m):
@@ -598,6 +602,9 @@ class QuestMixin:
 
     def _on_SMSG_GOSSIP_MESSAGE(self, m):
         self._set_dialog("gossip", m)
+
+    def _on_MSG_TALENT_WIPE_CONFIRM_Server(self, m):
+        self._set_dialog("talent_wipe_confirm", m)
 
     def _on_SMSG_NPC_TEXT_UPDATE(self, m):
         self.npc_texts[m.text_id] = observation(m.texts)

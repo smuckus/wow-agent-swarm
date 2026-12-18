@@ -57,6 +57,7 @@ a time `t`, a `kind`, and data. Current kinds:
 | `loot_opened`, `loot_removed`, `loot_closed`, `money_looted`, `item_received` | Loot windows, removed slots and received items/money |
 | `item_changed`, `item_use_result`, `item_equipped`, `item_unequipped` | Inventory stack/charge/durability changes, accepted item use and equipment moves |
 | `bindpoint`, `player_bound`, `home_bound` | Home bind location, confirming innkeeper and completed bind action |
+| `talent_learned`, `talent_reset` | A learned talent rank or completed class-trainer respec |
 | `vendor_stock`, `item_bought`, `item_sold`, `item_bought_back` | Observed vendor offers and transaction results |
 | `dialog`, `dialog_closed`, `npc_text`, `questgiver_status`, `quest_info` | NPC dialogue, gossip options and quest text received |
 | `quest_log`, `quest_accepted`, `quest_abandoned` | This character's quest log and confirmed changes |
@@ -490,6 +491,38 @@ money or items are injected, and teardown removes the account.
 
 ```sh
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_hearthstone.py
+```
+
+### Phase 1 talent baseline
+
+`PlayerAPI.talents()` reads the local 1.12.1 `Talent.dbc`, `TalentTab.dbc` and
+`Spell.dbc` files and returns the character class's observed talent trees. The
+result includes available, spent and total talent points; each tab's spent
+points; and every talent's tier, column, current rank, maximum rank, rank spell
+IDs, effects, prerequisites, required points in the tree and current
+`can_learn`/`blocked_reasons` state. `snapshot()["talent_points"]` provides the
+small available/spent/total summary for polling loops.
+
+`PlayerAPI.learn_talent(talent, rank=None)` requests the next rank through
+`CMSG_LEARN_TALENT`, waits for the corresponding `SMSG_LEARNED_SPELL`, and
+reports the updated available points. Client-side prerequisite checks come from
+the static client data and the spellbook the server supplied; the server remains
+authoritative for the actual purchase.
+
+Choosing the class trainer's unlearn option through `talk_to` and
+`select_gossip` returns a `talent_wipe_confirm` screen with the server-quoted
+copper cost. `PlayerAPI.confirm_talent_respec(trainer)` sends
+`MSG_TALENT_WIPE_CONFIRM` and waits for the server to restore the free talent
+points, then removes the known talent rank spells from the local spellbook.
+
+Two live baselines cover this flow. A disposable level-10 warrior spends its
+earned point on Improved Heroic Strike and verifies the saved spell row. A
+second warrior, funded with exactly the 1-gold respec fee, spends a point and
+respecs at Lyria Du Lac; the normal server sink consumes the fee, the talent is
+removed, and the point returns. Both accounts are deleted at teardown.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_talents.py
 ```
 
 ## Parties and raid targets (M2)
