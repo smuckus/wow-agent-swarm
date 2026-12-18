@@ -21,6 +21,7 @@ A successful agent starts with only the controls and knowledge a new player has,
 - **R4. Information boundary:** an agent knows only what its own client receives from the server. It never sees server internals, other agents' state, or observer and dashboard data.
 - **R5. Communication:** agents talk to each other only through **/say** and **in-game mail**. Whisper, guild chat, party chat and other channels are unavailable.
   - **R5a. Parties are a game mechanic, not a channel:** agents may form parties for group content, but only in person. An agent can invite only a player its client currently sees within /say range, never by name. Invitations from outside that range are automatically declined. Party members' health, position and zone are visible only within the client's visibility range, like any other unit. Raid target icons apply only to visible units. No server-side matchmaking exists.
+  - **R5b. Social observation and coordination:** The client exposes visible players and /say messages as first-class observations (R6). Each agent keeps private social memory of players it has observed or communicated with, conversation notes, commitments, mail threads and party history. Social events such as /say heard, a visible player entering range, a party invite, mail arrival or a player interaction wake the agent promptly; waiting and meeting skills keep the character at a rendezvous while the planner responds. A scenario may provide pre-agreed names, rendezvous and shared goals as initial common knowledge; live positions, status and plans come only from the client's observations or in-game communication (R4, R5). No server roster, dashboard state, shared social graph or out-of-band agent channel may be exposed.
 - **R6. Starting knowledge and player-equivalent interface:** agents start with roughly what a new player knows: how to use the controls and observe events. The headless client and policy API must expose the client-observed information and interaction primitives a player gets through the normal game UI:
 
   - character sheet, equipment, inventory and item stats;
@@ -34,6 +35,9 @@ A successful agent starts with only the controls and knowledge a new player has,
   - innkeepers and hearthstones (home binding, rest state, hearthstone use and cooldown);
   - professions and recipes (learning, requirements, crafting and skill-ups);
   - gathering (resource nodes, required profession/tool, gathering, looting, depletion and respawn);
+  - nearby visible players and social units (name, level, class/race, faction, health/power, distance, position, target and combat state);
+  - optional public /who directory results (name, level, class/race and zone only, with no coordinates or private state);
+  - in-person social interactions such as inspect and trade where supported;
   - loot, world interaction and game objects;
   - maps, navigation and discovered locations;
   - party state within client visibility and /say;
@@ -47,6 +51,7 @@ A successful agent starts with only the controls and knowledge a new player has,
 - **R8. Structured persistent memory:** each agent has persistent long-term memory that survives restarts, including:
 
   - a client-grounded world model of discovered locations, NPCs and services, quests, creatures, hazards and routes, with source, confidence and recency;
+  - social memory of players observed or communicated with, conversation notes, commitments, mail threads and party history;
   - parameterized skills with preconditions, expected effects, known failure modes and success/failure history;
   - queryable episodic evidence from the client journal and past policies.
 
@@ -82,7 +87,7 @@ A successful agent starts with only the controls and knowledge a new player has,
 ### 2.7 Control and execution
 
 - **R25. Retrospective perception:** at each model call, an agent can review what its client observed since the previous call. It receives a summary and can query the underlying events in detail. The journal contains only data the client received (R4).
-- **R26. Agent-written control with real-time execution:** the agent controls its character through policies and reusable skills it writes, selects or revises. Movement, targeting, combat, looting, threat response, resting and recovery, and service interactions run continuously at game speed in local controllers and must not wait for an LLM call. LLM planning, reflection and skill synthesis run asynchronously and event-driven: normally about once every 1-2 minutes per agent during active play, with earlier replanning when a skill finishes, blocks or reports needs_replan. Wakeups below 30 seconds are burst targets only when inference batching can sustain them. Inference latency must never leave a character idle in danger; local controllers continue executing or move to a safe state while the planner works. Plans and skills hand back a structured status: done, progress or needs_replan.
+- **R26. Agent-written control with real-time execution:** the agent controls its character through policies and reusable skills it writes, selects or revises. Movement, targeting, combat, looting, threat response, resting and recovery, and service interactions run continuously at game speed in local controllers and must not wait for an LLM call. LLM planning, reflection and skill synthesis run asynchronously and event-driven: normally about once every 1-2 minutes per agent during active play, with earlier replanning when a skill finishes, blocks or reports needs_replan, or when a social event such as a /say message, party invite, mail arrival or visible player needs a response. Wakeups below 30 seconds are burst targets only when inference batching can sustain them. Inference latency must never leave a character idle in danger; local controllers continue executing or move to a safe state while the planner works. Plans and skills hand back a structured status: done, progress or needs_replan.
 - **R27. Debuggable control and clean host boundary:** when a policy or skill ends, the agent learns why (finished, error, timeout or interrupted) and receives its own log output, every failed action with the server's reason, and the observed state change, so it can debug and improve its code. The host and runtime may provide generic mechanics (observation serialization, pathfinding, event handling, API validation, sandboxing and generic safety wake-ups), but must not encode game-specific strategy, quest or NPC interpretation, or goal/plan reconciliation that would otherwise count as agent learning.
 
 ### 2.8 Economic constraints
@@ -142,7 +147,7 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 
 ### Phase 1: Player-equivalent interface and scripted baselines
 
-**Build:** the client and policy API surface required by R6, including services, dialogs, equipment, inventory, trainers, vendors, repair, mailboxes, auction house, flight paths, hearthstones and innkeepers, professions and recipes, gathering, maps, navigation, structured errors and the event journal.
+**Build:** the client and policy API surface required by R6 and R5b, including services, dialogs, equipment, inventory, trainers, vendors, repair, mailboxes, visible players and /say history, party invites, social events, auction house, flight paths, hearthstones and innkeepers, professions and recipes, gathering, maps, navigation, structured errors and the event journal.
 
 **Exit gate:** hand-written Tier 1 policies, with no LLM, reliably:
 
@@ -153,7 +158,7 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 - travel by flight path and set and use a hearthstone at an innkeeper;
 - learn and craft with a profession and gather a resource node;
 - accept, complete and turn in a quest chain with dangerous objectives;
-- form a party in person using /say.
+- discover a known ally at a pre-agreed landmark from nearby-player observations, exchange /say messages, and form a server-verified party in person without GM grouping or dashboard data.
 
 ### Phase 2: Real-time skill runtime and single-agent baseline
 
@@ -189,10 +194,13 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 6. What is the target maximum swarm size beyond five agents?
 7. What monthly budget and hosting provider will satisfy R14-R19?
 8. Which 14B-class general reasoning model and serving stack meet the five-agent quality, latency and VRAM targets on one 4090?
+9. Should agents be allowed to use the normal /who command, which exposes public names, levels, classes and zones, or should discovery rely only on local visibility and pre-agreed rendezvous?
+10. Which social responses need a fast local or small-model path rather than waiting for the full planner?
 
 ## 6. Risks and constraints
 
 - **Interface gaps masquerade as agent failure:** a headless agent cannot discover actions or information the client does not expose. Validate every capability with a Tier 1 baseline before evaluating an LLM (R6, R22).
+- **Social isolation masquerades as model failure:** agents separated by geography and strict visibility rules cannot coordinate without a fair in-world rendezvous and a first-class social observation layer. Validate social scenarios with scripted Tier 1 tests before evaluating an LLM (R5b, R22).
 - **Model latency versus real-time play:** shared inference can take seconds to tens of seconds. Survival and service interactions must run locally, and planner responsiveness must not determine whether the character lives (R26).
 - **Small-model limitations:** open-weight models may struggle with long-horizon planning and code synthesis. On one 4090, a 14B Q4 model is the practical concurrent envelope for five agents; if it fails quality gates, improve decomposition, memory and skills or add GPU capacity rather than assuming a 32B or 70B model fits.
 - **Confounded learning:** pretrained WoW knowledge and developer interventions can mimic learning. Compare fresh and experienced agents with frozen code, held-out tasks and recorded interventions (R22).
