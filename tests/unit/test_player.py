@@ -1,7 +1,8 @@
 import struct
 
 from wowswarm.client.client import HeadlessClient
-from wowswarm.client.objects import Position, WorldObject
+from wowswarm.client.items import PLAYER_INVENTORY_FIELD
+from wowswarm.client.objects import F, Position, WorldObject
 from wowswarm.config import ServerSettings
 from wowswarm.player import PlayerAPI
 
@@ -14,6 +15,10 @@ def test_player_snapshot_and_events_are_detached_from_client_state():
     client.objects.objects[1] = WorldObject(1, "player", position=Position(1, 0, 0))
     client.objects.objects[2] = WorldObject(2, "creature", position=Position(5, 0, 0))
     client.objects.objects[3] = WorldObject(3, "creature", position=Position(15, 0, 0))
+    pants = 0x4000000000000011
+    client.objects.objects[1].fields[PLAYER_INVENTORY_FIELD + 6 * 2] = pants & 0xFFFFFFFF
+    client.objects.objects[1].fields[PLAYER_INVENTORY_FIELD + 6 * 2 + 1] = pants >> 32
+    client.objects.objects[pants] = WorldObject(pants, "item", {F.OBJECT_ENTRY: 39})
     client.quests[783] = {"objectives": ["Talk to Marshal McBride"]}
     client.dialog = {"quests": [{"quest_id": 783}]}
     event = client.journal.record("dialog", dialog=client.dialog)
@@ -23,6 +28,7 @@ def test_player_snapshot_and_events_are_detached_from_client_state():
     snapshot = player.snapshot(radius=5)
     assert snapshot["character"]["position"] == client.position.rounded()
     assert [int(unit["guid"], 16) for unit in snapshot["nearby"]] == [2]
+    assert snapshot["equipment"][6]["guid"] == "0x4000000000000011"
     events = player.events(("dialog",), since=event["t"], until=event["t"])
     assert len(events) == 1
 
