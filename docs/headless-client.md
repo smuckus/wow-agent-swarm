@@ -65,6 +65,7 @@ a time `t`, a `kind`, and data. Current kinds:
 | `road_started`, `road_finished`, `road_failed` | Local or destination-directed road travel outcomes |
 | `vendor_stock`, `item_bought`, `item_sold`, `item_bought_back` | Observed vendor offers and transaction results |
 | `dialog`, `dialog_closed`, `npc_text`, `questgiver_status`, `quest_info` | NPC dialogue, gossip options and quest text received |
+| `readable_opened`, `page_text` | A readable object opened and the page chain returned by the server |
 | `quest_log`, `quest_accepted`, `quest_abandoned` | This character's quest log and confirmed changes |
 | `quest_kill`, `quest_item`, `quest_complete`, `quest_failed`, `quest_rewarded`, `xp_gained` | Objective credit, completion, failures and rewards |
 | `mail_arrived`, `mail_list`, `mail_sender_identified`, `mail_text`, `mail_read`, `mail_sent`, `mail_result`, `mail_changed` | Mail delivery, inbox/body observations, sends and server-confirmed changes |
@@ -262,13 +263,38 @@ sends it. Acceptance and abandonment wait for the log to actually change;
 reward selection waits for the server's reward notification. Actions return a
 `result`, and failures a `reason`; a server that gives no reply yields `timeout`.
 
+### Readable world objects
+
+The client reads plaques, signs, books and other readable game objects through
+the same messages as the normal UI. A game-object query supplies the object's
+type and template data; readable objects carry their first page ID there. When
+the character is within interaction range, `read_object(guid)` asks the server
+for that observed page. `read_page(page_id)` accepts only page IDs previously
+received from a template or a returned page chain.
+
+```python
+result = await client.read_object(sign_guid)
+result["text"]
+if result["next_page_id"]:
+    next_page = await client.read_page(result["next_page_id"])
+```
+
+A vanilla server normally returns the whole next-page chain from one page
+query. The client caches every received page in `client.page_texts`, records a
+`page_text` journal event for each, and updates `client.readable` to the current
+object and page. Reading is restricted to visible game objects within six yards
+and to page IDs the server has already disclosed to this client; neither the
+client nor the player API queries server templates or page tables directly.
+`PlayerAPI.snapshot()` includes detached `readable` and `page_texts` values, and
+`PlayerAPI.read_object` / `read_page` expose the controls.
+
 ### Phase 1 quest API
 
 `PlayerAPI(client)` wraps a logged-in client for scripted play.
 `snapshot(radius=50)` returns detached data for the character, nearby observed
-objects, current dialog, known quests, and active quest log. The radius limits
-objects the client has already received. Convert the observed hex GUID with
-`int(unit["guid"], 16)` before passing it to an interaction method.
+objects, current dialog and readable page, known quests, and active quest log.
+The radius limits objects the client has already received. Convert the observed
+hex GUID with `int(unit["guid"], 16)` before passing it to an interaction method.
 
 `events(kinds, since=..., until=...)` reads detached entries from the in-memory
 journal. Time filters are inclusive Unix timestamps in seconds. Movement and

@@ -116,6 +116,8 @@ async def parse_body(opcode: int, body: bytes) -> Packet:
             message = await read_xp_gain(reader)
         elif opcode == 0x05D:
             message = await read_quest_info(reader)
+        elif opcode == 0x05F:
+            message = await read_gameobject_query_response(reader)
         elif opcode == 0x239:
             message = await MailResult.read(reader)
         elif opcode in (0x188, 0x18D):
@@ -151,6 +153,47 @@ async def parse_body(opcode: int, body: bytes) -> Packet:
     except Exception as exc:  # generated parsers raise all sorts of errors on bad input
         return Packet(opcode, body, error=f"{type(exc).__name__}: {exc}")
     return Packet(opcode, body, message=message)
+
+
+async def read_gameobject_query_response(reader: asyncio.StreamReader):
+    """Read the 1.12 query reply, including all template data slots.
+
+    The generated vanilla definition stops after six data fields, while the
+    server sends the full game-object data union. Read through EOF so readable
+    page slots beyond the generated prefix remain available to the client.
+    """
+    entry = await wm.read_int(reader, 4)
+    if reader.at_eof():
+        return wm.SMSG_GAMEOBJECT_QUERY_RESPONSE(
+            entry_id=entry,
+            info_type=None,
+            display_id=None,
+            name1=None,
+            name2=None,
+            name3=None,
+            name4=None,
+            name5=None,
+            raw_data=None,
+        )
+    info_type = await wm.read_int(reader, 4)
+    display_id = await wm.read_int(reader, 4)
+    names = [await wm.read_cstring(reader) for _ in range(5)]
+    raw_data = []
+    while not reader.at_eof():
+        raw_data.append(await wm.read_int(reader, 4))
+    if len(raw_data) < 6:
+        raise ValueError("truncated gameobject query response")
+    return wm.SMSG_GAMEOBJECT_QUERY_RESPONSE(
+        entry_id=entry,
+        info_type=info_type,
+        display_id=display_id,
+        name1=names[0],
+        name2=names[1],
+        name3=names[2],
+        name4=names[3],
+        name5=names[4],
+        raw_data=raw_data,
+    )
 
 
 class WorldConnection:
