@@ -34,6 +34,7 @@ class PlayerAPI:
             "equipment": client.equipment,
             "buyback": client.buyback,
             "home": deepcopy(client.home),
+            "talent_points": client.talent_points(),
         }
 
     def events(
@@ -78,6 +79,9 @@ class PlayerAPI:
 
     async def talk_to(self, guid: int) -> dict:
         return await self._client.talk_to(guid)
+
+    async def select_gossip(self, guid: int, option: int, code: str | None = None) -> dict:
+        return await self._client.select_gossip(guid, option, code)
 
     async def quest_details(self, guid: int, quest: int) -> dict:
         return await self._client.quest_details(guid, quest)
@@ -129,6 +133,15 @@ class PlayerAPI:
 
     async def bind_home(self, innkeeper: int) -> dict:
         return await self._client.bind_home(innkeeper)
+
+    def talents(self) -> dict:
+        return self._client.talents()
+
+    async def learn_talent(self, talent: int, rank: int | None = None) -> dict:
+        return await self._client.learn_talent(talent, rank)
+
+    async def confirm_talent_respec(self, trainer: int) -> dict:
+        return await self._client.confirm_talent_respec(trainer)
 
     async def mailbox(self, guid: int) -> dict:
         return await self._client.mailbox(guid)

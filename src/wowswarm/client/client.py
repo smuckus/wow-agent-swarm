@@ -42,6 +42,7 @@ from wowswarm.client.objects import (
 )
 from wowswarm.client.party import PartyMixin
 from wowswarm.client.quests import QuestMixin, questgiver_marker
+from wowswarm.client.talents import TalentMixin
 from wowswarm.client.trainer import TrainerMixin
 from wowswarm.client.world import Packet, WorldConnection
 from wowswarm.config import ServerSettings
@@ -106,7 +107,14 @@ class ClientError(Exception):
 
 
 class HeadlessClient(
-    GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin, TrainerMixin, BindingMixin
+    GameplayMixin,
+    QuestMixin,
+    MailMixin,
+    PartyMixin,
+    ItemMixin,
+    TrainerMixin,
+    BindingMixin,
+    TalentMixin,
 ):
     def __init__(
         self,
