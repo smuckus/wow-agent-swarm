@@ -33,6 +33,7 @@ class PlayerAPI:
             "inventory": client.carried_inventory,
             "equipment": client.equipment,
             "buyback": client.buyback,
+            "home": deepcopy(client.home),
         }
 
     def events(
@@ -114,6 +115,9 @@ class PlayerAPI:
     async def unequip_item(self, item: int) -> dict:
         return await self._client.unequip_item(item)
 
+    async def use_item(self, item: int, target: int | None = None, spell_index: int = 0) -> dict:
+        return await self._client.use_item(item, target, spell_index)
+
     def spellbook(self) -> list[dict]:
         return describe_spells(list(self._client.spells), data_dir=self._client.settings.data_dir)
 
@@ -122,6 +126,9 @@ class PlayerAPI:
 
     async def train_spell(self, trainer: int, offer: int) -> dict:
         return await self._client.train_spell(trainer, offer)
+
+    async def bind_home(self, innkeeper: int) -> dict:
+        return await self._client.bind_home(innkeeper)
 
     async def mailbox(self, guid: int) -> dict:
         return await self._client.mailbox(guid)

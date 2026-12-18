@@ -21,6 +21,7 @@ def test_player_snapshot_and_events_are_detached_from_client_state():
     client.objects.objects[pants] = WorldObject(pants, "item", {F.OBJECT_ENTRY: 39})
     client.quests[783] = {"objectives": ["Talk to Marshal McBride"]}
     client.dialog = {"quests": [{"quest_id": 783}]}
+    client.home = {"area": "goldshire", "position": {"x": 1, "y": 2, "z": 3}}
     event = client.journal.record("dialog", dialog=client.dialog)
     client.journal.record("quest_accepted", quest_id=783)
 
@@ -29,14 +30,17 @@ def test_player_snapshot_and_events_are_detached_from_client_state():
     assert snapshot["character"]["position"] == client.position.rounded()
     assert [int(unit["guid"], 16) for unit in snapshot["nearby"]] == [2]
     assert snapshot["equipment"][6]["guid"] == "0x4000000000000011"
+    assert snapshot["home"]["area"] == "goldshire"
     events = player.events(("dialog",), since=event["t"], until=event["t"])
     assert len(events) == 1
 
     snapshot["quests"][783]["objectives"].clear()
     snapshot["dialog"]["quests"].clear()
     events[0]["dialog"]["quests"].clear()
+    snapshot["home"]["area"] = "changed"
     assert player.snapshot()["quests"][783]["objectives"] == ["Talk to Marshal McBride"]
     assert player.snapshot()["dialog"]["quests"] == [{"quest_id": 783}]
+    assert player.snapshot()["home"]["area"] == "goldshire"
     assert player.events(("dialog",))[0]["dialog"]["quests"] == [{"quest_id": 783}]
 
 
