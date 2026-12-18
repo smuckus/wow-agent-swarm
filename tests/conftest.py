@@ -35,8 +35,22 @@ def settings() -> ServerSettings:
     return ServerSettings.from_env()
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--long-scenarios",
+        action="store_true",
+        help="run the opt-in long gameplay scenarios",
+    )
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    server_items = [item for item in items if item.get_closest_marker("server")]
+    server_items = []
+    long_scenarios = config.getoption("--long-scenarios")
+    for item in items:
+        if item.get_closest_marker("long_scenario") and not long_scenarios:
+            item.add_marker(pytest.mark.skip(reason="use --long-scenarios"))
+        elif item.get_closest_marker("server"):
+            server_items.append(item)
     if not server_items:
         return
     s = ServerSettings.from_env()
