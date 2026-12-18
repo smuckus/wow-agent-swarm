@@ -54,6 +54,7 @@ CMSG_AUTOSTORE_LOOT_ITEM = 0x108
 CMSG_LIST_INVENTORY = 0x19E
 CMSG_SELL_ITEM = 0x1A0
 CMSG_BUY_ITEM = 0x1A2
+CMSG_BUYBACK_ITEM = 0x290
 CMSG_REPAIR_ITEM = 0x2A8
 CMSG_CAST_SPELL = 0x12E
 CMSG_SET_SELECTION = 0x13D
@@ -185,6 +186,10 @@ def sell_item(vendor: int, item: int, amount: int = 1) -> bytes:
 
 def buy_item(vendor: int, item: int, bundles: int = 1) -> bytes:
     return struct.pack("<QIBB", vendor, item, bundles, 0)
+
+
+def buyback_item(vendor: int, slot: int) -> bytes:
+    return struct.pack("<QI", vendor, slot)
 
 
 def repair_item(vendor: int, item: int = 0) -> bytes:

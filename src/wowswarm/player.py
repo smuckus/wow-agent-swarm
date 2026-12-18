@@ -29,6 +29,7 @@ class PlayerAPI:
             "quest_log": client.quest_log,
             "party": client.party,
             "inventory": client.carried_inventory,
+            "buyback": client.buyback,
         }
 
     def events(
@@ -100,6 +101,9 @@ class PlayerAPI:
 
     async def sell_item(self, item: int, vendor: int, count: int | None = None) -> dict:
         return await self._client.sell_item(item, vendor, count)
+
+    async def buyback_item(self, item: int, vendor: int) -> dict:
+        return await self._client.buyback_item(item, vendor)
 
     async def say(self, message: str) -> None:
         await self._client.say(message)

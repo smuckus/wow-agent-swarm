@@ -1,4 +1,4 @@
-"""Buy and sell an ordinary vendor bundle on a disposable account."""
+"""Buy, sell, and buy back an ordinary vendor bundle on disposable accounts."""
 
 import asyncio
 
@@ -45,7 +45,8 @@ async def purchase_water(player: PlayerAPI) -> tuple[int, dict]:
     return guid, stack
 
 
-def test_vendor_purchase_and_sale_baseline(world, db, eventually, saveall):
+@pytest.mark.parametrize("sold_count", [2, 5], ids=["split-stack", "whole-stack"])
+def test_vendor_purchase_sale_and_buyback_baseline(world, db, eventually, saveall, sold_count):
     def prepare(name):
         eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
         # Fund exactly one bundle. All value stays on this disposable account.
@@ -77,22 +78,43 @@ def test_vendor_purchase_and_sale_baseline(world, db, eventually, saveall):
             before=saveall,
         )
 
-        sold = await player.sell_item(int(stack["guid"], 16), vendor)
-        assert sold["result"] == "sold" and sold["count"] == 5, sold
+        sold = await player.sell_item(int(stack["guid"], 16), vendor, count=sold_count)
+        assert sold["result"] == "sold" and sold["count"] == sold_count, sold
         await asyncio.to_thread(
             eventually,
             "characters",
             saved_state,
             client.character.name,
-            check=lambda rows: rows == [{"money": 5, "water": 0}],
+            check=lambda rows: rows == [{"money": sold_count, "water": 5 - sold_count}],
             before=saveall,
         )
-        assert water_stack(player) is None
-        assert player.snapshot()["character"]["money"] == 5
-        assert [event["kind"] for event in player.events(("item_bought", "item_sold"))] == [
-            "item_bought",
-            "item_sold",
-        ]
+        snapshot = player.snapshot()
+        assert snapshot["character"]["money"] == sold_count
+        (offer,) = snapshot["buyback"]
+        assert (offer["entry"], offer["count"], offer["price"]) == (159, sold_count, sold_count)
+
+        returned = await player.buyback_item(int(offer["guid"], 16), vendor)
+        assert returned["result"] == "bought_back" and returned["count"] == sold_count, returned
+        assert returned["money_spent"] == sold_count
+        assert not player.snapshot()["buyback"]
+        assert water_stack(player)["count"] == 5
+        await asyncio.to_thread(
+            eventually,
+            "characters",
+            saved_state,
+            client.character.name,
+            check=lambda rows: rows == [{"money": 0, "water": 5}],
+            before=saveall,
+        )
+        assert await player.buyback_item(int(offer["guid"], 16), vendor) == {
+            "result": "failed",
+            "reason": "item_not_in_buyback",
+            "item": offer["guid"],
+        }
+        assert [
+            event["kind"]
+            for event in player.events(("item_bought", "item_sold", "item_bought_back"))
+        ] == ["item_bought", "item_sold", "item_bought_back"]
         assert not player.events(("unparsed", "client_error"))
 
     world(scenario)

@@ -29,6 +29,10 @@ CONTAINER_NUM_SLOTS = int(F.CONTAINER_NUM_SLOTS)
 CONTAINER_FIRST_SLOT = int(F.CONTAINER_SLOT_1)
 MAX_BAG_SLOTS = 64
 MAX_ITEM_SPELL_SLOTS = 5
+BUYBACK_SLOT_COUNT = 12
+BUYBACK_ITEM_FIELD = int(F.PLAYER_FIELD_INV_VENDOR_BUYBACK_1)
+BUYBACK_PRICE_FIELD = int(F.PLAYER_FIELD_BUYBACK_PRICE_1)
+FIRST_BUYBACK_SLOT = wm.BuybackSlot.SLOT1.value
 ITEM_QUALITIES = frozenset({"poor", "normal", "uncommon", "rare", "epic", "legendary", "artifact"})
 ITEM_CLASSES = {
     0: "Consumable",
@@ -823,6 +827,92 @@ class ItemMixin:
                 }
             finally:
                 unsubscribe()
+
+    def _buyback_slots(self) -> dict[int, int]:
+        me = self.me
+        if me is None:
+            return {}
+        return {
+            guid: index
+            for index in range(BUYBACK_SLOT_COUNT)
+            if (guid := self._item_field_guid(me, BUYBACK_ITEM_FIELD + index * 2))
+        }
+
+    @property
+    def buyback(self) -> list[dict]:
+        """Previously sold items and prices reported in this character's buyback fields."""
+        me = self.me
+        if me is None:
+            return []
+        items = []
+        for guid, index in self._buyback_slots().items():
+            if item := self._slot_item(guid):
+                items.append(
+                    {
+                        **item,
+                        "guid": guid_text(guid),
+                        "price": me.fields.get(BUYBACK_PRICE_FIELD + index, 0),
+                    }
+                )
+        return items
+
+    async def buyback_item(self, item: int, vendor: int) -> dict:
+        """Repurchase a sold stack by its observed buyback GUID."""
+        async with self._actions:
+            action = "buyback_item"
+            _, error = self._resolve_vendor(vendor, action)
+            if error is not None:
+                return error
+            index = self._buyback_slots().get(item)
+            sold = self._slot_item(item)
+            if index is None or sold is None:
+                return self._failure(action, "item_not_in_buyback", item=guid_text(item))
+            if self.conn is None:
+                return self._failure(action, "not_connected")
+
+            entry = sold["entry"]
+            count = sold["count"]
+
+            def carried_count() -> int:
+                return sum(
+                    stack["count"] for stack in self.carried_inventory if stack["entry"] == entry
+                )
+
+            before = carried_count()
+            price = self.me.fields.get(BUYBACK_PRICE_FIELD + index, 0)
+
+            def completed_or_failed(packet) -> bool:
+                if packet.name == "SMSG_BUY_FAILED":
+                    return packet.message.guid in (0, vendor) and packet.message.item in (0, entry)
+                if packet.name == "SMSG_SELL_ITEM":
+                    return packet.message.guid in (0, vendor) and packet.message.item == 0
+                if packet.name == "SMSG_INVENTORY_CHANGE_FAILURE":
+                    return True
+                return item not in self._buyback_slots() and carried_count() >= before + count
+
+            restored = await self._game_request(
+                action,
+                packets.CMSG_BUYBACK_ITEM,
+                packets.buyback_item(vendor, FIRST_BUYBACK_SLOT + index),
+                completed_or_failed,
+                vendor=guid_text(vendor),
+                item=guid_text(item),
+            )
+            if restored is None:
+                return self._failure(action, "timeout", entry=entry)
+            if restored.name == "SMSG_SELL_ITEM":
+                return self._failure(action, restored.message.reason, entry=entry)
+            if restored.name in ("SMSG_BUY_FAILED", "SMSG_INVENTORY_CHANGE_FAILURE"):
+                return self._failure(action, reason_name(restored.message.result), entry=entry)
+            purchase = {
+                "vendor": guid_text(vendor),
+                "item": guid_text(item),
+                "entry": entry,
+                "count": count,
+                "money_spent": price,
+            }
+            self.journal.record("item_bought_back", **purchase)
+            return {"result": "bought_back", **purchase}
 
     def _resolve_repair_vendor(
         self, vendor: int | None, action: str
