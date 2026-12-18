@@ -27,6 +27,8 @@ real-time skill contracts rather than porting the deleted controller.
   server-verified tests.
 - [docs/headless-client.md](docs/headless-client.md) — the retained protocol
   client and its observations and actions.
+- [docs/game-manual.md](docs/game-manual.md) — the version-locked 1.12.1
+  mechanics reference and its search/get interface.
 - [docs/dashboard.md](docs/dashboard.md) — the character telemetry dashboard.
 - [docs/viewer.md](docs/viewer.md) — the graphical GM viewer bridge and addon.
 - [docs/cloud-deployment.md](docs/cloud-deployment.md) — provider-neutral

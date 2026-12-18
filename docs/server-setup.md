@@ -145,6 +145,15 @@ checks the final saved position without changing money or inventory.
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_readable_objects.py
 ```
 
+The game-manual scenario resolves the documented consumable-stack and
+Hearthstone rules through the static manual, then verifies the 10-second cast,
+teleport home, saved home bind and approximately 60-minute server cooldown on
+a disposable character:
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_game_manual.py
+```
+
 The road baseline also uses `--long-scenarios` because its five characters follow
 five distinct adjacent-zone routes of up to roughly 5,200 yards, each starting
 and ending at a different innkeeper. See `docs/headless-client.md` for its
