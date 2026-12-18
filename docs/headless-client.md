@@ -249,6 +249,29 @@ sends it. Acceptance and abandonment wait for the log to actually change;
 reward selection waits for the server's reward notification. Actions return a
 `result`, and failures a `reason`; a server that gives no reply yields `timeout`.
 
+### Phase 1 quest API
+
+`PlayerAPI(client)` wraps a logged-in client for scripted play.
+`snapshot(radius=50)` returns detached data for the character, nearby observed
+objects, current dialog, known quests, and active quest log. The radius limits
+objects the client has already received. Nearby object GUIDs are hex strings;
+pass `int(unit["guid"], 16)` to interaction methods.
+
+`events(kinds, since=..., until=...)` reads detached entries from the in-memory
+journal. Time filters are inclusive Unix timestamps in seconds. Movement and
+quest actions use the client's structured results, including failure reasons.
+
+Run the Northshire delivery baseline against the local server with the setup
+in [server-setup.md](server-setup.md).
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_quests.py::test_northshire_delivery_baseline
+```
+
+The script observes and controls a fresh character through `PlayerAPI`. The
+test fixture verifies the saved quest reward and XP and deletes the account
+afterward.
+
 ## Mail (M2)
 
 Mail is available at a visible mailbox (`gameobject_type == 19`) within five

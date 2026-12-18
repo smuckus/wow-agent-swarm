@@ -5,6 +5,7 @@ import asyncio
 import pytest
 
 from wowswarm.client.quests import questgiver_marker
+from wowswarm.player import PlayerAPI
 
 pytestmark = pytest.mark.server
 
@@ -23,37 +24,61 @@ async def approach(client, entry):
     return npc.guid
 
 
-def test_delivery_quest_is_discovered_accepted_and_rewarded(world, gm, eventually):
+async def approach_visible_npc(player: PlayerAPI, name: str) -> int:
+    async with asyncio.timeout(10):
+        while True:
+            nearby = player.snapshot(radius=100)["nearby"]
+            npc = next(
+                (
+                    unit
+                    for unit in nearby
+                    if unit["type"] == "creature" and unit.get("name") == name
+                ),
+                None,
+            )
+            if npc is not None:
+                break
+            await asyncio.sleep(0.1)
+    pos = npc["position"]
+    move = await player.move_to(pos["x"], pos["y"], pos["z"])
+    assert move["result"] == "arrived", move
+    return int(npc["guid"], 16)
+
+
+async def northshire_delivery(player: PlayerAPI) -> dict:
+    """Play A Threat Within using the player API and Northshire scenario knowledge."""
+    willem = await approach_visible_npc(player, "Deputy Willem")
+    opened = await player.talk_to(willem)
+    assert opened["result"] == "opened", opened
+    quest = next(
+        q["quest_id"]
+        for q in player.snapshot()["quests"].values()
+        if q["title"] == "A Threat Within"
+    )
+    details = await player.quest_details(willem, quest)
+    assert details["title"] == "A Threat Within", details
+    assert details["text"] and details["objectives"], details
+    assert (await player.quest_info(quest))["result"] == "read"
+    assert (await player.accept_quest(willem, quest))["result"] == "accepted"
+    assert quest in player.snapshot()["quest_log"]
+
+    mcbride = await approach_visible_npc(player, "Marshal McBride")
+    turn_in = await player.complete_quest(mcbride, quest)
+    assert turn_in["result"] == "opened", turn_in
+    if turn_in["kind"] == "request_items":
+        turn_in = await player.request_reward(mcbride, quest)
+    assert turn_in["kind"] == "offer_reward", turn_in
+    reward = await player.choose_reward(mcbride, quest)
+    assert reward["result"] == "rewarded" and reward["experience_reward"] > 0, reward
+    return reward
+
+
+def test_northshire_delivery_baseline(world, eventually, saveall):
     async def scenario(new_client):
         client = await new_client()
-        willem = await approach(client, 823)  # Deputy Willem, a few steps from the start
-        opened = await client.talk_to(willem)
-        assert opened["result"] == "opened", opened
-        assert 783 in client.quests, client.dialog
-        details = await client.quest_details(willem, 783)
-        assert details["title"] == "A Threat Within"
-        assert details["text"] and details["objectives"]
-        info = await client.quest_info(783)
-        assert info["result"] == "read", info
-        assert (await client.accept_quest(willem, 783))["result"] == "accepted"
-        assert 783 in client.quest_log
-        await asyncio.to_thread(
-            eventually,
-            "characters",
-            "SELECT qs.quest FROM character_queststatus qs JOIN characters c ON c.guid = qs.guid "
-            "WHERE c.name = %s AND qs.quest = 783",
-            client.character.name,
-            before=lambda: gm.execute("saveall"),
-        )
-        mcbride = await approach(client, 197)
-        turn_in = await client.complete_quest(mcbride, 783)
-        assert turn_in["result"] == "opened", turn_in
-        if turn_in["kind"] == "request_items":
-            turn_in = await client.request_reward(mcbride, 783)
-        assert turn_in["kind"] == "offer_reward", turn_in
-        reward = await client.choose_reward(mcbride, 783)
-        assert reward["result"] == "rewarded" and reward["experience_reward"] > 0, reward
-        assert await client.wait_until(lambda: 783 not in client.quest_log)
+        player = PlayerAPI(client)
+        reward = await northshire_delivery(player)
+        assert reward["quest_id"] == 783
         await asyncio.to_thread(
             eventually,
             "characters",
@@ -65,10 +90,21 @@ def test_delivery_quest_is_discovered_accepted_and_rewarded(world, gm, eventuall
                 and rows[0]["rewarded"] == 1
                 and rows[0]["xp"] == reward["experience_reward"]
             ),
-            before=lambda: gm.execute("saveall"),
+            before=saveall,
         )
-        assert client.journal.query(["quest_accepted", "quest_rewarded"])
-        assert not client.journal.query(["unparsed", "client_error"])
+        assert 783 not in player.snapshot()["quest_log"]
+        events = player.events(("quest_accepted", "quest_rewarded"))
+        assert [(event["kind"], event["quest_id"]) for event in events] == [
+            ("quest_accepted", 783),
+            ("quest_rewarded", 783),
+        ]
+        assert await player.complete_quest(events[0]["guid"], 783) == {
+            "result": "failed",
+            "reason": "not_in_log",
+        }
+        failure = player.events(("action_failed",))[-1]
+        assert failure["action"] == "complete_quest" and failure["reason"] == "not_in_log"
+        assert not player.events(("unparsed", "client_error"))
 
     world(scenario)
 

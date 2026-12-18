@@ -1,0 +1,63 @@
+"""Player-facing observations and controls for a single logged-in character."""
+
+from collections.abc import Iterable
+from copy import deepcopy
+
+from wowswarm.client.client import HeadlessClient
+
+
+class PlayerAPI:
+    """Expose the quest baseline's controls and the client's own observations."""
+
+    def __init__(self, client: HeadlessClient) -> None:
+        self._client = client
+
+    def snapshot(self, *, radius: float = 50.0) -> dict:
+        """Return a detached view of the character, nearby objects and quest UI."""
+        client = self._client
+        me = client.me
+        character = me.describe() if me is not None else None
+        if character is not None:
+            character["position"] = client.position.rounded() if client.position else None
+            character["map_id"] = client.map_id
+        return {
+            "character": character,
+            "nearby": client.nearby(radius),
+            "dialog": deepcopy(client.dialog),
+            "quests": deepcopy(client.quests),
+            "quest_log": client.quest_log,
+        }
+
+    def events(
+        self,
+        kinds: Iterable[str] | None = None,
+        *,
+        since: float | None = None,
+        until: float | None = None,
+    ) -> list[dict]:
+        """Read detached entries from the client's in-memory journal."""
+        return deepcopy(self._client.journal.query(kinds, since=since, until=until))
+
+    async def move_to(self, x: float, y: float, z: float) -> dict:
+        return await self._client.move_to(x, y, z)
+
+    async def talk_to(self, guid: int) -> dict:
+        return await self._client.talk_to(guid)
+
+    async def quest_details(self, guid: int, quest: int) -> dict:
+        return await self._client.quest_details(guid, quest)
+
+    async def quest_info(self, quest: int) -> dict:
+        return await self._client.quest_info(quest)
+
+    async def accept_quest(self, guid: int, quest: int) -> dict:
+        return await self._client.accept_quest(guid, quest)
+
+    async def complete_quest(self, guid: int, quest: int) -> dict:
+        return await self._client.complete_quest(guid, quest)
+
+    async def request_reward(self, guid: int, quest: int) -> dict:
+        return await self._client.request_reward(guid, quest)
+
+    async def choose_reward(self, guid: int, quest: int, choice: int = 0) -> dict:
+        return await self._client.choose_reward(guid, quest, choice)
