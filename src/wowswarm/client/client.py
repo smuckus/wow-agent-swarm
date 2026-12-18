@@ -27,6 +27,7 @@ import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
 from wowswarm.client.auth import LoginSession, login
+from wowswarm.client.binding import BindingMixin
 from wowswarm.client.gameplay import GameplayMixin
 from wowswarm.client.items import ItemMixin
 from wowswarm.client.journal import Journal
@@ -104,7 +105,9 @@ class ClientError(Exception):
     pass
 
 
-class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin, TrainerMixin):
+class HeadlessClient(
+    GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin, TrainerMixin, BindingMixin
+):
     def __init__(
         self,
         settings: ServerSettings,
@@ -149,6 +152,7 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         self._init_mail()
         self._init_party()
         self._reset_trainer_observations()
+        self._reset_binding_observations()
 
     # ---------------------------------------------------------------- connection
 
@@ -321,6 +325,7 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         self._reset_mail_observations()
         self._reset_party_observations()
         self._reset_trainer_observations()
+        self._reset_binding_observations()
 
     async def reconnect(self) -> None:
         """Reconnect this same account and character after a game-server outage.

@@ -56,6 +56,7 @@ a time `t`, a `kind`, and data. Current kinds:
 | `cast_started`, `spell_launched`, `spell_damage` | Casting, hits/misses and spell damage observed nearby |
 | `loot_opened`, `loot_removed`, `loot_closed`, `money_looted`, `item_received` | Loot windows, removed slots and received items/money |
 | `item_changed`, `item_use_result`, `item_equipped`, `item_unequipped` | Inventory stack/charge/durability changes, accepted item use and equipment moves |
+| `bindpoint`, `player_bound`, `home_bound` | Home bind location, confirming innkeeper and completed bind action |
 | `vendor_stock`, `item_bought`, `item_sold`, `item_bought_back` | Observed vendor offers and transaction results |
 | `dialog`, `dialog_closed`, `npc_text`, `questgiver_status`, `quest_info` | NPC dialogue, gossip options and quest text received |
 | `quest_log`, `quest_accepted`, `quest_abandoned` | This character's quest log and confirmed changes |
@@ -465,6 +466,30 @@ money or items and removes the disposable character at teardown.
 
 ```sh
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_equipment.py
+```
+
+### Phase 1 innkeeper and Hearthstone baseline
+
+Creature observations include `is_innkeeper` from the server's innkeeper NPC
+flag. The client records its home bind from `SMSG_BINDPOINTUPDATE` as
+`client.home` (also exposed as `snapshot()["home"]`), including map, area,
+rounded position and the confirming binder once bound.
+
+`PlayerAPI.bind_home(innkeeper)` sends `CMSG_BINDER_ACTIVATE` for a visible,
+living innkeeper within 5 yards and waits for `SMSG_PLAYERBOUND` from that NPC.
+`PlayerAPI.use_item(item_guid)` exposes the normal item-use control, including
+Hearthstones and quest items. A Hearthstone cast completes through the normal
+spell-start, cast-time, spell-launch and teleport observations; the client's
+position is updated when the server acknowledges the near teleport.
+
+The baseline starts a disposable human warrior beside Innkeeper Farley in
+Goldshire, binds home, verifies the saved `character_homebind` row, walks 10
+yards away, and uses the starting Hearthstone. It waits for the teleport back to
+the bound position and verifies the saved cooldown row for spell `8690`. No
+money or items are injected, and teardown removes the account.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_hearthstone.py
 ```
 
 ## Parties and raid targets (M2)
