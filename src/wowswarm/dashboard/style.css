@@ -86,6 +86,13 @@ main { display: flex; min-height: 0; flex: 1; position: relative; }
 .close { position: absolute; top: 8px; right: 10px; padding: 4px 9px; font-size: 23px; border: 0; background: transparent; z-index: 1; color: var(--muted); }
 .section-heading { display: block; padding-top: 8px; }
 .section-heading > .badge { margin: 12px 0 0; }
+.character-title-row { align-items: center; gap: 10px; }
+.character-title-row .character-name { flex: 1; min-width: 0; }
+.watch-button { flex: 0 0 auto; padding: 5px 9px; border: 1px solid #486153; border-radius: 5px; background: #1c2e23; color: #cfe1d3; font-size: 10px; font-weight: 600; }
+.watch-button:hover:not(:disabled), .watch-button:focus-visible { border-color: #7ba58b; background: #284332; color: #f1f8f2; }
+.watch-button.active { border-color: #6fa27d; background: #25442f; color: #c6f0cf; }
+.watch-button:disabled { opacity: .62; cursor: default; }
+.viewer-error { margin: 8px 0 12px; padding: 7px 9px; border: 1px solid #694d30; border-radius: 5px; background: #2b2117; color: #edc48a; font-size: 11px; }
 .character-name { font-size: 27px; margin: 4px 0 0; letter-spacing: -.5px; }
 .subtitle { margin: 13px 0 22px; color: var(--muted); font-size: 12px; text-transform: capitalize; }
 .metrics { display: grid; grid-template-columns: repeat(2, 1fr); gap: 9px; margin-bottom: 22px; }
@@ -151,6 +158,27 @@ main { display: flex; min-height: 0; flex: 1; position: relative; }
 .character-class { color: var(--class-color, #eef4ef); font-size: 15px; letter-spacing: .2px; text-transform: capitalize; }
 .character-race { margin-top: 2px; color: var(--muted); font-size: 10px; text-transform: capitalize; }
 .gear-bottom { display: flex; justify-content: center; gap: 6px; margin-top: 6px; }
+.badge.inference-live { color: #b9f3c8; background: #214d30; box-shadow: 0 0 0 1px #3d7c51; }
+.inference-active { margin-top: 12px; overflow: hidden; border: 1px solid #365343; border-radius: 7px; background: #0b130f; }
+.inference-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid #24352b; color: var(--muted); font-size: 10px; }
+.inference-kind { color: #e5f0e7; font-weight: 700; }
+.inference-stream { max-height: 300px; margin: 0; padding: 11px 12px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: #cce3d2; background: #09110d; font: 11px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; scrollbar-color: #536d5c transparent; }
+.inference-stream.waiting { color: var(--muted); font-style: italic; }
+.inference-active .inference-stream:not(.waiting)::after { content: "▋"; display: inline-block; margin-left: 2px; color: var(--accent); animation: inference-blink 1s steps(1) infinite; }
+@keyframes inference-blink { 50% { opacity: 0; } }
+.inference-history { margin-top: 14px; }
+.inference-history > .row { margin-bottom: 7px; }
+.inference-history h4 { margin: 0; color: var(--accent); font-size: 11px; letter-spacing: .4px; text-transform: uppercase; }
+.inference-history-item { margin-top: 6px; border: 1px solid #2c3c30; border-radius: 6px; background: #17241d; }
+.inference-history-item summary { padding: 8px 9px; cursor: pointer; list-style: none; }
+.inference-history-item summary::-webkit-details-marker { display: none; }
+.inference-summary-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: 10px; }
+.inference-summary-meta .inference-kind { color: #dbe8dd; }
+.inference-state { margin-left: auto; padding: 1px 6px; border-radius: 9px; font-size: 8px; font-weight: 700; letter-spacing: .7px; }
+.inference-state.done { color: #9edcae; background: #203b29; }
+.inference-state.error { color: #edc48a; background: #473721; }
+.inference-history-text { max-height: 220px; margin: 0; padding: 9px 10px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: #bdd1c3; background: #0b130f; border-top: 1px solid #2c3c30; font: 10px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.inference-history-text.error { color: #edc48a; }
 article { border-top: 1px solid var(--line); padding: 19px 0 5px; }
 .map { color: var(--accent); font-size: 13px; }
 #zone-panel h3 { margin: 0; }

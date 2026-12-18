@@ -16,6 +16,11 @@ created with the default `ServerSettings`. Existing client processes must restar
 to pick up this code. Regular WoW clients do not report; an addon bridge is a
 separate follow-up.
 
+When the optional [graphical viewer](viewer.md) overlay is running, selecting a
+reporting character also offers a **Watch in WoW** button. The dashboard forwards
+`POST /api/viewer/attach` to the viewer bridge and shows its current attach state;
+the dashboard container itself never opens a game session.
+
 The default view is a large, draggable/zoomable map of Azeroth with compact
 character pins. Nearby pins form count badges; select a badge to search its
 members, or select a single pin to inspect a character. Group lists and search
@@ -60,15 +65,31 @@ Select a character to open a tabbed inspector: **Character** shows health,
 resources, experience, active quest count and a paper-doll gear pane around a
 class-colored figure; **Bags** shows the backpack and equipped bag grids;
 **Location** shows the zone map with the character's cursor; **Agent** appears
-when agent activity is reported; and **Quests** shows the 20-slot quest log.
+when agent activity is reported; **Inference** appears for agent-controlled
+characters and streams the model output currently being generated; and **Quests**
+shows the 20-slot quest log.
 Tabs support click and keyboard navigation (arrow keys, Home and End). For
 active quests, the client requests the quest template with the normal
 `CMSG_QUEST_QUERY` packet. **Quests** renders the received objective text and
 per-target `current / required` rows like the in-game journal, hiding unused
-packed counter slots. Quest IDs, progress counters, completion/failure flags and
-raw expiry values come from update fields already received by the client. The
-dashboard never requests quest data from the server. Zero active quests is shown
-as an empty log.
+packed counter slots. Quest IDs, kill progress counters, completion/failure flags
+and raw expiry values come from update fields already received by the client.
+When the server leaves an item objective's counter at zero, the client derives
+that row's progress from observed bag stacks and marks the quest complete once
+all kill and item requirements are satisfied. The dashboard never requests quest
+data from the server. Zero active quests is shown as an empty log.
+
+## Live inference stream
+
+When an agent uses the OpenAI-compatible inference backend, the client request
+uses server-sent streaming. A bounded wrapper records the accumulated generated
+text, model name, call kind, elapsed time and token usage when supplied by the
+server. The **Inference** tab shows the active generation as it arrives through
+the normal telemetry snapshots and keeps the latest four completed or failed
+generations below it. Prompt text, credentials and API keys are not sent; only
+the model's generated output and bounded call metadata are included. A backend
+that does not support streaming still records completed calls, while the active
+token view remains empty until the next streaming-capable call.
 
 ## Inventory and item icons
 
@@ -188,6 +209,8 @@ only to the dashboard. Game credentials and nearby objects are never reported.
 | `WOWSWARM_DASHBOARD_ART_DIR` | `<data dir>/zone-art` | Map art from `scripts/server zone-art` |
 | `WOWSWARM_DASHBOARD_ICON_DIR` | `<data dir>/item-icons` | Item icons from `scripts/server item-icons` |
 | `WOWSWARM_BIND_ADDRESS` | `127.0.0.1` | Bind address shared with the other Compose services |
+| `WOWSWARM_VIEWER_URL` | unset | Optional internal viewer-bridge URL set by the viewer overlay |
+| `WOWSWARM_VIEWER_TOKEN` | empty | Bearer token forwarded to the viewer bridge |
 
 Clients running inside the Compose network can use `http://dashboard:8091`.
 If changing the published port, also set the client URL. Clients outside Docker

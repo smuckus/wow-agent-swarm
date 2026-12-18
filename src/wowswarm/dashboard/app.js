@@ -5,6 +5,9 @@ const $ = id => document.getElementById(id);
 const show = value => value === null || value === undefined ? "—" : String(value);
 let characters = [], selected = null, grouped = [], pendingDetail = false;
 let inventorySignature = null, tooltipAnchor = null;
+let inferenceSignature = null;
+let viewerStatus = { configured: false, reachable: false };
+let viewerPending = null, viewerError = null;
 let activeTab = "character";
 let scale = 1, offset = { x: 0, y: 0 }, fitted = false, dragging = null;
 const zoneMap = new ZoneMap({ canvas: $("zone-map"), caption: $("zone-caption"), status: $("zone-status"), toggle: $("zone-toggle"), note: $("zone-note") });
@@ -24,7 +27,7 @@ const CLASS_COLORS = {
   priest: "#f2f2f2", shaman: "#4b8ee8", mage: "#69ccf0", warlock: "#9482c9",
   druid: "#ff7d0a",
 };
-const TAB_NAMES = ["character", "bags", "location", "agent", "quests"];
+const TAB_NAMES = ["character", "bags", "location", "agent", "inference", "quests"];
 const QUALITY_LABELS = {
   poor: "Poor", normal: "Common", uncommon: "Uncommon", rare: "Rare", epic: "Epic",
   legendary: "Legendary", artifact: "Artifact",
@@ -81,6 +84,7 @@ function renderGroup() {
 }
 function select(character) {
   selected = character.guid;
+  viewerError = null;
   inventorySignature = null;
   hideItemTooltip();
   $("inspector").hidden = false;
@@ -88,11 +92,15 @@ function select(character) {
   $("tab-character").replaceChildren();
   $("inventory-panel").replaceChildren();
   $("inventory-panel").hidden = true;
+  $("inference-panel").replaceChildren();
+  $("inference-panel").hidden = true;
   $("quests").replaceChildren();
   $("agent-panel").hidden = true;
   $("agent-panel").replaceChildren();
   $("tab-button-agent").hidden = true;
-  if (activeTab === "agent") activeTab = "character";
+  $("tab-button-inference").hidden = true;
+  if (activeTab === "agent" || activeTab === "inference") activeTab = "character";
+  inferenceSignature = null;
   setTab(activeTab, { interactive: false });
   zoneMap.clear();
   zoneMap.show("Loading zone map…");
@@ -118,6 +126,9 @@ function deselect() {
   $("tab-character").replaceChildren();
   $("inventory-panel").replaceChildren();
   $("inventory-panel").hidden = true;
+  $("inference-panel").replaceChildren();
+  $("inference-panel").hidden = true;
+  inferenceSignature = null;
   $("quests").replaceChildren();
   $("agent-panel").replaceChildren();
   $("agent-panel").hidden = true;
@@ -604,6 +615,12 @@ function setTab(name, { interactive = true } = {}) {
   }
   if (interactive && changed) hideItemTooltip();
   if (activeTab === "location") requestAnimationFrame(() => zoneMap.draw());
+  if (activeTab === "inference" && (interactive || changed)) {
+    requestAnimationFrame(() => {
+      const stream = document.getElementById("inference-stream");
+      if (stream) stream.scrollTop = stream.scrollHeight;
+    });
+  }
 }
 
 function setupTabs() {
@@ -724,6 +741,175 @@ function questProgressRows(quest) {
   return rows;
 }
 
+function inferenceKindLabel(kind) {
+  if (kind === "decision") return "Decision";
+  if (kind === "long_term_reasoning") return "Long-term reasoning";
+  return "Inference";
+}
+
+function inferenceDuration(seconds) {
+  return `${Math.max(0, Number(seconds) || 0).toFixed(2)}s`;
+}
+
+function renderInference(character) {
+  const panel = $("inference-panel");
+  const data = character.inference;
+  if (!data) {
+    panel.replaceChildren();
+    panel.hidden = true;
+    inferenceSignature = null;
+    return;
+  }
+  const signature = JSON.stringify(data);
+  if (signature === inferenceSignature) return;
+  const oldStream = document.getElementById("inference-stream");
+  const followStream = !oldStream || oldStream.scrollHeight - oldStream.scrollTop - oldStream.clientHeight < 24;
+  const oldScroll = oldStream ? oldStream.scrollTop : 0;
+  inferenceSignature = signature;
+
+  const active = data.active && typeof data.active === "object" ? data.active : null;
+  const recent = Array.isArray(data.recent) ? [...data.recent].reverse() : [];
+  const fragment = document.createDocumentFragment();
+  const heading = node("div", undefined, "row");
+  heading.append(
+    node("h3", "Inference stream"),
+    node("span", active ? "LIVE" : "IDLE", `badge${active ? " inference-live" : ""}`),
+  );
+  fragment.append(heading);
+
+  if (active) {
+    const card = node("div", undefined, "inference-active");
+    const meta = node("div", undefined, "inference-meta");
+    meta.append(
+      node("strong", inferenceKindLabel(active.kind), "inference-kind"),
+      node("span", active.model || "Unknown model"),
+      node("span", inferenceDuration(active.duration_seconds)),
+    );
+    const stream = node("pre", active.text || "Waiting for the first token…", "inference-stream");
+    if (!active.text) stream.classList.add("waiting");
+    stream.id = "inference-stream";
+    card.append(meta, stream);
+    fragment.append(card);
+  } else {
+    fragment.append(node("p", "No inference call active. The next model turn will stream here.", "hint"));
+  }
+
+  if (recent.length) {
+    const history = node("section", undefined, "inference-history");
+    const historyHeading = node("div", undefined, "row");
+    historyHeading.append(node("h4", "Recent generations"), node("span", `${recent.length} calls`, "badge"));
+    history.append(historyHeading);
+    for (const entry of recent) {
+      const details = node("details", undefined, "inference-history-item");
+      const summary = node("summary");
+      const summaryMeta = node("div", undefined, "inference-summary-meta");
+      summaryMeta.append(
+        node("strong", inferenceKindLabel(entry.kind), "inference-kind"),
+        node("span", entry.model || "Unknown model"),
+        node("span", inferenceDuration(entry.duration_seconds)),
+      );
+      if (entry.completion_tokens) {
+        let tokens = `${entry.completion_tokens} out`;
+        if (entry.prompt_tokens) tokens += ` · ${entry.prompt_tokens} in`;
+        summaryMeta.append(node("span", tokens));
+      }
+      summaryMeta.append(
+        node(
+          "span",
+          entry.status === "error" ? "ERROR" : "DONE",
+          `inference-state ${entry.status === "error" ? "error" : "done"}`,
+        ),
+      );
+      summary.append(summaryMeta);
+      details.append(
+        summary,
+        node(
+          "pre",
+          entry.error ? `Error: ${entry.error}` : entry.text || "(empty response)",
+          `inference-history-text${entry.error ? " error" : ""}`,
+        ),
+      );
+      history.append(details);
+    }
+    fragment.append(history);
+  }
+  panel.replaceChildren(fragment);
+  panel.hidden = false;
+  const stream = document.getElementById("inference-stream");
+  if (stream) stream.scrollTop = followStream ? stream.scrollHeight : oldScroll;
+}
+
+function viewerMatches(character) {
+  return Boolean(
+    viewerStatus.reachable
+    && viewerStatus.agent
+    && viewerStatus.agent.toLowerCase() === character.name.toLowerCase(),
+  );
+}
+
+function watchButton(character) {
+  const matching = viewerMatches(character);
+  const pending = viewerPending === character.guid;
+  const busy = matching
+    && ["queued", "attaching", "waiting_for_viewer"].includes(viewerStatus.status);
+  const attached = matching && viewerStatus.status === "attached";
+  const unavailable = !viewerStatus.reachable;
+  let label = "Watch in WoW";
+  if (character.stale) label = "Agent offline";
+  else if (pending) label = "Requesting…";
+  else if (attached) label = "Watching";
+  else if (busy) label = viewerStatus.status === "waiting_for_viewer" ? "Waiting for WoW" : "Attaching…";
+  else if (unavailable) label = "Viewer offline";
+  const button = node("button", label, `watch-button${attached ? " active" : ""}`);
+  button.type = "button";
+  button.disabled = Boolean(character.stale) || pending || busy || unavailable;
+  button.title = character.stale
+    ? "The character is not currently reporting"
+    : unavailable
+      ? "The viewer bridge is not reachable"
+      : attached
+        ? "The graphical viewer is attached to this character"
+        : "Attach the graphical GM viewer to this character";
+  button.addEventListener("click", () => requestWatch(character));
+  return button;
+}
+
+async function refreshViewerStatus() {
+  try {
+    viewerStatus = await get("/api/viewer", 3000);
+  } catch (_) {
+    viewerStatus = { configured: false, reachable: false };
+  }
+}
+
+async function requestWatch(character) {
+  viewerPending = character.guid;
+  viewerError = null;
+  if (selected === character.guid) refreshDetail();
+  try {
+    const response = await fetch("/api/viewer/attach", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ guid: character.guid }),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok) {
+      let detail = `HTTP ${response.status}`;
+      try {
+        const payload = await response.json();
+        if (payload.error) detail = payload.error;
+      } catch (_) {}
+      throw new Error(detail);
+    }
+    await refreshViewerStatus();
+  } catch (error) {
+    viewerError = error.message || "Could not contact the viewer.";
+  } finally {
+    viewerPending = null;
+    if (selected === character.guid) refreshDetail();
+  }
+}
+
 function detail(character) {
   const oldFeed = document.getElementById("selected-agent-feed");
   const followFeed = !oldFeed || oldFeed.scrollHeight - oldFeed.scrollTop - oldFeed.clientHeight < 24;
@@ -734,9 +920,12 @@ function detail(character) {
   const fragment = document.createDocumentFragment();
   const heading = node("div", undefined, "section-heading");
   const identity = node("div");
+  const titleRow = node("div", undefined, "row character-title-row");
+  titleRow.append(node("h2", character.name, "character-name"));
+  if (viewerStatus.configured) titleRow.append(watchButton(character));
   identity.append(
     node("span", "CHARACTER OBSERVATION", "eyebrow"),
-    node("h2", character.name, "character-name"),
+    titleRow,
   );
   heading.append(
     identity,
@@ -754,6 +943,7 @@ function detail(character) {
       "subtitle",
     ),
   );
+  if (viewerError) fragment.append(node("p", viewerError, "viewer-error"));
   const agentPanel = $("agent-panel");
   const policyScroll = $("policy-preview")?.querySelector("pre").scrollTop || 0;
   if (character.agent) {
@@ -770,9 +960,13 @@ function detail(character) {
   const hasAgent = Boolean(character.agent);
   $("tab-button-agent").hidden = !hasAgent;
   if (!hasAgent && activeTab === "agent") activeTab = "character";
+  const hasInference = Boolean(character.inference);
+  $("tab-button-inference").hidden = !hasInference;
+  if (!hasInference && activeTab === "inference") activeTab = "character";
   $("detail").replaceChildren(fragment);
   renderCharacterPane(character);
   renderInventory(character);
+  renderInference(character);
   zoneMap.update(character);
   const quests = node("article");
   quests.append(node("h3", "Quest log"));
@@ -819,7 +1013,7 @@ function detail(character) {
   quests.append(
     node(
       "p",
-      "Objective text and targets come from this client's received quest data. Progress comes from its quest log update fields.",
+      "Objective text and targets come from this client's received quest data. Progress reflects quest log updates and observed inventory.",
       "hint",
     ),
   );
@@ -832,8 +1026,8 @@ function detail(character) {
     reasoning.scrollTop = followReasoning ? reasoning.scrollHeight : oldReasoningScroll;
   }
 }
-async function get(path) {
-  const response = await fetch(path, { signal: AbortSignal.timeout(2000) });
+async function get(path, timeout = 2000) {
+  const response = await fetch(path, { signal: AbortSignal.timeout(timeout) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json();
 }
@@ -856,6 +1050,7 @@ async function poll() {
   try {
     if (!document.hidden) {
       characters = await get("/api/characters");
+      await refreshViewerStatus();
       if (selected && !characters.some(c => c.guid === selected)) deselect();
       search();
       if (!$("group").hidden) renderGroup();

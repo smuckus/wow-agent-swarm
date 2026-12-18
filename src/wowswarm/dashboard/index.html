@@ -45,6 +45,7 @@
         <button id="tab-button-bags" class="inspector-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-bags" data-tab="bags">Bags</button>
         <button id="tab-button-location" class="inspector-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-location" data-tab="location">Location</button>
         <button id="tab-button-agent" class="inspector-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-agent" data-tab="agent" hidden>Agent</button>
+        <button id="tab-button-inference" class="inspector-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-inference" data-tab="inference" hidden>Inference</button>
         <button id="tab-button-quests" class="inspector-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-quests" data-tab="quests">Quests</button>
       </nav>
       <div class="inspector-tab-panels">
@@ -63,6 +64,9 @@
         </section>
         <section id="tab-agent" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-agent" hidden>
           <article id="agent-panel" aria-label="Agent activity" hidden></article>
+        </section>
+        <section id="tab-inference" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-inference" hidden>
+          <article id="inference-panel" aria-label="Live inference stream" hidden></article>
         </section>
         <section id="tab-quests" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-quests" hidden>
           <section id="quests" aria-label="Quest log"></section>

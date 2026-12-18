@@ -14,6 +14,7 @@ import math
 import os
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from wowswarm.dashboard.areas import AreaLookup
 
@@ -25,6 +26,9 @@ MAX_ICON_MANIFEST_ENTRIES = 50000
 MAX_CHARACTERS = 1000
 MAX_ACTIVITY_PER_CHARACTER = 100
 MAX_POLICY_PREVIEW = 6000
+MAX_VIEWER_BODY = 4096
+MAX_VIEWER_RESPONSE = 16384
+VIEWER_TIMEOUT = 2.0
 # 19 equipment slots, a 16-slot backpack, four <=64-slot bags, and the bag items.
 MAX_INVENTORY_ITEMS = 320
 MAX_INVENTORY_SLOTS = 64
@@ -34,6 +38,9 @@ MAX_REASONING = 8
 MAX_REASONING_SUMMARY = 600
 MAX_REASONING_DIAGNOSIS = 400
 MAX_REASONING_NEXT_TEST = 400
+MAX_INFERENCE_ACTIVE_TEXT = 6000
+MAX_INFERENCE_RECENT_TEXT = 2500
+MAX_INFERENCE_RECENT = 4
 STALE_AFTER = 5
 EXPIRE_AFTER = 120
 ITEM_QUALITIES = frozenset(
@@ -226,6 +233,63 @@ def validate_agent_activity(value) -> dict | None:
         "messages": copy.deepcopy(messages),
         "reasoning": copy.deepcopy(reasoning),
         **({"policy_preview": policy.copy()} if policy is not None else {}),
+    }
+
+
+def validate_inference(value) -> dict | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {"active", "recent"}:
+        raise ValueError("invalid inference stream")
+
+    def validate_entry(entry, maximum_text: int) -> dict:
+        if not isinstance(entry, dict) or set(entry) != {
+            "id",
+            "kind",
+            "model",
+            "status",
+            "text",
+            "duration_seconds",
+            "prompt_tokens",
+            "completion_tokens",
+            "finish_reason",
+            "error",
+            "started_at",
+            "updated_at",
+        }:
+            raise ValueError("invalid inference entry")
+        if type(entry["id"]) is not int or not 0 < entry["id"] < 2**32:
+            raise ValueError("invalid inference id")
+        for key, maximum in (("kind", 32), ("model", 80), ("finish_reason", 32), ("error", 300)):
+            if not isinstance(entry[key], str) or len(entry[key]) > maximum:
+                raise ValueError(f"invalid inference {key}")
+        if entry["status"] not in ("streaming", "completed", "error"):
+            raise ValueError("invalid inference status")
+        if not isinstance(entry["text"], str) or len(entry["text"]) > maximum_text:
+            raise ValueError("invalid inference text")
+        for key in ("prompt_tokens", "completion_tokens"):
+            if type(entry[key]) is not int or not 0 <= entry[key] < 2**32:
+                raise ValueError(f"invalid inference {key}")
+        for key in ("duration_seconds", "started_at", "updated_at"):
+            if (
+                type(entry[key]) not in (int, float)
+                or not math.isfinite(entry[key])
+                or entry[key] < 0
+            ):
+                raise ValueError(f"invalid inference {key}")
+        return copy.deepcopy(entry)
+
+    active = value["active"]
+    if active is not None:
+        active = validate_entry(active, MAX_INFERENCE_ACTIVE_TEXT)
+        if active["status"] != "streaming":
+            raise ValueError("invalid active inference status")
+    recent = value["recent"]
+    if not isinstance(recent, list) or len(recent) > MAX_INFERENCE_RECENT:
+        raise ValueError("invalid recent inferences")
+    return {
+        "active": active,
+        "recent": [validate_entry(entry, MAX_INFERENCE_RECENT_TEXT) for entry in recent],
     }
 
 
@@ -558,6 +622,7 @@ def validate(report: object) -> dict:
         "stats": stats,
         "quests": normalized_quests,
         "inventory": validate_inventory(report.get("inventory")),
+        "inference": validate_inference(report.get("inference")),
     }
     data["agent"] = validate_agent_activity(report.get("agent"))
     return data
@@ -619,7 +684,7 @@ class Store:
                 {
                     k: v
                     for k, v in row.items()
-                    if k not in ("quests", "stats", "agent", "inventory")
+                    if k not in ("quests", "stats", "agent", "inventory", "inference")
                 }
             )
         return None if guid is not None else sorted(rows, key=lambda r: r["name"].lower())
@@ -634,6 +699,8 @@ class Dashboard:
         if not art_dir and data_dir:
             art_dir = str(Path(data_dir) / "zone-art")
         self.art_dir = Path(art_dir) if art_dir else None
+        self.viewer_url = os.environ.get("WOWSWARM_VIEWER_URL") or None
+        self.viewer_token = os.environ.get("WOWSWARM_VIEWER_TOKEN") or ""
         icon_dir = os.environ.get("WOWSWARM_DASHBOARD_ICON_DIR")
         if not icon_dir and data_dir:
             icon_dir = str(Path(data_dir) / "item-icons")
@@ -713,12 +780,21 @@ class Dashboard:
             headers[key] = value.strip()
         if "transfer-encoding" in headers:
             raise ValueError("chunked requests are unsupported")
+        if method == "POST" and path == "/api/viewer/attach":
+            return await self._viewer_attach(reader, headers)
         if method == "POST" and path == "/api/telemetry":
             # Only clients publish; browser cross-origin ingestion is unnecessary.
             if "origin" in headers:
                 return 403, "text/plain", b"Browser ingestion is disabled"
             size = int(headers.get("content-length", "0"))
             if not 0 < size <= MAX_BODY:
+                if 0 < size <= 1 << 20:
+                    # Consume a bounded oversized request before closing so the
+                    # client can read the 413 instead of racing a TCP reset.
+                    with contextlib.suppress(
+                        TimeoutError, OSError, asyncio.IncompleteReadError
+                    ):
+                        await asyncio.wait_for(reader.readexactly(size), 0.5)
                 return 413, "text/plain", b"Report exceeds 32 KiB or is empty"
             if headers.get("content-type") != "application/json":
                 return 415, "text/plain", b"Expected application/json"
@@ -730,6 +806,8 @@ class Dashboard:
                 return 200, mime, body
             if path == "/healthz":
                 return 200, "text/plain", b"ok"
+            if path == "/api/viewer":
+                return await self._viewer_status()
             if path == "/api/characters":
                 return 200, "application/json", json.dumps(self.store.read()).encode()
             if path.startswith("/api/zones/") and self.store.areas:
@@ -774,6 +852,177 @@ class Dashboard:
                 if data is not None:
                     return 200, "application/json", json.dumps(data).encode()
         return 404, "text/plain", b"Not found"
+
+    async def _viewer_upstream(
+        self, method: str, payload: dict | None = None
+    ) -> tuple[int, bytes]:
+        if not self.viewer_url:
+            raise OSError("viewer URL is not configured")
+        endpoint = urlsplit(self.viewer_url)
+        if endpoint.scheme != "http" or not endpoint.hostname or endpoint.username:
+            raise OSError("viewer URL must be an http:// host without credentials")
+        path = (endpoint.path.rstrip("/") + "/api/view") or "/api/view"
+        body = (
+            b""
+            if payload is None
+            else json.dumps(payload, allow_nan=False, separators=(",", ":")).encode()
+        )
+        headers = [
+            f"Host: {endpoint.netloc}",
+            "Accept: application/json",
+            "Connection: close",
+        ]
+        if method == "POST":
+            headers.append("Content-Type: application/json")
+            headers.append(f"Content-Length: {len(body)}")
+        if self.viewer_token:
+            headers.append(f"Authorization: Bearer {self.viewer_token}")
+        async with asyncio.timeout(VIEWER_TIMEOUT):
+            reader, writer = await asyncio.open_connection(
+                endpoint.hostname, endpoint.port or 80
+            )
+            try:
+                writer.write(
+                    (
+                        f"{method} {path} HTTP/1.1\r\n"
+                        + "\r\n".join(headers)
+                        + "\r\n\r\n"
+                    ).encode()
+                    + body
+                )
+                await writer.drain()
+                status_line = await reader.readline()
+                parts = status_line.decode("ascii").split()
+                if len(parts) < 2 or parts[0] != "HTTP/1.1" or not parts[1].isdigit():
+                    raise OSError("invalid viewer response status")
+                status = int(parts[1])
+                response_headers = {}
+                while True:
+                    line = await reader.readline()
+                    if line in (b"\r\n", b"\n", b""):
+                        break
+                    key, sep, value = line.decode("ascii").partition(":")
+                    if not sep:
+                        raise OSError("invalid viewer response header")
+                    response_headers[key.lower()] = value.strip()
+                length_text = response_headers.get("content-length")
+                if length_text is None or not length_text.isdigit():
+                    raise OSError("viewer response has no content length")
+                length = int(length_text)
+                if length > MAX_VIEWER_RESPONSE:
+                    raise OSError("viewer response is too large")
+                return status, await reader.readexactly(length)
+            finally:
+                writer.close()
+                with contextlib.suppress(OSError):
+                    await writer.wait_closed()
+
+    async def _viewer_status(self) -> tuple[int, str, bytes]:
+        if not self.viewer_url:
+            body = json.dumps({"configured": False, "reachable": False}).encode()
+            return 200, "application/json", body
+        try:
+            status, body = await self._viewer_upstream("GET")
+            if status != 200:
+                raise OSError("viewer status failed")
+            data = json.loads(body)
+            if not isinstance(data, dict):
+                raise ValueError("invalid viewer status")
+            data = {**data, "configured": True, "reachable": True}
+        except (OSError, TimeoutError, ValueError, UnicodeError):
+            data = {"configured": True, "reachable": False}
+        return 200, "application/json", json.dumps(data).encode()
+
+    async def _viewer_attach(
+        self, reader: asyncio.StreamReader, headers: dict[str, str]
+    ) -> tuple[int, str, bytes]:
+        def error(status: int, text: str) -> tuple[int, str, bytes]:
+            return status, "application/json", json.dumps({"error": text}).encode()
+
+        if not self.viewer_url:
+            return error(503, "viewer is not configured")
+        origin = headers.get("origin")
+        if origin:
+            parsed_origin = urlsplit(origin)
+            if (
+                parsed_origin.scheme not in ("http", "https")
+                or parsed_origin.netloc.lower() != headers.get("host", "").lower()
+            ):
+                return 403, "text/plain", b"Cross-origin viewer request rejected"
+        if headers.get("content-type") != "application/json":
+            return 415, "text/plain", b"Expected application/json"
+        length_text = headers.get("content-length", "")
+        if not length_text.isdigit():
+            return error(400, "invalid content length")
+        length = int(length_text)
+        if not 0 < length <= MAX_VIEWER_BODY:
+            return error(413, "viewer request is empty or too large")
+        payload = json.loads(await reader.readexactly(length))
+        if (
+            not isinstance(payload, dict)
+            or not payload
+            or set(payload) - {"guid", "agent"}
+        ):
+            return error(400, "expected a JSON object with guid or agent")
+
+        guid = None
+        raw_guid = payload.get("guid")
+        if raw_guid is not None:
+            if isinstance(raw_guid, bool) or not isinstance(raw_guid, (str, int)):
+                return error(400, "guid must be a positive unsigned 64-bit integer")
+            raw_guid = str(raw_guid)
+            if (
+                not raw_guid.isascii()
+                or not raw_guid.isdigit()
+                or not 1 <= int(raw_guid) < 2**64
+            ):
+                return error(400, "guid must be a positive unsigned 64-bit integer")
+            guid = str(int(raw_guid))
+
+        raw_agent = payload.get("agent")
+        if raw_agent is not None and not isinstance(raw_agent, str):
+            return error(400, "agent must be a string")
+        if guid is None and raw_agent is None:
+            return error(400, "expected a non-empty guid or agent")
+        if guid is not None:
+            character = self.store.read(guid)
+            if character is None:
+                return error(404, "character is not reporting")
+        else:
+            rows = self.store.read()
+            matches = [
+                row
+                for row in rows or []
+                if isinstance(row.get("name"), str)
+                and row["name"].lower() == raw_agent.lower()
+            ]
+            if not matches:
+                return error(404, "character is not reporting")
+            character = self.store.read(matches[0]["guid"])
+            if character is None:
+                return error(404, "character is not reporting")
+            guid = character["guid"]
+        if raw_agent is not None and raw_agent.lower() != character["name"].lower():
+            return error(400, "agent name and guid do not match")
+        if character["stale"]:
+            return error(409, "character is not currently reporting")
+
+        try:
+            status, body = await self._viewer_upstream(
+                "POST", {"agent": character["name"], "guid": character["guid"]}
+            )
+        except (OSError, TimeoutError):
+            return error(503, "viewer bridge is unavailable")
+        if status not in (200, 202):
+            try:
+                data = json.loads(body)
+                text = data.get("error") if isinstance(data, dict) else None
+            except (ValueError, UnicodeError):
+                text = None
+            if status in (400, 404, 409, 413, 415, 503) and isinstance(text, str):
+                return error(status, text[:500])
+            return error(502, "viewer bridge rejected the request")
+        return status, "application/json", body
 
     def zone_art(self, name: str) -> bytes | None:
         """Read <map>-<zone>.jpg from the private art folder; nothing else is reachable."""

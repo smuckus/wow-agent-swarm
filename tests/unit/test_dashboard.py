@@ -156,6 +156,41 @@ def quest_with_objectives():
     }
 
 
+def inference_stream():
+    return {
+        "active": {
+            "id": 2,
+            "kind": "decision",
+            "model": "local-model",
+            "status": "streaming",
+            "text": '{"action":"run_policy"',
+            "duration_seconds": 1.25,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "finish_reason": "",
+            "error": "",
+            "started_at": 1002.0,
+            "updated_at": 1003.25,
+        },
+        "recent": [
+            {
+                "id": 1,
+                "kind": "decision",
+                "model": "local-model",
+                "status": "completed",
+                "text": '{"action":"finish"}',
+                "duration_seconds": 2.5,
+                "prompt_tokens": 100,
+                "completion_tokens": 12,
+                "finish_reason": "stop",
+                "error": "",
+                "started_at": 998.0,
+                "updated_at": 1000.5,
+            }
+        ],
+    }
+
+
 def test_freshness_expiry_and_capacity_are_bounded_by_receipt_clock(monkeypatch):
     now = [1000.0]
     monkeypatch.setattr("wowswarm.dashboard.server.time.monotonic", lambda: now[0])
@@ -346,6 +381,45 @@ def test_quest_objectives_are_validated_and_preserved_in_character_detail():
     store.put(character)
 
     assert store.read("42")["quests"] == [quest_with_objectives()]
+
+
+def test_inference_stream_is_validated_and_only_sent_in_character_detail():
+    store = Store()
+    character = report()
+    character["inference"] = inference_stream()
+
+    store.put(character)
+
+    assert store.read("42")["inference"] == inference_stream()
+    assert "inference" not in store.read()[0]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda data: data["active"].update(status="completed"),
+        lambda data: data["active"].update(text="x" * 6001),
+        lambda data: data["recent"][0].update(text="x" * 2501),
+        lambda data: data.update(recent=data["recent"] * 5),
+        lambda data: data["active"].update(prompt_tokens=-1),
+        lambda data: data["active"].update(duration_seconds=float("inf")),
+        lambda data: data["active"].update(extra="rejected"),
+        lambda data: data["recent"][0].update(status="unknown"),
+        lambda data: data["recent"][0].pop("model"),
+    ],
+)
+def test_invalid_inference_streams_do_not_replace_last_good_state(change):
+    store = Store()
+    good = report()
+    good["inference"] = inference_stream()
+    store.put(good)
+    bad = copy.deepcopy(good)
+    change(bad["inference"])
+
+    with pytest.raises(ValueError):
+        store.put(bad)
+
+    assert store.read("42")["inference"] == inference_stream()
 
 
 @pytest.mark.parametrize(
@@ -540,3 +614,133 @@ def test_selected_character_history_deduplicates_reports_and_stays_isolated():
     store.put(other)
     assert store.read("43")["activity_history"][0]["name"] == "SomeoneElse"
     assert len(store.read("42")["activity_history"]) == 10
+
+
+def test_dashboard_proxies_viewer_status_and_attach_requests():
+    async def scenario():
+        upstream = []
+
+        async def fake_bridge(reader, writer):
+            head = (await reader.readuntil(b"\r\n\r\n")).decode("ascii").split("\r\n")
+            method, path, _ = head[0].split()
+            headers = {
+                key.lower(): value.strip()
+                for key, _, value in (line.partition(":") for line in head[1:-2])
+            }
+            body = await reader.readexactly(int(headers.get("content-length", "0")))
+            upstream.append((method, path, headers, body))
+            if method == "GET":
+                status = "200 OK"
+                payload = {"agent": "Observer", "status": "attached", "viewer_connected": True}
+            elif json.loads(body)["agent"] == "Observer":
+                status = "202 Accepted"
+                payload = {"agent": "Observer", "guid": "42", "status": "waiting_for_viewer"}
+            else:
+                status = "404 Not Found"
+                payload = {"error": "agent is not in the current dashboard roster"}
+            encoded = json.dumps(payload).encode()
+            writer.write(
+                f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\n"
+                f"Content-Length: {len(encoded)}\r\nConnection: close\r\n\r\n".encode()
+                + encoded
+            )
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        bridge_server = await asyncio.start_server(fake_bridge, "127.0.0.1", 0)
+        dashboard = Dashboard()
+        dashboard.viewer_url = f"http://127.0.0.1:{bridge_server.sockets[0].getsockname()[1]}"
+        dashboard.viewer_token = "viewer-secret"
+        dashboard.store.put(report())
+        dashboard_server = await asyncio.start_server(dashboard.handle, "127.0.0.1", 0)
+        port = dashboard_server.sockets[0].getsockname()[1]
+
+        async def request(method, path, body=None, extra_headers=()):
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            payload = b"" if body is None else json.dumps(body).encode()
+            writer.write(
+                (
+                    f"{method} {path} HTTP/1.1\r\nHost: localhost\r\n"
+                    f"Content-Type: application/json\r\nContent-Length: {len(payload)}\r\n"
+                    + "".join(f"{line}\r\n" for line in extra_headers)
+                    + "\r\n"
+                ).encode()
+                + payload
+            )
+            await writer.drain()
+            raw = await reader.read()
+            writer.close()
+            await writer.wait_closed()
+            head, content = raw.split(b"\r\n\r\n", 1)
+            return int(head.split()[1]), content
+
+        try:
+            code, body = await request("GET", "/api/viewer")
+            assert code == 200
+            assert json.loads(body) == {
+                "agent": "Observer",
+                "status": "attached",
+                "viewer_connected": True,
+                "configured": True,
+                "reachable": True,
+            }
+            assert upstream[-1][0:2] == ("GET", "/api/view")
+            assert upstream[-1][2]["authorization"] == "Bearer viewer-secret"
+
+            code, body = await request("POST", "/api/viewer/attach", {"guid": "42"})
+            assert code == 202 and json.loads(body)["agent"] == "Observer"
+            assert upstream[-1][0:2] == ("POST", "/api/view")
+            assert json.loads(upstream[-1][3]) == {"agent": "Observer", "guid": "42"}
+
+            code, _ = await request(
+                "POST", "/api/viewer/attach", {"guid": "42"}, ("Origin: http://evil.example",)
+            )
+            assert code == 403
+            before = len(upstream)
+            code, _ = await request(
+                "POST", "/api/viewer/attach", {"guid": "42"}, ("Origin: http://localhost",)
+            )
+            assert code == 202 and len(upstream) == before + 1
+            code, _ = await request("POST", "/api/viewer/attach", {"guid": "99"})
+            assert code == 404 and len(upstream) == before + 1
+            code, _ = await request(
+                "POST", "/api/viewer/attach", {"agent": "Observer", "guid": "99"}
+            )
+            assert code == 404
+
+            unconfigured = Dashboard()
+            unconfigured.viewer_url = None
+            dashboard_server.close()
+            await dashboard_server.wait_closed()
+            dashboard_server = await asyncio.start_server(unconfigured.handle, "127.0.0.1", 0)
+            port = dashboard_server.sockets[0].getsockname()[1]
+            code, body = await request("GET", "/api/viewer")
+            assert (code, json.loads(body)) == (
+                200,
+                {"configured": False, "reachable": False},
+            )
+            code, body = await request("POST", "/api/viewer/attach", {"guid": "42"})
+            assert code == 503 and json.loads(body)["error"] == "viewer is not configured"
+
+            unavailable = Dashboard()
+            unavailable.viewer_url = "http://127.0.0.1:1"
+            unavailable.store.put(report())
+            dashboard_server.close()
+            await dashboard_server.wait_closed()
+            dashboard_server = await asyncio.start_server(unavailable.handle, "127.0.0.1", 0)
+            port = dashboard_server.sockets[0].getsockname()[1]
+            code, body = await request("GET", "/api/viewer")
+            assert (code, json.loads(body)) == (
+                200,
+                {"configured": True, "reachable": False},
+            )
+            code, body = await request("POST", "/api/viewer/attach", {"guid": "42"})
+            assert code == 503 and json.loads(body)["error"] == "viewer bridge is unavailable"
+        finally:
+            dashboard_server.close()
+            await dashboard_server.wait_closed()
+            bridge_server.close()
+            await bridge_server.wait_closed()
+
+    asyncio.run(scenario())

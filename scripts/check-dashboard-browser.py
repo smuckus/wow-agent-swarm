@@ -57,6 +57,14 @@ def main():
     stop = threading.Event()
     ready = threading.Event()
     address = []
+    bridge_requests = []
+    bridge_state = {
+        "agent": None,
+        "guid": None,
+        "status": "idle",
+        "viewer_connected": True,
+        "bridge_connected": True,
+    }
     with tempfile.TemporaryDirectory(prefix="wowswarm-map-test-") as directory:
         root = Path(directory)
         fixture_data(root)
@@ -69,11 +77,40 @@ def main():
         app.icon_dir = icons
         app.icon_manifest = app._load_icon_manifest()
 
+        async def fake_bridge(reader, writer):
+            head = (await reader.readuntil(b"\r\n\r\n")).decode("ascii").split("\r\n")
+            method, path, _ = head[0].split()
+            headers = {
+                key.lower(): value.strip()
+                for key, _, value in (line.partition(":") for line in head[1:-2])
+            }
+            body = await reader.readexactly(int(headers.get("content-length", "0")))
+            bridge_requests.append((method, path, headers, body))
+            if method == "POST":
+                request = json.loads(body)
+                bridge_state.update(agent=request["agent"], guid=request["guid"], status="attached")
+                status = "202 Accepted"
+            else:
+                status = "200 OK"
+            encoded = json.dumps(bridge_state).encode()
+            writer.write(
+                f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\n"
+                f"Content-Length: {len(encoded)}\r\nConnection: close\r\n\r\n".encode()
+                + encoded
+            )
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
         async def serve():
+            bridge_server = await asyncio.start_server(fake_bridge, "127.0.0.1", 0)
+            bridge_port = bridge_server.sockets[0].getsockname()[1]
+            app.viewer_url = f"http://127.0.0.1:{bridge_port}"
+            app.viewer_token = "browser-test-token"
             server = await asyncio.start_server(app.handle, "127.0.0.1", 0, limit=8192)
             address.append(f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}")
             ready.set()
-            async with server:
+            async with server, bridge_server:
                 while not stop.is_set():
                     await asyncio.sleep(0.05)
 
@@ -81,13 +118,13 @@ def main():
         thread.start()
         assert ready.wait(5), "test server didn't start"
         try:
-            run_browser(address[0])
+            run_browser(address[0], bridge_requests)
         finally:
             stop.set()
             thread.join(5)
 
 
-def run_browser(base):
+def run_browser(base, bridge_requests):
     source = "async def policy(g):\n    return '<example>'\n"
 
     def send(index, map_id=0, x=-10, o=0, *, running=True):
@@ -178,6 +215,38 @@ def run_browser(base):
                         "to": "",
                         "subject": "",
                         "text": "Meet at the tower",
+                    }
+                ],
+            }
+            report["inference"] = {
+                "active": {
+                    "id": 2,
+                    "kind": "decision",
+                    "model": "test-model",
+                    "status": "streaming",
+                    "text": '{"action":"run_policy"',
+                    "duration_seconds": 1.25,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "finish_reason": "",
+                    "error": "",
+                    "started_at": 1.0,
+                    "updated_at": 2.25,
+                },
+                "recent": [
+                    {
+                        "id": 1,
+                        "kind": "decision",
+                        "model": "test-model",
+                        "status": "completed",
+                        "text": '{"action":"finish"}',
+                        "duration_seconds": 2.5,
+                        "prompt_tokens": 100,
+                        "completion_tokens": 12,
+                        "finish_reason": "stop",
+                        "error": "",
+                        "started_at": 0.1,
+                        "updated_at": 2.6,
                     }
                 ],
             }
@@ -301,6 +370,17 @@ def run_browser(base):
             expect(
                 page.locator("#tab-character .character-sheet .item-slot.empty")
             ).to_have_count(18)
+            expect(page.locator(".watch-button")).to_be_visible()
+            expect(page.locator(".watch-button")).to_have_text("Watch in WoW")
+            page.locator(".watch-button").click()
+            expect(page.locator(".watch-button")).to_have_text("Watching", timeout=5000)
+            assert any(
+                method == "POST"
+                and path == "/api/view"
+                and headers.get("authorization") == "Bearer browser-test-token"
+                and json.loads(body) == {"agent": "Synthetic099", "guid": "99"}
+                for method, path, headers, body in bridge_requests
+            )
 
             tooltip = page.locator("#item-tooltip")
             gear = page.locator("#tab-character .character-sheet .item-slot.occupied").first
@@ -388,6 +468,14 @@ def run_browser(base):
             expect(policy.locator("code")).to_be_visible()
             assert policy.locator("code").text_content() == source
 
+            page.locator("#tab-button-inference").click()
+            expect(page.locator("#tab-inference")).to_be_visible()
+            expect(page.locator("#tab-inference .inference-live")).to_be_visible()
+            expect(page.locator("#inference-stream")).to_contain_text('"action":"run_policy"')
+            expect(page.locator(".inference-history-item")).to_have_count(1)
+            page.locator(".inference-history-item summary").click()
+            expect(page.locator(".inference-history-text")).to_contain_text('"action":"finish"')
+
             page.locator("#tab-button-location").click()
             page.get_by_role("button", name="Whole zone").click()
             expect(page.get_by_role("button", name="Follow")).to_be_visible()
@@ -415,6 +503,7 @@ def run_browser(base):
             page.keyboard.press("Enter")
             expect(page.locator("#detail h2")).to_have_text("Synthetic101")
             expect(page.locator("#tab-button-agent")).to_be_hidden()
+            expect(page.locator("#tab-button-inference")).to_be_hidden()
             page.locator("#tab-button-location").click()
             expect(page.locator("#zone-status")).to_contain_text("No zone map here")
             expect(page.locator("#zone-map")).to_be_hidden()
@@ -448,7 +537,7 @@ def run_browser(base):
             print(
                 "Browser checks passed: artwork, map projection, clustering, bounded groups, "
                 "Ctrl+F, off-map search, selection, character pane, tabs, inventory grid, "
-                "icons, tooltips, "
+                "icons, tooltips, viewer attach, "
                 "zone/subzone, zone map cursor, zoom, mobile, stale state."
             )
         finally:
