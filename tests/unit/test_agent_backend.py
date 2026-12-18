@@ -2,6 +2,7 @@ import asyncio
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 
@@ -9,8 +10,10 @@ from wowswarm.agent.backend import (
     InferenceError,
     InferenceSettings,
     InferenceUnavailable,
+    ModelReply,
     OpenAICompatibleBackend,
 )
+from wowswarm.agent.inference_stream import InferenceStreamBackend
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -35,6 +38,31 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+class StreamHandler(BaseHTTPRequestHandler):
+    requests = []
+
+    def do_POST(self):
+        length = int(self.headers["Content-Length"])
+        body = json.loads(self.rfile.read(length))
+        self.__class__.requests.append(body)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        chunks = [
+            {"model": "streamed-model", "choices": [{"delta": {"content": '{"action":'}}]},
+            {"choices": [{"delta": {"content": '"finish"}'}, "finish_reason": "stop"}]},
+            {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 3}},
+        ]
+        for chunk in chunks:
+            self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\n")
+            self.wfile.flush()
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
+    def log_message(self, format, *args):
+        pass
+
+
 @pytest.fixture
 def inference_server():
     Handler.requests = []
@@ -45,6 +73,20 @@ def inference_server():
         "usage": {"prompt_tokens": 12, "completion_tokens": 3},
     }
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1"
+    finally:
+        server.shutdown()
+        thread.join(timeout=2)
+        server.server_close()
+
+
+@pytest.fixture
+def streaming_inference_server():
+    StreamHandler.requests = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), StreamHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -124,3 +166,82 @@ def test_inference_settings_are_environment_swappable():
     assert settings.max_tokens == 2048
     assert settings.json_mode is False
     assert settings.reasoning_effort == "low"
+
+
+def test_streaming_backend_emits_accumulated_sse_content(streaming_inference_server):
+    backend = OpenAICompatibleBackend(
+        InferenceSettings(base_url=streaming_inference_server, model="local-model")
+    )
+    chunks = []
+
+    reply = asyncio.run(backend.complete_stream([], chunks.append))
+
+    assert chunks == ['{"action":', '{"action":"finish"}']
+    assert reply.content == '{"action":"finish"}'
+    assert reply.model == "streamed-model"
+    assert reply.usage == {"prompt_tokens": 12, "completion_tokens": 3}
+    assert reply.finish_reason == "stop"
+    assert StreamHandler.requests[0]["stream"] is True
+
+
+def test_inference_stream_backend_exposes_active_and_recent_generations():
+    client = SimpleNamespace(agent_status={"phase": "thinking"})
+
+    class StreamingBackend:
+        settings = SimpleNamespace(model="local-model")
+        map_image = True
+
+        async def complete_stream(self, messages, on_delta):
+            on_delta('{"action":')
+            await asyncio.sleep(0.01)
+            assert client.inference_stream["active"]["text"] == '{"action":'
+            on_delta('{"action":"finish"}')
+            return ModelReply(
+                '{"action":"finish"}',
+                model="served-model",
+                usage={"prompt_tokens": 40, "completion_tokens": 8},
+                finish_reason="stop",
+            )
+
+    backend = InferenceStreamBackend(StreamingBackend(), client)
+
+    reply = asyncio.run(backend.complete([]))
+
+    assert reply.content == '{"action":"finish"}' and backend.map_image
+    state = client.inference_stream
+    assert state["active"] is None
+    assert state["recent"] == [
+        {
+            "id": 1,
+            "kind": "decision",
+            "model": "served-model",
+            "status": "completed",
+            "text": '{"action":"finish"}',
+            "duration_seconds": state["recent"][0]["duration_seconds"],
+            "prompt_tokens": 40,
+            "completion_tokens": 8,
+            "finish_reason": "stop",
+            "error": "",
+            "started_at": state["recent"][0]["started_at"],
+            "updated_at": state["recent"][0]["updated_at"],
+        }
+    ]
+
+
+def test_inference_stream_backend_records_stream_errors():
+    client = SimpleNamespace()
+
+    class BrokenBackend:
+        async def complete_stream(self, messages, on_delta):
+            on_delta("partial")
+            raise InferenceUnavailable("server offline")
+
+    backend = InferenceStreamBackend(BrokenBackend(), client)
+
+    with pytest.raises(InferenceUnavailable, match="server offline"):
+        asyncio.run(backend.complete([]))
+
+    assert client.inference_stream["active"] is None
+    recent = client.inference_stream["recent"][0]
+    assert recent["status"] == "error"
+    assert recent["error"] == "InferenceUnavailable: server offline"

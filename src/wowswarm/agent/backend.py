@@ -6,6 +6,7 @@ import asyncio
 import json
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -92,42 +93,55 @@ class OpenAICompatibleBackend:
         return self.settings.map_image
 
     def _request(self, messages: list[dict]) -> ModelReply:
-        body = {
-            "model": self.settings.model,
-            "messages": messages,
-            "temperature": self.settings.temperature,
-            "max_tokens": self.settings.max_tokens,
-            "stream": False,
-        }
-        if self.settings.reasoning_effort:
-            body["reasoning_effort"] = self.settings.reasoning_effort
-        if self.settings.json_mode:
-            body["response_format"] = {"type": "json_object"}
-        headers = {"Content-Type": "application/json"}
-        if self.settings.api_key:
-            headers["Authorization"] = f"Bearer {self.settings.api_key}"
         request = urllib.request.Request(
             f"{self.settings.base_url}/chat/completions",
-            data=json.dumps(body).encode(),
-            headers=headers,
+            data=json.dumps(self._request_body(messages, stream=False)).encode(),
+            headers=self._headers(),
             method="POST",
         )
         try:
             with urllib.request.urlopen(request, timeout=self.settings.timeout) as response:
                 payload = json.load(response)
         except urllib.error.HTTPError as exc:
-            detail = exc.read(1000).decode(errors="replace").strip()
-            message = f"inference server returned HTTP {exc.code}"
-            if detail:
-                message += f": {detail}"
-            if exc.code in (408, 429) or exc.code >= 500:
-                raise InferenceUnavailable(message) from exc
-            raise InferenceError(message) from exc
+            raise self._http_error(exc) from exc
         except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
             raise InferenceUnavailable(f"cannot reach the inference server: {exc}") from exc
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise InferenceError(f"the inference server returned invalid JSON: {exc}") from exc
+        return self._parse_reply(payload)
 
+    def _headers(self) -> dict:
+        headers = {"Content-Type": "application/json"}
+        if self.settings.api_key:
+            headers["Authorization"] = f"Bearer {self.settings.api_key}"
+        return headers
+
+    def _request_body(self, messages: list[dict], *, stream: bool) -> dict:
+        body = {
+            "model": self.settings.model,
+            "messages": messages,
+            "temperature": self.settings.temperature,
+            "max_tokens": self.settings.max_tokens,
+            "stream": stream,
+        }
+        if self.settings.reasoning_effort:
+            body["reasoning_effort"] = self.settings.reasoning_effort
+        if self.settings.json_mode:
+            body["response_format"] = {"type": "json_object"}
+        return body
+
+    @staticmethod
+    def _http_error(exc: urllib.error.HTTPError) -> InferenceError:
+        detail = exc.read(1000).decode(errors="replace").strip()
+        message = f"inference server returned HTTP {exc.code}"
+        if detail:
+            message += f": {detail}"
+        if exc.code in (408, 429) or exc.code >= 500:
+            return InferenceUnavailable(message)
+        return InferenceError(message)
+
+    @staticmethod
+    def _parse_reply(payload: dict) -> ModelReply:
         try:
             choice = payload["choices"][0]
             content = _content_text(choice["message"]["content"])
@@ -144,5 +158,83 @@ class OpenAICompatibleBackend:
             ),
         )
 
+    def _request_stream(
+        self, messages: list[dict], on_delta: Callable[[str], None] | None
+    ) -> ModelReply:
+        request = urllib.request.Request(
+            f"{self.settings.base_url}/chat/completions",
+            data=json.dumps(self._request_body(messages, stream=True)).encode(),
+            headers=self._headers(),
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.settings.timeout) as response:
+                if response.headers.get_content_type() != "text/event-stream":
+                    reply = self._parse_reply(json.load(response))
+                    if on_delta is not None and reply.content:
+                        on_delta(reply.content)
+                    return reply
+                parts: list[str] = []
+                model = None
+                usage: dict = {}
+                finish_reason = None
+                for raw_line in response:
+                    line = raw_line.decode("utf-8").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                    except json.JSONDecodeError as exc:
+                        raise InferenceError(
+                            f"the inference stream returned invalid JSON: {exc}"
+                        ) from exc
+                    if not isinstance(chunk, dict):
+                        raise InferenceError("the inference stream returned a non-object chunk")
+                    error = chunk.get("error")
+                    if error:
+                        message = error.get("message") if isinstance(error, dict) else str(error)
+                        raise InferenceError(f"inference stream error: {message}")
+                    if isinstance(chunk.get("model"), str):
+                        model = chunk["model"]
+                    if isinstance(chunk.get("usage"), dict):
+                        usage = chunk["usage"]
+                    choices = chunk.get("choices")
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    choice = choices[0] if isinstance(choices[0], dict) else {}
+                    if isinstance(choice.get("finish_reason"), str):
+                        finish_reason = choice["finish_reason"]
+                    delta = choice.get("delta")
+                    if not isinstance(delta, dict) or delta.get("content") is None:
+                        continue
+                    text = _content_text(delta["content"])
+                    if text:
+                        parts.append(text)
+                        if on_delta is not None:
+                            on_delta("".join(parts))
+                content = "".join(parts)
+                if not parts and finish_reason is None and not usage:
+                    raise InferenceError("the inference stream ended without content")
+                return ModelReply(
+                    content=content,
+                    model=model,
+                    usage=usage,
+                    finish_reason=finish_reason,
+                )
+        except urllib.error.HTTPError as exc:
+            raise self._http_error(exc) from exc
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            raise InferenceUnavailable(f"cannot reach the inference server: {exc}") from exc
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise InferenceError(f"the inference server returned invalid JSON: {exc}") from exc
+
     async def complete(self, messages: list[dict]) -> ModelReply:
         return await asyncio.to_thread(self._request, messages)
+
+    async def complete_stream(
+        self, messages: list[dict], on_delta: Callable[[str], None] | None = None
+    ) -> ModelReply:
+        return await asyncio.to_thread(self._request_stream, messages, on_delta)
