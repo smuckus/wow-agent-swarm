@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from copy import deepcopy
 
 from wowswarm.client.client import HeadlessClient
+from wowswarm.client.spells import describe_spells
 
 
 class PlayerAPI:
@@ -13,7 +14,7 @@ class PlayerAPI:
         self._client = client
 
     def snapshot(self, *, radius: float = 50.0) -> dict:
-        """Return a detached view of the character, nearby objects and quest UI."""
+        """Return a detached view of the character's observations and current UI."""
         client = self._client
         me = client.me
         character = me.describe() if me is not None else None
@@ -23,6 +24,7 @@ class PlayerAPI:
             character["money"] = client.money
         return {
             "character": character,
+            "spellbook": self.spellbook(),
             "nearby": client.nearby(radius),
             "dialog": deepcopy(client.dialog),
             "quests": deepcopy(client.quests),
@@ -104,6 +106,15 @@ class PlayerAPI:
 
     async def buyback_item(self, item: int, vendor: int) -> dict:
         return await self._client.buyback_item(item, vendor)
+
+    def spellbook(self) -> list[dict]:
+        return describe_spells(list(self._client.spells), data_dir=self._client.settings.data_dir)
+
+    async def list_trainer(self, trainer: int) -> dict:
+        return await self._client.list_trainer(trainer)
+
+    async def train_spell(self, trainer: int, offer: int) -> dict:
+        return await self._client.train_spell(trainer, offer)
 
     async def mailbox(self, guid: int) -> dict:
         return await self._client.mailbox(guid)

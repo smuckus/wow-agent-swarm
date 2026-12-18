@@ -54,6 +54,8 @@ CMSG_AUTOSTORE_LOOT_ITEM = 0x108
 CMSG_LIST_INVENTORY = 0x19E
 CMSG_SELL_ITEM = 0x1A0
 CMSG_BUY_ITEM = 0x1A2
+CMSG_TRAINER_LIST = 0x1B0
+CMSG_TRAINER_BUY_SPELL = 0x1B2
 CMSG_BUYBACK_ITEM = 0x290
 CMSG_REPAIR_ITEM = 0x2A8
 CMSG_CAST_SPELL = 0x12E
@@ -194,6 +196,10 @@ def buyback_item(vendor: int, slot: int) -> bytes:
 
 def repair_item(vendor: int, item: int = 0) -> bytes:
     return struct.pack("<QQ", vendor, item)
+
+
+def trainer_spell(guid: int, offer: int) -> bytes:
+    return struct.pack("<QI", guid, offer)
 
 
 def quest_at(guid: int, quest: int) -> bytes:
