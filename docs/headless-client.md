@@ -55,7 +55,7 @@ a time `t`, a `kind`, and data. Current kinds:
 | `cast_started`, `spell_launched`, `spell_damage` | Casting, hits/misses and spell damage observed nearby |
 | `loot_opened`, `loot_removed`, `loot_closed`, `money_looted`, `item_received` | Loot windows, removed slots and received items/money |
 | `item_changed`, `item_use_result` | Inventory stack/charge/durability changes and server-accepted item use |
-| `vendor_stock`, `item_bought`, `item_sold` | Observed vendor offers and purchase or sale results |
+| `vendor_stock`, `item_bought`, `item_sold`, `item_bought_back` | Observed vendor offers and transaction results |
 | `dialog`, `dialog_closed`, `npc_text`, `questgiver_status`, `quest_info` | NPC dialogue, gossip options and quest text received |
 | `quest_log`, `quest_accepted`, `quest_abandoned` | This character's quest log and confirmed changes |
 | `quest_kill`, `quest_item`, `quest_complete`, `quest_failed`, `quest_rewarded`, `xp_gained` | Objective credit, completion, failures and rewards |
@@ -395,13 +395,16 @@ price per bundle, and bundle size. Unlimited stock is represented by `None`.
 `buy_item(vendor, entry, bundles=1)` buys from the open catalogue and returns
 the server-confirmed item count. Use `sell_item(item_guid, vendor, count=None)`
 to sell a carried stack or part of a stack. The player snapshot exposes copper
-and the items currently equipped or in the character's bags.
+and the items currently equipped or in the character's bags. Its `buyback`
+list contains the sold stacks and prices reported by the server.
+`buyback_item(item_guid, vendor)` repurchases a stack from that list and waits
+for the observed inventory update, including when it merges into another stack.
 
 The baseline buys one bundle of water from Brother Danil, receives a server
-rejection when attempting a second purchase without funds, then sells the
-bundle. The test verifies the saved balance and inventory after both
-transactions. The disposable-account fixture gives the character 25 copper
-for the purchase and removes the resale proceeds at teardown.
+rejection when attempting a second purchase without funds, then sells and
+buys back either part or all of the bundle. The test verifies the saved
+balance and inventory at each step. The disposable-account fixture gives the
+character 25 copper for the purchase and removes the items at teardown.
 
 ```sh
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_vendor.py
