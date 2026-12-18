@@ -51,6 +51,7 @@ a time `t`, a `kind`, and data. Current kinds:
 | `said`, `move_started`, `move_finished`, `move_interrupted`, `move_failed` | The client's own actions |
 | `targeted`, `faced`, `action_sent`, `action_failed` | Combat/loot controls and failures, including server reasons |
 | `spellbook`, `spell_learned`, `spell_removed` | Spells the server says the character knows |
+| `trainer_offers`, `spell_trained` | Trainer offers and confirmed training purchases |
 | `unit_changed`, `attack_started`, `attack_stopped`, `melee` | Health/resources/flags and melee combat observed nearby |
 | `cast_started`, `spell_launched`, `spell_damage` | Casting, hits/misses and spell damage observed nearby |
 | `loot_opened`, `loot_removed`, `loot_closed`, `money_looted`, `item_received` | Loot windows, removed slots and received items/money |
@@ -408,6 +409,38 @@ character 25 copper for the purchase and removes the items at teardown.
 
 ```sh
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_vendor.py
+```
+
+### Phase 1 trainer baseline
+
+Creature observations include `is_trainer` from the server's trainer NPC flag.
+`PlayerAPI.spellbook()` returns the names, ranks, descriptions and resource costs
+of the spell IDs this character received from the server. The player snapshot
+includes the same table under `spellbook`.
+
+`PlayerAPI.list_trainer(trainer)` opens a visible trainer within 5 yards. Each
+offer contains the trainer's offer ID, name and rank when client DBC data is
+available, state (`available`, `unavailable` or `known`), copper price, level
+and skill requirements, required spells, and whether the offer is a primary
+profession first rank and can currently be learned.
+`PlayerAPI.train_spell(trainer, offer)` buys an offer from the last list opened
+for that trainer. It waits for `SMSG_TRAINER_BUY_SUCCEEDED` or
+`SMSG_TRAINER_BUY_FAILED`; server failures such as `unavailable`,
+`not_enough_money` and `not_enough_skill` are returned as structured reasons.
+
+In 1.12, an offer ID identifies the trainer's teaching spell and can differ from
+the castable spellbook ID. For example, Brother Sammuel's Devotion Aura offer is
+`1875`, which teaches spellbook spell `465`. The `spell_learned` journal event
+and `spellbook()` expose the castable ID after training.
+
+The baseline opens Brother Sammuel's trainer screen on a disposable level-4
+paladin, verifies the available abilities and requirements, and trains Devotion
+Aura, Blessing of Might and Judgement. The fixture funds exactly their 210
+copper total; the normal training fees consume it, and tests verify the saved
+spellbook rows and zero balance before teardown removes the account.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_trainer.py
 ```
 
 ## Parties and raid targets (M2)

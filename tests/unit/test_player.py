@@ -1,3 +1,5 @@
+import struct
+
 from wowswarm.client.client import HeadlessClient
 from wowswarm.client.objects import Position, WorldObject
 from wowswarm.config import ServerSettings
@@ -41,3 +43,54 @@ def test_player_api_exposes_local_speech_only():
     player = PlayerAPI(client)
     assert [event["chat_type"] for event in player.events(("chat",))] == ["say", "monster_say"]
     assert [event["kind"] for event in player.events()] == ["chat", "chat", "party_invite"]
+
+
+def test_player_spellbook_reads_static_client_metadata_from_the_data_dir(tmp_path, monkeypatch):
+    monkeypatch.delenv("WOWSWARM_SPELL_DBC", raising=False)
+    path = tmp_path / "mangosd/extracted-data/5875/dbc/Spell.dbc"
+    path.parent.mkdir(parents=True)
+    strings = bytearray(b"\0")
+
+    def string_offset(text):
+        offset = len(strings)
+        strings.extend(text.encode() + b"\0")
+        return offset
+
+    row = [0] * 139
+    row[0] = 78
+    row[120] = string_offset("Heroic Strike")
+    row[129] = string_offset("Rank 1")
+    row[138] = string_offset("A strong attack.")
+    row[31] = 1
+    row[32] = 15
+    path.write_bytes(
+        struct.pack("<4s4I", b"WDBC", 1, 139, 139 * 4, len(strings))
+        + struct.pack("<139I", *row)
+        + strings
+    )
+
+    client = HeadlessClient(ServerSettings(data_dir=str(tmp_path)), "test", "test")
+    client.spells = {999, 78}
+    player = PlayerAPI(client)
+
+    assert player.spellbook() == [
+        {
+            "id": 78,
+            "name": "Heroic Strike",
+            "rank": "Rank 1",
+            "description": "A strong attack.",
+            "passive": False,
+            "power_type": "rage",
+            "power_cost": 15,
+        },
+        {
+            "id": 999,
+            "name": "",
+            "rank": "",
+            "description": "",
+            "passive": None,
+            "power_type": "",
+            "power_cost": 0,
+        },
+    ]
+    assert player.snapshot()["spellbook"] == player.spellbook()
