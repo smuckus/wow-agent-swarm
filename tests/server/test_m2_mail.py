@@ -5,6 +5,8 @@ import secrets
 
 import pytest
 
+from wowswarm.player import PlayerAPI
+
 pytestmark = pytest.mark.server
 
 
@@ -45,19 +47,55 @@ async def visible_mailbox(client):
     return next(o.guid for o in client.objects.objects.values() if o.gameobject_type == 19)
 
 
+async def observed_mailbox(player: PlayerAPI) -> int:
+    async with asyncio.timeout(10):
+        while True:
+            for unit in player.snapshot()["nearby"]:
+                if unit.get("gameobject_type") == 19:
+                    return int(unit["guid"], 16)
+            await asyncio.sleep(0.05)
+
+
+async def exchange_text_mail(
+    sender: PlayerAPI, recipient: PlayerAPI, recipient_name: str, subject: str, body: str
+) -> int:
+    box = await observed_mailbox(sender)
+    recipient_box = await observed_mailbox(recipient)
+    sent = await sender.send_mail(box, recipient_name, subject, body)
+    assert sent["result"] == "sent", sent
+    async with asyncio.timeout(10):
+        while not recipient.events(("mail_arrived",)):
+            await asyncio.sleep(0.05)
+    inbox = await recipient.mailbox(recipient_box)
+    assert inbox["result"] == "opened", inbox
+    sender_name = sender.snapshot()["character"]["name"]
+    letter = next(m for m in inbox["mails"] if m["subject"] == subject)
+    assert letter["sender_name"] == sender_name
+    mail_id = letter["id"]
+    read = await recipient.read_mail(mail_id)
+    assert read["result"] == "read" and read["body"] == body, read
+    # Mark-as-read has no acknowledgement, so ask the server for a fresh list.
+    refreshed = await recipient.mailbox(recipient_box)
+    assert next(m for m in refreshed["mails"] if m["id"] == mail_id)["checked"] & 1
+    own_inbox = await sender.mailbox(box)
+    assert all(m["id"] != mail_id for m in own_inbox["mails"])
+    assert (await sender.read_mail(mail_id))["reason"] == "no_such_mail"
+    return mail_id
+
+
 def test_text_mail_is_delivered_read_and_deleted(world, query, gm, eventually, at_mailbox):
     subject = "M2 " + secrets.token_hex(4)
     body = "Hello from the abbey. Héllo! Meet at the mailbox."
 
     async def scenario(new_client):
-        # R28: exactly one postage fee, consumed by a sink; no gifted money/items.
+        # R28: exactly one postage fee, consumed by a sink, and no gifted value.
         sender = await new_client(before_login=at_mailbox(money=30))
         recipient = await new_client(before_login=at_mailbox())
-        box = await visible_mailbox(sender)
-        recipient_box = await visible_mailbox(recipient)
-        assert (await sender.send_mail(box, recipient.character.name, subject, body))[
-            "result"
-        ] == "sent"
+        sending_player = PlayerAPI(sender)
+        receiving_player = PlayerAPI(recipient)
+        mail_id = await exchange_text_mail(
+            sending_player, receiving_player, recipient.character.name, subject, body
+        )
         rows = await asyncio.to_thread(
             eventually,
             "characters",
@@ -68,23 +106,10 @@ def test_text_mail_is_delivered_read_and_deleted(world, query, gm, eventually, a
             recipient.guid,
             subject,
         )
-        assert rows[0]["text"] == body and rows[0]["money"] == 0
-        assert rows[0]["cod"] == 0 and rows[0]["has_items"] == 0
-        mail_id = rows[0]["id"]
-        assert await recipient.wait_until(lambda: bool(recipient.journal.query(["mail_arrived"])))
-        inbox = await recipient.mailbox(recipient_box)
-        assert inbox["result"] == "opened", inbox
-        letter = next(m for m in inbox["mails"] if m["id"] == mail_id)
-        assert letter["sender_name"] == sender.character.name and letter["subject"] == subject
-        read = await recipient.read_mail(mail_id)
-        assert read["result"] == "read" and read["body"] == body, read
-        # Mark-as-read has no acknowledgement: ask the server for a fresh list.
-        refreshed = await recipient.mailbox(recipient_box)
-        assert next(m for m in refreshed["mails"] if m["id"] == mail_id)["checked"] & 1
-        own_inbox = await sender.mailbox(box)
-        assert all(m["id"] != mail_id for m in own_inbox["mails"])
-        assert (await sender.read_mail(mail_id))["reason"] == "no_such_mail"
-        assert (await recipient.delete_mail(mail_id))["result"] == "done"
+        assert rows[0]["id"] == mail_id and rows[0]["text"] == body
+        assert rows[0]["money"] == rows[0]["cod"] == rows[0]["has_items"] == 0
+
+        assert (await receiving_player.delete_mail(mail_id))["result"] == "done"
         # Mail changes are saved by the session, separately from character saveall.
         await recipient.close()
         await asyncio.to_thread(
@@ -106,10 +131,10 @@ def test_text_mail_is_delivered_read_and_deleted(world, query, gm, eventually, a
         assert query(
             "characters", "SELECT money FROM characters WHERE guid = %s", recipient.guid
         ) == [{"money": 0}]
-        assert sender.journal.query(["mail_sent"])[-1]["body"] == body
-        assert recipient.journal.query(["mail_read"])[-1]["body"] == body
-        for client in (sender, recipient):
-            assert not client.journal.query(["unparsed", "client_error"])
+        assert sending_player.events(("mail_sent",))[-1]["body"] == body
+        assert receiving_player.events(("mail_read",))[-1]["body"] == body
+        for player in (sending_player, receiving_player):
+            assert not player.events(("unparsed", "client_error"))
 
     world(scenario)
 

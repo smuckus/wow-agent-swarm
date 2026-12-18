@@ -150,6 +150,7 @@ Use these selectors with the same command:
 | Sarkoth combat and loot | `tests/server/test_m2_quests.py::test_sarkoth_single_kill_baseline` |
 | In-person rendezvous | `tests/server/test_m2_parties.py::test_northshire_rendezvous_baseline` |
 | Vendor purchase, sale, and buyback | `tests/server/test_m2_vendor.py` |
+| Mailbox delivery and read | `tests/server/test_m2_mail.py::test_text_mail_is_delivered_read_and_deleted` |
 | The Stolen Journal | `tests/server/test_stolen_journal.py` with `--long-scenarios` |
 
 ## HTTP API
