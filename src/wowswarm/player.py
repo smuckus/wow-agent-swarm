@@ -7,7 +7,7 @@ from wowswarm.client.client import HeadlessClient
 
 
 class PlayerAPI:
-    """Expose the quest baseline's controls and the client's own observations."""
+    """Expose controls for scripted play and the client's own observations."""
 
     def __init__(self, client: HeadlessClient) -> None:
         self._client = client
@@ -26,6 +26,7 @@ class PlayerAPI:
             "dialog": deepcopy(client.dialog),
             "quests": deepcopy(client.quests),
             "quest_log": client.quest_log,
+            "party": client.party,
         }
 
     def events(
@@ -35,8 +36,15 @@ class PlayerAPI:
         since: float | None = None,
         until: float | None = None,
     ) -> list[dict]:
-        """Read detached entries from the client's in-memory journal."""
-        return deepcopy(self._client.journal.query(kinds, since=since, until=until))
+        """Read detached journal entries, with player chat restricted to /say."""
+        entries = self._client.journal.query(kinds, since=since, until=until)
+        return deepcopy(
+            [
+                entry
+                for entry in entries
+                if entry["kind"] != "chat" or entry.get("chat_type") in ("say", "monster_say")
+            ]
+        )
 
     async def move_to(self, x: float, y: float, z: float) -> dict:
         return await self._client.move_to(x, y, z)
@@ -79,3 +87,12 @@ class PlayerAPI:
 
     async def choose_reward(self, guid: int, quest: int, choice: int = 0) -> dict:
         return await self._client.choose_reward(guid, quest, choice)
+
+    async def say(self, message: str) -> None:
+        await self._client.say(message)
+
+    async def invite(self, guid: int) -> dict:
+        return await self._client.invite(guid)
+
+    async def accept_invite(self) -> dict:
+        return await self._client.accept_invite()

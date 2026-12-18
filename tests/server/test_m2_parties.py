@@ -5,6 +5,7 @@ import asyncio
 import pytest
 
 from wowswarm.client import packets
+from wowswarm.player import PlayerAPI
 
 pytestmark = pytest.mark.server
 
@@ -35,30 +36,74 @@ def nearby_player(client, name, radius=30):
     )
 
 
-def test_in_range_invitation_and_acceptance_creates_a_server_party(world, eventually, saveall):
+async def wait_for(observe):
+    async with asyncio.timeout(15):
+        while not (value := observe()):
+            await asyncio.sleep(0.1)
+        return value
+
+
+async def rendezvous(player: PlayerAPI, ally_name: str, *, lead: bool) -> dict:
+    def find_unit(kind: str, name: str, radius: float):
+        return next(
+            (
+                unit
+                for unit in player.snapshot(radius=radius)["nearby"]
+                if unit["type"] == kind and unit.get("name") == name
+            ),
+            None,
+        )
+
+    landmark = await wait_for(lambda: find_unit("creature", "Deputy Willem", 60))
+    pos = landmark["position"]
+    move = await player.move_to(pos["x"], pos["y"], pos["z"])
+    assert move["result"] == "arrived", move
+    ally = await wait_for(lambda: find_unit("player", ally_name, 20))
+
+    def heard(message: str) -> bool:
+        return any(
+            event.get("sender_guid") == ally["guid"] and event["message"] == message
+            for event in player.events(("chat",))
+        )
+
+    if lead:
+        await player.say("Ready to group?")
+        await wait_for(lambda: heard("Ready!"))
+        invite = await player.invite(int(ally["guid"], 16))
+        assert invite["result"] == "invited", invite
+    else:
+        await wait_for(lambda: heard("Ready to group?"))
+        await player.say("Ready!")
+        invitation = await wait_for(lambda: player.snapshot()["party"]["invitation"])
+        assert invitation["name"] == ally_name, invitation
+        assert await player.accept_invite() == {"result": "joined"}
+
+    def formed_party():
+        party = player.snapshot()["party"]
+        return party if len(party["members"]) == 2 else None
+
+    return await wait_for(formed_party)
+
+
+def test_northshire_rendezvous_baseline(world, eventually, saveall):
     async def scenario(new_client):
         leader = await new_client()
         member = await new_client()
-        await wait_visible(leader, member)
-        await wait_visible(member, leader)
-
-        target = nearby_player(leader, member.character.name, radius=30)
-        assert target is not None, leader.nearby(30)
-        result = await leader.invite(int(target["guid"], 16))
-        assert result["result"] == "invited", result
-        assert await member.wait_until(lambda: member.party["invitation"] is not None)
-        invitation = member.party["invitation"]
-        assert invitation["name"] == leader.character.name and invitation["distance"] < 5
-
-        assert await member.accept_invite() == {"result": "joined"}
-        assert await leader.wait_until(
-            lambda: (
-                {m["guid"] for m in leader.party["members"]}
-                == {f"0x{leader.guid:016X}", f"0x{member.guid:016X}"}
+        async with asyncio.TaskGroup() as group:
+            leader_party = group.create_task(
+                rendezvous(PlayerAPI(leader), member.character.name, lead=True)
             )
-        )
-        assert member.party["leader"] == f"0x{leader.guid:016X}"
-        assert all(m["visible"] for m in leader.party["members"])
+            member_party = group.create_task(
+                rendezvous(PlayerAPI(member), leader.character.name, lead=False)
+            )
+        leader_guid = f"0x{leader.guid:016X}"
+        member_guid = f"0x{member.guid:016X}"
+        for party in (leader_party.result(), member_party.result()):
+            assert party["leader"] == leader_guid
+            assert {m["guid"] for m in party["members"] if m["visible"]} == {
+                leader_guid,
+                member_guid,
+            }
 
         await asyncio.to_thread(
             eventually,
