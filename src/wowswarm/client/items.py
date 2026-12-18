@@ -29,9 +29,7 @@ CONTAINER_NUM_SLOTS = int(F.CONTAINER_NUM_SLOTS)
 CONTAINER_FIRST_SLOT = int(F.CONTAINER_SLOT_1)
 MAX_BAG_SLOTS = 64
 MAX_ITEM_SPELL_SLOTS = 5
-ITEM_QUALITIES = frozenset(
-    {"poor", "normal", "uncommon", "rare", "epic", "legendary", "artifact"}
-)
+ITEM_QUALITIES = frozenset({"poor", "normal", "uncommon", "rare", "epic", "legendary", "artifact"})
 ITEM_CLASSES = {
     0: "Consumable",
     1: "Bag",
@@ -102,9 +100,7 @@ def _item_type(value) -> tuple[str, str]:
             name = ""
     subtype = str(name).replace("_OBSOLETE", "").replace("_", " ")
     subtype = (
-        subtype.title()
-        .replace("One Handed", "One-handed")
-        .replace("Two Handed", "Two-handed")
+        subtype.title().replace("One Handed", "One-handed").replace("Two Handed", "Two-handed")
     )
     if subtype.casefold() == category.casefold():
         subtype = ""
@@ -351,15 +347,11 @@ class ItemMixin:
 
         if me is not None:
             for slot in EQUIPMENT_SLOTS:
-                item = self._slot_item(
-                    self._item_field_guid(me, PLAYER_INVENTORY_FIELD + slot * 2)
-                )
+                item = self._slot_item(self._item_field_guid(me, PLAYER_INVENTORY_FIELD + slot * 2))
                 equipment[slot] = item
                 note(item)
             for index, slot in enumerate(BACKPACK_SLOTS):
-                item = self._slot_item(
-                    self._item_field_guid(me, PLAYER_INVENTORY_FIELD + slot * 2)
-                )
+                item = self._slot_item(self._item_field_guid(me, PLAYER_INVENTORY_FIELD + slot * 2))
                 backpack[index] = item
                 note(item)
             for bag_number, slot in enumerate(BAG_SLOTS, start=1):
@@ -497,14 +489,10 @@ class ItemMixin:
         async with self._actions:
             obj = self.objects.get(item)
             if obj is None or obj.kind != "item":
-                return self._failure(
-                    "destroy_item", "item_not_in_bag", item=guid_text(item)
-                )
+                return self._failure("destroy_item", "item_not_in_bag", item=guid_text(item))
             position = self._bag_item_position(item)
             if position is None:
-                return self._failure(
-                    "destroy_item", "item_not_in_bag", item=guid_text(item)
-                )
+                return self._failure("destroy_item", "item_not_in_bag", item=guid_text(item))
             stack_count = obj.fields.get(int(F.ITEM_STACK_COUNT), 0) or 1
             if count is None:
                 amount = stack_count
@@ -522,9 +510,7 @@ class ItemMixin:
             else:
                 amount = count
             if self.conn is None:
-                return self._failure(
-                    "destroy_item", "not_connected", item=guid_text(item)
-                )
+                return self._failure("destroy_item", "not_connected", item=guid_text(item))
             bag_index, bag_slot = position
             self.journal.record(
                 "action_sent",
@@ -546,9 +532,7 @@ class ItemMixin:
                 return current_count < stack_count
 
             if not await self.wait_until(changed, timeout=3.0):
-                return self._failure(
-                    "destroy_item", "no_inventory_update", item=guid_text(item)
-                )
+                return self._failure("destroy_item", "no_inventory_update", item=guid_text(item))
             self.journal.record(
                 "item_destroyed",
                 item=guid_text(item),
@@ -580,14 +564,10 @@ class ItemMixin:
         if (
             obj is None
             or obj.kind != "creature"
-            or not (
-                int(obj.fields.get(int(F.UNIT_NPC_FLAGS), 0)) & UNIT_NPC_FLAG_VENDOR
-            )
+            or not (int(obj.fields.get(int(F.UNIT_NPC_FLAGS), 0)) & UNIT_NPC_FLAG_VENDOR)
             or int(obj.fields.get(int(F.UNIT_HEALTH), 1)) <= 0
         ):
-            return None, self._failure(
-                "sell_item", "vendor_not_visible", vendor=guid_text(vendor)
-            )
+            return None, self._failure("sell_item", "vendor_not_visible", vendor=guid_text(vendor))
         position = obj.current_position()
         distance = self.position.distance_to(position) if position is not None else None
         if distance is None or distance > 5.0:
@@ -610,9 +590,7 @@ class ItemMixin:
                 or obj.kind not in ("item", "container")
                 or self._bag_item_position(item) is None
             ):
-                return self._failure(
-                    "sell_item", "item_not_in_bag", item=guid_text(item)
-                )
+                return self._failure("sell_item", "item_not_in_bag", item=guid_text(item))
             vendor_obj, vendor_error = self._resolve_sell_vendor(vendor)
             if vendor_error is not None or vendor_obj is None:
                 return vendor_error or self._failure("sell_item", "vendor_not_visible")
@@ -646,12 +624,8 @@ class ItemMixin:
             response: dict[str, int | str] = {}
 
             def observe(event: dict) -> None:
-                if (
-                    event.get("kind") == "sell_item_result"
-                    and (
-                        event.get("item") == item_text
-                        or event.get("vendor") == vendor_text
-                    )
+                if event.get("kind") == "sell_item_result" and (
+                    event.get("item") == item_text or event.get("vendor") == vendor_text
                 ):
                     response["result"] = int(event.get("result") or 0)
                     response["reason"] = str(event.get("reason") or "")
@@ -742,10 +716,7 @@ class ItemMixin:
         def is_repairer(obj) -> bool:
             return (
                 obj.kind == "creature"
-                and bool(
-                    int(obj.fields.get(int(F.UNIT_NPC_FLAGS), 0))
-                    & UNIT_NPC_FLAG_REPAIR
-                )
+                and bool(int(obj.fields.get(int(F.UNIT_NPC_FLAGS), 0)) & UNIT_NPC_FLAG_REPAIR)
                 and int(obj.fields.get(int(F.UNIT_HEALTH), 1)) > 0
             )
 
@@ -760,9 +731,7 @@ class ItemMixin:
             return candidates[0], None
         obj = self.objects.get(vendor)
         if obj is None or not is_repairer(obj):
-            return None, self._failure(
-                action, "repairer_not_visible", vendor=guid_text(vendor)
-            )
+            return None, self._failure(action, "repairer_not_visible", vendor=guid_text(vendor))
         position = obj.current_position()
         distance = self.position.distance_to(position) if position is not None else None
         if distance is None or distance > 5.0:
@@ -788,13 +757,9 @@ class ItemMixin:
 
     def _money(self) -> int:
         me = self.me
-        return (
-            int(me.fields.get(int(F.PLAYER_FIELD_COINAGE), 0)) if me is not None else 0
-        )
+        return int(me.fields.get(int(F.PLAYER_FIELD_COINAGE), 0)) if me is not None else 0
 
-    async def _repair(
-        self, vendor: int | None, item: int | None, action: str
-    ) -> dict:
+    async def _repair(self, vendor: int | None, item: int | None, action: str) -> dict:
         targets: list[tuple[object, dict]]
         if item is not None:
             obj = self.objects.get(item)
@@ -865,20 +830,16 @@ class ItemMixin:
             for guid, wear in before.items():
                 current = self.objects.get(guid)
                 state[guid] = _item_wear(current) if current is not None else dict(wear)
-            signature = tuple(
-                (guid, wear["durability"]) for guid, wear in sorted(state.items())
-            )
+            signature = tuple((guid, wear["durability"]) for guid, wear in sorted(state.items()))
             if signature != last_state:
                 last_state = signature
                 if any(
-                    state[guid]["durability"] > wear["durability"]
-                    for guid, wear in before.items()
+                    state[guid]["durability"] > wear["durability"] for guid, wear in before.items()
                 ):
                     repaired_any = True
                     last_change_at = time.monotonic()
             if all(
-                state[guid]["durability"] >= wear["max_durability"]
-                for guid, wear in before.items()
+                state[guid]["durability"] >= wear["max_durability"] for guid, wear in before.items()
             ):
                 break
             if (

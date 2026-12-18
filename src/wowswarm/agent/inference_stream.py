@@ -88,17 +88,15 @@ class InferenceStreamBackend:
         entry = {
             "id": call_id,
             "kind": str(active.get("kind", "inference"))[:32],
-            "model": str(
-                (reply.model if reply is not None else None) or active.get("model") or ""
-            )[:80],
+            "model": str((reply.model if reply is not None else None) or active.get("model") or "")[
+                :80
+            ],
             "status": status,
             "text": _clip_tail(text, MAX_RECENT_TEXT),
             "duration_seconds": round(max(0.0, time.monotonic() - started), 2),
             "prompt_tokens": _uint(usage.get("prompt_tokens")),
             "completion_tokens": _uint(usage.get("completion_tokens")),
-            "finish_reason": str(
-                (reply.finish_reason if reply is not None else None) or ""
-            )[:32],
+            "finish_reason": str((reply.finish_reason if reply is not None else None) or "")[:32],
             "error": error[:300],
             "started_at": float(active.get("started_at") or completed_at),
             "updated_at": completed_at,

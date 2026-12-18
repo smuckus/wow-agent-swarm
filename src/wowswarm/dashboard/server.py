@@ -196,11 +196,7 @@ def validate_agent_activity(value) -> dict | None:
             raise ValueError("invalid agent reasoning entry")
         if type(entry["turn"]) is not int or not 0 <= entry["turn"] < 2**31:
             raise ValueError("invalid agent reasoning turn")
-        if (
-            type(entry["t"]) not in (int, float)
-            or not math.isfinite(entry["t"])
-            or entry["t"] < 0
-        ):
+        if type(entry["t"]) not in (int, float) or not math.isfinite(entry["t"]) or entry["t"] < 0:
             raise ValueError("invalid agent reasoning time")
         _bounded_string(entry["summary"], "reasoning summary", MAX_REASONING_SUMMARY)
         _bounded_string(entry["diagnosis"], "reasoning diagnosis", MAX_REASONING_DIAGNOSIS)
@@ -791,9 +787,7 @@ class Dashboard:
                 if 0 < size <= 1 << 20:
                     # Consume a bounded oversized request before closing so the
                     # client can read the 413 instead of racing a TCP reset.
-                    with contextlib.suppress(
-                        TimeoutError, OSError, asyncio.IncompleteReadError
-                    ):
+                    with contextlib.suppress(TimeoutError, OSError, asyncio.IncompleteReadError):
                         await asyncio.wait_for(reader.readexactly(size), 0.5)
                 return 413, "text/plain", b"Report exceeds 32 KiB or is empty"
             if headers.get("content-type") != "application/json":
@@ -853,9 +847,7 @@ class Dashboard:
                     return 200, "application/json", json.dumps(data).encode()
         return 404, "text/plain", b"Not found"
 
-    async def _viewer_upstream(
-        self, method: str, payload: dict | None = None
-    ) -> tuple[int, bytes]:
+    async def _viewer_upstream(self, method: str, payload: dict | None = None) -> tuple[int, bytes]:
         if not self.viewer_url:
             raise OSError("viewer URL is not configured")
         endpoint = urlsplit(self.viewer_url)
@@ -878,16 +870,10 @@ class Dashboard:
         if self.viewer_token:
             headers.append(f"Authorization: Bearer {self.viewer_token}")
         async with asyncio.timeout(VIEWER_TIMEOUT):
-            reader, writer = await asyncio.open_connection(
-                endpoint.hostname, endpoint.port or 80
-            )
+            reader, writer = await asyncio.open_connection(endpoint.hostname, endpoint.port or 80)
             try:
                 writer.write(
-                    (
-                        f"{method} {path} HTTP/1.1\r\n"
-                        + "\r\n".join(headers)
-                        + "\r\n\r\n"
-                    ).encode()
+                    (f"{method} {path} HTTP/1.1\r\n" + "\r\n".join(headers) + "\r\n\r\n").encode()
                     + body
                 )
                 await writer.drain()
@@ -958,11 +944,7 @@ class Dashboard:
         if not 0 < length <= MAX_VIEWER_BODY:
             return error(413, "viewer request is empty or too large")
         payload = json.loads(await reader.readexactly(length))
-        if (
-            not isinstance(payload, dict)
-            or not payload
-            or set(payload) - {"guid", "agent"}
-        ):
+        if not isinstance(payload, dict) or not payload or set(payload) - {"guid", "agent"}:
             return error(400, "expected a JSON object with guid or agent")
 
         guid = None
@@ -971,11 +953,7 @@ class Dashboard:
             if isinstance(raw_guid, bool) or not isinstance(raw_guid, (str, int)):
                 return error(400, "guid must be a positive unsigned 64-bit integer")
             raw_guid = str(raw_guid)
-            if (
-                not raw_guid.isascii()
-                or not raw_guid.isdigit()
-                or not 1 <= int(raw_guid) < 2**64
-            ):
+            if not raw_guid.isascii() or not raw_guid.isdigit() or not 1 <= int(raw_guid) < 2**64:
                 return error(400, "guid must be a positive unsigned 64-bit integer")
             guid = str(int(raw_guid))
 
@@ -993,8 +971,7 @@ class Dashboard:
             matches = [
                 row
                 for row in rows or []
-                if isinstance(row.get("name"), str)
-                and row["name"].lower() == raw_agent.lower()
+                if isinstance(row.get("name"), str) and row["name"].lower() == raw_agent.lower()
             ]
             if not matches:
                 return error(404, "character is not reporting")

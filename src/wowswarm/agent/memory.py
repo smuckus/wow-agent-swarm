@@ -394,9 +394,9 @@ class AgentMemory:
             current = {
                 "intent": str(strategy.get("intent", current.get("intent", "")))[:1000],
                 "plan": [str(step)[:500] for step in plan][:20],
-                "expectation": str(
-                    strategy.get("expectation", current.get("expectation", ""))
-                )[:1000],
+                "expectation": str(strategy.get("expectation", current.get("expectation", "")))[
+                    :1000
+                ],
             }
             self._set("strategy", current)
         self._set("turn", turn)

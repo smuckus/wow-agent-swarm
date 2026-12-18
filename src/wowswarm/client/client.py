@@ -62,6 +62,7 @@ def _guid_int(value: object) -> int | None:
             return None
     return None
 
+
 PING_INTERVAL_S = 30.0
 HEARTBEAT_INTERVAL_S = 0.5
 MOVEMENT_SETTLE_S = 1.0  # see _let_movement_land
@@ -89,9 +90,7 @@ def _limit_polyline(
             continue
         if travelled + segment >= max_yards:
             fraction = min(1.0, max(0.0, (max_yards - travelled) / segment))
-            limited.append(
-                tuple(a[index] + (b[index] - a[index]) * fraction for index in range(3))
-            )
+            limited.append(tuple(a[index] + (b[index] - a[index]) * fraction for index in range(3)))
             break
         limited.append(b)
         travelled += segment
@@ -846,9 +845,7 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         await self.conn.drain()
         self.journal.record("said", message=message)
 
-    async def join_channel(
-        self, channel: str, password: str = "", timeout: float = 5.0
-    ) -> None:
+    async def join_channel(self, channel: str, password: str = "", timeout: float = 5.0) -> None:
         """Join a custom chat channel and wait for the server's join result."""
         assert self.conn is not None
         accepted = {
@@ -990,9 +987,7 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
                     result["result"] = "partial"
                     result["stopped"] = "step_limit"
                     result["max_yards"] = round(float(max_yards), 1)
-                    result["remaining_yards"] = round(
-                        max(0.0, planned_total - float(max_yards)), 1
-                    )
+                    result["remaining_yards"] = round(max(0.0, planned_total - float(max_yards)), 1)
             if result["result"] == "arrived" and status == "partial":
                 result["result"] = "partial"
             return result

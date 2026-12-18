@@ -173,9 +173,7 @@ def test_quest_reward_completion_clears_the_cached_reward_dialog():
         "quest_id": 21,
         "choice_item_rewards": [],
     }
-    client._on_SMSG_QUESTGIVER_QUEST_COMPLETE(
-        QuestComplete(quest_id=21, item_rewards=[])
-    )
+    client._on_SMSG_QUESTGIVER_QUEST_COMPLETE(QuestComplete(quest_id=21, item_rewards=[]))
     assert client.dialog is None
 
 

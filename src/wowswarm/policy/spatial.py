@@ -96,12 +96,8 @@ class SpatialMemory:
                 elif "npc_flags" in event:
                     npc_flags = event.get("npc_flags")
                     record["npc_flags"] = npc_flags
-                    record["is_vendor"] = bool(
-                        int(npc_flags or 0) & UNIT_NPC_FLAG_VENDOR
-                    )
-                    record["can_repair"] = bool(
-                        int(npc_flags or 0) & UNIT_NPC_FLAG_REPAIR
-                    )
+                    record["is_vendor"] = bool(int(npc_flags or 0) & UNIT_NPC_FLAG_VENDOR)
+                    record["can_repair"] = bool(int(npc_flags or 0) & UNIT_NPC_FLAG_REPAIR)
                 for field in ("faction_template", "level"):
                     if event.get(field) is not None:
                         record[field] = event[field]
@@ -140,9 +136,7 @@ class SpatialMemory:
             "npc_flags": npc_flags,
             "is_vendor": is_vendor,
             "can_repair": can_repair,
-            "faction_template": event.get(
-                "faction_template", previous.get("faction_template")
-            ),
+            "faction_template": event.get("faction_template", previous.get("faction_template")),
             "level": event.get("level", previous.get("level")),
         }
         self._sightings.move_to_end(key)

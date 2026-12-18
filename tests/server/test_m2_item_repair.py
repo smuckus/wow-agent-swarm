@@ -81,15 +81,12 @@ def test_repair_item_restores_durability_and_pays_the_server_cost(
             assert await client.wait_until(lambda: bool(g.visible_repairers), 15)
             assert await client.wait_until(
                 lambda: any(
-                    item.get("broken") is True
-                    for item in g.inventory_details["equipment"]
+                    item.get("broken") is True for item in g.inventory_details["equipment"]
                 ),
                 10,
             )
             broken = next(
-                item
-                for item in g.inventory_details["equipment"]
-                if item.get("broken") is True
+                item for item in g.inventory_details["equipment"] if item.get("broken") is True
             )
             result = await g.repair_item(broken["guid"])
             assert result["result"] == "repaired", result
@@ -104,8 +101,9 @@ def test_repair_item_restores_durability_and_pays_the_server_cost(
                 "characters",
                 "SELECT durability FROM item_instance WHERE guid = %s",
                 weapon["guid"],
-                check=lambda rows: len(rows) == 1
-                and rows[0]["durability"] == weapon["max_durability"],
+                check=lambda rows: (
+                    len(rows) == 1 and rows[0]["durability"] == weapon["max_durability"]
+                ),
                 before=saveall,
             )
             assert query(

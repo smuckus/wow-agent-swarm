@@ -66,11 +66,7 @@ class Archives:
 
 def display_icons(data: bytes) -> list[tuple[int, str]]:
     magic, count, columns, record_size, string_size = struct.unpack_from("<4s4I", data)
-    if (
-        magic != b"WDBC"
-        or columns != DBC_COLUMNS
-        or record_size != DBC_RECORD_SIZE
-    ):
+    if magic != b"WDBC" or columns != DBC_COLUMNS or record_size != DBC_RECORD_SIZE:
         raise SystemExit("unexpected ItemDisplayInfo.dbc layout; supports 1.12.1 (build 5875)")
     start = 20 + count * record_size
     if start + string_size != len(data):
@@ -165,9 +161,11 @@ def _decode_dxt5(data: bytes, width: int, height: int) -> Image.Image:
                     ((7 - index) * alpha0 + index * alpha1) // 7 for index in range(1, 7)
                 ]
             else:
-                alphas = [alpha0, alpha1] + [
-                    ((5 - index) * alpha0 + index * alpha1) // 5 for index in range(1, 5)
-                ] + [0, 255]
+                alphas = (
+                    [alpha0, alpha1]
+                    + [((5 - index) * alpha0 + index * alpha1) // 5 for index in range(1, 5)]
+                    + [0, 255]
+                )
             colors, _ = _color_palette(first, second, four_color=True)
             for pixel in range(16):
                 x = block_x + (pixel & 3)

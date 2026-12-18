@@ -47,9 +47,7 @@ _SPEAK_WITH = re.compile(
     r"(?=\s+(?i:inside|in|at|near|outside|by|on|beside|within|between)\b|[.,;:]|$)",
 )
 
-_NPC_NEEDS_YOU = re.compile(
-    r"^\s*([A-Z][A-Za-z'\" .-]+?)\s+(?:needs|wants|asks)\s+you\b"
-)
+_NPC_NEEDS_YOU = re.compile(r"^\s*([A-Z][A-Za-z'\" .-]+?)\s+(?:needs|wants|asks)\s+you\b")
 
 _DELIVERY_OBJECTIVE = re.compile(r"^\s*(?:take|deliver|bring)\b", re.IGNORECASE)
 
