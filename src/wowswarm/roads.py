@@ -26,6 +26,8 @@ GRID_SIZE = struct.unpack("<f", struct.pack("<f", 533.33333))[0]
 DEFAULT_ROAD_VIEW_RADIUS = 50.0
 DEFAULT_ON_ROAD_DISTANCE = 4.0
 DEFAULT_ROAD_SNAP = 12.0
+DEFAULT_ROAD_ROUTE_START_SNAP = 220.0
+DEFAULT_ROAD_ROUTE_GOAL_SNAP = 120.0
 DEFAULT_ROAD_JUNCTION_TURN = math.radians(60.0)
 
 
@@ -551,8 +553,8 @@ class RoadMap:
         goal_x: float,
         goal_y: float,
         *,
-        start_snap: float = 40.0,
-        goal_snap: float = 80.0,
+        start_snap: float = DEFAULT_ROAD_ROUTE_START_SNAP,
+        goal_snap: float = DEFAULT_ROAD_ROUTE_GOAL_SNAP,
     ) -> dict:
         if not all(_finite(value) for value in (start_x, start_y, goal_x, goal_y)):
             return {"found": False, "reason": "invalid_query"}

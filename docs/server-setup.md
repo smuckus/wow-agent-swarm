@@ -135,9 +135,10 @@ The scenario starts a level-5 dwarf paladin outside the cave with its
 prerequisite quests complete and the journal quest active. She fights in and
 out, loots Grik'nir's journal, and claims the reward from Grelin Whitebeard.
 
-The road baseline also uses `--long-scenarios` because its five characters run
-roughly 2,200 yards between Goldshire and Sentinel Hill. See
-`docs/headless-client.md` for its command, assertions and the road baker.
+The road baseline also uses `--long-scenarios` because its five characters follow
+five distinct adjacent-zone routes of up to roughly 5,200 yards, each starting
+and ending at a different innkeeper. See `docs/headless-client.md` for its
+command, assertions and the road baker.
 
 ### Prebaked roads
 

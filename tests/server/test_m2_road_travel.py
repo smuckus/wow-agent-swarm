@@ -1,10 +1,11 @@
-"""Longrun road-following baseline across an adjacent-zone boundary."""
+"""Longrun road-following baseline across five adjacent-zone boundaries."""
 
 import asyncio
 import itertools
 import math
 import os
 import statistics
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -16,9 +17,59 @@ from wowswarm.roads import RoadBook
 
 pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 
-CHARACTERS = 5
-GOLDSHIRE_START = (-9472.7, 6.2)
-TARGET_ZONE = "Westfall"
+
+@dataclass(frozen=True)
+class RoadRoute:
+    start_name: str
+    end_name: str
+    start_zone: str
+    end_zone: str
+    map_id: int
+    race: str
+
+
+ROUTES = (
+    RoadRoute(
+        "Innkeeper Farley",
+        "Innkeeper Heather",
+        "Elwynn Forest",
+        "Westfall",
+        0,
+        "human",
+    ),
+    RoadRoute(
+        "Innkeeper Renee",
+        "Innkeeper Bates",
+        "Tirisfal Glades",
+        "Silverpine Forest",
+        0,
+        "undead",
+    ),
+    RoadRoute(
+        "Innkeeper Kauth",
+        "Innkeeper Byula",
+        "Mulgore",
+        "The Barrens",
+        1,
+        "tauren",
+    ),
+    RoadRoute(
+        "Innkeeper Boorand Plainswind",
+        "Innkeeper Grosk",
+        "The Barrens",
+        "Durotar",
+        1,
+        "orc",
+    ),
+    RoadRoute(
+        "Innkeeper Shaussiy",
+        "Innkeeper Kimlya",
+        "Darkshore",
+        "Ashenvale",
+        1,
+        "night_elf",
+    ),
+)
 
 
 def distance_to_polyline(points, x: float, y: float) -> float:
@@ -59,128 +110,183 @@ async def wait_innkeeper(player: PlayerAPI, name: str, *, radius: float) -> dict
 
 @pytest.fixture
 def road_setup(query, eventually, settings):
+    names = sorted({name for route in ROUTES for name in (route.start_name, route.end_name)})
+    placeholders = ", ".join(["%s"] * len(names))
     rows = query(
         "mangos",
-        "SELECT t.name, AVG(c.position_x) AS x, AVG(c.position_y) AS y, "
+        "SELECT t.name, c.map, AVG(c.position_x) AS x, AVG(c.position_y) AS y, "
         "AVG(c.position_z) AS z "
         "FROM creature c JOIN creature_template t ON t.entry = c.id "
-        "WHERE c.map = 0 AND t.name IN ('Innkeeper Farley', 'Innkeeper Heather') "
-        "GROUP BY t.name",
+        f"WHERE t.name IN ({placeholders}) "
+        "GROUP BY t.name, c.map",
+        *names,
     )
-    innkeepers = {row["name"]: row for row in rows}
-    if set(innkeepers) != {"Innkeeper Farley", "Innkeeper Heather"}:
-        pytest.skip(f"expected Goldshire and Sentinel Hill innkeepers, got {innkeepers}")
+    innkeepers = {(row["name"], row["map"]): row for row in rows}
+    missing = [
+        f"{route.map_id}:{name}"
+        for route in ROUTES
+        for name in (route.start_name, route.end_name)
+        if (name, route.map_id) not in innkeepers
+    ]
+    if missing:
+        pytest.skip(f"missing expected innkeepers: {missing}")
 
     book = RoadBook(settings.data_dir)
-    if book.map(0) is None:
-        pytest.skip("prebaked road data is missing; run scripts/server roads")
-
-    nav = Navigator(settings.navigation_url or "http://127.0.0.1:8090")
-    try:
-        start_z = nav.height(0, (*GOLDSHIRE_START, 500.0), search=1000.0)
-    except NavigationError as exc:
-        if os.environ.get("WOWSWARM_REQUIRE_SERVER") == "1":
-            pytest.fail(f"navigation service required: {exc}")
-        pytest.skip(f"no navigation service: {exc}")
-    if start_z is None:
-        reason = "navigation service has no ground under the Goldshire road start"
-        if os.environ.get("WOWSWARM_REQUIRE_SERVER") == "1":
-            pytest.fail(reason)
-        pytest.skip(reason)
-
-    start = (*GOLDSHIRE_START, float(start_z))
-    farley = innkeepers["Innkeeper Farley"]
-    heather = innkeepers["Innkeeper Heather"]
-    assert math.dist(start[:2], (farley["x"], farley["y"])) < 20.0
-
-    route = book.route(0, start[0], start[1], heather["x"], heather["y"])
-    assert route["found"] is True, route
-    assert route["distance"] > 1500.0
-
-    def prepare(name: str) -> None:
-        eventually(
-            "characters",
-            "SELECT guid FROM characters WHERE name = %s",
-            name,
-        )
-        rows = query("characters", "SELECT guid FROM characters WHERE name = %s", name)
-        if not rows:
-            raise AssertionError(f"character {name!r} was not created")
-        # Keep the disposable characters alive against low-level mobs without
-        # changing any global server or economy settings.
-        query(
-            "characters",
-            "UPDATE characters SET level = 30, health = 65535, power1 = 65535, "
-            "position_x = %s, position_y = %s, position_z = %s WHERE name = %s",
-            *start,
-            name,
-        )
+    for map_id in {route.map_id for route in ROUTES}:
+        if book.map(map_id) is None:
+            pytest.skip(f"prebaked road data for map {map_id} is missing; run scripts/server roads")
 
     lookup = (
         AreaLookup(Path(settings.data_dir) / "mangosd/extracted-data")
         if settings.data_dir
         else None
     )
-    return {
-        "book": book,
-        "route": route,
-        "start": start,
-        "farley": farley,
-        "heather": heather,
-        "prepare": prepare,
-        "lookup": lookup,
-    }
+    prepared = []
+    for spec in ROUTES:
+        start = innkeepers[(spec.start_name, spec.map_id)]
+        end = innkeepers[(spec.end_name, spec.map_id)]
+        if lookup is not None:
+            start_location = lookup.locate(spec.map_id, {"x": start["x"], "y": start["y"]})
+            end_location = lookup.locate(spec.map_id, {"x": end["x"], "y": end["y"]})
+            assert start_location and start_location["zone"] == spec.start_zone, start_location
+            assert end_location and end_location["zone"] == spec.end_zone, end_location
+
+        road_route = book.route(spec.map_id, start["x"], start["y"], end["x"], end["y"])
+        assert road_route["found"] is True, (spec, road_route)
+        assert road_route["distance"] > 500.0, (spec, road_route)
+        assert road_route["start_distance"] > 5.0, (spec, road_route)
+        assert road_route["goal_distance"] > 5.0, (spec, road_route)
+
+        def make_prepare(map_id: int, start_row: dict):
+            def prepare(name: str) -> None:
+                eventually(
+                    "characters",
+                    "SELECT guid FROM characters WHERE name = %s",
+                    name,
+                )
+                rows = query(
+                    "characters",
+                    "SELECT guid FROM characters WHERE name = %s",
+                    name,
+                )
+                if not rows:
+                    raise AssertionError(f"character {name!r} was not created")
+                # Keep disposable characters alive against low-level mobs without
+                # changing any global server or economy settings (R28).
+                query(
+                    "characters",
+                    "UPDATE characters SET level = 30, health = 65535, power1 = 65535, "
+                    "map = %s, position_x = %s, position_y = %s, position_z = %s "
+                    "WHERE name = %s",
+                    map_id,
+                    start_row["x"],
+                    start_row["y"],
+                    start_row["z"],
+                    name,
+                )
+
+            return prepare
+
+        prepared.append(
+            {
+                "spec": spec,
+                "start": start,
+                "end": end,
+                "route": road_route,
+                "prepare": make_prepare(spec.map_id, start),
+            }
+        )
+
+    nav = Navigator(settings.navigation_url or "http://127.0.0.1:8090")
+    probe = prepared[0]
+    try:
+        nav.height(
+            probe["spec"].map_id,
+            (probe["start"]["x"], probe["start"]["y"], probe["start"]["z"]),
+            search=200.0,
+        )
+    except NavigationError as exc:
+        if os.environ.get("WOWSWARM_REQUIRE_SERVER") == "1":
+            pytest.fail(f"navigation service required: {exc}")
+        pytest.skip(f"no navigation service: {exc}")
+
+    return {"routes": prepared, "lookup": lookup}
 
 
-def test_five_characters_follow_the_road_between_adjacent_zone_innkeepers(
+def test_five_characters_follow_roads_between_distinct_adjacent_zone_innkeepers(
     world, eventually, saveall, road_setup
 ):
-    start = road_setup["start"]
-    heather = road_setup["heather"]
-    route = road_setup["route"]
     lookup = road_setup["lookup"]
-    if lookup is not None:
-        start_zone = lookup.locate(0, {"x": start[0], "y": start[1]})
-        target_zone = lookup.locate(0, {"x": heather["x"], "y": heather["y"]})
-        assert start_zone and start_zone["zone_id"] == 12  # Elwynn Forest
-        assert target_zone and target_zone["zone_id"] == 40  # Westfall
 
-    async def travel(client) -> dict:
+    async def prepare_client(new_client, item: dict):
+        spec = item["spec"]
+        return await new_client(
+            race=spec.race,
+            class_="warrior",
+            before_login=item["prepare"],
+        )
+
+    async def travel(client, item: dict) -> dict:
         player = PlayerAPI(client)
-        start_innkeeper = await wait_innkeeper(player, "Innkeeper Farley", radius=30)
-        samples: list[tuple[float, float, float, str | None]] = []
+        spec = item["spec"]
+        start = item["start"]
+        end = item["end"]
+        route = item["route"]
+        map_id = spec.map_id
+
+        start_innkeeper = await wait_innkeeper(player, spec.start_name, radius=30)
+        initial_roads = client.nearby_roads(300)
+        assert initial_roads["available"] is True, initial_roads
+        assert initial_roads["on_road"] is False, initial_roads
+        assert initial_roads["distance"] > 5.0, initial_roads
+
+        def observe(road_distance: float | None = None) -> tuple[float, float, float, str | None]:
+            position = client.position
+            assert position is not None
+            if road_distance is None:
+                roads = client.nearby_roads(60)
+                road_distance = roads.get("distance")
+            zone = None
+            if lookup is not None:
+                location = lookup.locate(map_id, {"x": position.x, "y": position.y})
+                zone = location["zone"] if location else None
+            return (
+                position.x,
+                position.y,
+                math.inf if road_distance is None else float(road_distance),
+                zone,
+            )
+
+        samples = [observe()]
         stop = False
 
         async def sample_loop() -> None:
             while not stop:
-                position = client.position
-                if position is not None:
-                    roads = client.nearby_roads(60)
-                    road_distance = roads.get("distance")
-                    zone = None
-                    if lookup is not None:
-                        location = lookup.locate(0, {"x": position.x, "y": position.y})
-                        zone = location["zone"] if location else None
-                    samples.append(
-                        (
-                            position.x,
-                            position.y,
-                            math.inf if road_distance is None else float(road_distance),
-                            zone,
-                        )
-                    )
                 await asyncio.sleep(0.5)
+                if not stop:
+                    samples.append(observe())
 
         sampler = asyncio.create_task(sample_loop())
         try:
-            result = await player.travel_road_to(heather["x"], heather["y"], heather["z"])
+            result = await player.travel_road_to(end["x"], end["y"], end["z"])
         finally:
             stop = True
             sampler.cancel()
             await asyncio.gather(sampler, return_exceptions=True)
-        end_innkeeper = await wait_innkeeper(player, "Innkeeper Heather", radius=10)
+        end_innkeeper = await wait_innkeeper(player, spec.end_name, radius=15)
+        final_roads = client.nearby_roads(300)
+        assert final_roads["available"] is True, final_roads
+        final_sample = observe(final_roads["distance"])
+        if math.dist(samples[-1][:2], final_sample[:2]) > 0.05:
+            samples.append(final_sample)
+        else:
+            samples[-1] = final_sample
         return {
             "client": client,
+            "spec": spec,
+            "start": start,
+            "end": end,
+            "route": route,
             "start_innkeeper": start_innkeeper,
             "end_innkeeper": end_innkeeper,
             "result": result,
@@ -189,23 +295,30 @@ def test_five_characters_follow_the_road_between_adjacent_zone_innkeepers(
         }
 
     async def scenario(new_client):
-        clients = [await new_client(before_login=road_setup["prepare"]) for _ in range(CHARACTERS)]
-        outcomes = await asyncio.gather(*(travel(client) for client in clients))
-        names = [outcome["client"].character.name for outcome in outcomes]
+        clients = []
+        for item in road_setup["routes"]:
+            client = await prepare_client(new_client, item)
+            clients.append((client, item))
+        outcomes = await asyncio.gather(*(travel(client, item) for client, item in clients))
+        by_name = {outcome["client"].character.name: outcome for outcome in outcomes}
 
         await asyncio.to_thread(
             eventually,
             "characters",
             "SELECT name, map, position_x AS x, position_y AS y, position_z AS z "
-            f"FROM characters WHERE name IN ({', '.join(['%s'] * len(names))})",
-            *names,
+            f"FROM characters WHERE name IN ({', '.join(['%s'] * len(by_name))})",
+            *by_name,
             check=lambda rows: (
-                len(rows) == len(names)
+                len(rows) == len(by_name)
                 and all(
-                    row["map"] == 0
+                    row["map"] == by_name[row["name"]]["spec"].map_id
                     and math.dist(
                         (row["x"], row["y"], row["z"]),
-                        (heather["x"], heather["y"], heather["z"]),
+                        (
+                            by_name[row["name"]]["end"]["x"],
+                            by_name[row["name"]]["end"]["y"],
+                            by_name[row["name"]]["end"]["z"],
+                        ),
                     )
                     < 5.0
                     for row in rows
@@ -215,47 +328,62 @@ def test_five_characters_follow_the_road_between_adjacent_zone_innkeepers(
         )
         return outcomes
 
-    outcomes = world(scenario, timeout=600.0)
+    outcomes = world(scenario, timeout=1000.0)
+
+    starts = {outcome["spec"].start_name for outcome in outcomes}
+    ends = {outcome["spec"].end_name for outcome in outcomes}
+    assert len(starts) == len(ROUTES)
+    assert len(ends) == len(ROUTES)
+    assert starts.isdisjoint(ends)
 
     for outcome in outcomes:
-        assert outcome["start_innkeeper"]["name"] == "Innkeeper Farley"
-        assert outcome["end_innkeeper"]["name"] == "Innkeeper Heather"
+        spec = outcome["spec"]
+        route = outcome["route"]
+        assert outcome["start_innkeeper"]["name"] == spec.start_name
+        assert outcome["end_innkeeper"]["name"] == spec.end_name
         result = outcome["result"]
         assert result["result"] == "arrived", result
-        assert result["road_distance"] > 1500.0, result
+        assert result["road_distance"] == pytest.approx(route["distance"], abs=0.11), result
+        assert result["start_distance"] > 5.0, result
+        assert result["goal_distance"] > 5.0, result
         assert result["distance_to_goal"] <= 5.0, result
+        assert result["entry"] == route["points"][0], result
+        assert result["exit"] == route["points"][-1], result
+
         final = outcome["final"]
         assert final is not None
-        assert (
-            math.dist(
-                (final.x, final.y, final.z),
-                (heather["x"], heather["y"], heather["z"]),
-            )
-            < 5.0
-        )
+        end = outcome["end"]
+        assert math.dist((final.x, final.y, final.z), (end["x"], end["y"], end["z"])) < 5.0
 
         samples = outcome["samples"]
-        mid = [
-            item
-            for item in samples
-            if math.dist(item[:2], start[:2]) > 80.0
-            and math.dist(item[:2], (heather["x"], heather["y"])) > 80.0
-        ]
-        assert len(mid) >= 100, (
-            f"{outcome['client'].character.name} sampled only {len(mid)} mid-route points"
-        )
         planned_distances = [
-            distance_to_polyline(route["points"], item[0], item[1]) for item in mid
+            distance_to_polyline(route["points"], item[0], item[1]) for item in samples
         ]
-        nearest_road = [item[2] for item in mid]
-        assert statistics.median(planned_distances) <= 8.0
-        assert percentile(planned_distances, 0.90) <= 20.0
+        on_route = [index for index, distance in enumerate(planned_distances) if distance <= 8.0]
+        assert on_route, f"{spec.start_name} never reached its road"
+        entry_index, exit_index = on_route[0], on_route[-1]
+        assert entry_index > 0, f"{spec.start_name} did not start off-road"
+        assert exit_index < len(samples) - 1, f"{spec.end_name} did not require an off-road exit"
+        assert any(distance > 8.0 for distance in planned_distances[:entry_index])
+        assert any(distance > 8.0 for distance in planned_distances[exit_index + 1 :])
+
+        core = samples[entry_index : exit_index + 1]
+        core_planned = planned_distances[entry_index : exit_index + 1]
+        assert len(core) >= max(40, int(route["distance"] / 20.0)), (
+            f"{spec.start_name} sampled only {len(core)} on-road points"
+        )
+        nearest_road = [item[2] for item in core if math.isfinite(item[2])]
+        assert len(nearest_road) >= int(len(core) * 0.95), (
+            f"{spec.start_name} repeatedly left road visibility while following the route"
+        )
+        assert statistics.median(core_planned) <= 8.0
+        assert percentile(core_planned, 0.90) <= 20.0
         assert statistics.median(nearest_road) <= 8.0
         assert percentile(nearest_road, 0.90) <= 15.0
+
         if lookup is not None:
             observed_zones = {item[3] for item in samples if item[3]}
-            assert "Elwynn Forest" in observed_zones
-            assert TARGET_ZONE in observed_zones
+            assert observed_zones == {spec.start_zone, spec.end_zone}
 
         kinds = [event["kind"] for event in outcome["client"].journal.query()]
         assert "road_started" in kinds and "road_finished" in kinds

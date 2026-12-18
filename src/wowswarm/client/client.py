@@ -1268,9 +1268,10 @@ class HeadlessClient(
     ) -> dict:
         """Travel along prebaked roads toward a world position.
 
-        The destination may be a few dozen yards from the road (for example an
-        innkeeper inside a building); the final approach uses the navigation
-        service. The route itself contains only geometry, not destination names.
+        The character may begin off the road (for example at an innkeeper), walk
+        to the nearest useful road, follow it, and leave it near the destination
+        for the final off-road approach. The route itself contains only geometry,
+        not destination names.
         """
         async with self._moving:
             if self.conn is None or self.position is None or self.map_id is None:

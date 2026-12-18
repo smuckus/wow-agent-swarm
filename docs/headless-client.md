@@ -611,20 +611,25 @@ the normal navigation service and move the character with the ordinary ground
 movement controller.
 
 `travel_road_to(x, y, z=None, max_yards=None)` takes observed world coordinates,
-snaps the start and destination to nearby connected road geometry, and follows
-that route before allowing a short off-road approach to the destination. It
-accepts no destination names or route graph, so travel knowledge remains the
-caller's observation (R4, R6b, R27). The result includes the road distance,
-segment count, entry/exit points and distance to the requested goal. Road
+snaps the character to nearby connected road geometry, and follows that route
+before allowing an off-road approach to the destination. The lead-in is
+important for settlement departures: the character may begin at an innkeeper
+away from the road, walk to the connected road, follow it, and then leave it
+near the destination for the final approach. The action accepts no destination
+names or route graph, so travel knowledge remains the caller's observation
+(R4, R6b, R27). The result includes the road distance, segment count,
+entry/exit points, off-road distances and distance to the requested goal. Road
 travel records `road_started`, `road_finished` and `road_failed` journal events.
 
-The live baseline launches five disposable human characters beside Innkeeper
-Farley in Goldshire and has each call `PlayerAPI.travel_road_to` with Innkeeper
-Heather's position in adjacent Westfall. It samples every character at 0.5-second
-intervals and verifies arrival, the cross-zone transition, journal events,
-saved database positions, and that both the planned route and observed samples
-stay on the prebaked road. It changes only level, health and power on the
-disposable characters, with no money or items (R28).
+The live baseline launches five disposable, race-matched characters from ten
+distinct innkeepers. Each character follows one of five road routes across an
+adjacent-zone boundary: Elwynn Forest to Westfall, Tirisfal Glades to Silverpine
+Forest, Mulgore to The Barrens, The Barrens to Durotar, and Darkshore to
+Ashenvale. The scenario samples every character at 0.5-second intervals and
+verifies the off-road departure, road adherence through the middle of the
+trip, the off-road turn to the destination innkeeper, each zone transition,
+journal events, and saved database positions. It changes only level, health and
+power on the disposable characters, with no money or items (R28).
 
 ```sh
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_road_travel.py

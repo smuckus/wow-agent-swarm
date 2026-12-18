@@ -176,6 +176,27 @@ def test_travel_road_to_follows_prebaked_segments_to_the_goal(tmp_path):
     asyncio.run(scenario())
 
 
+def test_travel_road_to_walks_offroad_onto_the_road_and_back_to_the_goal(tmp_path):
+    async def scenario():
+        client = make_client(tmp_path, (-180, 0, 0))
+        navigator = client.navigator
+        assert isinstance(navigator, FakeNavigator)
+
+        result = await client.travel_road_to(135, 0, 0)
+
+        assert result["result"] == "arrived"
+        assert result["road_distance"] == 20.0
+        assert result["start_distance"] == 180.0
+        assert result["goal_distance"] == 115.0
+        assert result["entry"] == [0.0, 0.0]
+        assert result["exit"] == [20.0, 0.0]
+        assert (client.position.x, client.position.y) == (135.0, 0.0)
+        targets = [(round(end[0], 2), round(end[1], 2)) for _start, end in navigator.calls]
+        assert targets == [(0.0, 0.0), (20.0, 0.0), (135.0, 0.0)]
+
+    asyncio.run(scenario())
+
+
 def test_travel_road_to_can_stop_at_a_budget_and_accept_a_near_arrival(tmp_path):
     async def scenario():
         client = make_client(tmp_path, (-5, 0, 0))

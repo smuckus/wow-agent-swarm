@@ -717,7 +717,7 @@ def merge_map_graphs(
     liquid: LiquidLookup,
     *,
     max_segment_yards: float,
-    small_gap_yards: float = 22.0,
+    small_gap_yards: float = 140.0,
     bridge_gap_yards: float = 260.0,
 ) -> tuple[list[tuple[float, float]], list[RawEdge]]:
     nodes: list[tuple[float, float]] = []
@@ -727,6 +727,24 @@ def merge_map_graphs(
         nodes.extend(zone_nodes)
         for edge in zone_edges:
             edges.append(RawEdge(edge.start + offset, edge.end + offset, edge.points))
+
+    parent = list(range(len(nodes)))
+
+    def find(node_id: int) -> int:
+        while parent[node_id] != node_id:
+            parent[node_id] = parent[parent[node_id]]
+            node_id = parent[node_id]
+        return node_id
+
+    def union(first: int, second: int) -> None:
+        first_root = find(first)
+        second_root = find(second)
+        if first_root != second_root:
+            parent[second_root] = first_root
+
+    for edge in edges:
+        union(edge.start, edge.end)
+    raw_component = [find(node_id) for node_id in range(len(nodes))]
 
     # Find true dead ends and their outward tangents.
     incident: dict[int, list[int]] = defaultdict(list)
@@ -784,7 +802,12 @@ def merge_map_graphs(
                     ux, uy = dx / gap, dy / gap
                     align_a = aoutx * ux + aouty * uy
                     align_b = -(ooutx * ux + oouty * uy)
-                    if gap <= small_gap_yards:
+                    if gap <= 15.0:
+                        # Skeleton endpoints a few yards apart are breaks in a
+                        # single road, even when a bend makes their tangents
+                        # point away from one another.
+                        pass
+                    elif gap <= small_gap_yards:
                         if align_a < 0.20 or align_b < 0.20:
                             continue
                     else:
@@ -799,6 +822,12 @@ def merge_map_graphs(
     connectors = 0
     for _gap, first, second in candidates:
         if first in used_endpoints or second in used_endpoints:
+            continue
+        if raw_component[first] == raw_component[second]:
+            # Two dead ends of an already connected road may be close together,
+            # especially on a short fragment or bend. Adding another edge would
+            # only duplicate the fragment while consuming endpoints needed
+            # elsewhere. Separate fragments may still add legitimate shortcuts.
             continue
         used_endpoints.add(first)
         used_endpoints.add(second)
