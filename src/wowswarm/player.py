@@ -47,6 +47,18 @@ class PlayerAPI:
     async def attack(self, guid: int) -> dict:
         return await self._client.attack(guid)
 
+    async def cast(self, spell: int, guid: int) -> dict:
+        return await self._client.cast(spell, guid)
+
+    async def loot(self, guid: int) -> dict:
+        return await self._client.loot(guid)
+
+    async def loot_item(self, slot: int) -> dict:
+        return await self._client.loot_item(slot)
+
+    async def release_loot(self) -> dict:
+        return await self._client.release_loot()
+
     async def talk_to(self, guid: int) -> dict:
         return await self._client.talk_to(guid)
 
