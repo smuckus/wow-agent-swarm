@@ -272,13 +272,16 @@ The script observes and controls a fresh character through `PlayerAPI`. The
 test checks the saved quest reward and XP. The disposable-account fixture
 deletes the account afterward.
 
-The quest chain baseline continues into *Kobold Camp Cleanup*. The script
-reads the kill target and count from the quest, selects visible targets, and
-uses `face` and `attack` to fight them. It returns to McBride to claim the
-reward. The test checks the saved kill count and both quest rewards.
+### Phase 1 single-kill baseline
+
+The *Sarkoth* baseline starts a disposable level 6 orc rogue near Hana’zua.
+The fixture sets the level and starting position. The script accepts the quest,
+finds and fights Sarkoth, takes the claw from his loot window, and returns to
+claim the reward. It uses the normal `face`, `attack`, `cast`, and loot controls.
+The test checks the saved quest reward and XP.
 
 ```sh
-WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_quests.py::test_northshire_quest_chain_baseline
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_quests.py::test_sarkoth_single_kill_baseline
 ```
 
 ### Phase 1 rendezvous API

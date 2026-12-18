@@ -133,7 +133,76 @@ def test_quest_abandonment_is_saved_by_the_server(world, gm, eventually):
     world(scenario)
 
 
-async def fight_kobold(player: PlayerAPI, target: dict) -> None:
+def test_kill_objective_updates_the_log_journal_and_server(world, query, gm, eventually):
+    import time
+
+    from wowswarm.client.objects import F
+
+    async def scenario(new_client):
+        client = await new_client()
+        willem = await approach(client, 823)
+        await client.talk_to(willem)
+        assert (await client.accept_quest(willem, 783))["result"] == "accepted"
+        mcbride = await approach(client, 197)
+        await client.complete_quest(mcbride, 783)
+        assert (await client.choose_reward(mcbride, 783))["result"] == "rewarded"
+        # McBride supplies the next quest when the delivery is rewarded.
+        assert await client.wait_until(lambda: 7 in client.quests)
+        details = await client.quest_details(mcbride, 7)
+        assert details["title"] == "Kobold Camp Cleanup"
+        info = await client.quest_info(7)
+        assert info["objectives"][0]["creature_id"] == 6
+        assert (await client.accept_quest(mcbride, 7))["result"] == "accepted"
+        incomplete = await client.complete_quest(mcbride, 7)
+        assert incomplete["kind"] == "request_items", incomplete
+        assert incomplete["completable"] == "not_completable", incomplete
+        spawn = query(
+            "mangos",
+            "SELECT position_x AS x, position_y AS y, position_z AS z "
+            "FROM creature WHERE id = 6 AND map = 0 ORDER BY "
+            "POW(position_x - %s, 2) + POW(position_y - %s, 2) LIMIT 1",
+            -8720.0,  # separate from the combat scenario while tests run in parallel
+            -165.0,
+        )[0]
+        assert (await client.move_to(**spawn))["result"] == "arrived"
+        target = min(
+            (
+                o
+                for o in client.objects.objects.values()
+                if o.entry == 6 and o.fields.get(F.UNIT_HEALTH, 0) > 0
+            ),
+            key=lambda o: client.position.distance_to(o.current_position()),
+        )
+        pos = target.current_position()
+        await client.move_to(pos.x, pos.y, pos.z)
+        await client.face(target.guid)
+        assert (await client.attack(target.guid))["result"] == "started"
+        deadline = time.monotonic() + 60
+        while target.fields.get(F.UNIT_HEALTH) != 0 and time.monotonic() < deadline:
+            pos = target.current_position()
+            if client.position.distance_to(pos) > 4:
+                await client.move_to(pos.x, pos.y, pos.z)
+            await client.face(target.guid)
+            await asyncio.sleep(0.25)
+        assert await client.wait_until(lambda: client.quest_log[7]["counts"][0] == 1)
+        assert not client.quest_log[7]["complete"]
+        credit = client.journal.query(["quest_kill"])
+        assert credit and credit[-1]["quest_id"] == 7 and credit[-1]["kill_count"] == 1
+        await asyncio.to_thread(
+            eventually,
+            "characters",
+            "SELECT qs.mob_count1 FROM character_queststatus qs "
+            "JOIN characters c ON c.guid = qs.guid WHERE c.name = %s AND qs.quest = 7",
+            client.character.name,
+            check=lambda rows: bool(rows) and rows[0]["mob_count1"] == 1,
+            before=lambda: gm.execute("saveall"),
+        )
+        assert not client.journal.query(["unparsed", "client_error"])
+
+    world(scenario, timeout=180)
+
+
+async def fight_sarkoth(player: PlayerAPI, target: dict) -> int:
     guid = int(target["guid"], 16)
     pos = target["position"]
     move = await player.move_to(pos["x"], pos["y"], pos["z"])
@@ -142,6 +211,10 @@ async def fight_kobold(player: PlayerAPI, target: dict) -> None:
     attack = await player.attack(guid)
     assert attack["result"] == "started", attack
 
+    # Rank 1 Sinister Strike is a starting rogue ability that costs 45 energy.
+    sinister_strike = 1752
+    loop = asyncio.get_running_loop()
+    next_cast = loop.time()
     async with asyncio.timeout(45):
         while True:
             snapshot = player.snapshot()
@@ -151,105 +224,109 @@ async def fight_kobold(player: PlayerAPI, target: dict) -> None:
             )
             assert current is not None, target
             if not current["alive"]:
-                return
+                return guid
             if current["distance"] > 4:
                 pos = current["position"]
                 move = await player.move_to(pos["x"], pos["y"], pos["z"])
                 assert move["result"] == "arrived", move
             await player.face(guid)
+            if snapshot["character"]["energy"] >= 45 and loop.time() >= next_cast:
+                cast = await player.cast(sinister_strike, guid)
+                assert cast["result"] == "launched" or cast.get("reason") == "target_dead", cast
+                next_cast = loop.time() + 1.5
             await asyncio.sleep(0.25)
 
 
-async def kobold_cleanup(player: PlayerAPI) -> dict:
-    await northshire_delivery(player)
-    mcbride = await approach_visible_npc(player, "Marshal McBride")
-    abbey = player.snapshot()["character"]["position"]
-    opened = await player.talk_to(mcbride)
+async def sarkoth_bounty(player: PlayerAPI) -> dict:
+    questgiver = "Hana'zua"
+    hana = await approach_visible_npc(player, questgiver)
+    rendezvous = player.snapshot()["character"]["position"]
+    opened = await player.talk_to(hana)
     assert opened["result"] == "opened", opened
     quest = next(
-        q["quest_id"]
-        for q in player.snapshot()["quests"].values()
-        if q["title"] == "Kobold Camp Cleanup"
+        q["quest_id"] for q in player.snapshot()["quests"].values() if q["title"] == "Sarkoth"
     )
     info = await player.quest_info(quest)
     assert info["result"] == "read", info
-    objective = info["objectives"][0]
-    assert (await player.accept_quest(mcbride, quest))["result"] == "accepted"
-    incomplete = await player.complete_quest(mcbride, quest)
-    assert incomplete["kind"] == "request_items", incomplete
-    assert incomplete["completable"] == "not_completable", incomplete
+    required = info["objectives"][0]["required_item_id"]
+    assert info["objectives"][0]["required_item_count"] == 1
+    accepted = await player.accept_quest(hana, quest)
+    assert accepted["result"] == "accepted", accepted
+    incomplete = await player.complete_quest(hana, quest)
+    assert incomplete.get("completable") == "not_completable", incomplete
 
-    # Search north from the abbey and choose only vermin this character sees.
-    scouting_steps = 0
-    for expected in range(1, objective["kill_count"] + 1):
-        async with asyncio.timeout(30):
-            while True:
-                character = player.snapshot()["character"]
-                assert character["alive"], character
-                if character["health"] >= character["max_health"] * 0.8:
-                    break
-                await asyncio.sleep(0.5)
-        while True:
-            snapshot = player.snapshot(radius=65)
-            target = next(
-                (
-                    unit
-                    for unit in snapshot["nearby"]
-                    if unit["type"] == "creature"
-                    and unit["entry"] == objective["creature_id"]
-                    and unit.get("alive")
-                ),
-                None,
-            )
-            if target is not None:
-                break
-            assert scouting_steps < 8, snapshot["character"]
-            pos = snapshot["character"]["position"]
-            move = await player.move_to(pos["x"] + 25, pos["y"], pos["z"])
-            assert move["result"] in ("arrived", "partial"), move
-            scouting_steps += 1
-        await fight_kobold(player, target)
-        async with asyncio.timeout(5):
-            while player.snapshot()["quest_log"][quest]["counts"][0] < expected:
-                await asyncio.sleep(0.1)
+    # Hana'zua's dialogue points south to the plateau. Scout from his position.
+    for _ in range(6):
+        snapshot = player.snapshot(radius=100)
+        target = next(
+            (
+                unit
+                for unit in snapshot["nearby"]
+                if unit.get("name") == "Sarkoth" and unit.get("alive")
+            ),
+            None,
+        )
+        if target is not None:
+            break
+        pos = snapshot["character"]["position"]
+        move = await player.move_to(pos["x"] - 20, pos["y"], pos["z"])
+        assert move["result"] in ("arrived", "partial"), move
+    else:
+        raise AssertionError("Sarkoth did not come into view south of Hana'zua")
 
-    move = await player.move_to(abbey["x"], abbey["y"], abbey["z"])
+    corpse = await fight_sarkoth(player, target)
+    loot = await player.loot(corpse)
+    assert loot["result"] == "opened", loot
+    slot = next(item["slot"] for item in loot["items"] if item["item"] == required)
+    taken = await player.loot_item(slot)
+    assert taken["result"] == "stored", taken
+    await player.release_loot()
+
+    move = await player.move_to(rendezvous["x"], rendezvous["y"], rendezvous["z"])
     assert move["result"] == "arrived", move
-    mcbride = await approach_visible_npc(player, "Marshal McBride")
-    turn_in = await player.complete_quest(mcbride, quest)
+    hana = await approach_visible_npc(player, questgiver)
+    turn_in = await player.complete_quest(hana, quest)
     if turn_in.get("kind") == "request_items":
-        turn_in = await player.request_reward(mcbride, quest)
+        turn_in = await player.request_reward(hana, quest)
     assert turn_in.get("kind") == "offer_reward", turn_in
-    reward = await player.choose_reward(mcbride, quest)
+    reward = await player.choose_reward(hana, quest)
     assert reward["result"] == "rewarded" and reward["experience_reward"] > 0, reward
     return reward
 
 
-def test_northshire_quest_chain_baseline(world, eventually, saveall):
+def test_sarkoth_single_kill_baseline(world, db, eventually, saveall):
+    def prepare(name):
+        eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
+        # Start beside the quest giver. Only level and starting position are preset.
+        with db("characters").cursor() as cursor:
+            cursor.execute(
+                "UPDATE characters SET level = 6, position_x = %s, "
+                "position_y = %s, position_z = %s "
+                "WHERE name = %s",
+                (-398.0, -4114.0, 50.29, name),
+            )
+
     async def scenario(new_client):
-        client = await new_client()
+        client = await new_client(race="orc", class_="rogue", before_login=prepare)
         player = PlayerAPI(client)
-        reward = await kobold_cleanup(player)
-        assert reward["quest_id"] == 7
-        assert [
-            e["kill_count"] for e in player.events(("quest_kill",)) if e["quest_id"] == 7
-        ] == list(range(1, 11))
+        reward = await sarkoth_bounty(player)
+        assert reward["quest_id"] == 790
         await asyncio.to_thread(
             eventually,
             "characters",
-            "SELECT qs.quest, qs.rewarded, qs.mob_count1 FROM character_queststatus qs "
-            "JOIN characters c ON c.guid = qs.guid WHERE c.name = %s AND qs.quest IN (783, 7)",
+            "SELECT qs.rewarded, c.xp FROM character_queststatus qs "
+            "JOIN characters c ON c.guid = qs.guid WHERE c.name = %s AND qs.quest = 790",
             client.character.name,
             check=lambda rows: (
-                {row["quest"] for row in rows} == {783, 7}
-                and all(row["rewarded"] == 1 for row in rows)
-                and any(row["quest"] == 7 and row["mob_count1"] == 10 for row in rows)
+                bool(rows)
+                and rows[0]["rewarded"] == 1
+                and rows[0]["xp"] >= reward["experience_reward"]
             ),
             before=saveall,
         )
         assert not player.events(("unparsed", "client_error"))
 
-    world(scenario, timeout=480)
+    world(scenario)
 
 
 def test_gossip_contains_the_npcs_text_and_visible_options(world):
