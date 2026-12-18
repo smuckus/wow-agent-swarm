@@ -7,8 +7,10 @@ infrastructure while removing the old prompt-driven agent loop and policy API
 without carrying their abstractions into the new architecture.
 
 The old `src/wowswarm/agent/` and `src/wowswarm/policy/` packages are not
-refactored in place. A few independent utilities are moved to new packages
-first; the remaining files are deleted.
+refactored in place. The legacy implementation is removed before any new
+runtime code is written. Only standalone generic utilities survive, and they
+are moved to neutral packages during the cut; the remaining files and their
+dependents are deleted.
 
 ## Decision summary
 
@@ -20,6 +22,10 @@ first; the remaining files are deleted.
   deployment wiring.
 - **Remove:** the old agent controller, memory schema, swarm supervisor, policy
   API/runtime, their tests and the documentation that describes them.
+- **Order:** remove the legacy agent and policy stack before building the new
+  runtime. New code must not be written alongside the old controller or
+  `GameAPI`, because those files would keep feeding the wrong design into
+  prompts, examples and tests.
 - **Build new:** shared observation and event contracts, a real-time skill
   runtime, planner/reflection context assembly, structured memory and skill
   registry, and the Tier 2 fresh-versus-experienced evaluation harness.
@@ -71,42 +77,47 @@ observing, testing and revising skills at game speed. Isolation can be retained
 or rebuilt for an offline skill-authoring and replay-testing tool, but the live
 controller cannot depend on a per-action subprocess round trip.
 
-## Refactors needed before deletion
+## Decoupling required to complete the cut
 
-1. **Define shared observation and event contracts.** Extract the useful parts
-   of the old `client_state`, `GameAPI` and controller formatting into a new
-   `world` or `observation` package: canonical world snapshot, quest state,
-   dialogue state, inventory/equipment state, entity records, journal events,
-   runtime events and model-call events. Planner, runtime, dashboard, tests and
-   map rendering should all consume these contracts.
-2. **Decouple `HeadlessClient` from the agent layer.** Remove
-   `agent_status`, `inference_stream` and automatic telemetry startup from
-   `src/wowswarm/client/client.py`. Remove policy-specific `stop_on_attack` and
-   attack-interruption logic from the client; expose movement and events so a
-   runtime controller can decide when to stop, fight or retreat.
-3. **Freeze the viewer and Tier 1 client contracts.** Keep the small client
-   surface used by `src/wowswarm/viewer/bridge.py` stable or adapt the viewer during the
-   client refactor. Add contract tests for `connect`, `enter_world`,
+The cut is the first implementation step. Preserve the retained contracts, move
+only generic utilities that still have an owner, and delete the old architecture
+before starting the new runtime.
+
+1. **Preserve the keepable contracts.** Run and freeze the viewer and existing
+   Tier 1 client/server tests first. Keep the small client surface used by
+   `src/wowswarm/viewer/bridge.py` stable (`connect`, `enter_world`,
    `say`, `sync`, `join_channel`, `send_channel_message`, `objects`,
-   `journal`, `closed`, `me`, `close`, `RACES`, `CLASSES` and `GENDERS`.
-4. **Move reusable inference code into `inference/`.** Relocate the
-   OpenAI-compatible backend and the streaming observer, then add role-specific
-   configuration and metrics. Keep the controller and prompt-reconciliation
-   logic out of this package.
-5. **Split dashboard telemetry from controller telemetry.** Keep the character
-   snapshot and viewer/map data stable while introducing the new runtime and
-   planner telemetry schema. Update the dashboard validators and the Agent /
-   Inference panels without disturbing the character, bags, location, quests or
-   viewer flows.
-6. **Decouple evaluation and CLI from the old loop.** Extract the GM, database,
-   disposable-account and anticheat helpers from `src/wowswarm/evaluation.py` into a shared
-   support module. Rewrite the trial runner for the new runtime, remove
-   `AgentRunner` and `AgentMemory` imports from `src/wowswarm/evaluation.py` and
-   `src/wowswarm/cli.py`, and keep the server-test fixtures intact.
-7. **Decide and benchmark the new skill execution model.** This is a design
-   gate, not cleanup. The new runtime must execute skills at game speed, make
-   them interruptible and observable, and validate changes before they reach a
-   live character. `src/wowswarm/policy/runtime.py` cannot be renamed into that role.
+   `journal`, `closed`, `me`, `close`, `RACES`, `CLASSES` and
+   `GENDERS`) and capture it in contract tests. No new runtime or
+   architecture code is written in this step.
+2. **Delete the old implementation first.** Remove `src/wowswarm/agent/` and
+   `src/wowswarm/policy/` in full, together with their old tests, model
+   evaluations, architecture docs, CLI commands and the old agent Compose
+   service. Before deleting, relocate only standalone generic utilities that
+   are still needed: the OpenAI-compatible backend into `inference/`, and
+   optionally map rendering or state archiving if those features are retained.
+   Do not port `controller.py`, `GameAPI`, the policy RPC runtime or the old
+   memory schema into the new tree.
+3. **Remove old agent hooks from retained modules.** Delete `agent_status`,
+   `inference_stream` and automatic telemetry startup from
+   `HeadlessClient`. Move `stop_on_attack` and incoming-attack movement
+   interruption into the new runtime or movement controller. Keep the client
+   focused on connection, protocol state, actions and events.
+4. **Split dashboard schemas and panels.** Preserve character, bags, location,
+   quests, map and viewer functionality. Replace the old `agent`, strategy,
+   policy-preview and reasoning payloads with the new runtime/planner telemetry
+   contract, and keep the dashboard validating only the new schema.
+5. **Remove old evaluation and CLI coupling.** Delete the old trial runner and
+   agent commands rather than building the new harness around them. Keep `gm`,
+   `bootstrap`, `inference` and `viewer`; extract or rebuild only the
+   generic GM/database/account/anticheat helpers when the new evaluation package
+   is created.
+6. **Define new contracts after the tree is clean.** Build the shared
+   observation/event schema, observation snapshot, telemetry publisher,
+   inference roles and the real-time skill execution model in the clean tree.
+   Benchmark the live skill execution and isolation approach before
+   implementing the runtime; the old per-action policy subprocess contract is
+   not the starting point.
 
 ## Target package boundaries (illustrative)
 
@@ -131,20 +142,24 @@ design.
 
 ## Recommended sequence
 
-1. Freeze the viewer and Tier 1 client contracts with tests.
-2. Introduce the shared observation/event schema and telemetry adapters.
-3. Decouple `HeadlessClient`, dashboard schemas, evaluation helpers and CLI
-   commands from the old agent packages.
-4. Build the new runtime, planner/context layer and structured memory using
-   scripted Tier 1 baselines.
-5. Rewrite the old server scenarios and model evaluations for the new
-   architecture.
-6. Delete `src/wowswarm/agent/` and `src/wowswarm/policy/`, their remaining
-   tests and their old architecture docs; update the agent Compose service and
-   container entrypoint.
-7. Begin Phase 1/2 implementation against the new foundations.
+1. Preserve the viewer and Tier 1 client/server contracts with tests. No new
+   architecture code yet.
+2. Cut the legacy implementation: relocate only standalone generic utilities
+   needed immediately, then delete `src/wowswarm/agent/` and
+   `src/wowswarm/policy/`, old tests, model evaluations, old CLI commands,
+   the old agent Compose service and old architecture docs.
+3. Make the retained foundation build and pass again: protocol client, server
+   tests, viewer, and dashboard character/map telemetry. Remove remaining old
+   agent hooks while doing so.
+4. Define the new contracts from scratch: observation/event schema, telemetry
+   publisher, inference package and skill execution model. Benchmark the
+   serving and execution approach.
+5. Build the new runtime, planner/context layer, structured memory and skill
+   registry against scripted Tier 1 baselines.
+6. Rewrite the broader scenarios (party, dungeon, learning) as Tier 1/Tier 2
+   tests and begin Phase 1/2 implementation.
 
-The migration is complete when the old `agent` and `policy` packages are
-gone, the viewer and existing server/Tier 1 tests still pass, and new runtime
-and planner tests run entirely on the new observation, inference and memory
-contracts.
+The reset is complete when the old `agent` and `policy` packages are gone
+and no retained module imports or describes them, the viewer and existing
+server/Tier 1 tests pass, and the new runtime, planner and memory code has been
+built only on the new observation, inference and memory contracts.
