@@ -14,5 +14,7 @@ The [player agent](docs/agent.md) runs one persistent character with a local
 OpenAI-compatible model, memory and sandboxed policies.
 The [character dashboard](docs/dashboard.md) shows client observations at
 [localhost:8091](http://localhost:8091).
+The [graphical viewer](docs/viewer.md) lets a normal WoW 1.12.1 client follow a
+selected agent as an invisible GM, driven by the dashboard and a small addon.
 
 > This repository never contains game client files or data extracted from them.

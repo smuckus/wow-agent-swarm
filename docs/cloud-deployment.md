@@ -57,6 +57,11 @@ WOWSWARM_AGENT_ENV_FILE=/srv/wowswarm-private/agent-secrets.env
 WOWSWARM_AGENT_DATA_DIR=/srv/wowswarm-private/agents
 WOWSWARM_AGENT_INFERENCE_URL=http://<inference-host>:11434/v1
 WOWSWARM_MODEL=qwen2.5-coder:14b
+# Optional graphical viewer bridge:
+# WOWSWARM_VIEWER_BRIDGE_ACCOUNT=VIEWERBRIDGE
+# WOWSWARM_VIEWER_BRIDGE_PASSWORD=<private-password>
+# WOWSWARM_VIEWER_BRIDGE_CHARACTER=Viewerbridge
+# WOWSWARM_VIEWER_TOKEN=<long-random-private-token>
 ```
 
 The container runs as the host UID/GID selected by `WOWSWARM_UID` and
@@ -73,6 +78,22 @@ reachable by Docker, for example
 `WOWSWARM_OLLAMA_HOST=0.0.0.0:11434 scripts/inference start`, then set the agent
 endpoint to `http://host.docker.internal:11434/v1`. Restrict port 11434 with the
 host firewall so only the Docker bridge or private network can reach it.
+
+An optional graphical viewer bridge can run beside the agent supervisor:
+
+```bash
+scripts/server viewer up -d --build --wait dashboard viewer-bridge
+```
+
+To run it together with the containerized agent supervisor:
+
+```bash
+scripts/server all up -d --build --wait agent-swarm dashboard viewer-bridge
+```
+
+It uses the same read-only private client mount and one dedicated GM level 2
+account configured in `.env`, and listens only on the private Compose network.
+See [viewer.md](viewer.md) for the addon and viewer-client setup.
 
 ## Start and operate
 

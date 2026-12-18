@@ -173,3 +173,10 @@ def test_eval_writes_the_report_and_applies_the_success_threshold(tmp_path, monk
     assert main(["eval", "starting-quest", "--output", str(output)]) == 0
     assert json.loads(output.read_text()) == report
     assert main(["eval", "starting-quest", "--min-success-rate", "0.51"]) == 1
+
+
+def test_viewer_run_rejects_missing_credentials_before_connecting(monkeypatch, capsys):
+    monkeypatch.setattr("wowswarm.cli.load_env", lambda: {})
+
+    assert main(["viewer", "run"]) == 2
+    assert "viewer configuration error" in capsys.readouterr().err

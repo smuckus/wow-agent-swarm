@@ -1,0 +1,9 @@
+## Interface: 11200
+## Title: WoW Swarm Viewer
+## Notes: Lets the headless viewer bridge steer this GM client's spectator camera
+## Author: wow-agent-swarm
+## DefaultState: Enabled
+## Version: 1
+## SavedVariables: WowSwarmViewerDB
+
+WowSwarmViewer.lua

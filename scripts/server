@@ -13,6 +13,8 @@
 #   scripts/server update-images  pull upstream images and refresh the checked-in lock
 #   scripts/server compose ... any other docker compose command
 #   scripts/server agents ...  run Compose with the containerized agent overlay
+#   scripts/server viewer ...  run Compose with the graphical viewer bridge overlay
+#   scripts/server all ...     run Compose with both optional overlays
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -127,6 +129,8 @@ case "$cmd" in
   update-images) update_images ;;
   compose) compose "$@" ;;
   agents)  compose -f "$repo/server/compose.agents.yaml" "$@" ;;
+  viewer)  compose -f "$repo/server/compose.viewer.yaml" "$@" ;;
+  all)     compose -f "$repo/server/compose.agents.yaml" -f "$repo/server/compose.viewer.yaml" "$@" ;;
   *)
     sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     ;;

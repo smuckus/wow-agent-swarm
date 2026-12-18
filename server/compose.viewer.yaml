@@ -1,0 +1,61 @@
+# Optional overlay for the graphical viewer bridge. Load it through
+# `scripts/server viewer ...`; the base Compose stack supplies the game services
+# and the private dashboard network.
+services:
+  dashboard:
+    environment:
+      WOWSWARM_VIEWER_URL: http://viewer-bridge:8092
+      WOWSWARM_VIEWER_TOKEN: ${WOWSWARM_VIEWER_TOKEN:-}
+
+  viewer-bridge:
+    # The viewer uses the same Python runtime as the player agents, but runs the
+    # `viewer run` command instead of an inference/model loop.
+    build:
+      context: ..
+      dockerfile: services/agent/Dockerfile
+    image: wowswarm-agent:local
+    command: ["viewer", "run"]
+    restart: unless-stopped
+    init: true
+    depends_on:
+      realmd:
+        condition: service_healthy
+      mangosd:
+        condition: service_healthy
+      dashboard:
+        condition: service_healthy
+    environment:
+      WOWSWARM_HOST: realmd
+      WOWSWARM_WORLD_HOST: mangosd
+      WOWSWARM_CLIENT_DIR: /game-client
+      WOWSWARM_VIEWER_BRIDGE_ACCOUNT: ${WOWSWARM_VIEWER_BRIDGE_ACCOUNT:?set WOWSWARM_VIEWER_BRIDGE_ACCOUNT in .env}
+      WOWSWARM_VIEWER_BRIDGE_PASSWORD: ${WOWSWARM_VIEWER_BRIDGE_PASSWORD:?set WOWSWARM_VIEWER_BRIDGE_PASSWORD in .env}
+      WOWSWARM_VIEWER_BRIDGE_CHARACTER: ${WOWSWARM_VIEWER_BRIDGE_CHARACTER:-Viewerbridge}
+      WOWSWARM_VIEWER_DASHBOARD_URL: http://dashboard:8091
+      WOWSWARM_DASHBOARD_URL: ""
+      WOWSWARM_NAV_URL: ""
+      WOWSWARM_VIEWER_BIND_ADDRESS: 0.0.0.0
+      WOWSWARM_VIEWER_PORT: 8092
+      WOWSWARM_VIEWER_CHANNEL: ${WOWSWARM_VIEWER_CHANNEL:-WowSwarmViewer}
+      WOWSWARM_VIEWER_TOKEN: ${WOWSWARM_VIEWER_TOKEN:-}
+      WOWSWARM_VIEWER_BRIDGE_RACE: ${WOWSWARM_VIEWER_BRIDGE_RACE:-human}
+      WOWSWARM_VIEWER_BRIDGE_CLASS: ${WOWSWARM_VIEWER_BRIDGE_CLASS:-warrior}
+      WOWSWARM_VIEWER_BRIDGE_GENDER: ${WOWSWARM_VIEWER_BRIDGE_GENDER:-male}
+      TZ: ${TZ:-Etc/UTC}
+    volumes:
+      - ${WOWSWARM_CLIENT_DIR:?set WOWSWARM_CLIENT_DIR to the private client directory}:/game-client:ro
+    user: "${WOWSWARM_UID:-1000}:${WOWSWARM_GID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+    stop_grace_period: 15s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8092/healthz', timeout=2).close()"]
+      interval: 15s
+      timeout: 3s
+      retries: 3

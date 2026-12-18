@@ -36,6 +36,7 @@ from wowswarm.evaluation import (
 )
 from wowswarm.gm import GMCommandError, GMError, SoapGM
 from wowswarm.server.console import send_console_line
+from wowswarm.viewer import ViewerConfigError, run_viewer
 
 
 def _gm(settings: ServerSettings) -> SoapGM:
@@ -123,6 +124,17 @@ def cmd_inference(args: argparse.Namespace) -> int:
     if args.model:
         settings = replace(settings, model=args.model)
     return asyncio.run(_check_inference(settings))
+
+
+def cmd_viewer_run(args: argparse.Namespace) -> int:
+    try:
+        asyncio.run(run_viewer(load_env()))
+    except ViewerConfigError as exc:
+        print(f"viewer configuration error: {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 0
+    return 0
 
 
 def _agent_data_dir(args: argparse.Namespace, env: dict[str, str]) -> Path:
@@ -425,6 +437,11 @@ def main(argv: list[str] | None = None) -> int:
     p_inference.add_argument("--url", help="override WOWSWARM_INFERENCE_URL")
     p_inference.add_argument("--model", help="override WOWSWARM_MODEL")
     p_inference.set_defaults(func=cmd_inference)
+
+    p_viewer = sub.add_parser("viewer", help="run the graphical WoW viewer bridge")
+    viewer_sub = p_viewer.add_subparsers(dest="viewer_command", required=True)
+    p_viewer_run = viewer_sub.add_parser("run", help="listen for view requests and control it")
+    p_viewer_run.set_defaults(func=cmd_viewer_run)
 
     p_agent = sub.add_parser("agent", help="manage a persistent player agent")
     agent_sub = p_agent.add_subparsers(dest="agent_command", required=True)
