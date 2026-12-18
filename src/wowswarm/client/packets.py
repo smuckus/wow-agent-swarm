@@ -94,6 +94,13 @@ CMSG_MAIL_TAKE_ITEM = 0x246
 CMSG_MAIL_MARK_AS_READ = 0x247
 CMSG_MAIL_RETURN_TO_SENDER = 0x248
 CMSG_MAIL_DELETE = 0x249
+MSG_AUCTION_HELLO = 0x255
+CMSG_AUCTION_SELL_ITEM = 0x256
+CMSG_AUCTION_REMOVE_ITEM = 0x257
+CMSG_AUCTION_LIST_ITEMS = 0x258
+CMSG_AUCTION_LIST_OWNER_ITEMS = 0x259
+CMSG_AUCTION_PLACE_BID = 0x25A
+CMSG_AUCTION_LIST_BIDDER_ITEMS = 0x264
 
 CHAT_SAY = 0x00
 CHAT_CHANNEL = 0x0E
@@ -249,6 +256,66 @@ def send_mail(
         + cstring(body)
         + struct.pack("<IIQIIQB", 41, 0, item, money, cod, 0, 0)
     )
+
+
+def auction_sell_item(
+    auctioneer: int,
+    item: int,
+    starting_bid: int,
+    buyout: int,
+    duration_minutes: int,
+) -> bytes:
+    return struct.pack("<QQIII", auctioneer, item, starting_bid, buyout, duration_minutes)
+
+
+def auction_remove_item(auctioneer: int, auction_id: int) -> bytes:
+    return struct.pack("<QI", auctioneer, auction_id)
+
+
+def auction_list_items(
+    auctioneer: int,
+    *,
+    start: int = 0,
+    name: str = "",
+    min_level: int = 0,
+    max_level: int = 0,
+    item_slot: int = 0xFFFFFFFF,
+    main_category: int = 0xFFFFFFFF,
+    sub_category: int = 0xFFFFFFFF,
+    quality: int = 0xFFFFFFFF,
+    usable: int = 0,
+) -> bytes:
+    return (
+        struct.pack("<QI", auctioneer, start)
+        + cstring(name)
+        + struct.pack(
+            "<BBIIIIB",
+            min_level,
+            max_level,
+            item_slot,
+            main_category,
+            sub_category,
+            quality,
+            usable,
+        )
+    )
+
+
+def auction_list_owner_items(auctioneer: int, start: int = 0) -> bytes:
+    return struct.pack("<QI", auctioneer, start)
+
+
+def auction_list_bidder_items(
+    auctioneer: int, start: int = 0, outbid_ids: list[int] | None = None
+) -> bytes:
+    outbid_ids = list(outbid_ids or [])
+    return struct.pack("<QII", auctioneer, start, len(outbid_ids)) + b"".join(
+        struct.pack("<I", auction_id) for auction_id in outbid_ids
+    )
+
+
+def auction_place_bid(auctioneer: int, auction_id: int, price: int) -> bytes:
+    return struct.pack("<QII", auctioneer, auction_id, price)
 
 
 def creature_query(entry: int, guid: int) -> bytes:

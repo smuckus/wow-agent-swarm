@@ -58,6 +58,9 @@ a time `t`, a `kind`, and data. Current kinds:
 | `item_changed`, `item_use_result`, `item_equipped`, `item_unequipped` | Inventory stack/charge/durability changes, accepted item use and equipment moves |
 | `bindpoint`, `player_bound`, `home_bound` | Home bind location, confirming innkeeper and completed bind action |
 | `talent_learned`, `talent_reset` | A learned talent rank or completed class-trainer respec |
+| `auction_opened`, `auction_list`, `auction_owner_list`, `auction_bidder_list` | Auctioneer session and browse/owner/bid listings |
+| `auction_listed`, `auction_bid_placed`, `auction_bought_out`, `auction_cancelled` | Auction writes and local transaction outcomes |
+| `auction_owner_notification`, `auction_bidder_notification`, `auction_removed_notification`, `auction_result` | Auction events and command results received from the server |
 | `vendor_stock`, `item_bought`, `item_sold`, `item_bought_back` | Observed vendor offers and transaction results |
 | `dialog`, `dialog_closed`, `npc_text`, `questgiver_status`, `quest_info` | NPC dialogue, gossip options and quest text received |
 | `quest_log`, `quest_accepted`, `quest_abandoned` | This character's quest log and confirmed changes |
@@ -523,6 +526,38 @@ removed, and the point returns. Both accounts are deleted at teardown.
 
 ```sh
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_talents.py
+```
+
+### Phase 1 auction house baseline
+
+Creature observations include `is_auctioneer` from the server's auctioneer NPC
+flag. `PlayerAPI.open_auction(auctioneer)` opens the house and records the
+current house in `snapshot()["auction"]`. `list_auctions(auctioneer, name=...,
+start=...)` browses or searches the catalogue, including item names resolved by
+the normal client item-query exchange. `list_my_auctions` and
+`list_bid_auctions` return the owner's and bidder's listing pages.
+
+`sell_auction_item(auctioneer, item_guid, starting_bid, buyout, duration)` lists
+a carried item; `duration` uses the client's three choices in minutes
+(`120`, `480`, `1440`) and the result reports the observed `deposit_paid`.
+`bid_auction(auctioneer, auction_id, price)` places a bid or buys out the
+listing when the price reaches its buyout; the result distinguishes
+`bid_placed` from `bought_out`. `cancel_auction(auctioneer, auction_id)` removes
+an owner listing. Owner and bidder notifications and raw command results are
+journaled as they arrive.
+
+The live baseline uses two disposable human characters at Auctioneer Jaxon in
+Stormwind. The seller lists a starting `Worn Shortsword` at a 50-copper bid and
+100-copper buyout (1-copper deposit), lists and cancels the starting jerky stack,
+and the buyer searches, bids 50, then buys out for 100. Both walk to the nearest
+mailbox and collect the server's auction mails: the buyer receives the sword and
+the seller receives the canceled jerky plus 96 copper proceeds after the normal
+5-copper auction cut. The test verifies the saved balances and auction rows;
+all funded copper remains on disposable accounts, with the cut consumed by the
+server and the remaining value deleted at teardown.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_auction.py
 ```
 
 ## Parties and raid targets (M2)

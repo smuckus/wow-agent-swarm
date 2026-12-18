@@ -35,6 +35,7 @@ class PlayerAPI:
             "buyback": client.buyback,
             "home": deepcopy(client.home),
             "talent_points": client.talent_points(),
+            "auction": deepcopy(client.auction_house),
         }
 
     def events(
@@ -112,6 +113,38 @@ class PlayerAPI:
 
     async def buyback_item(self, item: int, vendor: int) -> dict:
         return await self._client.buyback_item(item, vendor)
+
+    async def open_auction(self, auctioneer: int) -> dict:
+        return await self._client.open_auction(auctioneer)
+
+    async def list_auctions(self, auctioneer: int, name: str = "", *, start: int = 0) -> dict:
+        return await self._client.list_auctions(auctioneer, name, start=start)
+
+    async def list_my_auctions(self, auctioneer: int, start: int = 0) -> dict:
+        return await self._client.list_my_auctions(auctioneer, start)
+
+    async def list_bid_auctions(
+        self, auctioneer: int, start: int = 0, outbid_ids: list[int] | None = None
+    ) -> dict:
+        return await self._client.list_bid_auctions(auctioneer, start, outbid_ids)
+
+    async def sell_auction_item(
+        self,
+        auctioneer: int,
+        item: int,
+        starting_bid: int,
+        buyout: int = 0,
+        duration_minutes: int = 480,
+    ) -> dict:
+        return await self._client.sell_auction_item(
+            auctioneer, item, starting_bid, buyout, duration_minutes
+        )
+
+    async def bid_auction(self, auctioneer: int, auction_id: int, price: int) -> dict:
+        return await self._client.bid_auction(auctioneer, auction_id, price)
+
+    async def cancel_auction(self, auctioneer: int, auction_id: int) -> dict:
+        return await self._client.cancel_auction(auctioneer, auction_id)
 
     async def equip_item(self, item: int, slot: int | None = None) -> dict:
         return await self._client.equip_item(item, slot)

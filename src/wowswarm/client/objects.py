@@ -28,6 +28,7 @@ UNIT_DYNFLAG_LOOTABLE = 0x01
 UNIT_NPC_FLAG_VENDOR = 0x04
 UNIT_NPC_FLAG_TRAINER = 0x10
 UNIT_NPC_FLAG_INNKEEPER = 0x80
+UNIT_NPC_FLAG_AUCTIONEER = 0x1000
 UNIT_NPC_FLAG_REPAIR = 0x4000
 
 
@@ -131,6 +132,7 @@ class WorldObject:
             info["is_vendor"] = bool(int(info.get("npc_flags") or 0) & UNIT_NPC_FLAG_VENDOR)
             info["is_trainer"] = bool(int(info.get("npc_flags") or 0) & UNIT_NPC_FLAG_TRAINER)
             info["is_innkeeper"] = bool(int(info.get("npc_flags") or 0) & UNIT_NPC_FLAG_INNKEEPER)
+            info["is_auctioneer"] = bool(int(info.get("npc_flags") or 0) & UNIT_NPC_FLAG_AUCTIONEER)
             info["can_repair"] = bool(int(info.get("npc_flags") or 0) & UNIT_NPC_FLAG_REPAIR)
         if self.is_unit and F.UNIT_HEALTH in self.fields:
             info["alive"] = info["health"] > 0

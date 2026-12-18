@@ -26,6 +26,9 @@ def test_reconnect_observation_reset_discards_stale_world_and_pc_windows():
     client._visible_raid_targets[2] = 1
     client._trainer_offers = (2, {1875})
     client.home = {"area": "goldshire"}
+    client.auction_house = {"guid": 2, "house": "stormwind"}
+    client._auction_listings = {1: {}}
+    client._auction_bids = {1: 50}
 
     client._reset_client_observations()
 
@@ -38,6 +41,8 @@ def test_reconnect_observation_reset_discards_stale_world_and_pc_windows():
     assert client._party_member_stats == {} and client._visible_raid_targets == {}
     assert client._trainer_offers is None
     assert client.home is None
+    assert client.auction_house is None
+    assert client._auction_listings == {} and client._auction_bids == {}
 
 
 def test_journal_can_reopen_for_reconnect_events_and_keeps_history(tmp_path):
