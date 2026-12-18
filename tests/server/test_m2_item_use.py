@@ -4,8 +4,6 @@ import asyncio
 
 import pytest
 
-from wowswarm.policy import GameAPI
-
 pytestmark = pytest.mark.server
 
 
@@ -17,15 +15,14 @@ def test_item_use_consumes_a_starting_stack_and_returns_server_failures(
         # removed is one unit of its ordinary starting food, consumed by the normal
         # item-use spell (R28).
         client = await new_client(class_="warrior")
-        g = GameAPI(client)
-        jerky = next(item for item in g.inventory if item["entry"] == 117)
+        jerky = next(item for item in client.inventory if item["entry"] == 117)
         assert jerky["count"] == 4
 
-        result = await g.use_item(int(jerky["guid"], 16))
+        result = await client.use_item(int(jerky["guid"], 16))
         assert result["result"] in {"started", "launched"}, result
         assert result["item"] == jerky["guid"] and result["spell"] == 433
         assert await client.wait_until(
-            lambda: next(item for item in g.inventory if item["entry"] == 117)["count"] == 3
+            lambda: next(item for item in client.inventory if item["entry"] == 117)["count"] == 3
         )
         assert client.journal.query(["item_changed"])[-1]["count"] == 3
         assert client.journal.query(["item_use_result"])[-1]["spell"] == 433
@@ -43,8 +40,8 @@ def test_item_use_consumes_a_starting_stack_and_returns_server_failures(
 
         # A starting weapon has no on-use spell. The request reaches the server
         # through a real inventory position, and its concrete error is returned.
-        weapon = next(item for item in g.inventory if item["entry"] == 25)
-        result = await g.use_item(int(weapon["guid"], 16))
+        weapon = next(item for item in client.inventory if item["entry"] == 25)
+        result = await client.use_item(int(weapon["guid"], 16))
         assert result == {
             "result": "failed",
             "reason": "item_not_found",

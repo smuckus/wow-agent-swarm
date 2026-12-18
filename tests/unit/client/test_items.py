@@ -8,7 +8,6 @@ from wowswarm.client.client import HeadlessClient
 from wowswarm.client.items import ItemQueryResponse, SellItemResponse
 from wowswarm.client.objects import F, Position, WorldObject
 from wowswarm.config import ServerSettings
-from wowswarm.policy import GameAPI
 
 
 def set_guid(fields, field, guid):
@@ -91,11 +90,10 @@ def test_repair_items_discovers_repairer_and_waits_for_durability_and_money():
             return None
 
         client.conn = SimpleNamespace(send=send, drain=drain)
-        g = GameAPI(client)
-        assert [unit["name"] for unit in g.visible_repairers] == ["Smith"]
-        assert [unit["name"] for unit in g.nearby(can_repair=True)] == ["Smith"]
+        repairers = [unit for unit in client.nearby(10) if unit.get("can_repair")]
+        assert [unit["name"] for unit in repairers] == ["Smith"]
 
-        result = await g.repair_items()
+        result = await client.repair_items()
 
         assert result["result"] == "repaired"
         assert result["vendor"] == "0x4000000000000020"
@@ -219,10 +217,9 @@ def test_inventory_observations_and_positions_cover_backpack_bag_and_equipment()
         },
     ]
 
-    g = GameAPI(client)
-    snapshot = g.inventory
+    snapshot = client.inventory
     snapshot[0]["count"] = 99
-    assert g.inventory[0]["count"] == 3
+    assert client.inventory[0]["count"] == 3
 
     view = client.inventory_view
     assert view["equipment"][0] == {"entry": 25, "count": 1}
@@ -395,9 +392,7 @@ def test_inventory_updates_are_journaled_without_exposing_slot_controls():
         assert broken["durability"] == 0 and broken["max_durability"] == 20
         assert broken["broken"] is True
 
-        g = GameAPI(client)
-        assert not hasattr(g, "_item_position")
-        result = await g.dispatch("use_item", [999])
+        result = await client.use_item(999)
         assert result["reason"] == "item_not_in_inventory"
 
     asyncio.run(scenario())
@@ -484,12 +479,10 @@ def test_sell_item_discovers_vendor_and_verifies_inventory_and_money():
             return None
 
         client.conn = SimpleNamespace(send=send, drain=drain)
-        g = GameAPI(client)
-        visible = g.nearby(is_vendor=True)
+        visible = [unit for unit in client.nearby(40) if unit.get("is_vendor")]
         assert [unit["name"] for unit in visible] == ["Vendor"]
-        assert [unit["name"] for unit in g.visible_vendors] == ["Vendor"]
 
-        sold = await g.sell_item(g.inventory[0], vendor=visible[0])
+        sold = await client.sell_item(backpack, vendor=vendor.guid)
         assert sold == {
             "result": "sold",
             "vendor": "0x4000000000000020",
@@ -508,7 +501,7 @@ def test_sell_item_discovers_vendor_and_verifies_inventory_and_money():
         assert event["item"] == "0x4000000000000010"
         assert event["money_received"] == 25
 
-        partial = await g.sell_item(nested, count=2)
+        partial = await client.sell_item(nested, count=2)
         assert partial["result"] == "sold" and partial["count"] == 2
         assert partial["money_received"] == 10
         assert sent[-1] == (

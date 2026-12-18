@@ -24,13 +24,12 @@ class InferenceUnavailable(InferenceError):
 @dataclass(frozen=True)
 class InferenceSettings:
     base_url: str = "http://127.0.0.1:11434/v1"
-    model: str = "qwen2.5-coder:14b"
+    model: str = "qwen2.5:14b"
     api_key: str = ""
     timeout: float = 180.0
     temperature: float = 0.2
     max_tokens: int = 2048
     json_mode: bool = True
-    map_image: bool = False
     reasoning_effort: str | None = None
 
     @classmethod
@@ -45,8 +44,6 @@ class InferenceSettings:
             max_tokens=int(env.get("WOWSWARM_MODEL_MAX_TOKENS", cls.max_tokens)),
             json_mode=env.get("WOWSWARM_MODEL_JSON_MODE", "1").strip().lower()
             not in ("0", "false", "no", "off"),
-            map_image=env.get("WOWSWARM_MODEL_MAP_IMAGE", "").strip().lower()
-            in ("1", "true", "yes", "on"),
             reasoning_effort=env.get("WOWSWARM_MODEL_REASONING_EFFORT", cls.reasoning_effort or "")
             or None,
         )
@@ -87,10 +84,6 @@ class OpenAICompatibleBackend:
             raise ValueError("an inference model name is required")
         if settings.timeout <= 0 or settings.max_tokens <= 0:
             raise ValueError("inference timeout and token limit must be positive")
-
-    @property
-    def map_image(self) -> bool:
-        return self.settings.map_image
 
     def _request(self, messages: list[dict]) -> ModelReply:
         request = urllib.request.Request(

@@ -107,11 +107,11 @@ Start the optional overlay:
 scripts/server viewer up -d --build --wait dashboard viewer-bridge
 ```
 
-When the containerized agent supervisor is also in use, start both optional
-overlays together so the dashboard keeps the viewer wiring:
+`scripts/server all` is an alias for the same viewer overlay so the dashboard
+keeps the viewer wiring:
 
 ```bash
-scripts/server all up -d --build --wait agent-swarm dashboard viewer-bridge
+scripts/server all up -d --build --wait dashboard viewer-bridge
 ```
 
 Open the dashboard at [localhost:8091](http://localhost:8091), select a reporting
@@ -154,8 +154,8 @@ uv run wowswarm viewer run
   Multiple simultaneous viewers need one bridge/viewer pair each, or a shared
   control session with several graphical clients.
 - The GM camera shows the public world around the agent. It cannot show the
-  agent's private inventory, quest log, mail, loot window, spellbook, or policy
-  reasoning; use the normal dashboard for those observations.
+  target's private inventory, quest log, mail, loot window or spellbook; use the
+  normal dashboard for those observations.
 - GMs can see hidden or stealthed units that the agent's client may not see, so
   this is a spectator view rather than an exact copy of the agent's client.
 - The private channel is scoped to the bridge and viewer's faction. Control

@@ -5,7 +5,6 @@ import asyncio
 import pytest
 
 from wowswarm.client import packets
-from wowswarm.policy import GameAPI
 
 pytestmark = pytest.mark.server
 
@@ -25,6 +24,17 @@ async def wait_visible(viewer, other):
     )
 
 
+def nearby_player(client, name, radius=30):
+    return next(
+        (
+            unit
+            for unit in client.nearby(radius)
+            if unit.get("type") == "player" and unit.get("name") == name
+        ),
+        None,
+    )
+
+
 def test_in_range_invitation_and_acceptance_creates_a_server_party(world, eventually, saveall):
     async def scenario(new_client):
         leader = await new_client()
@@ -32,25 +42,23 @@ def test_in_range_invitation_and_acceptance_creates_a_server_party(world, eventu
         await wait_visible(leader, member)
         await wait_visible(member, leader)
 
-        leader_api = GameAPI(leader)
-        member_api = GameAPI(member)
-        target = leader_api.nearest(name=member.character.name, type="player", radius=30)
-        assert target is not None, leader_api.nearby(30)
-        result = await leader_api.invite(target)
+        target = nearby_player(leader, member.character.name, radius=30)
+        assert target is not None, leader.nearby(30)
+        result = await leader.invite(int(target["guid"], 16))
         assert result["result"] == "invited", result
-        assert await member.wait_until(lambda: member_api.party["invitation"] is not None)
-        invitation = member_api.party["invitation"]
+        assert await member.wait_until(lambda: member.party["invitation"] is not None)
+        invitation = member.party["invitation"]
         assert invitation["name"] == leader.character.name and invitation["distance"] < 5
 
-        assert await member_api.accept_invite() == {"result": "joined"}
+        assert await member.accept_invite() == {"result": "joined"}
         assert await leader.wait_until(
             lambda: (
-                {m["guid"] for m in leader_api.party["members"]}
+                {m["guid"] for m in leader.party["members"]}
                 == {f"0x{leader.guid:016X}", f"0x{member.guid:016X}"}
             )
         )
-        assert member_api.party["leader"] == f"0x{leader.guid:016X}"
-        assert all(m["visible"] for m in leader_api.party["members"])
+        assert member.party["leader"] == f"0x{leader.guid:016X}"
+        assert all(m["visible"] for m in leader.party["members"])
 
         await asyncio.to_thread(
             eventually,
@@ -72,7 +80,7 @@ def test_in_range_invitation_and_acceptance_creates_a_server_party(world, eventu
     world(scenario)
 
 
-def test_remote_invites_and_hidden_party_state_never_reach_a_policy(world, query):
+def test_remote_invites_and_hidden_party_state_are_filtered_from_observations(world, query):
     async def scenario(new_client):
         leader = await new_client()
         member = await new_client()
@@ -80,12 +88,9 @@ def test_remote_invites_and_hidden_party_state_never_reach_a_policy(world, query
         await wait_visible(member, leader)
         start = (leader.position.x, leader.position.y, leader.position.z)
 
-        member_api = GameAPI(member)
-        leader_api = GameAPI(leader)
-
-        # Still visible, but outside the 25-yard /say range. The policy has no way
-        # to send this invitation; the trusted test client bypasses it to prove
-        # that the receiver also declines it automatically.
+        # Still visible, but outside the 25-yard /say range. The public action
+        # surface cannot send this invitation; the trusted test client bypasses it
+        # to prove that the receiver also declines it automatically.
         assert (await leader.move_to(*FAR_SAY))["result"] == "arrived"
         assert await member.wait_until(
             lambda: any(
@@ -95,10 +100,10 @@ def test_remote_invites_and_hidden_party_state_never_reach_a_policy(world, query
                 for obj in member.objects.objects.values()
             )
         )
-        far = leader_api.nearest(name=member.character.name, type="player", radius=60)
+        far = nearby_player(leader, member.character.name, radius=60)
         assert far is not None and far["distance"] > 25
         before_invites = len(member.journal.query(["party_invite"]))
-        assert (await leader_api.invite(far))["reason"] == "out_of_say_range"
+        assert (await leader.invite(int(far["guid"], 16)))["reason"] == "out_of_say_range"
         await leader._send_group_invite_to_name(member.character.name)
         assert await leader.wait_until(
             lambda: any(
@@ -113,7 +118,7 @@ def test_remote_invites_and_hidden_party_state_never_reach_a_policy(world, query
             member.guid,
         )
 
-        # Return to /say range and form the party through the policy API.
+        # Return to /say range and form the party through the public client API.
         assert (await leader.move_to(*start))["result"] == "arrived"
         assert await member.wait_until(
             lambda: any(
@@ -123,21 +128,21 @@ def test_remote_invites_and_hidden_party_state_never_reach_a_policy(world, query
                 for obj in member.objects.objects.values()
             )
         )
-        near = leader_api.nearest(name=member.character.name, type="player", radius=30)
+        near = nearby_player(leader, member.character.name, radius=30)
         assert near is not None
-        assert (await leader_api.invite(near))["result"] == "invited"
-        assert await member.wait_until(lambda: member_api.party["invitation"] is not None)
-        assert (await member_api.accept_invite())["result"] == "joined"
-        assert await leader.wait_until(lambda: len(leader_api.party["members"]) == 2)
+        assert (await leader.invite(int(near["guid"], 16)))["result"] == "invited"
+        assert await member.wait_until(lambda: member.party["invitation"] is not None)
+        assert (await member.accept_invite())["result"] == "joined"
+        assert await leader.wait_until(lambda: len(leader.party["members"]) == 2)
 
         # Move outside the server's visibility grid. Party stats still arrive over
         # the group protocol when requested, and raid icons are broadcast to the
-        # group, but neither may enter the policy journal while the unit is hidden.
+        # group, but neither may enter the client journal while the unit is hidden.
         assert (await leader.move_to(*OUT_OF_SIGHT))["result"] == "arrived"
         assert await leader.wait_until(lambda: member.guid not in leader.objects.objects)
         assert await member.wait_until(lambda: leader.guid not in member.objects.objects)
         hidden = next(
-            item for item in leader_api.party["members"] if item["guid"] == f"0x{member.guid:016X}"
+            item for item in leader.party["members"] if item["guid"] == f"0x{member.guid:016X}"
         )
         assert hidden["visible"] is False
         assert not {"position", "health", "zone"} & hidden.keys()
@@ -161,7 +166,7 @@ def test_remote_invites_and_hidden_party_state_never_reach_a_policy(world, query
         await leader.conn.drain()
         assert await leader.wait_until(lambda: leader._discarded_raid_targets > before_targets)
         assert len(leader.journal.query(["raid_target", "raid_targets"])) == before_target_events
-        assert leader_api.raid_targets == []
+        assert leader.raid_targets == []
 
         for client in (leader, member):
             assert not client.journal.query(["unparsed", "client_error"])

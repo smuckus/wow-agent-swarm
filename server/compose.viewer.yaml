@@ -8,12 +8,11 @@ services:
       WOWSWARM_VIEWER_TOKEN: ${WOWSWARM_VIEWER_TOKEN:-}
 
   viewer-bridge:
-    # The viewer uses the same Python runtime as the player agents, but runs the
-    # `viewer run` command instead of an inference/model loop.
+    # The viewer uses the shared Python client runtime and runs `viewer run`.
     build:
       context: ..
-      dockerfile: services/agent/Dockerfile
-    image: wowswarm-agent:local
+      dockerfile: services/runtime/Dockerfile
+    image: wowswarm-runtime:local
     command: ["viewer", "run"]
     restart: unless-stopped
     init: true

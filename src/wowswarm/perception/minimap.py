@@ -39,12 +39,12 @@ def discovery_names(
     ]
 
 
-def minimap_url(client_state: dict, *, data_dir: str | Path | None = None) -> str | None:
-    me = client_state.get("me") or {}
+def minimap_url(observation: dict, *, data_dir: str | Path | None = None) -> str | None:
+    me = observation.get("me") or {}
     origin = me.get("position")
     if origin is None:
         return None
-    spatial = client_state.get("spatial") or {}
+    spatial = observation.get("spatial") or {}
     waypoints = spatial.get("recent_waypoints", [])
     sightings = [
         sighting for group in spatial.get("quest_sightings", {}).values() for sighting in group
@@ -88,7 +88,7 @@ def minimap_url(client_state: dict, *, data_dir: str | Path | None = None) -> st
 
     for point in waypoints:
         marker(point["position"], 8, "#477a84")
-    for point in client_state.get("nearby", []):
+    for point in observation.get("nearby", []):
         if p := point.get("position"):
             marker(p, 2, "#9caebd")
     for i, sighting in enumerate(sightings[:9], 1):

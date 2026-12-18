@@ -25,43 +25,6 @@ def report(guid="42"):
     }
 
 
-def agent_activity():
-    return {
-        "goal": "Inspect the tower",
-        "turn": 3,
-        "phase": "running_policy",
-        "updated_at": 10.0,
-        "strategy": {
-            "intent": "Walk to the tower",
-            "plan": ["Follow the road"],
-            "expectation": "The tower appears",
-        },
-        "decision": {
-            "action": "run_skill",
-            "intent": "Walk north",
-            "summary": "",
-            "skill": "travel",
-        },
-        "last_report": {
-            "reason": "finished",
-            "detail": "",
-            "duration": 1.5,
-            "result": '{"result":"arrived"}',
-            "logs": ["watching"],
-            "failed_actions": [{"action": "move_to", "reason": "no_path"}],
-        },
-        "messages": [
-            {
-                "kind": "say",
-                "from": "Ragokara",
-                "to": "",
-                "subject": "",
-                "text": "Meet at the tower",
-            }
-        ],
-    }
-
-
 def inventory():
     return {
         "items": {
@@ -109,20 +72,6 @@ def inventory():
     }
 
 
-def reasoning_entry(turn=1, summary="The route loops back to the same field."):
-    return {
-        "turn": turn,
-        "t": 1700000000.0 + turn,
-        "summary": summary,
-        "diagnosis": "The character keeps returning to an already visited area.",
-        "next_test": "Move toward unvisited map geography before searching again.",
-        "memory_updates": 1,
-        "strategy_updated": True,
-        "model_turns": 2,
-        "duration_seconds": 14.25,
-    }
-
-
 def quest_with_objectives():
     empty = {
         "creature_id": 0,
@@ -152,41 +101,6 @@ def quest_with_objectives():
             empty.copy(),
             empty.copy(),
             empty.copy(),
-        ],
-    }
-
-
-def inference_stream():
-    return {
-        "active": {
-            "id": 2,
-            "kind": "decision",
-            "model": "local-model",
-            "status": "streaming",
-            "text": '{"action":"run_policy"',
-            "duration_seconds": 1.25,
-            "prompt_tokens": 0,
-            "completion_tokens": 0,
-            "finish_reason": "",
-            "error": "",
-            "started_at": 1002.0,
-            "updated_at": 1003.25,
-        },
-        "recent": [
-            {
-                "id": 1,
-                "kind": "decision",
-                "model": "local-model",
-                "status": "completed",
-                "text": '{"action":"finish"}',
-                "duration_seconds": 2.5,
-                "prompt_tokens": 100,
-                "completion_tokens": 12,
-                "finish_reason": "stop",
-                "error": "",
-                "started_at": 998.0,
-                "updated_at": 1000.5,
-            }
         ],
     }
 
@@ -297,41 +211,6 @@ def test_http_ingestion_assets_validation_and_unknown_routes():
     asyncio.run(scenario())
 
 
-def test_agent_activity_is_validated_and_only_sent_in_character_detail():
-    store = Store()
-    with_agent = report()
-    with_agent["agent"] = agent_activity()
-
-    store.put(with_agent)
-
-    detail = store.read("42")
-    assert detail["agent"]["goal"] == "Inspect the tower"
-    assert detail["agent"]["messages"][0]["text"] == "Meet at the tower"
-    assert detail["agent"]["reasoning"] == []
-    assert "agent" not in store.read()[0]
-
-    policy = {"source": "async def policy(g):\n    await g.sleep(10)\n", "truncated": False}
-    with_agent["agent"]["running_policy"] = policy
-    store.put(with_agent)
-    detail = store.read("42")
-    assert detail["agent"]["policy_preview"] == policy
-    assert all(policy["source"] not in event["text"] for event in detail["activity_history"])
-
-    with_agent["agent"] = {**agent_activity(), "phase": "thinking", "policy_preview": policy}
-    store.put(with_agent)
-    assert store.read("42")["agent"]["policy_preview"] == policy
-
-
-def test_dashboard_accepts_the_long_term_reasoning_phase():
-    store = Store()
-    character = report()
-    character["agent"] = {**agent_activity(), "phase": "long_term_reasoning"}
-
-    store.put(character)
-
-    assert store.read("42")["agent"]["phase"] == "long_term_reasoning"
-
-
 def test_inventory_is_validated_and_only_sent_in_character_detail():
     store = Store()
     character = report()
@@ -341,6 +220,22 @@ def test_inventory_is_validated_and_only_sent_in_character_detail():
 
     assert store.read("42")["inventory"] == inventory()
     assert "inventory" not in store.read()[0]
+
+
+def test_legacy_agent_and_inference_payloads_are_not_retained():
+    store = Store()
+    character = report()
+    character["agent"] = {"goal": "Old controller payload", "phase": "running_policy"}
+    character["inference"] = {"active": {"text": "old stream"}, "recent": []}
+
+    store.put(character)
+
+    detail = store.read("42")
+    assert "agent" not in detail
+    assert "inference" not in detail
+    assert "activity_history" not in detail
+    roster = store.read()[0]
+    assert "agent" not in roster and "inference" not in roster
 
 
 @pytest.mark.parametrize(
@@ -381,45 +276,6 @@ def test_quest_objectives_are_validated_and_preserved_in_character_detail():
     store.put(character)
 
     assert store.read("42")["quests"] == [quest_with_objectives()]
-
-
-def test_inference_stream_is_validated_and_only_sent_in_character_detail():
-    store = Store()
-    character = report()
-    character["inference"] = inference_stream()
-
-    store.put(character)
-
-    assert store.read("42")["inference"] == inference_stream()
-    assert "inference" not in store.read()[0]
-
-
-@pytest.mark.parametrize(
-    "change",
-    [
-        lambda data: data["active"].update(status="completed"),
-        lambda data: data["active"].update(text="x" * 6001),
-        lambda data: data["recent"][0].update(text="x" * 2501),
-        lambda data: data.update(recent=data["recent"] * 5),
-        lambda data: data["active"].update(prompt_tokens=-1),
-        lambda data: data["active"].update(duration_seconds=float("inf")),
-        lambda data: data["active"].update(extra="rejected"),
-        lambda data: data["recent"][0].update(status="unknown"),
-        lambda data: data["recent"][0].pop("model"),
-    ],
-)
-def test_invalid_inference_streams_do_not_replace_last_good_state(change):
-    store = Store()
-    good = report()
-    good["inference"] = inference_stream()
-    store.put(good)
-    bad = copy.deepcopy(good)
-    change(bad["inference"])
-
-    with pytest.raises(ValueError):
-        store.put(bad)
-
-    assert store.read("42")["inference"] == inference_stream()
 
 
 @pytest.mark.parametrize(
@@ -494,126 +350,6 @@ def test_item_icon_manifest_is_filtered_and_served_with_cache_header(tmp_path, m
                 assert response.startswith(b"HTTP/1.1 404 ")
 
     asyncio.run(scenario())
-
-
-def test_dashboard_validates_and_journals_long_term_reasoning_entries():
-    store = Store()
-    character = report()
-    first = reasoning_entry(1, "Turn one found the target through the map view.")
-    character["agent"] = {**agent_activity(), "reasoning": [first]}
-
-    store.put(character)
-
-    detail = store.read("42")
-    assert detail["agent"]["reasoning"] == [first]
-    reasoning_events = [
-        event for event in detail["activity_history"] if event["kind"] == "reasoning"
-    ]
-    assert len(reasoning_events) == 1
-    assert "Turn 1" in reasoning_events[0]["text"]
-    assert "diagnosis:" in reasoning_events[0]["text"]
-    assert "next test:" in reasoning_events[0]["text"]
-
-    store.put(copy.deepcopy(character))
-    assert [
-        event for event in store.read("42")["activity_history"] if event["kind"] == "reasoning"
-    ] == reasoning_events
-
-    update = copy.deepcopy(character)
-    update["agent"]["reasoning"].append(reasoning_entry(2, "The revised route reached a new area."))
-    store.put(update)
-    reasoning_events = [
-        event for event in store.read("42")["activity_history"] if event["kind"] == "reasoning"
-    ]
-    assert len(reasoning_events) == 2
-    assert "Turn 2" in reasoning_events[-1]["text"]
-
-
-@pytest.mark.parametrize(
-    "change",
-    [
-        lambda data: data.update(phase="unknown"),
-        lambda data: data["strategy"].update(plan=["x"] * 11),
-        lambda data: data["decision"].update(action=7),
-        lambda data: data["last_report"].update(duration=float("inf")),
-        lambda data: data["last_report"].update(logs=["line"] * 9),
-        lambda data: data["messages"][0].update(text="x" * 301),
-        lambda data: data["messages"][0].update(extra="rejected"),
-        lambda data: data.update(reasoning=[{**reasoning_entry(), "summary": "x" * 601}]),
-        lambda data: data.update(reasoning=[{**reasoning_entry(), "turn": True}]),
-        lambda data: data.update(reasoning=[{"turn": 1}]),
-        lambda data: data.update(reasoning=[reasoning_entry()] * 9),
-        lambda data: data.update(policy_preview={"source": "x" * 6001, "truncated": True}),
-        lambda data: data.update(policy_preview={"source": "x", "truncated": "false"}),
-    ],
-)
-def test_invalid_agent_activity_does_not_replace_last_good_state(change):
-    store = Store()
-    good = report()
-    good["agent"] = agent_activity()
-    store.put(good)
-    bad = copy.deepcopy(good)
-    change(bad["agent"])
-
-    with pytest.raises(ValueError):
-        store.put(bad)
-
-    assert store.read("42")["agent"]["goal"] == "Inspect the tower"
-
-
-def test_selected_character_history_deduplicates_reports_and_stays_isolated():
-    store = Store()
-    first = report()
-    first["agent"] = agent_activity()
-    store.put(first)
-
-    history = store.read("42")["activity_history"]
-    assert [event["kind"] for event in history] == [
-        "goal",
-        "plan",
-        "decision",
-        "policy",
-        "say",
-    ]
-    assert history[0]["name"] == "Observer"
-    assert "Inspect the tower" in history[0]["text"]
-    store.put(copy.deepcopy(first))
-    assert len(store.read("42")["activity_history"]) == 5
-
-    update = copy.deepcopy(first)
-    update["agent"]["phase"] = "thinking"
-    update["agent"]["strategy"]["intent"] = "Check the notice board"
-    update["agent"]["decision"]["action"] = "run_policy"
-    update["agent"]["decision"]["intent"] = "Read the notice"
-    update["agent"]["last_report"]["result"] = '{"result":"read"}'
-    update["agent"]["messages"].append(
-        {
-            "kind": "mail",
-            "from": "Brenna",
-            "to": "",
-            "subject": "Deadmines",
-            "text": "Meet in Stormwind",
-        }
-    )
-    store.put(update)
-
-    history = store.read("42")["activity_history"]
-    assert [event["kind"] for event in history[5:]] == [
-        "plan",
-        "status",
-        "decision",
-        "policy",
-        "mail",
-    ]
-    assert "Check the notice board" in history[5]["text"]
-    assert "Meet in Stormwind" in history[-1]["text"]
-    assert "activity_history" not in store.read()[0]
-    other = report("43")
-    other["name"] = "SomeoneElse"
-    other["agent"] = agent_activity()
-    store.put(other)
-    assert store.read("43")["activity_history"][0]["name"] == "SomeoneElse"
-    assert len(store.read("42")["activity_history"]) == 10
 
 
 def test_dashboard_proxies_viewer_status_and_attach_requests():

@@ -79,9 +79,9 @@ def test_snapshot_uses_current_player_fields_without_secrets_or_nearby_objects()
     }
     assert data["quests"][1]["slot"] == 19
     assert data["quests"][1]["failed"]
-    assert data["agent"]["goal"] == "Observe the valley"
-    data["agent"]["goal"] = "changed"
-    assert client.agent_status["goal"] == "Observe the valley"
+    client.inference_stream = {"active": None, "recent": []}
+    data = snapshot(client)
+    assert "agent" not in data and "inference" not in data
     assert "SECRET" not in str(data) and "SomeoneElse" not in str(data)
     client.objects.clear()
     assert snapshot(client)["quests"] == []
@@ -191,32 +191,6 @@ def test_snapshot_derives_item_quest_progress_from_observed_inventory():
     assert quest["complete"] is True
 
 
-def test_snapshot_includes_bounded_live_inference_state():
-    client = reporting_client()
-    client.inference_stream = {
-        "active": {
-            "id": 2,
-            "kind": "long_term_reasoning",
-            "model": "local-model",
-            "status": "streaming",
-            "text": '{"summary":',
-            "duration_seconds": 1.2,
-            "prompt_tokens": 0,
-            "completion_tokens": 0,
-            "finish_reason": "",
-            "error": "",
-            "started_at": 10.0,
-            "updated_at": 11.2,
-        },
-        "recent": [],
-    }
-
-    inference = snapshot(client)["inference"]
-
-    assert inference["active"]["text"] == '{"summary":'
-    assert inference["active"]["kind"] == "long_term_reasoning"
-
-
 def test_publish_compacts_oversized_inventory_metadata_within_the_32_kib_bound():
     async def scenario():
         captured = []
@@ -249,24 +223,10 @@ def test_publish_compacts_oversized_inventory_metadata_within_the_32_kib_bound()
                         "item_level": 60,
                         "required_level": 60,
                     }
-                    for entry in range(1, 129)
+                    for entry in range(1, 161)
                 },
                 "equipment": [None] * 19,
                 "bags": [{"name": "Backpack", "bag_entry": 0, "slots": [None] * 16}],
-            }
-            report["agent"] = {
-                "goal": "G" * 500,
-                "turn": 1,
-                "phase": "thinking",
-                "updated_at": 1.0,
-                "strategy": {
-                    "intent": "I" * 500,
-                    "plan": ["P" * 500] * 10,
-                    "expectation": "E" * 500,
-                },
-                "decision": None,
-                "last_report": None,
-                "messages": [],
             }
             assert len(json.dumps(report, separators=(",", ":")).encode()) > 32768
 
@@ -295,40 +255,15 @@ def test_client_report_reaches_real_http_handler_and_close_cancels_reporting():
         async with server:
             url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
             client = reporting_client()
-            client.agent_status = {
-                "goal": "Observe through telemetry",
-                "turn": 0,
-                "phase": "running_policy",
-                "updated_at": 1.0,
-                "strategy": {"intent": "", "plan": [], "expectation": ""},
-                "decision": None,
-                "last_report": None,
-                "messages": [],
-                "reasoning": [
-                    {
-                        "turn": 1,
-                        "t": 1700000001.0,
-                        "summary": "The character found a new route.",
-                        "diagnosis": "The previous route repeated one waypoint.",
-                        "next_test": "Try the unvisited map direction.",
-                        "memory_updates": 1,
-                        "strategy_updated": True,
-                        "model_turns": 2,
-                        "duration_seconds": 8.5,
-                    }
-                ],
-                "policy_preview": {"source": "🐉" * 6000, "truncated": False},
-            }
             task = asyncio.create_task(report_loop(client, url))
+            # Publishing is explicit: the client does not start it during login.
             client._tasks.append(task)
             async with asyncio.timeout(2):
                 while not app.store.read("42"):
                     await asyncio.sleep(0.01)
             assert app.store.read("42")["quests"][0]["quest_id"] == 7
-            assert app.store.read("42")["agent"]["goal"] == "Observe through telemetry"
-            assert app.store.read("42")["agent"]["reasoning"][0]["turn"] == 1
-            assert "policy_preview" not in app.store.read("42")["agent"]
-            assert "policy_preview" in client.agent_status
+            assert "agent" not in app.store.read("42")
+            assert "inference" not in app.store.read("42")
             await client.close()
             assert task.cancelled() and client.closed.is_set()
 

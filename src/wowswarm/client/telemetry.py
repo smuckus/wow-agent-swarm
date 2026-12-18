@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import copy
 import json
 import time
 from urllib.parse import urlsplit
@@ -87,10 +86,6 @@ def snapshot(client) -> dict:
         "quests": quests,
         "inventory": client.inventory_view,
     }
-    if isinstance(getattr(client, "inference_stream", None), dict):
-        data["inference"] = copy.deepcopy(client.inference_stream)
-    if isinstance(getattr(client, "agent_status", None), dict):
-        data["agent"] = copy.deepcopy(client.agent_status)
     return data
 
 
@@ -148,21 +143,6 @@ def _strip_quest_details(quests: list[dict]) -> list[dict]:
     ]
 
 
-def _compact_inference(inference: dict) -> dict:
-    def compact_entry(entry, limit: int):
-        if not isinstance(entry, dict):
-            return entry
-        compact = dict(entry)
-        if isinstance(compact.get("text"), str):
-            compact["text"] = compact["text"][-limit:]
-        return compact
-
-    return {
-        "active": compact_entry(inference.get("active"), 1500),
-        "recent": [compact_entry(entry, 800) for entry in (inference.get("recent") or [])[-2:]],
-    }
-
-
 async def publish(url: str, report: dict) -> None:
     """One bounded HTTP exchange. No report queue, retries, or lingering writes."""
     endpoint = urlsplit(url)
@@ -170,38 +150,17 @@ async def publish(url: str, report: dict) -> None:
         raise ValueError("telemetry URL must be an http:// host without credentials")
     outgoing = dict(report)
     body = _encode(outgoing)
-    agent = outgoing.get("agent")
-    if len(body) > 32768 and isinstance(agent, dict) and "policy_preview" in agent:
-        # Keep character telemetry flowing when the source preview cannot fit.
-        agent = {key: value for key, value in agent.items() if key != "policy_preview"}
-        outgoing["agent"] = agent
-        body = _encode(outgoing)
-    if len(body) > 32768 and isinstance(agent, dict) and agent.get("reasoning"):
-        # Keep the newest reasoning entries if the full bounded journal is still too large.
-        for limit in (3, 1, 0):
-            trimmed = dict(agent)
-            trimmed["reasoning"] = agent["reasoning"][-limit:] if limit else []
-            outgoing["agent"] = trimmed
-            body = _encode(outgoing)
-            if len(body) <= 32768:
-                break
     if len(body) > 32768 and isinstance(outgoing.get("inventory"), dict):
         outgoing["inventory"] = _compact_inventory(outgoing["inventory"])
         body = _encode(outgoing)
     if len(body) > 32768 and isinstance(outgoing.get("quests"), list):
         outgoing["quests"] = _compact_quests(outgoing["quests"])
         body = _encode(outgoing)
-    if len(body) > 32768 and isinstance(outgoing.get("inference"), dict):
-        outgoing["inference"] = _compact_inference(outgoing["inference"])
-        body = _encode(outgoing)
     if len(body) > 32768 and outgoing.get("inventory") is not None:
         outgoing["inventory"] = None
         body = _encode(outgoing)
     if len(body) > 32768 and isinstance(outgoing.get("quests"), list):
         outgoing["quests"] = _strip_quest_details(outgoing["quests"])
-        body = _encode(outgoing)
-    if len(body) > 32768 and outgoing.get("inference") is not None:
-        outgoing["inference"] = None
         body = _encode(outgoing)
     if len(body) > 32768:
         raise ValueError("telemetry report exceeds 32 KiB")

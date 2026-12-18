@@ -402,7 +402,7 @@ def test_face_turns_towards_the_observed_unit_without_changing_position():
     asyncio.run(scenario())
 
 
-def test_attack_sensitive_move_stops_at_the_server_reported_attack():
+def test_attack_observation_does_not_interrupt_generic_movement():
     async def scenario():
         client = client_with_unit()
         client.map_id = 389
@@ -417,15 +417,16 @@ def test_attack_sensitive_move_stops_at_the_server_reported_attack():
                 pass
 
         client.conn = Connection()
-        moving = asyncio.create_task(client.move_to(20, 0, 0, pathfind=False, stop_on_attack=True))
+        moving = asyncio.create_task(client.move_to(20, 0, 0, pathfind=False))
         assert await client.wait_until(lambda: bool(sent))
         await asyncio.sleep(0.05)
         client._on_SMSG_ATTACKSTART(wm.SMSG_ATTACKSTART(attacker=99, victim=client.guid))
+        await asyncio.sleep(0.02)
 
-        result = await asyncio.wait_for(moving, 2)
-        assert result["result"] == "interrupted"
-        assert sent[-1][0] == packets.MSG_MOVE_STOP
-        assert struct.unpack_from("<I", sent[-1][1])[0] == packets.MOVEFLAG_NONE
+        assert not moving.done()
+        assert client.journal.query(["attack_started"])[-1]["attacker"] == "0x0000000000000063"
+        moving.cancel()
+        await asyncio.gather(moving, return_exceptions=True)
 
     asyncio.run(scenario())
 

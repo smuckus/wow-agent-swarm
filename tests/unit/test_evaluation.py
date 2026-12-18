@@ -3,14 +3,9 @@ import json
 
 import pytest
 
-from wowswarm.agent import InferenceError, InferenceUnavailable, ModelReply
-from wowswarm.evaluation import (
-    MeteredBackend,
-    _delete_account,
-    aggregate_trials,
-    write_report,
-)
+from wowswarm.evaluation import MeteredBackend, aggregate_trials, delete_account, write_report
 from wowswarm.gm import GMCommandError
+from wowswarm.inference import InferenceError, InferenceUnavailable, ModelReply
 
 
 class FakeBackend:
@@ -46,7 +41,7 @@ def test_metered_backend_records_usage_and_endpoint_latency():
     assert metrics["usage_reported_calls"] == 1
 
 
-def test_metered_backend_fails_fast_instead_of_entering_agent_retry_loop():
+def test_metered_backend_fails_fast_for_bounded_trials():
     backend = MeteredBackend(FakeBackend(InferenceUnavailable("offline")))
 
     with pytest.raises(InferenceError, match="offline"):
@@ -62,8 +57,8 @@ def test_trial_summary_reports_server_verified_success_and_cost_metrics():
             "success": True,
             "duration_seconds": 20.0,
             "model_calls": 4,
-            "failed_policy_actions": 1,
-            "policy_errors": 0,
+            "failed_actions": 1,
+            "runtime_errors": 0,
             "client_errors": 0,
             "died": False,
             "inference": {"total_tokens": 100},
@@ -72,8 +67,8 @@ def test_trial_summary_reports_server_verified_success_and_cost_metrics():
             "success": False,
             "duration_seconds": 40.0,
             "model_calls": 6,
-            "failed_policy_actions": 2,
-            "policy_errors": 1,
+            "failed_actions": 2,
+            "runtime_errors": 1,
             "client_errors": 1,
             "died": True,
             "inference": {"total_tokens": 150},
@@ -89,8 +84,8 @@ def test_trial_summary_reports_server_verified_success_and_cost_metrics():
         "mean_duration_seconds": 30.0,
         "median_duration_seconds": 30.0,
         "mean_model_calls": 5.0,
-        "failed_policy_actions": 3,
-        "policy_errors": 1,
+        "failed_actions": 3,
+        "runtime_errors": 1,
         "client_errors": 1,
         "deaths": 1,
         "total_tokens": 250,
@@ -108,7 +103,7 @@ def test_disposable_account_cleanup_retries_while_the_character_disconnects(monk
     async def no_sleep(_seconds):
         pass
 
-    monkeypatch.setattr("wowswarm.evaluation.asyncio.sleep", no_sleep)
+    monkeypatch.setattr("wowswarm.evaluation.support.asyncio.sleep", no_sleep)
     commands = []
 
     class GM:
@@ -118,6 +113,6 @@ def test_disposable_account_cleanup_retries_while_the_character_disconnects(monk
                 raise GMCommandError(command, "character is still online")
             return "account deleted"
 
-    asyncio.run(_delete_account(GM(), "EVTEMP", timeout=1.0))
+    asyncio.run(delete_account(GM(), "EVTEMP", timeout=1.0))
 
     assert commands == ["account delete EVTEMP", "account delete EVTEMP"]

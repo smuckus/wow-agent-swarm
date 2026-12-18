@@ -5,7 +5,6 @@ const $ = id => document.getElementById(id);
 const show = value => value === null || value === undefined ? "—" : String(value);
 let characters = [], selected = null, grouped = [], pendingDetail = false;
 let inventorySignature = null, tooltipAnchor = null;
-let inferenceSignature = null;
 let viewerStatus = { configured: false, reachable: false };
 let viewerPending = null, viewerError = null;
 let activeTab = "character";
@@ -27,7 +26,7 @@ const CLASS_COLORS = {
   priest: "#f2f2f2", shaman: "#4b8ee8", mage: "#69ccf0", warlock: "#9482c9",
   druid: "#ff7d0a",
 };
-const TAB_NAMES = ["character", "bags", "location", "agent", "inference", "quests"];
+const TAB_NAMES = ["character", "bags", "location", "quests"];
 const QUALITY_LABELS = {
   poor: "Poor", normal: "Common", uncommon: "Uncommon", rare: "Rare", epic: "Epic",
   legendary: "Legendary", artifact: "Artifact",
@@ -92,15 +91,7 @@ function select(character) {
   $("tab-character").replaceChildren();
   $("inventory-panel").replaceChildren();
   $("inventory-panel").hidden = true;
-  $("inference-panel").replaceChildren();
-  $("inference-panel").hidden = true;
   $("quests").replaceChildren();
-  $("agent-panel").hidden = true;
-  $("agent-panel").replaceChildren();
-  $("tab-button-agent").hidden = true;
-  $("tab-button-inference").hidden = true;
-  if (activeTab === "agent" || activeTab === "inference") activeTab = "character";
-  inferenceSignature = null;
   setTab(activeTab, { interactive: false });
   zoneMap.clear();
   zoneMap.show("Loading zone map…");
@@ -126,12 +117,7 @@ function deselect() {
   $("tab-character").replaceChildren();
   $("inventory-panel").replaceChildren();
   $("inventory-panel").hidden = true;
-  $("inference-panel").replaceChildren();
-  $("inference-panel").hidden = true;
-  inferenceSignature = null;
   $("quests").replaceChildren();
-  $("agent-panel").replaceChildren();
-  $("agent-panel").hidden = true;
   zoneMap.clear();
   renderMap();
 }
@@ -213,149 +199,6 @@ function drawContinents() {
 async function loadMaps() {
   // Without extracted client art (or the dashboard), keep the bundled fan maps.
   try { if (useClientArt(await get("/api/continents"))) { drawContinents(); reset(); } } catch (_) {}
-}
-
-function feedItem(event) {
-  const item = node("article", undefined, "feed-item");
-  const meta = node("div", undefined, "feed-meta");
-  const time = new Date(event.received_at * 1000).toLocaleTimeString([], {
-    hour: "2-digit", minute: "2-digit", second: "2-digit",
-  });
-  meta.append(node("strong", event.name), node("time", time), node("span", event.kind, "feed-kind"));
-  item.append(meta, node("p", event.text));
-  return item;
-}
-
-function reasoningItem(entry) {
-  const item = node("article", undefined, "reasoning-entry");
-  const meta = node("div", undefined, "reasoning-meta");
-  const time = entry.t
-    ? new Date(entry.t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
-    : "";
-  meta.append(node("strong", `Turn ${entry.turn}`), node("time", time));
-  if (entry.model_turns) meta.append(node("span", `${entry.model_turns} model calls`, "journal-tag"));
-  if (entry.memory_updates) {
-    meta.append(node("span", `${entry.memory_updates} ${entry.memory_updates === 1 ? "memory" : "memories"}`, "journal-tag"));
-  }
-  if (entry.strategy_updated) meta.append(node("span", "strategy revised", "journal-tag"));
-  if (entry.duration_seconds) meta.append(node("span", `${entry.duration_seconds.toFixed(1)}s`, "journal-tag"));
-  item.append(meta, node("p", entry.summary || "Long-term reasoning completed.", "reasoning-summary"));
-  if (entry.diagnosis) {
-    const field = node("div", undefined, "reasoning-field");
-    field.append(node("small", "DIAGNOSIS"), node("p", entry.diagnosis));
-    item.append(field);
-  }
-  if (entry.next_test) {
-    const field = node("div", undefined, "reasoning-field next");
-    field.append(node("small", "NEXT TEST"), node("p", entry.next_test));
-    item.append(field);
-  }
-  return item;
-}
-
-function agentActivity(agent, history, name, stale) {
-  const fragment = document.createDocumentFragment();
-  const heading = node("div", undefined, "section-heading");
-  heading.append(node("h3", "Agent activity"), node("span", agent.phase.replace("_", " "), "badge"));
-  fragment.append(
-    node("span", "AGENT DECISION", "eyebrow"),
-    heading,
-    node("p", agent.goal, "agent-goal"),
-  );
-  const reasoning = agent.reasoning || [];
-  const reasoningJournal = node("section", undefined, "reasoning-journal");
-  const reasoningHeading = node("div", undefined, "row");
-  reasoningHeading.append(
-    node("h4", "Long-term reasoning"),
-    node("span", `${reasoning.length} ${reasoning.length === 1 ? "turn" : "turns"}`, "badge"),
-  );
-  const reasoningLog = node("div", undefined, "selected-reasoning");
-  reasoningLog.id = "selected-reasoning";
-  reasoningLog.setAttribute("role", "log");
-  reasoningLog.setAttribute("aria-label", `${name} long-term reasoning journal`);
-  for (const entry of reasoning) reasoningLog.append(reasoningItem(entry));
-  if (!reasoning.length) {
-    reasoningLog.append(
-      node(
-        "p",
-        agent.phase === "long_term_reasoning"
-          ? "Long-term reasoning turn in progress…"
-          : "No completed long-term reasoning turns yet.",
-        "hint",
-      ),
-    );
-  } else if (agent.phase === "long_term_reasoning") {
-    reasoningLog.append(node("p", "Another long-term reasoning turn is in progress…", "hint"));
-  }
-  reasoningJournal.append(reasoningHeading, reasoningLog);
-  fragment.append(reasoningJournal);
-  if (agent.policy_preview) {
-    const previous = $("policy-preview");
-    const preview = node("details", undefined, "policy-preview");
-    preview.id = "policy-preview";
-    preview.dataset.turn = agent.turn;
-    const label = agent.phase === "running_policy" && !stale ? "Running policy" : "Last policy";
-    preview.append(node("summary", label));
-    const source = node("pre", undefined, "activity-result");
-    source.append(node("code", agent.policy_preview.source));
-    preview.append(source);
-    if (agent.policy_preview.truncated)
-      preview.append(node("p", "Source preview truncated.", "hint"));
-    if (previous?.dataset.turn === preview.dataset.turn) preview.open = previous.open;
-    fragment.append(preview);
-  }
-  if (history.length) {
-    const feedHeading = node("div", undefined, "row");
-    feedHeading.append(node("h4", "Agent feed"), node("span", `${history.length} events`, "badge"));
-    const feed = node("div", undefined, "selected-feed");
-    feed.id = "selected-agent-feed";
-    feed.setAttribute("role", "log");
-    feed.setAttribute("aria-label", `${name} activity history`);
-    for (const event of history) feed.append(feedItem(event));
-    fragment.append(feedHeading, feed);
-  }
-  const strategy = agent.strategy;
-  if (strategy.intent || strategy.plan.length || strategy.expectation) {
-    const current = node("div", undefined, "activity-block");
-    current.append(node("h4", "Current plan"));
-    if (strategy.intent) current.append(node("p", strategy.intent));
-    if (strategy.plan.length) {
-      const list = node("ol", undefined, "plan-list");
-      for (const step of strategy.plan) list.append(node("li", step));
-      current.append(list);
-    }
-    if (strategy.expectation)
-      current.append(node("small", `Expecting: ${strategy.expectation}`, "hint"));
-    fragment.append(current);
-  }
-  if (agent.decision) {
-    const action = agent.decision.skill
-      ? `${agent.decision.action} · ${agent.decision.skill}`
-      : agent.decision.action;
-    fragment.append(node("p", `Latest decision: ${action}`, "hint"));
-    if (agent.decision.summary)
-      fragment.append(node("p", agent.decision.summary, "activity-block"));
-  }
-  if (agent.last_report) {
-    const report = agent.last_report;
-    const block = node("div", undefined, "activity-block");
-    const title = node("div", undefined, "row");
-    title.append(
-      node("h4", "Last policy report"),
-      node("span", `${report.reason} · ${report.duration.toFixed(2)}s`, "badge"),
-    );
-    block.append(title);
-    if (report.detail) block.append(node("p", report.detail));
-    if (report.result) block.append(node("pre", report.result, "activity-result"));
-    if (report.logs.length) {
-      block.append(node("h4", "Policy logs"));
-      for (const line of report.logs) block.append(node("pre", line, "activity-result"));
-    }
-    for (const failure of report.failed_actions)
-      block.append(node("p", `${failure.action}: ${failure.reason}`, "error"));
-    fragment.append(block);
-  }
-  return fragment;
 }
 
 function fallbackIcon(category) {
@@ -615,12 +458,6 @@ function setTab(name, { interactive = true } = {}) {
   }
   if (interactive && changed) hideItemTooltip();
   if (activeTab === "location") requestAnimationFrame(() => zoneMap.draw());
-  if (activeTab === "inference" && (interactive || changed)) {
-    requestAnimationFrame(() => {
-      const stream = document.getElementById("inference-stream");
-      if (stream) stream.scrollTop = stream.scrollHeight;
-    });
-  }
 }
 
 function setupTabs() {
@@ -741,104 +578,6 @@ function questProgressRows(quest) {
   return rows;
 }
 
-function inferenceKindLabel(kind) {
-  if (kind === "decision") return "Decision";
-  if (kind === "long_term_reasoning") return "Long-term reasoning";
-  return "Inference";
-}
-
-function inferenceDuration(seconds) {
-  return `${Math.max(0, Number(seconds) || 0).toFixed(2)}s`;
-}
-
-function renderInference(character) {
-  const panel = $("inference-panel");
-  const data = character.inference;
-  if (!data) {
-    panel.replaceChildren();
-    panel.hidden = true;
-    inferenceSignature = null;
-    return;
-  }
-  const signature = JSON.stringify(data);
-  if (signature === inferenceSignature) return;
-  const oldStream = document.getElementById("inference-stream");
-  const followStream = !oldStream || oldStream.scrollHeight - oldStream.scrollTop - oldStream.clientHeight < 24;
-  const oldScroll = oldStream ? oldStream.scrollTop : 0;
-  inferenceSignature = signature;
-
-  const active = data.active && typeof data.active === "object" ? data.active : null;
-  const recent = Array.isArray(data.recent) ? [...data.recent].reverse() : [];
-  const fragment = document.createDocumentFragment();
-  const heading = node("div", undefined, "row");
-  heading.append(
-    node("h3", "Inference stream"),
-    node("span", active ? "LIVE" : "IDLE", `badge${active ? " inference-live" : ""}`),
-  );
-  fragment.append(heading);
-
-  if (active) {
-    const card = node("div", undefined, "inference-active");
-    const meta = node("div", undefined, "inference-meta");
-    meta.append(
-      node("strong", inferenceKindLabel(active.kind), "inference-kind"),
-      node("span", active.model || "Unknown model"),
-      node("span", inferenceDuration(active.duration_seconds)),
-    );
-    const stream = node("pre", active.text || "Waiting for the first token…", "inference-stream");
-    if (!active.text) stream.classList.add("waiting");
-    stream.id = "inference-stream";
-    card.append(meta, stream);
-    fragment.append(card);
-  } else {
-    fragment.append(node("p", "No inference call active. The next model turn will stream here.", "hint"));
-  }
-
-  if (recent.length) {
-    const history = node("section", undefined, "inference-history");
-    const historyHeading = node("div", undefined, "row");
-    historyHeading.append(node("h4", "Recent generations"), node("span", `${recent.length} calls`, "badge"));
-    history.append(historyHeading);
-    for (const entry of recent) {
-      const details = node("details", undefined, "inference-history-item");
-      const summary = node("summary");
-      const summaryMeta = node("div", undefined, "inference-summary-meta");
-      summaryMeta.append(
-        node("strong", inferenceKindLabel(entry.kind), "inference-kind"),
-        node("span", entry.model || "Unknown model"),
-        node("span", inferenceDuration(entry.duration_seconds)),
-      );
-      if (entry.completion_tokens) {
-        let tokens = `${entry.completion_tokens} out`;
-        if (entry.prompt_tokens) tokens += ` · ${entry.prompt_tokens} in`;
-        summaryMeta.append(node("span", tokens));
-      }
-      summaryMeta.append(
-        node(
-          "span",
-          entry.status === "error" ? "ERROR" : "DONE",
-          `inference-state ${entry.status === "error" ? "error" : "done"}`,
-        ),
-      );
-      summary.append(summaryMeta);
-      details.append(
-        summary,
-        node(
-          "pre",
-          entry.error ? `Error: ${entry.error}` : entry.text || "(empty response)",
-          `inference-history-text${entry.error ? " error" : ""}`,
-        ),
-      );
-      history.append(details);
-    }
-    fragment.append(history);
-  }
-  panel.replaceChildren(fragment);
-  panel.hidden = false;
-  const stream = document.getElementById("inference-stream");
-  if (stream) stream.scrollTop = followStream ? stream.scrollHeight : oldScroll;
-}
-
 function viewerMatches(character) {
   return Boolean(
     viewerStatus.reachable
@@ -911,12 +650,6 @@ async function requestWatch(character) {
 }
 
 function detail(character) {
-  const oldFeed = document.getElementById("selected-agent-feed");
-  const followFeed = !oldFeed || oldFeed.scrollHeight - oldFeed.scrollTop - oldFeed.clientHeight < 24;
-  const oldScroll = oldFeed ? oldFeed.scrollTop : 0;
-  const oldReasoning = document.getElementById("selected-reasoning");
-  const followReasoning = !oldReasoning || oldReasoning.scrollHeight - oldReasoning.scrollTop - oldReasoning.clientHeight < 24;
-  const oldReasoningScroll = oldReasoning ? oldReasoning.scrollTop : 0;
   const fragment = document.createDocumentFragment();
   const heading = node("div", undefined, "section-heading");
   const identity = node("div");
@@ -944,29 +677,9 @@ function detail(character) {
     ),
   );
   if (viewerError) fragment.append(node("p", viewerError, "viewer-error"));
-  const agentPanel = $("agent-panel");
-  const policyScroll = $("policy-preview")?.querySelector("pre").scrollTop || 0;
-  if (character.agent) {
-    agentPanel.replaceChildren(
-      agentActivity(character.agent, character.activity_history || [], character.name, character.stale),
-    );
-    const policySource = $("policy-preview")?.querySelector("pre");
-    if (policySource) policySource.scrollTop = policyScroll;
-    agentPanel.hidden = false;
-  } else {
-    agentPanel.replaceChildren();
-    agentPanel.hidden = true;
-  }
-  const hasAgent = Boolean(character.agent);
-  $("tab-button-agent").hidden = !hasAgent;
-  if (!hasAgent && activeTab === "agent") activeTab = "character";
-  const hasInference = Boolean(character.inference);
-  $("tab-button-inference").hidden = !hasInference;
-  if (!hasInference && activeTab === "inference") activeTab = "character";
   $("detail").replaceChildren(fragment);
   renderCharacterPane(character);
   renderInventory(character);
-  renderInference(character);
   zoneMap.update(character);
   const quests = node("article");
   quests.append(node("h3", "Quest log"));
@@ -1019,12 +732,6 @@ function detail(character) {
   );
   $("quests").replaceChildren(quests);
   setTab(activeTab, { interactive: false });
-  const feed = document.getElementById("selected-agent-feed");
-  if (feed) feed.scrollTop = followFeed ? feed.scrollHeight : oldScroll;
-  const reasoning = document.getElementById("selected-reasoning");
-  if (reasoning) {
-    reasoning.scrollTop = followReasoning ? reasoning.scrollHeight : oldReasoningScroll;
-  }
 }
 async function get(path, timeout = 2000) {
   const response = await fetch(path, { signal: AbortSignal.timeout(timeout) });

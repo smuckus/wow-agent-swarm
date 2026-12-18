@@ -41,7 +41,6 @@ from wowswarm.client.objects import (
 )
 from wowswarm.client.party import PartyMixin
 from wowswarm.client.quests import QuestMixin, questgiver_marker
-from wowswarm.client.telemetry import report_loop
 from wowswarm.client.world import Packet, WorldConnection
 from wowswarm.config import ServerSettings
 from wowswarm.navigation import NavigationError, Navigator
@@ -126,7 +125,6 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         self.map_id: int | None = None
         self.position: Position | None = None
         self.run_speed = DEFAULT_RUN_SPEED
-        self.agent_status: dict | None = None
         self._forced_movement_flags = 0
         self._movement_flags = 0
         self.race: int = 1
@@ -135,8 +133,6 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         self._cinematic: asyncio.Task | None = None
         self._last_movement_at = -math.inf  # time.monotonic() of the last movement message
         self._last_combat_action_at = -math.inf
-        self._interrupt_movement_on_attack = False
-        self._move_interrupted_locally = False
         self._waiters: list[tuple[Callable[[Packet], bool], asyncio.Future]] = []
         self._creature_names: dict[int, str] = {}
         self._gameobject_names: dict[int, str] = {}
@@ -255,12 +251,6 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         # Let the initial burst of object updates arrive, then take control of our own
         # character as a real client does; the server ignores movement until then.
         await self.wait_until(lambda: self.guid in self.objects.objects, timeout=10)
-        if self.settings.dashboard_url:
-            self._tasks.append(
-                asyncio.create_task(
-                    report_loop(self, self.settings.dashboard_url), name="telemetry"
-                )
-            )
         self.conn.send(packets.CMSG_SET_ACTIVE_MOVER, packets.guid_body(self.guid))
         await self.conn.drain()
         if self._cinematic is not None:  # a new character: the intro plays first
@@ -323,8 +313,6 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         self._movement_flags = 0
         self._last_movement_at = -math.inf
         self._move_interrupted = False
-        self._interrupt_movement_on_attack = False
-        self._move_interrupted_locally = False
         self._reset_gameplay_observations()
         self._reset_quest_observations()
         self._reset_mail_observations()
@@ -790,17 +778,15 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
                 "attack_started",
                 "melee",
                 "spell_damage",
-                "unexpected_attack_interrupted",
             ),
             since=since,
         ):
             attacker = _guid_int(event.get("attacker"))
             if attacker is None or attacker == own:
                 continue
-            if event.get("kind") != "unexpected_attack_interrupted":
-                target = _guid_int(event.get("target"))
-                if target != own:
-                    continue
+            target = _guid_int(event.get("target"))
+            if target != own:
+                continue
             attackers.add(attacker)
         return attackers
 
@@ -890,20 +876,6 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         )
         await self.conn.drain()
 
-    def _interrupt_movement_on_incoming_attack(self, target: int) -> None:
-        """Stop an attack-sensitive route when combat reaches this nearby group."""
-        if not self._interrupt_movement_on_attack:
-            return
-        if target != self.guid and not any(
-            member.get("visible")
-            and member.get("distance", math.inf) <= 25
-            and member.get("guid") == f"0x{target:016X}"
-            for member in self.party["members"]
-        ):
-            return
-        self._move_interrupted = True
-        self._move_interrupted_locally = True
-
     def _movement_info(self) -> packets.MovementInfo:
         """The movement block the client would send in its current state."""
         assert self.position is not None
@@ -925,7 +897,6 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         y: float,
         z: float,
         pathfind: bool = True,
-        stop_on_attack: bool = False,
         max_yards: float | None = None,
     ) -> dict:
         """Run to (x, y, z) the way a real client does: start, a heartbeat every 0.5 s,
@@ -974,12 +945,7 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
                         status = "partial"
             else:
                 points = [start, (x, y, z)]
-            previous = self._interrupt_movement_on_attack
-            self._interrupt_movement_on_attack = stop_on_attack
-            try:
-                result = await self._follow(points, Position(*points[-1]))
-            finally:
-                self._interrupt_movement_on_attack = previous
+            result = await self._follow(points, Position(*points[-1]))
             if step_limited:
                 result["requested_goal"] = goal.rounded()
                 result["planned_path_yards"] = round(planned_total, 1)
@@ -1042,7 +1008,6 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
             )
 
         self._move_interrupted = False
-        self._move_interrupted_locally = False
         self.journal.record(
             "move_started", to=goal.rounded(), distance=round(total, 1), turns=len(legs) - 1
         )
@@ -1054,8 +1019,7 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
         try:
             return await self._run_route(legs, total, at, began)
         except asyncio.CancelledError:
-            # A cancelled caller (e.g. an interrupted policy) must not leave the
-            # character running on the server: stop where it is now.
+            # A cancelled caller must not leave the character running on the server.
             if not self.closed.is_set():
                 distance = min(total, (time.monotonic() - began) * self.run_speed)
                 self.position = at(distance)
@@ -1076,11 +1040,6 @@ class HeadlessClient(GameplayMixin, QuestMixin, MailMixin, PartyMixin, ItemMixin
             wake = min(began + corner / self.run_speed, last_sent + HEARTBEAT_INTERVAL_S)
             await asyncio.sleep(max(0.0, wake - now))
             if self._move_interrupted or self.closed.is_set():
-                now = time.monotonic()
-                if self._move_interrupted_locally and not self.closed.is_set():
-                    self.position = at(min(total, (now - began) * self.run_speed))
-                    self.conn.send(packets.MSG_MOVE_STOP, self._movement(packets.MOVEFLAG_NONE))
-                    await self.conn.drain()
                 self.journal.record("move_interrupted", position=self.position.rounded())
                 return {"result": "interrupted", "position": self.position.rounded()}
             now = time.monotonic()
