@@ -23,6 +23,27 @@ PLAYER_INVENTORY_FIELD = int(F.PLAYER_FIELD_INV_HEAD)  # GUID pairs through slot
 INVENTORY_SLOTS = 39
 EQUIPMENT_SLOT_COUNT = 19
 EQUIPMENT_SLOTS = range(EQUIPMENT_SLOT_COUNT)
+EQUIPMENT_SLOT_NAMES = (
+    "head",
+    "neck",
+    "shoulders",
+    "shirt",
+    "chest",
+    "waist",
+    "legs",
+    "boots",
+    "wrist",
+    "hands",
+    "ring1",
+    "ring2",
+    "trinket1",
+    "trinket2",
+    "back",
+    "main_hand",
+    "off_hand",
+    "ranged",
+    "tabard",
+)
 BAG_SLOTS = range(19, 23)
 BACKPACK_SLOTS = range(23, 39)
 CONTAINER_NUM_SLOTS = int(F.CONTAINER_NUM_SLOTS)
@@ -346,6 +367,63 @@ class ItemMixin:
             "required_level": int(info.get("required_level", 0)),
         }
 
+    def _equipment_guid(self, slot: int) -> int:
+        me = self.me
+        if me is None:
+            return 0
+        return self._item_field_guid(me, PLAYER_INVENTORY_FIELD + slot * 2)
+
+    def _equipped_slot(self, item_guid: int) -> int | None:
+        for slot in EQUIPMENT_SLOTS:
+            if self._equipment_guid(slot) == item_guid:
+                return slot
+        return None
+
+    def _equipment_guids(self) -> dict[int, int]:
+        return {slot: guid for slot in EQUIPMENT_SLOTS if (guid := self._equipment_guid(slot))}
+
+    def _empty_storage_position(self, exclude: int | None = None) -> tuple[int, int] | None:
+        """First empty backpack slot, then first empty slot in an equipped bag."""
+        me = self.me
+        if me is None:
+            return None
+        for slot in BACKPACK_SLOTS:
+            if not self._item_field_guid(me, PLAYER_INVENTORY_FIELD + slot * 2):
+                return MAIN_BAG, slot
+        for bag_slot in BAG_SLOTS:
+            bag_guid = self._item_field_guid(me, PLAYER_INVENTORY_FIELD + bag_slot * 2)
+            if not bag_guid or bag_guid == exclude:
+                continue
+            bag = self.objects.get(bag_guid)
+            if bag is None or bag.kind != "container":
+                continue
+            count = min(max(int(bag.fields.get(CONTAINER_NUM_SLOTS, 0)), 0), MAX_BAG_SLOTS)
+            for index in range(count):
+                if not self._item_field_guid(bag, CONTAINER_FIRST_SLOT + index * 2):
+                    return bag_slot, index
+        return None
+
+    @property
+    def equipment(self) -> list[dict | None]:
+        """Owned equipment slots and their client-observed item metadata."""
+        slots: list[dict | None] = [None] * EQUIPMENT_SLOT_COUNT
+        for slot in EQUIPMENT_SLOTS:
+            guid = self._equipment_guid(slot)
+            obj = self.objects.get(guid)
+            if obj is None or obj.kind not in ("item", "container") or not obj.entry:
+                continue
+            count = obj.fields.get(int(F.ITEM_STACK_COUNT), 0) or 1
+            slots[slot] = {
+                "slot": slot,
+                "slot_name": EQUIPMENT_SLOT_NAMES[slot],
+                "guid": guid_text(guid),
+                "entry": _unsigned(obj.entry),
+                "count": min(max(int(count), 1), 0xFFFFFFFF),
+                **_item_wear(obj),
+                **self._item_metadata(obj.entry),
+            }
+        return slots
+
     @property
     def inventory_view(self) -> dict:
         """Observed equipment and bag grids for the read-only dashboard view."""
@@ -559,6 +637,133 @@ class ItemMixin:
                 "entry": obj.entry,
                 "count": amount,
             }
+
+    async def equip_item(self, item: int, slot: int | None = None) -> dict:
+        """Equip a carried item, choosing its slot or swapping into an explicit slot."""
+        async with self._actions:
+            action = "equip_item"
+            obj = self.objects.get(item)
+            position = self._bag_item_position(item)
+            if (
+                obj is None
+                or obj.kind not in ("item", "container")
+                or not obj.entry
+                or position is None
+            ):
+                return self._failure(action, "item_not_in_bag", item=guid_text(item))
+            if slot is not None and (
+                isinstance(slot, bool)
+                or not isinstance(slot, int)
+                or not 0 <= slot < EQUIPMENT_SLOT_COUNT
+            ):
+                return self._failure(action, "invalid_slot", item=guid_text(item), slot=slot)
+            if self.conn is None:
+                return self._failure(action, "not_connected", item=guid_text(item))
+
+            item_text = guid_text(item)
+            before = self._equipment_guids()
+            if slot is None:
+                opcode = packets.CMSG_AUTOEQUIP_ITEM
+                body = packets.auto_equip_item(*position)
+
+                def completed_or_failed(packet) -> bool:
+                    return (
+                        packet.name == "SMSG_INVENTORY_CHANGE_FAILURE"
+                        or self._equipped_slot(item) is not None
+                    )
+
+            else:
+                destination = (MAIN_BAG, slot)
+                opcode = packets.CMSG_SWAP_ITEM
+                body = packets.swap_item(MAIN_BAG, slot, *position)
+
+                def completed_or_failed(packet) -> bool:
+                    return (
+                        packet.name == "SMSG_INVENTORY_CHANGE_FAILURE"
+                        or self._item_position(item) == destination
+                    )
+
+            reply = await self._game_request(
+                action,
+                opcode,
+                body,
+                completed_or_failed,
+                item=item_text,
+            )
+            if reply is None:
+                return self._failure(action, "timeout", item=item_text)
+            if reply.name == "SMSG_INVENTORY_CHANGE_FAILURE":
+                return self._failure(action, reason_name(reply.message.result), item=item_text)
+            equipped_slot = self._equipped_slot(item)
+            if equipped_slot is None:
+                return self._failure(action, "no_equipment_update", item=item_text)
+            result = {
+                "result": "equipped",
+                "item": item_text,
+                "entry": _unsigned(obj.entry),
+                "slot": equipped_slot,
+                "slot_name": EQUIPMENT_SLOT_NAMES[equipped_slot],
+            }
+            replaced = before.get(equipped_slot)
+            if replaced is not None and replaced != item:
+                result["replaced"] = guid_text(replaced)
+            self.journal.record(
+                "item_equipped",
+                **{key: value for key, value in result.items() if key != "result"},
+            )
+            return result
+
+    async def unequip_item(self, item: int) -> dict:
+        """Move an equipped item into the first empty backpack or bag slot."""
+        async with self._actions:
+            action = "unequip_item"
+            obj = self.objects.get(item)
+            equipped_slot = self._equipped_slot(item)
+            if (
+                obj is None
+                or obj.kind not in ("item", "container")
+                or not obj.entry
+                or equipped_slot is None
+            ):
+                return self._failure(action, "item_not_equipped", item=guid_text(item))
+            if self.conn is None:
+                return self._failure(action, "not_connected", item=guid_text(item))
+            destination = self._empty_storage_position(exclude=item)
+            if destination is None:
+                return self._failure(action, "no_empty_slot", item=guid_text(item))
+
+            item_text = guid_text(item)
+            dest_bag, dest_slot = destination
+
+            def completed_or_failed(packet) -> bool:
+                return (
+                    packet.name == "SMSG_INVENTORY_CHANGE_FAILURE"
+                    or self._item_position(item) == destination
+                )
+
+            reply = await self._game_request(
+                action,
+                packets.CMSG_SWAP_ITEM,
+                packets.swap_item(dest_bag, dest_slot, MAIN_BAG, equipped_slot),
+                completed_or_failed,
+                item=item_text,
+            )
+            if reply is None:
+                return self._failure(action, "timeout", item=item_text)
+            if reply.name == "SMSG_INVENTORY_CHANGE_FAILURE":
+                return self._failure(action, reason_name(reply.message.result), item=item_text)
+            result = {
+                "result": "unequipped",
+                "item": item_text,
+                "entry": _unsigned(obj.entry),
+                "slot": equipped_slot,
+                "slot_name": EQUIPMENT_SLOT_NAMES[equipped_slot],
+            }
+            self.journal.record(
+                "item_unequipped",
+                **{key: value for key, value in result.items() if key != "result"},
+            )
+            return result
 
     def _resolve_vendor(self, vendor: int | None, action: str) -> tuple[object | None, dict | None]:
         if self.position is None:
