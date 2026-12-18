@@ -41,6 +41,12 @@ class PlayerAPI:
     async def move_to(self, x: float, y: float, z: float) -> dict:
         return await self._client.move_to(x, y, z)
 
+    async def face(self, guid: int) -> dict:
+        return await self._client.face(guid)
+
+    async def attack(self, guid: int) -> dict:
+        return await self._client.attack(guid)
+
     async def talk_to(self, guid: int) -> dict:
         return await self._client.talk_to(guid)
 
