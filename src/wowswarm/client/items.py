@@ -198,6 +198,7 @@ class SellItemResponse:
 class ItemMixin:
     def _init_items(self) -> None:
         self._item_info: dict[int, dict] = {}
+        self._vendor_inventory: tuple[int, set[int]] | None = None
 
     def _item_field_guid(self, item: int, field: int) -> int:
         return (item.fields.get(field, 0) & 0xFFFFFFFF) | (
@@ -273,6 +274,15 @@ class ItemMixin:
             )
         items.sort(key=lambda item: item["guid"])
         return items
+
+    @property
+    def carried_inventory(self) -> list[dict]:
+        """Items in equipment slots, the backpack, or equipped bags."""
+        return [
+            item
+            for item in self.inventory
+            if self._item_position(int(item["guid"], 16)) is not None
+        ]
 
     def _identify_item(self, obj) -> None:
         info = self._item_info.get(obj.entry)
@@ -546,9 +556,9 @@ class ItemMixin:
                 "count": amount,
             }
 
-    def _resolve_sell_vendor(self, vendor: int | None) -> tuple[object | None, dict | None]:
+    def _resolve_vendor(self, vendor: int | None, action: str) -> tuple[object | None, dict | None]:
         if self.position is None:
-            return None, self._failure("sell_item", "no_position")
+            return None, self._failure(action, "no_position")
         if vendor is None:
             candidates = [
                 obj
@@ -558,7 +568,7 @@ class ItemMixin:
                 and int(obj.fields.get(int(F.UNIT_HEALTH), 1)) > 0
             ]
             if not candidates:
-                return None, self._failure("sell_item", "vendor_not_visible")
+                return None, self._failure(action, "vendor_not_visible")
             return candidates[0], None
         obj = self.objects.get(vendor)
         if (
@@ -567,17 +577,124 @@ class ItemMixin:
             or not (int(obj.fields.get(int(F.UNIT_NPC_FLAGS), 0)) & UNIT_NPC_FLAG_VENDOR)
             or int(obj.fields.get(int(F.UNIT_HEALTH), 1)) <= 0
         ):
-            return None, self._failure("sell_item", "vendor_not_visible", vendor=guid_text(vendor))
+            return None, self._failure(action, "vendor_not_visible", vendor=guid_text(vendor))
         position = obj.current_position()
         distance = self.position.distance_to(position) if position is not None else None
         if distance is None or distance > 5.0:
             return None, self._failure(
-                "sell_item",
+                action,
                 "vendor_out_of_range",
                 vendor=guid_text(vendor),
                 distance_yards=round(distance, 1) if distance is not None else None,
             )
         return obj, None
+
+    async def list_vendor_stock(self, vendor: int) -> dict:
+        """Open a visible vendor's catalogue and remember the server's offers."""
+        async with self._actions:
+            action = "list_vendor_stock"
+            _, error = self._resolve_vendor(vendor, action)
+            if error is not None:
+                return error
+            self._vendor_inventory = None
+            if self.conn is None:
+                return self._failure(action, "not_connected")
+            reply = await self._game_request(
+                action,
+                packets.CMSG_LIST_INVENTORY,
+                packets.guid_body(vendor),
+                lambda p: (
+                    (p.name == "SMSG_LIST_INVENTORY" and p.message.vendor == vendor)
+                    or (p.name == "SMSG_SELL_ITEM" and p.message.item == 0)
+                ),
+                vendor=guid_text(vendor),
+            )
+            if reply is None:
+                return self._failure(action, "timeout")
+            if reply.name == "SMSG_SELL_ITEM":
+                return self._failure(action, reply.message.reason)
+            stock = {
+                row.item: {
+                    # The generated reader calls the vendor slot "item_stack_count"
+                    # and the bundle size "durability".
+                    "slot": row.item_stack_count,
+                    "entry": row.item,
+                    "display_id": row.item_display_id,
+                    "available": None if row.max_items == 0xFFFFFFFF else row.max_items,
+                    "price": row.price,
+                    "max_durability": row.max_durability,
+                    "bundle_size": row.durability,
+                }
+                for row in reply.message.items
+            }
+            self._vendor_inventory = (vendor, set(stock))
+            for entry in stock.keys() - self._item_info.keys():
+                self._query(
+                    "item", entry, packets.CMSG_ITEM_QUERY_SINGLE, packets.item_query(entry, 0)
+                )
+            if stock.keys() - self._item_info.keys():
+                await self.conn.drain()
+                await self.wait_until(lambda: stock.keys() <= self._item_info.keys(), timeout=2.0)
+            items = [
+                {**row, "name": self._item_info.get(entry, {}).get("name")}
+                for entry, row in stock.items()
+            ]
+            self.journal.record("vendor_stock", vendor=guid_text(vendor), items=items)
+            return {
+                "result": "opened",
+                "vendor": guid_text(vendor),
+                "items": [row.copy() for row in items],
+            }
+
+    async def buy_item(self, vendor: int, item: int, bundles: int = 1) -> dict:
+        """Buy an item from the last observed catalogue. Count is in vendor bundles."""
+        async with self._actions:
+            action = "buy_item"
+            _, error = self._resolve_vendor(vendor, action)
+            if error is not None:
+                return error
+            if isinstance(bundles, bool) or not isinstance(bundles, int) or not 1 <= bundles <= 255:
+                return self._failure(action, "invalid_count", count=bundles)
+            if self._vendor_inventory is None or self._vendor_inventory[0] != vendor:
+                return self._failure(action, "vendor_stock_not_open")
+            if item not in self._vendor_inventory[1]:
+                return self._failure(action, "item_not_listed", entry=item)
+            if self.conn is None:
+                return self._failure(action, "not_connected")
+
+            vendor_text = guid_text(vendor)
+            reply = await self._game_request(
+                action,
+                packets.CMSG_BUY_ITEM,
+                packets.buy_item(vendor, item, bundles),
+                lambda p: (
+                    (p.name == "SMSG_BUY_ITEM" and p.message.guid == vendor)
+                    or (
+                        p.name == "SMSG_BUY_FAILED"
+                        and p.message.guid in (0, vendor)
+                        and p.message.item == item
+                    )
+                    or p.name == "SMSG_INVENTORY_CHANGE_FAILURE"
+                ),
+                vendor=vendor_text,
+                entry=item,
+                bundles=bundles,
+            )
+            if reply is None:
+                return self._failure(action, "timeout")
+            if reply.name != "SMSG_BUY_ITEM":
+                return self._failure(action, reason_name(reply.message.result), entry=item)
+            bought = reply.message
+            purchase = {
+                "vendor": vendor_text,
+                "entry": item,
+                "count": bought.amount_bought,
+                "available": None
+                if bought.amount_for_sale == 0xFFFFFFFF
+                else bought.amount_for_sale,
+            }
+            self.journal.record("item_bought", **purchase)
+            return {"result": "bought", **purchase}
 
     async def sell_item(
         self, item: int, vendor: int | None = None, count: int | None = None
@@ -591,7 +708,7 @@ class ItemMixin:
                 or self._bag_item_position(item) is None
             ):
                 return self._failure("sell_item", "item_not_in_bag", item=guid_text(item))
-            vendor_obj, vendor_error = self._resolve_sell_vendor(vendor)
+            vendor_obj, vendor_error = self._resolve_vendor(vendor, "sell_item")
             if vendor_error is not None or vendor_obj is None:
                 return vendor_error or self._failure("sell_item", "vendor_not_visible")
             stack_count = obj.fields.get(int(F.ITEM_STACK_COUNT), 0) or 1
@@ -755,7 +872,8 @@ class ItemMixin:
                 targets.append((obj, wear))
         return targets
 
-    def _money(self) -> int:
+    @property
+    def money(self) -> int:
         me = self.me
         return int(me.fields.get(int(F.PLAYER_FIELD_COINAGE), 0)) if me is not None else 0
 
@@ -810,7 +928,7 @@ class ItemMixin:
         vendor_text = guid_text(vendor_obj.guid)
         item_text = guid_text(item) if item is not None else None
         before = {obj.guid: dict(wear) for obj, wear in targets}
-        money_before = self._money()
+        money_before = self.money
         sent = {"action": action, "vendor": vendor_text, "target_count": len(targets)}
         if item_text is not None:
             sent["item"] = item_text
@@ -850,7 +968,7 @@ class ItemMixin:
                 break
             await asyncio.sleep(0.05)
 
-        money_after = self._money()
+        money_after = self.money
         money_spent = max(0, money_before - money_after)
         repaired = []
         remaining = []

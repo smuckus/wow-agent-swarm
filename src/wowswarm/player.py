@@ -20,6 +20,7 @@ class PlayerAPI:
         if character is not None:
             character["position"] = client.position.rounded() if client.position else None
             character["map_id"] = client.map_id
+            character["money"] = client.money
         return {
             "character": character,
             "nearby": client.nearby(radius),
@@ -27,6 +28,7 @@ class PlayerAPI:
             "quests": deepcopy(client.quests),
             "quest_log": client.quest_log,
             "party": client.party,
+            "inventory": client.carried_inventory,
         }
 
     def events(
@@ -87,6 +89,15 @@ class PlayerAPI:
 
     async def choose_reward(self, guid: int, quest: int, choice: int = 0) -> dict:
         return await self._client.choose_reward(guid, quest, choice)
+
+    async def list_vendor_stock(self, vendor: int) -> dict:
+        return await self._client.list_vendor_stock(vendor)
+
+    async def buy_item(self, vendor: int, item: int, bundles: int = 1) -> dict:
+        return await self._client.buy_item(vendor, item, bundles)
+
+    async def sell_item(self, item: int, vendor: int, count: int | None = None) -> dict:
+        return await self._client.sell_item(item, vendor, count)
 
     async def say(self, message: str) -> None:
         await self._client.say(message)
