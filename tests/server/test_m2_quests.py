@@ -224,6 +224,14 @@ async def fight_sarkoth(player: PlayerAPI, target: dict) -> int:
             )
             assert current is not None, target
             if not current["alive"]:
+                hits = player.events(("spell_damage",))
+                assert any(
+                    hit["spell"] == sinister_strike
+                    and hit["attacker"] == snapshot["character"]["guid"]
+                    and hit["target"] == target["guid"]
+                    and hit["damage"] > 0
+                    for hit in hits
+                ), hits
                 return guid
             if current["distance"] > 4:
                 pos = current["position"]

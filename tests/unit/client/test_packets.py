@@ -25,6 +25,11 @@ def test_movement_info_is_28_bytes_for_plain_movement():
     assert (flags, ts, x, y, z, o, fall) == (1, 1234, 1.0, 2.0, 3.0, 0.5, 0)
 
 
+def test_teleport_ack_uses_full_guid_counter_and_time():
+    guid = 0x0000000000000422
+    assert packets.teleport_ack(guid, 7, 1234) == struct.pack("<QII", guid, 7, 1234)
+
+
 def test_say_counts_bytes_not_characters():
     body = packets.say("héllo", packets.LANG_COMMON)
     assert body == struct.pack("<II", 0, 7) + "héllo".encode() + b"\0"
