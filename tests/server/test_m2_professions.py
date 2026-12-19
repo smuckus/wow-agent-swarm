@@ -26,6 +26,7 @@ UNIT_FLAG_IN_COMBAT = 0x00080000
 ELWYNN_HOSTILE_FACTIONS = frozenset({17, 22, 25, 32, 38, 189})
 HERB_SEARCH_RADIUS = 110.0
 HERB_COVER_RADIUS = 80.0
+THORNS_SPELL = 9910  # Rank 6, the highest 1.12.1 Druid Thorns rank.
 
 TRAINERS = (
     ("Herbalist Pomeroy", "Apprentice Herbalist", HERBALISM_SKILL),
@@ -166,8 +167,33 @@ def profession_setup(query, eventually, settings):
             name,
         )
 
+    def prepare_caster(name: str) -> None:
+        eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
+        rows = query("characters", "SELECT guid FROM characters WHERE name = %s", name)
+        if not rows:
+            raise AssertionError(f"caster {name!r} was not created")
+        guid = int(rows[0]["guid"])
+        query(
+            "characters",
+            "UPDATE characters SET level = 60, money = 0, health = 65535, "
+            "power1 = 65535, map = 0, position_x = %s, position_y = %s, position_z = %s "
+            "WHERE guid = %s",
+            midpoint["x"] + 2.0,
+            midpoint["y"],
+            midpoint["z"],
+            guid,
+        )
+        query(
+            "characters",
+            "INSERT INTO character_spell (guid, spell) VALUES (%s, %s) "
+            "ON DUPLICATE KEY UPDATE active = 1, disabled = 0",
+            guid,
+            THORNS_SPELL,
+        )
+
     return {
         "prepare": prepare,
+        "prepare_caster": prepare_caster,
         "vendor": vendor,
         "trainers": trainers,
         "herb_candidates": herb_candidates,
@@ -477,6 +503,37 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
     async def scenario(new_client):
         client = await new_client(before_login=profession_setup["prepare"])
         player = PlayerAPI(client)
+
+        # The gatherer is a warrior, so a disposable level-60 Druid supplies
+        # the highest-rank Thorns buff through the normal spell protocol.
+        caster_client = await new_client(
+            name="Thornbuddy",
+            race="night_elf",
+            class_="druid",
+            before_login=profession_setup["prepare_caster"],
+        )
+        caster = PlayerAPI(caster_client)
+        assert await caster_client.wait_until(
+            lambda: caster_client.objects.get(client.guid) is not None,
+            timeout=10.0,
+        )
+        thorns = await caster.cast(THORNS_SPELL, client.guid)
+        assert thorns["result"] in {"started", "launched"}, thorns
+        assert thorns["spell"] == THORNS_SPELL
+        await asyncio.to_thread(
+            eventually,
+            "characters",
+            "SELECT caster_guid, spell, duration FROM character_aura "
+            "WHERE guid = %s AND spell = %s",
+            client.guid,
+            THORNS_SPELL,
+            check=lambda rows: (
+                len(rows) == 1
+                and int(rows[0]["caster_guid"]) == caster_client.guid
+                and int(rows[0]["duration"]) > 0
+            ),
+            before=saveall,
+        )
 
         def inventory_counts() -> dict[int, int]:
             counts: dict[int, int] = {}
