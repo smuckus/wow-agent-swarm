@@ -386,7 +386,7 @@ class ItemMixin:
             "count": min(max(int(count), 1), 0xFFFFFFFF),
         }
 
-    def _item_metadata(self, entry: int) -> dict:
+    def _item_metadata(self, entry: int, *, player_details: bool = True) -> dict:
         info = self._item_info.get(entry, {})
         return {
             "name": str(info.get("name", ""))[:64],
@@ -399,7 +399,7 @@ class ItemMixin:
             **{
                 key: info[key]
                 for key in ("stat_bonuses", "damage", "resistances", "item_spells")
-                if key in info
+                if player_details and key in info
             },
         }
 
@@ -506,7 +506,10 @@ class ItemMixin:
                 entries.add(int(bag.entry))
 
         return {
-            "items": {str(entry): self._item_metadata(entry) for entry in sorted(entries)},
+            "items": {
+                str(entry): self._item_metadata(entry, player_details=False)
+                for entry in sorted(entries)
+            },
             "equipment": equipment,
             "bags": bags,
         }

@@ -266,11 +266,13 @@ def test_item_queries_add_names_quality_and_display_ids_to_the_inventory_view():
             item_level=5,
             required_level=1,
             container_slots=0,
+            item_spells=((433, 0, -1, -1, 0, -1),),
         )
     )
 
     assert jerky.name == "Tough Jerky"
     assert client._item_info[117]["sell_price"] == 25
+    assert client._item_metadata(117)["item_spells"] == ((433, 0, -1, -1, 0, -1),)
     assert ("item", 117) not in client._pending_queries
     assert client.inventory_view["items"]["117"] == {
         "name": "Tough Jerky",
