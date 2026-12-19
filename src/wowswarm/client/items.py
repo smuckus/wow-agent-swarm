@@ -574,6 +574,7 @@ class ItemMixin:
                 **{key: value for key, value in data.items() if key != "result"},
                 result=result,
             )
+            self._travel_on_item_use(int(obj.entry), int(p.message.spell))
             return data
 
     async def destroy_item(self, item: int, count: int | None = None) -> dict:

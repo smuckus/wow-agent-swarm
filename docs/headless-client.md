@@ -74,6 +74,7 @@ a time `t`, a `kind`, and data. Current kinds:
 | `area_trigger_used`, `area_trigger_message`, `area_trigger_denied`, `portal_traversed` | Area-trigger requests, server requirement messages, denials and observed map transitions |
 | `transport_observed`, `transport_boarded`, `transport_stopped`, `transport_departed`, `transport_map_changed`, `transport_left` | Moving transport discovery, boarding, dock stops, map changes and leaving |
 | `transfer_pending` | A server-initiated map transfer, including transport identity when the character is aboard |
+| `travel_connection_learned`, `travel_connection_updated`, `travel_connection_verified` | A structured discovered travel connection was created, enriched by new evidence, or confirmed by an observed outcome |
 | `quest_log`, `quest_accepted`, `quest_abandoned` | This character's quest log and confirmed changes |
 | `quest_kill`, `quest_item`, `quest_complete`, `quest_failed`, `quest_rewarded`, `xp_gained` | Objective credit, completion, failures and rewards |
 | `mail_arrived`, `mail_list`, `mail_sender_identified`, `mail_text`, `mail_read`, `mail_sent`, `mail_result`, `mail_changed` | Mail delivery, inbox/body observations, sends and server-confirmed changes |
@@ -853,6 +854,56 @@ WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_
 Add `--watch-scenario -s` to watch the tram ride in the graphical viewer when
 the viewer client is online.
 
+### Phase 1 discovered travel knowledge (R6b, R8)
+
+Every client starts with an empty `TravelKnowledge` store. It never imports
+server topology, route tables or hidden world connections. Connections are
+learned only from observations and outcomes received by this client:
+
+- visible signpost and landmark objects (`world_sign`),
+- readable travel text (`readable_text`),
+- NPC gossip options and dialogue (`npc_gossip_option`, `npc_dialogue`),
+- local road geometry when the road layer is loaded (`road_visibility`),
+- flight-master maps (`flight_map`) and flight outcomes (`flight_outcome`),
+- transport sightings, departures and arrivals (`transport_observation`,
+  `transport_departure`, `transport_arrival`),
+- area-trigger geometry and outcomes (`area_trigger_geometry`,
+  `area_trigger_outcome`), and
+- a character teleport matching its bound home (`character_teleport`).
+
+`PlayerAPI.travel_graph(mode=..., verified_only=..., include_partial=...)`
+returns detached connections and places with a summary by mode. Each
+connection carries its source and destination endpoints (including whether
+each endpoint is partial, named, positioned or full), directionality, costs,
+schedules, requirements, direction hints, confidence, status (`clue`,
+`observed`, `blocked` or `verified`), source names, queryable evidence, and
+first/last/verified timestamps. `travel_connection(id)`, `travel_places()`, and
+`snapshot()["travel"]` expose the same recorded state. Every material change
+is also written to the journal as `travel_connection_learned`,
+`travel_connection_updated` or `travel_connection_verified`.
+
+Pass `travel_knowledge_path=...` to `HeadlessClient` to persist the graph as
+JSON as observations arrive. The file is replaced atomically, and a newly
+constructed client loads it before connecting. `save_travel_knowledge()` and
+`load_travel_knowledge()` support explicit export and import as well. Recency
+uses wall-clock timestamps so it remains meaningful after a restart.
+
+The live baseline starts beside Innkeeper Allison in Stormwind, binds home,
+discovers a Goldshire signpost and the guard's Deeprun Tram direction, opens
+Dungar Longdrink's flight map, flies to Sentinel Hill while the exact
+110-copper fare is consumed by the normal flight sink, uses the Hearthstone to
+return home, and reloads the persisted graph in a second client. It samples
+client health/map/position and saved server health/map/position/money
+throughout, validating that every learned connection is backed by observed
+evidence rather than seeded route data.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_travel_graph.py
+```
+
+Run the flight, ship, tram and portal baselines as well to verify each modal
+connection is promoted to `verified` when actually used.
+
 ### Phase 1 portal and instance-entrance baseline
 
 In 1.12.1, instance entrances and most world portals are area-trigger volumes
@@ -884,6 +935,13 @@ WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_
 ```
 
 Add `--watch-scenario -s` to watch the character in the graphical viewer.
+
+The static portal audit found no spawned type-22 `SPELLCASTER` game objects in
+the configured world database; those templates are spell-created or scripted
+effects such as mage portals and Lightwells. Static world and instance
+entrances are represented by the area-trigger catalog that `PortalMixin`
+already observes locally, so no additional static portal-object path is
+required for Phase 1.
 
 ## Parties and raid targets (M2)
 

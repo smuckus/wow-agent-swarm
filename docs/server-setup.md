@@ -217,6 +217,19 @@ are changed and the temporary account is removed at teardown under R28.
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_deeprun_tram.py
 ```
 
+The discovered-travel scenario starts at Stormwind's Innkeeper Allison, binds
+home, records signpost and guard-dialogue clues, observes Dungar Longdrink's
+flight map, flies to Sentinel Hill, returns with the Hearthstone, and reloads
+the persisted graph in a new client instance. The disposable character is
+funded with exactly the 110-copper flight fare, which the normal flight sink
+consumes. The scenario continuously samples character health, map, position
+and money from the client and database and verifies that every learned
+connection retains its source, evidence, confidence and recency.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_travel_graph.py
+```
+
 The road baseline also uses `--long-scenarios` because its five characters follow
 five distinct adjacent-zone routes of up to roughly 5,200 yards, each starting
 and ending at a different innkeeper. See `docs/headless-client.md` for its

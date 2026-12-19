@@ -44,6 +44,7 @@ class PlayerAPI:
             "last_area_trigger_message": deepcopy(client.last_area_trigger_message),
             "transports": client.cached_transports(),
             "transport": transport,
+            "travel": client.travel_graph(),
             "quests": deepcopy(client.quests),
             "quest_log": client.quest_log,
             "party": client.party,
@@ -209,6 +210,39 @@ class PlayerAPI:
 
     async def leave_transport(self) -> dict:
         return await self._client.leave_transport()
+
+    def travel_graph(
+        self,
+        *,
+        mode: str | None = None,
+        verified_only: bool = False,
+        include_partial: bool = True,
+    ) -> dict:
+        return self._client.travel_graph(
+            mode=mode,
+            verified_only=verified_only,
+            include_partial=include_partial,
+        )
+
+    def travel_connection(self, connection_id: str) -> dict | None:
+        return self._client.travel_connection(connection_id)
+
+    def travel_places(self, *, map_id: int | None = None, name: str | None = None) -> list[dict]:
+        places = self._client.travel_graph()["places"]
+        if map_id is not None:
+            places = [place for place in places if place.get("map_id") == map_id]
+        if name is not None:
+            wanted = name.replace("_", " ").casefold()
+            places = [
+                place for place in places if str(place.get("name") or "").casefold() == wanted
+            ]
+        return places
+
+    def save_travel_knowledge(self, path: str | None = None) -> dict:
+        return self._client.save_travel_knowledge(path)
+
+    def load_travel_knowledge(self, source: str | dict) -> dict:
+        return self._client.load_travel_knowledge(source)
 
     async def select_gossip(self, guid: int, option: int, code: str | None = None) -> dict:
         return await self._client.select_gossip(guid, option, code)

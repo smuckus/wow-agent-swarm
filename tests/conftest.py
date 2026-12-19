@@ -386,13 +386,21 @@ def world(settings, temp_account, tmp_path, pytestconfig):
             watchers: list[asyncio.Task] = []
 
             async def new_client(
-                name: str | None = None, *, before_login=None, **character
+                name: str | None = None,
+                *,
+                before_login=None,
+                travel_knowledge_path: str | Path | None = None,
+                **character,
             ) -> HeadlessClient:
                 account = temp_account()
                 for attempt in range(5):
                     chosen = name or random_character_name()
                     client = HeadlessClient(
-                        settings, account, "testpass", journal_path=tmp_path / f"{chosen}.jsonl"
+                        settings,
+                        account,
+                        "testpass",
+                        journal_path=tmp_path / f"{chosen}.jsonl",
+                        travel_knowledge_path=travel_knowledge_path,
                     )
                     created.append(client)
                     await client.connect()

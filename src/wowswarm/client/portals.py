@@ -197,6 +197,7 @@ class PortalMixin:
                     trigger.describe(self.map_id, self.position.x, self.position.y, self.position.z)
                 )
         found.sort(key=lambda row: (row["distance"], row["trigger"]))
+        self._travel_on_nearby_area_triggers(found)
         return found
 
     async def enter_area_trigger(self, trigger_id: int) -> dict:
@@ -224,21 +225,34 @@ class PortalMixin:
                 map_id=from_map,
                 position=from_position,
             )
-            reply = await self._game_request(
-                "enter_area_trigger",
-                packets.CMSG_AREATRIGGER,
-                packets.area_trigger(trigger_id),
-                lambda packet: (
-                    packet.name == "SMSG_AREA_TRIGGER_MESSAGE"
-                    or packet.name == "SMSG_NEW_WORLD"
-                    or (
-                        packet.name == "MSG_MOVE_TELEPORT_ACK_Server"
-                        and packet.message.guid == self.guid
-                    )
-                ),
-                trigger=trigger_id,
-            )
+            self._travel_active_action = "portal"
+            try:
+                reply = await self._game_request(
+                    "enter_area_trigger",
+                    packets.CMSG_AREATRIGGER,
+                    packets.area_trigger(trigger_id),
+                    lambda packet: (
+                        packet.name == "SMSG_AREA_TRIGGER_MESSAGE"
+                        or packet.name == "SMSG_NEW_WORLD"
+                        or (
+                            packet.name == "MSG_MOVE_TELEPORT_ACK_Server"
+                            and packet.message.guid == self.guid
+                        )
+                    ),
+                    trigger=trigger_id,
+                )
+            finally:
+                self._travel_active_action = None
             if reply is None:
+                self._travel_on_portal_result(
+                    trigger_id,
+                    result={
+                        "from_map": from_map,
+                        "from_position": from_position,
+                        "reason": "timeout",
+                    },
+                    denied=True,
+                )
                 return self._failure("enter_area_trigger", "timeout", trigger=trigger_id)
             if reply.name == "SMSG_AREA_TRIGGER_MESSAGE":
                 message = str(reply.message.message)
@@ -257,6 +271,7 @@ class PortalMixin:
                     position=from_position,
                     message=message,
                 )
+                self._travel_on_portal_result(trigger_id, result=result, denied=True)
                 return result
 
             if reply.name == "SMSG_NEW_WORLD" and self.guid is not None:
@@ -284,6 +299,7 @@ class PortalMixin:
                 from_position=from_position,
                 position=to_position,
             )
+            self._travel_on_portal_result(trigger_id, result=result)
             return result
 
     def _on_SMSG_AREA_TRIGGER_MESSAGE(self, m) -> None:
