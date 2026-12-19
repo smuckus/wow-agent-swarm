@@ -170,31 +170,10 @@ def test_stockades_portal_requirement_and_round_trip(world, eventually, saveall,
     prepare = portal_setup["prepare"]
 
     async def scenario(new_client):
-        # Under-level character inside the entrance volume: the server must refuse
-        # entry with its requirement message and leave the character on map 0.
-        low = await new_client(
-            class_="warrior",
-            before_login=lambda name: prepare(name, 10, entrance),
-        )
-        low_player = PlayerAPI(low)
-        low_near = low_player.nearby_area_triggers(radius=5)
-        assert any(row["trigger"] == ENTRANCE_TRIGGER and row["inside"] for row in low_near)
-        denied = await low_player.enter_area_trigger(ENTRANCE_TRIGGER)
-        assert denied["result"] == "denied", denied
-        assert denied["reason"] == "requirement_not_met"
-        assert denied["from_map"] == 0
-        assert "level 15" in denied["message"].lower()
-        assert low_player.snapshot()["character"]["map_id"] == 0
-        assert low_player.snapshot()["last_area_trigger_message"]["message"] == denied["message"]
-        low_events = low_player.events(("area_trigger_used", "area_trigger_denied"))
-        assert [event["kind"] for event in low_events] == [
-            "area_trigger_used",
-            "area_trigger_denied",
-        ]
-        assert not low_player.events(("portal_traversed",))
-
         # Qualified character walks the Stormwind street to the Stockades,
         # discovers the entrance locally, enters, walks to the exit and returns.
+        # This character is created first so --watch-scenario follows the
+        # meaningful traversal rather than the stationary denial check.
         high = await new_client(
             class_="warrior",
             before_login=lambda name: prepare(name, 20, start),
@@ -277,6 +256,29 @@ def test_stockades_portal_requirement_and_round_trip(world, eventually, saveall,
             (INSTANCE_MAP, 0),
         ]
         assert not high_player.events(("unparsed", "client_error"))
+
+        # Under-level character inside the entrance volume: the server must refuse
+        # entry with its requirement message and leave the character on map 0.
+        low = await new_client(
+            class_="warrior",
+            before_login=lambda name: prepare(name, 10, entrance),
+        )
+        low_player = PlayerAPI(low)
+        low_near = low_player.nearby_area_triggers(radius=5)
+        assert any(row["trigger"] == ENTRANCE_TRIGGER and row["inside"] for row in low_near)
+        denied = await low_player.enter_area_trigger(ENTRANCE_TRIGGER)
+        assert denied["result"] == "denied", denied
+        assert denied["reason"] == "requirement_not_met"
+        assert denied["from_map"] == 0
+        assert "level 15" in denied["message"].lower()
+        assert low_player.snapshot()["character"]["map_id"] == 0
+        assert low_player.snapshot()["last_area_trigger_message"]["message"] == denied["message"]
+        low_events = low_player.events(("area_trigger_used", "area_trigger_denied"))
+        assert [event["kind"] for event in low_events] == [
+            "area_trigger_used",
+            "area_trigger_denied",
+        ]
+        assert not low_player.events(("portal_traversed",))
         assert not low_player.events(("unparsed", "client_error"))
 
         return {
