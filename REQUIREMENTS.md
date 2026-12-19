@@ -156,7 +156,7 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 
 ### Phase 1: Player-equivalent interface and scripted baselines
 
-**Build:** the client and policy API surface required by R6, R6b and R5b, including services, dialogs, equipment, inventory, item use in and out of combat (including quest items), trainers, talents and talent points, vendors, repair, mailboxes, visible players and /say history, party invites, social events, auction house, road visibility and following, travel signs and NPC directions, flight paths, boats, zeppelins and trams, portals, hearthstones and innkeepers, professions and recipes, gathering, maps, navigation, discovered travel connections, structured errors and the event journal. Include the read-only 1.12.1 game manual (R6a).
+**Build:** the client and policy API surface required by R6, R6b, R5b and R25a, including services, dialogs, equipment, inventory, item use in and out of combat (including quest items), trainers, talents and talent points, vendors, repair, mailboxes, visible players and /say history, party invites, social events, auction house, road visibility and following, travel signs and NPC directions, flight paths, boats, zeppelins and trams, portals, hearthstones and innkeepers, professions and recipes, gathering, maps, navigation, discovered travel connections, ordered live observation events, state-versioned snapshots, generic condition evaluation, structured errors and the event journal. Include the read-only 1.12.1 game manual (R6a).
 
 **Exit gate:** hand-written Tier 1 policies, with no LLM, reliably:
 
@@ -173,10 +173,11 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 - resolve a documented control or mechanics rule through the game manual without host-side task guidance;
 - accept, complete and turn in a quest chain with dangerous objectives;
 - discover a known ally at a pre-agreed landmark from nearby-player observations, exchange /say messages, and form a server-verified party in person without GM grouping or dashboard data.
+- react promptly through the live event interface to attacks, /say messages, party invites, visible players, travel clues, transport arrivals and portal observations while local scripted work continues.
 
 ### Phase 2: Real-time skill runtime and single-agent baseline
 
-**Build:** local skill execution at game speed, including combat, threat assessment, pulling, fleeing, resting, recovery, route discovery, road following, multi-modal transit, service visits and looting; prioritized observation-driven reactions with preemption, interruption and causal control traces; durable work plans with structured done, progress and needs_replan statuses; event-driven planner wake-ups; bounded context assembly and parallel inference serving for at least five agents; a skill library with preconditions, effects and metrics; and a sandboxed debugger with replayable diagnostics.
+**Build:** a real-time reaction scheduler that connects Phase 1 observations to agent-authored skills with priority, action ownership, cooldowns, preemption, interruption and continuation; direct structured results for nested skill calls and causal controller traces; local skill execution at game speed, including combat, threat assessment, pulling, fleeing, resting, recovery, route discovery, road following, multi-modal transit, service visits and looting; durable work plans with structured done, progress and needs_replan statuses; event-driven planner wake-ups; bounded context assembly and parallel inference serving for at least five agents; a skill library with preconditions, effects and metrics; and a sandboxed debugger with replayable diagnostics.
 
 **Exit gate:** a single LLM agent clears the Phase 1 benchmark with no developer intervention, within an agreed death and time budget, and recovers from restarts without repeating the same failure indefinitely.
 
