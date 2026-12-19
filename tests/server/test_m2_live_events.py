@@ -19,7 +19,7 @@ def test_party_and_chat_callbacks_deliver_live_while_script_keeps_working(
         receiver = await new_client()
         player = PlayerAPI(receiver)
         heard_say = asyncio.Event()
-        visible = asyncio.Event()
+        visible_players = asyncio.Queue()
         invited = asyncio.Event()
         delivered = []
         conditions = []
@@ -36,7 +36,7 @@ def test_party_and_chat_callbacks_deliver_live_while_script_keeps_working(
             delivered.append(event)
             assert player.snapshot()["state_version"] >= event.state_version
             if event.kind == "identified" and event.data.get("type") == "player":
-                visible.set()
+                visible_players.put_nowait(event.data["guid"])
             elif event.kind == "chat" and event.data.get("message") == "Ready at the abbey":
                 heard_say.set()
             elif event.kind == "party_invite":
@@ -59,7 +59,8 @@ def test_party_and_chat_callbacks_deliver_live_while_script_keeps_working(
             ):
                 sender = await new_client()
                 sender_guid = f"0x{sender.guid:016X}"
-                await visible.wait()
+                while await visible_players.get() != sender_guid:
+                    pass
                 assert any(
                     event.kind == "appeared" and event.data.get("guid") == sender_guid
                     for event in delivered
@@ -286,3 +287,54 @@ def test_combat_callback_interrupts_travel_and_then_resumes(
         assert not player.events(("unparsed", "client_error"))
 
     world(scenario, timeout=120.0)
+
+
+def test_range_condition_fires_when_an_already_visible_player_walks_closer(world):
+    async def scenario(new_client):
+        watcher = await new_client()
+        walker = await new_client()
+        player = PlayerAPI(watcher)
+        walker_guid = f"0x{walker.guid:016X}"
+        location = player.snapshot()["character"]["position"]
+        assert (await walker.move_to(-8985.33, -149.461, 82.0318))["result"] == "arrived"
+
+        def local_player(snapshot):
+            return next((unit for unit in snapshot["nearby"] if unit["guid"] == walker_guid), None)
+
+        assert await watcher.wait_until(
+            lambda: (
+                (observed := local_player(player.snapshot(radius=75))) is not None
+                and observed["distance"] > 30
+            )
+        )
+
+        near = asyncio.Event()
+        evidence = []
+
+        async def on_near(event):
+            evidence.append(event)
+            near.set()
+
+        def entered_range(event, snapshot):
+            unit = local_player(snapshot)
+            return (
+                event.data.get("guid") == walker_guid and unit is not None and unit["distance"] < 25
+            )
+
+        async with player.on_condition(
+            "player_in_say_range", entered_range, on_near, ("entity_moved",)
+        ):
+            walking = asyncio.create_task(
+                walker.move_to(location["x"], location["y"], location["z"])
+            )
+            try:
+                await asyncio.wait_for(near.wait(), timeout=15)
+                assert not walking.done()
+                assert evidence[0].cause.kind == "entity_moved"
+                assert (await walking)["result"] == "arrived"
+            finally:
+                if not walking.done():
+                    walking.cancel()
+                    await asyncio.gather(walking, return_exceptions=True)
+
+    world(scenario)

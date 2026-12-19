@@ -443,3 +443,109 @@ def test_five_characters_follow_roads_between_distinct_adjacent_zone_innkeepers(
             route["distance"], abs=0.11
         )
         assert traversed[0]["outcomes"][-1]["result"] == "arrived"
+
+
+async def follow_until_settlement(player: PlayerAPI) -> tuple[dict, int]:
+    """Follow the current heading, taking the straightest unused local branch."""
+    crossed_junctions = 0
+    seen_segments: set[int] = set()
+    segment = None
+    heading = None
+    travelled = 0.0
+    for _ in range(40):
+        outcome = await player.follow_road(heading, max_yards=150, segment=segment)
+        assert outcome["result"] in {"arrived", "partial"}, outcome
+        travelled += outcome["road_distance"]
+        seen_segments.update(outcome["segments"])
+        snapshot = player.snapshot(radius=90)
+        assert snapshot["character"]["alive"]
+        if inn := next(
+            (unit for unit in snapshot["nearby"] if unit.get("is_innkeeper") and unit.get("name")),
+            None,
+        ):
+            p = inn["position"]
+            result = await player.move_to(p["x"], p["y"], p["z"])
+            assert result["result"] == "arrived", result
+            return inn, crossed_junctions
+
+        if outcome["stopped"] == "junction":
+            junction = next(
+                row
+                for row in snapshot["roads"]["junctions"]
+                if row["id"] == outcome["junction"]["id"]
+            )
+            incoming = next(
+                row for row in junction["bearings"] if row["segment"] == outcome["segments"][-1]
+            )
+            forward = incoming["bearing"] + math.pi
+            choices = [row for row in junction["bearings"] if row["segment"] not in seen_segments]
+            assert choices, (travelled, outcome)
+            branch = min(
+                choices,
+                key=lambda row: abs(math.remainder(row["bearing"] - forward, math.tau)),
+            )
+            heading, segment = branch["bearing"], branch["segment"]
+            crossed_junctions += 1
+        else:
+            assert outcome["stopped"] == "max_yards", (travelled, outcome)
+            heading, segment = snapshot["character"]["position"]["o"], outcome["segments"][-1]
+    pytest.fail(f"no settlement observed after {travelled:.0f} yards")
+
+
+def test_follow_an_unknown_road_to_a_settlement(world, settings, eventually, query, saveall):
+    # Start on a road in Westfall looking along it. The policy receives a
+    # player client only. Its destination is whichever innkeeper becomes visible.
+    x, y, facing = -9826.80, 887.68, 5.2032
+    z = Navigator(settings.navigation_url).height(0, (x, y, 80.0), search=100.0)
+    assert z is not None
+
+    def prepare(name):
+        eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
+        query(
+            "characters",
+            "UPDATE characters SET level = 24, health = 65535, position_x = %s, "
+            "position_y = %s, position_z = %s, orientation = %s WHERE name = %s",
+            x,
+            y,
+            z,
+            facing,
+            name,
+        )
+
+    async def scenario(new_client):
+        client = await new_client(class_="warrior", before_login=prepare)
+        player = PlayerAPI(client)
+        assert player.nearby_roads()["available"]
+        assert not player.travel_places(name="Goldshire")
+        assert not any(unit.get("is_innkeeper") for unit in player.snapshot()["nearby"])
+        # The queued subscriber stays live for the whole scripted traversal.
+        learned = []
+
+        async def record_clue(event):
+            learned.append(event)
+
+        async with player.on_event(
+            record_clue, ("travel_connection_learned", "travel_connection_verified")
+        ):
+            inn, junctions = await follow_until_settlement(player)
+            assert junctions >= 1
+            assert inn["name"] == "Innkeeper Farley"
+            assert any(
+                event.data["connection"]["mode"] in ("road", "overland") for event in learned
+            )
+            p = inn["position"]
+            await asyncio.to_thread(
+                eventually,
+                "characters",
+                "SELECT zone, position_x AS x, position_y AS y FROM characters WHERE guid = %s",
+                client.guid,
+                check=lambda rows: (
+                    len(rows) == 1
+                    and rows[0]["zone"] == 12
+                    and math.hypot(rows[0]["x"] - p["x"], rows[0]["y"] - p["y"]) <= 5
+                ),
+                before=saveall,
+            )
+        assert not player.events(("unparsed", "client_error"))
+
+    world(scenario, timeout=360)
