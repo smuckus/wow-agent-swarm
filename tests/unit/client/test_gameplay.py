@@ -295,6 +295,24 @@ def test_cast_results_read_the_failure_reason_only_on_failure(status, reason):
     assert p.message.result.value == status
 
 
+@pytest.mark.parametrize(
+    ("guid", "spell", "result"),
+    [
+        (0x1EF, 2366, wm.SpellCastResult.INTERRUPTED),
+        (0x1234, 2330, wm.SpellCastResult.INTERRUPTED_COMBAT),
+    ],
+)
+def test_spell_failure_reads_packed_guid_and_interrupt_reason(guid, spell, result):
+    body = packets.pack_guid(guid) + struct.pack("<IB", spell, result.value)
+    packet = asyncio.run(parse_body(0x133, body))
+    assert packet.error is None
+    assert isinstance(packet.message, wm.SMSG_SPELL_FAILURE)
+    assert packet.message.guid == guid
+    assert packet.message.spell == spell
+    assert packet.message.result == result
+    assert asyncio.run(parse_body(0x133, body + b"\0")).error is not None
+
+
 def test_unknown_spells_are_rejected_using_the_received_spellbook():
     async def scenario():
         client = client_with_unit()
@@ -427,6 +445,113 @@ def test_attack_observation_does_not_interrupt_generic_movement():
         assert client.journal.query(["attack_started"])[-1]["attacker"] == "0x0000000000000063"
         moving.cancel()
         await asyncio.gather(moving, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_forced_speed_change_while_running_keeps_movement_continuous(monkeypatch):
+    async def scenario():
+        client = client_with_unit()
+        client.map_id = 0
+        client.run_speed = 20.0
+        sent = []
+
+        class Connection:
+            def send(self, opcode, body):
+                sent.append((opcode, body))
+
+            async def drain(self):
+                pass
+
+        client.conn = Connection()
+        monkeypatch.setattr("wowswarm.client.client.HEARTBEAT_INTERVAL_S", 0.05)
+        moving = asyncio.create_task(client.move_to(10, 0, 0, pathfind=False))
+        await asyncio.sleep(0.12)
+        client._on_SMSG_FORCE_RUN_SPEED_CHANGE(
+            wm.SMSG_FORCE_RUN_SPEED_CHANGE(guid=client.guid, move_event=77, speed=10.0)
+        )
+
+        result = await asyncio.wait_for(moving, timeout=2.0)
+        assert result["result"] == "arrived"
+        assert client.run_speed == 10.0
+        positions = [
+            packets.MovementInfo.unpack(body).x
+            for opcode, body in sent
+            if opcode
+            in (
+                packets.MSG_MOVE_START_FORWARD,
+                packets.MSG_MOVE_HEARTBEAT,
+                packets.MSG_MOVE_SET_FACING,
+                packets.MSG_MOVE_STOP,
+            )
+        ]
+        assert positions == sorted(positions)
+        assert client.position is not None and client.position.x == pytest.approx(10.0)
+
+    asyncio.run(scenario())
+
+
+def test_move_to_waits_for_unroot_and_stops_promptly_when_rooted_mid_route(monkeypatch):
+    async def scenario():
+        client = client_with_unit()
+        client.map_id = 0
+        client.run_speed = 20.0
+        sent = []
+
+        class Connection:
+            def send(self, opcode, body):
+                sent.append((opcode, body))
+
+            async def drain(self):
+                pass
+
+        client.conn = Connection()
+        monkeypatch.setattr("wowswarm.client.client.HEARTBEAT_INTERVAL_S", 0.05)
+        client._on_SMSG_FORCE_MOVE_ROOT(wm.SMSG_FORCE_MOVE_ROOT(guid=client.guid, counter=1))
+        moving = asyncio.create_task(client.move_to(10, 0, 0, pathfind=False))
+        await asyncio.sleep(0.1)
+        assert not moving.done()
+        assert not any(opcode == packets.MSG_MOVE_START_FORWARD for opcode, _body in sent)
+        client._on_SMSG_FORCE_MOVE_UNROOT(wm.SMSG_FORCE_MOVE_UNROOT(guid=client.guid, counter=2))
+        assert (await asyncio.wait_for(moving, timeout=2.0))["result"] == "arrived"
+
+        client.position = Position(0, 0, 0)
+        sent.clear()
+        moving = asyncio.create_task(client.move_to(10, 0, 0, pathfind=False))
+        await asyncio.sleep(0.08)
+        client._on_SMSG_FORCE_MOVE_ROOT(wm.SMSG_FORCE_MOVE_ROOT(guid=client.guid, counter=3))
+        interrupted = await asyncio.wait_for(moving, timeout=0.5)
+        assert interrupted["result"] == "interrupted"
+        client._on_SMSG_FORCE_MOVE_UNROOT(wm.SMSG_FORCE_MOVE_UNROOT(guid=client.guid, counter=4))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("packet_name", "reason"),
+    [
+        ("SMSG_ATTACKSWING_NOTINRANGE", "notinrange"),
+        ("SMSG_ATTACKSWING_BADFACING", "badfacing"),
+        ("SMSG_ATTACKSWING_CANT_ATTACK", "cant_attack"),
+    ],
+)
+def test_attack_reports_a_prompt_swing_rejection(packet_name, reason):
+    async def scenario():
+        client = client_with_unit()
+
+        async def request(opcode, body, predicate, timeout):
+            del opcode, body, timeout
+            rejection = SimpleNamespace(name=packet_name, message=None)
+            assert predicate(rejection)
+            return rejection
+
+        client._request = request
+        result = await client.attack(2)
+        assert result == {
+            "result": "failed",
+            "reason": reason,
+            "target": "0x0000000000000002",
+        }
 
     asyncio.run(scenario())
 

@@ -30,6 +30,10 @@ class PlayerAPI:
             "dialog": deepcopy(client.dialog),
             "readable": deepcopy(client.readable),
             "page_texts": deepcopy(client.page_texts),
+            "professions": client.professions(),
+            "tracked_resources": client.tracked_resources(),
+            "tracked_nodes": client.tracked_nodes(radius),
+            "recipes": client.recipes(),
             "quests": deepcopy(client.quests),
             "quest_log": client.quest_log,
             "party": client.party,
@@ -92,6 +96,9 @@ class PlayerAPI:
     async def face(self, guid: int) -> dict:
         return await self._client.face(guid)
 
+    async def turn(self, heading: float) -> dict:
+        return await self._client.turn(heading)
+
     async def attack(self, guid: int) -> dict:
         return await self._client.attack(guid)
 
@@ -115,6 +122,42 @@ class PlayerAPI:
 
     async def read_page(self, page_id: int) -> dict:
         return await self._client.read_page(page_id)
+
+    def skills(self) -> list[dict]:
+        return self._client.skills()
+
+    def professions(self) -> list[dict]:
+        return self._client.professions()
+
+    def tracked_resources(self) -> dict:
+        return self._client.tracked_resources()
+
+    def tracked_nodes(self, radius: float = 100.0) -> list[dict]:
+        return self._client.tracked_nodes(radius)
+
+    def recipes(self) -> list[dict]:
+        return self._client.recipes()
+
+    def recipe(self, recipe_id: int) -> dict | None:
+        return self._client.recipe(recipe_id)
+
+    async def track(self, skill_id: int) -> dict:
+        return await self._client.track(skill_id)
+
+    async def craft(self, recipe_id: int) -> dict:
+        return await self._client.craft(recipe_id)
+
+    async def gather(self, node: int) -> dict:
+        return await self._client.gather(node)
+
+    async def skin(self, corpse: int) -> dict:
+        return await self._client.skin(corpse)
+
+    async def disenchant(self, item: int) -> dict:
+        return await self._client.disenchant(item)
+
+    async def fish(self, *, timeout: float = 60.0) -> dict:
+        return await self._client.fish(timeout=timeout)
 
     async def select_gossip(self, guid: int, option: int, code: str | None = None) -> dict:
         return await self._client.select_gossip(guid, option, code)

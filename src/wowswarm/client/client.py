@@ -43,6 +43,7 @@ from wowswarm.client.objects import (
     position_from_block,
 )
 from wowswarm.client.party import PartyMixin
+from wowswarm.client.professions import ProfessionMixin
 from wowswarm.client.quests import QuestMixin, questgiver_marker
 from wowswarm.client.readable import ReadableMixin
 from wowswarm.client.talents import TalentMixin
@@ -153,6 +154,7 @@ class HeadlessClient(
     GameplayMixin,
     QuestMixin,
     ReadableMixin,
+    ProfessionMixin,
     MailMixin,
     PartyMixin,
     ItemMixin,
@@ -200,11 +202,13 @@ class HeadlessClient(
         self._ping_seq = 0
         self._moving = asyncio.Lock()
         self._move_interrupted = False
+        self._speed_changed = asyncio.Event()
         self.closed = asyncio.Event()
         self._init_gameplay()
         self._init_items()
         self._init_quests()
         self._init_readable()
+        self._init_professions()
         self._init_mail()
         self._init_party()
         self._reset_trainer_observations()
@@ -377,10 +381,12 @@ class HeadlessClient(
         self._movement_flags = 0
         self._last_movement_at = -math.inf
         self._move_interrupted = False
+        self._speed_changed.clear()
         self._vendor_inventory = None
         self._reset_gameplay_observations()
         self._reset_quest_observations()
         self._reset_readable_observations()
+        self._reset_profession_observations()
         self._reset_mail_observations()
         self._reset_party_observations()
         self._reset_trainer_observations()
@@ -488,6 +494,7 @@ class HeadlessClient(
                 )
                 if obj.guid == self.guid:
                     self._refresh_quest_log()
+                    self._refresh_professions()
                     block = update.movement2
                     if block is not None and block.running_speed:
                         self.run_speed = block.running_speed
@@ -503,6 +510,7 @@ class HeadlessClient(
                 obj, changed = self.objects.update_values(update.guid1, update.mask1)
                 if update.guid1 == self.guid:
                     self._refresh_quest_log()
+                    self._refresh_professions()
                 if obj is not None and obj.is_unit:
                     stats = obj.unit_stats()
                     keys = {
@@ -563,6 +571,7 @@ class HeadlessClient(
             return
         if run:
             self.run_speed = m.speed
+            self._speed_changed.set()
         self._send_forced_movement_ack(opcode, m.move_event, float(m.speed))
         self.journal.record("movement_speed_forced", counter=m.move_event, speed=round(m.speed, 3))
 
@@ -602,6 +611,7 @@ class HeadlessClient(
         if apply and flag == packets.MOVEFLAG_ROOT:
             self._move_interrupted = True
             self._movement_flags &= ~packets.MOVEFLAG_MASK_MOVING
+            self._speed_changed.set()
         self._send_forced_movement_ack(opcode, m.counter, int(apply) if ack_apply else None)
         self.journal.record("movement_flag_forced", flag=flag, apply=apply, counter=m.counter)
 
@@ -1009,6 +1019,11 @@ class HeadlessClient(
             if self.dead and not self.ghost:
                 return self._move_failed(goal, "failed", "dead")
             assert self.conn is not None and self.position is not None and self.map_id is not None
+            if self._forced_movement_flags & packets.MOVEFLAG_ROOT and not await self.wait_until(
+                lambda: not (self._forced_movement_flags & packets.MOVEFLAG_ROOT),
+                timeout=5.0,
+            ):
+                return self._move_failed(goal, "failed", "rooted")
             start = (self.position.x, self.position.y, self.position.z)
             if max_yards is not None and (
                 isinstance(max_yards, bool)
@@ -1464,51 +1479,91 @@ class HeadlessClient(
         await self.conn.drain()
 
         began = time.monotonic()
+        progress = {"distance": 0.0, "time": began, "speed": self.run_speed}
         try:
-            return await self._run_route(legs, total, at, began)
+            return await self._run_route(legs, total, at, began, progress)
         except asyncio.CancelledError:
             # A cancelled caller must not leave the character running on the server.
             if not self.closed.is_set():
-                distance = min(total, (time.monotonic() - began) * self.run_speed)
+                now = time.monotonic()
+                distance = min(
+                    total,
+                    progress["distance"] + max(0.0, now - progress["time"]) * progress["speed"],
+                )
                 self.position = at(distance)
                 self.conn.send(packets.MSG_MOVE_STOP, self._movement(packets.MOVEFLAG_NONE))
                 self.journal.record("move_cancelled", position=self.position.rounded())
             raise
 
-    async def _run_route(self, legs, total, at, began) -> dict:
+    async def _run_route(self, legs, total, at, began, progress) -> dict:
         assert self.conn is not None and self.position is not None
         last_sent = began
         last_sample = 0.0
         next_leg = 1
+        self._speed_changed.clear()
+
+        async def wait_for_speed_or_timeout(delay: float) -> None:
+            tasks = {
+                asyncio.create_task(asyncio.sleep(delay)),
+                asyncio.create_task(self._speed_changed.wait()),
+            }
+            try:
+                _done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+            except asyncio.CancelledError:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+
         while True:
             now = time.monotonic()
-            at_distance = (now - began) * self.run_speed
+            elapsed = max(0.0, now - progress["time"])
+            distance = min(total, progress["distance"] + elapsed * progress["speed"])
+            progress["distance"] = distance
+            progress["time"] = now
+            progress["speed"] = self.run_speed
+            if distance >= total:
+                self.position = at(total)
+                break
+            self._speed_changed.clear()
             # Wake for whichever comes first: the next corner, a heartbeat, or arrival.
             corner = legs[next_leg][0] if next_leg < len(legs) else total
-            wake = min(began + corner / self.run_speed, last_sent + HEARTBEAT_INTERVAL_S)
-            await asyncio.sleep(max(0.0, wake - now))
+            speed = max(self.run_speed, 0.001)
+            delay = min(
+                (corner - distance) / speed,
+                (total - distance) / speed,
+                max(0.0, last_sent + HEARTBEAT_INTERVAL_S - now),
+            )
+            await wait_for_speed_or_timeout(max(0.0, delay))
             if self._move_interrupted or self.closed.is_set():
                 self.journal.record("move_interrupted", position=self.position.rounded())
                 return {"result": "interrupted", "position": self.position.rounded()}
             now = time.monotonic()
-            at_distance = min(total, (now - began) * self.run_speed)
-            if at_distance >= total:
+            elapsed = max(0.0, now - progress["time"])
+            distance = min(total, progress["distance"] + elapsed * progress["speed"])
+            progress["distance"] = distance
+            progress["time"] = now
+            progress["speed"] = self.run_speed
+            if distance >= total:
                 self.position = at(total)
                 break
-            if next_leg < len(legs) and at_distance >= legs[next_leg][0] - 1e-6:
+            if next_leg < len(legs) and distance >= legs[next_leg][0] - 1e-6:
                 # Report the turn from the corner itself, with the new facing.
                 self.position = at(legs[next_leg][0])
                 self.position.orientation = legs[next_leg][1]
                 next_leg += 1
                 opcode = packets.MSG_MOVE_SET_FACING
             else:
-                self.position = at(at_distance)
+                self.position = at(distance)
                 opcode = packets.MSG_MOVE_HEARTBEAT
             self.conn.send(opcode, self._movement(packets.MOVEFLAG_FORWARD))
             await self.conn.drain()
-            if at_distance - last_sample >= 20:
+            if distance - last_sample >= 20:
                 self.journal.record("move_sample", position=self.position.rounded())
-                last_sample = at_distance
+                last_sample = distance
             last_sent = now
 
         self.conn.send(packets.MSG_MOVE_STOP, self._movement(packets.MOVEFLAG_NONE))

@@ -51,6 +51,19 @@ def test_describe_reports_distance_and_stats():
     assert d["distance"] == 5.0 and d["level"] == 5
 
 
+def test_describe_marks_a_unit_without_a_health_field_as_not_alive():
+    obj = WorldObject(
+        2,
+        "creature",
+        fields={F.OBJECT_ENTRY: 113, F.UNIT_DYNAMIC_FLAGS: 4},
+        position=Position(0, 0, 0),
+    )
+    described = obj.describe()
+    assert described["health"] == 0
+    assert described["alive"] is False
+    assert described["lootable"] is False
+
+
 def test_spline_interpolates_between_start_and_end():
     s = Spline(Position(0, 0, 0), Position(10, 0, 0), started_at=100.0, duration_s=10.0)
     assert s.position_at(105.0).x == 5.0

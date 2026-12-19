@@ -53,9 +53,10 @@ a time `t`, a `kind`, and data. Current kinds:
 | `identified` | A name arrived for an object already seen |
 | `chat` | Chat the client heard (not its own) |
 | `said`, `move_started`, `move_finished`, `move_interrupted`, `move_failed` | The client's own actions |
-| `targeted`, `faced`, `action_sent`, `action_failed` | Combat/loot controls and failures, including server reasons |
+| `targeted`, `faced`, `turned`, `action_sent`, `action_failed` | Combat/loot controls, facing updates and failures, including server reasons |
 | `spellbook`, `spell_learned`, `spell_removed` | Spells the server says the character knows |
 | `trainer_offers`, `spell_trained` | Trainer offers and confirmed training purchases |
+| `professions`, `tracking_activated`, `crafted`, `gather_opened`, `skinning_opened`, `disenchant_opened`, `fishing_opened`, `gameobject_custom_anim`, `fish_escaped`, `fish_not_hooked` | Profession skill changes, minimap tracking, crafting, gathering, skinning, disenchanting and fishing |
 | `unit_changed`, `attack_started`, `attack_stopped`, `melee` | Health/resources/flags and melee combat observed nearby |
 | `cast_started`, `spell_launched`, `spell_damage` | Casting, hits/misses and spell damage observed nearby |
 | `loot_opened`, `loot_removed`, `loot_closed`, `money_looted`, `item_received` | Loot windows, removed slots and received items/money |
@@ -131,10 +132,13 @@ individual updates. Creature stop messages clear their announced motion.
 
 The server can also force a speed change or a movement state such as root,
 water-walk, hover or slow-fall. The client applies the new state and sends the
-matching acknowledgement with its current movement block. A root interrupts
-local route progress and clears the moving flags, as a real client stops moving
-when rooted. Missing these acknowledgements makes VMaNGOS report the character
-to its movement anticheat.
+matching acknowledgement with its current movement block. A forced run-speed
+change (for example Daze) is integrated into the current route from the moment
+it arrives, so the character does not jump backward or forward. A root wakes
+and interrupts local route progress immediately, clears the moving flags, and a
+new `move_to` waits for the unroot before sending another movement start.
+Missing these acknowledgements or moving while rooted makes VMaNGOS report the
+character to its movement anticheat.
 
 A new character's first login plays the intro cinematic, during which the
 server shows the player the cinematic's view and nearby players do not see its
@@ -666,6 +670,105 @@ WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_
 ```
 
 Add `--watch-scenario -s` only when you want to watch the run in the viewer.
+
+### Phase 1 professions baseline
+
+Profession metadata comes from the local 1.12.1 `SkillLine.dbc`,
+`SkillLineAbility.dbc`, `Spell.dbc` and `Lock.dbc` files; the server remains the
+source of truth for learned spells, skill values, pooled world nodes, loot and
+the outcome of every crafting or gathering action.
+
+`PlayerAPI.skills()` reads the character's server-supplied skill slots from
+`PLAYER_SKILL_INFO_0_SKILL_0`: each slot pairs a low-16-bit skill ID with its
+step, and the paired value field carries the current value and maximum.
+`PlayerAPI.professions()` returns the category-11 profession skills plus the
+secondary skills First Aid, Cooking and Fishing. `recipes()` and
+`recipe(recipe_id)` expose known recipes with their reagents, output items,
+difficulty, `can_craft` and `missing_reagents` computed from the current
+inventory and skill values.
+
+`PlayerAPI.track(skill_id)` activates the Classic gathering tracking ability:
+Find Herbs for Herbalism and Find Minerals for Mining. It sends the learned
+spell through `CMSG_CAST_SPELL` and waits until the client receives the matching
+`PLAYER_TRACK_RESOURCES` player update field, so the result proves the minimap
+tracking state is usable rather than merely an aura row in the database.
+`PlayerAPI.snapshot()["tracked_resources"]` exposes the observed mask together
+with explicit `herbs` and `minerals` booleans. `PlayerAPI.tracked_nodes(radius)`
+intersects that active bit with the visible resource nodes' `Lock.dbc` entries
+and returns `herbs` or `minerals` nodes with their distance and required skill;
+`snapshot()["tracked_nodes"]` exposes the same view. The server still sends
+nodes through normal object visibility updates, as it does for the 1.12.1
+client, which uses the resource bit to draw the minimap icons. Skinning and
+Fishing have no tracking abilities in 1.12.1.
+
+`PlayerAPI.craft(recipe_id)` validates the known recipe, skill and reagents,
+then sends `CMSG_CAST_SPELL`. It waits for the server's cast result and verifies
+the resulting reagent consumption, output items and profession skill-up before
+returning `crafted`, `missing_reagents` or another structured server reason.
+
+`PlayerAPI.gather(node_guid)` accepts only a visible gathering game object. It
+reads the object's server-supplied template and lock data, chooses the matching
+known Herbalism or Mining open-lock spell, checks the node is in range, sends
+`MSG_MOVE_SET_FACING` toward the node, then sends `CMSG_CAST_SPELL` with a
+game-object target and waits for `SMSG_LOOT_RESPONSE`.
+Transient failures stay explicit: a random low-skill failure returns
+`try_again`, and a hostile hit during the five-second cast returns `interrupted`
+or `interrupted_combat`. Interrupt notifications use `SMSG_SPELL_FAILURE`'s
+packed GUID wire layout, so they are parsed instead of timing out. The caller
+can observe recent attackers, clear them, wait out combat and retry the same
+node.
+
+`PlayerAPI.skin(corpse)` checks for a looted, in-range beast corpse and a known
+Skinning spell, then opens the skinning loot window. `disenchant(item)` casts
+Disenchant with an item target and returns the generated enchanting materials.
+`fish()` casts the learned Fishing spell, waits for the owned type-17 bobber and
+its splash animation, uses the bobber, and returns the catch loot window.
+`turn(heading)` sets the character's facing without requiring a visible unit
+target, which supports fishing toward water and precise gathering approaches.
+
+The Herbalism/Alchemy baseline trains both professions on a disposable human
+warrior, activates Find Herbs, buys one five-vial bundle, discovers active
+pooled Silverleaf and Peacebloom spawns in Elwynn Forest, gathers both while
+sampling health, combat state, money, tracked resource mask, inventory and skill
+values, and crafts a Minor Healing Potion. A disposable Druid supplies rank-six
+Thorns through the normal spell protocol. When a hostile mob interrupts a gather
+or dazes the runner, the scenario clears combat, returns to the same node and
+retries with the character visibly facing it. Database assertions cover money,
+skills, learned spells, active tracking and Thorns auras, and inventory.
+
+`tests/server/test_m2_all_professions.py` covers the remaining primary and
+secondary professions with disposable characters and normal game actions:
+
+- Skinning and Leatherworking: fights live Mangy Wolves, loots their corpses,
+  retries orange-skill skinning attempts, crafts leather and a Light Armor Kit.
+- Tailoring and Enchanting: bolts linen, disenchants an uncommon robe with an
+  item target, loots the materials and crafts a Runed Copper Rod.
+- Mining: activates Find Minerals, repeatedly mines the same active Duskwood
+  Copper Vein with a Mining Pick until it depletes, returns to a forge,
+  smelts one Copper Ore into a bar and verifies any remaining ore.
+- Blacksmithing, Engineering, First Aid and Cooking: train at their city
+  trainers, craft a starter recipe through the real focus requirement (the
+  cooking scenario moves to a live campfire), and verify consumed reagents.
+- Fishing: trains at Lee Brown, equips a Fishing Pole, turns toward the
+  Goldshire pond, waits for the bobber splash, retries failed hooks and loots a
+  catch while verifying the Fishing skill-up.
+
+Every scenario samples character health, map, money, combat flags, professions,
+tracked resources and inventory during the run, then verifies the saved server
+database rows. Temporary items are used only on disposable characters and are
+consumed by normal profession sinks or removed with the temporary account under
+R28.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_professions.py
+```
+
+Add `--watch-scenario -s` to watch the character in the graphical viewer.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios --watch-scenario -n 0 -s \
+  tests/server/test_m2_all_professions.py
+```
 
 ## Parties and raid targets (M2)
 

@@ -138,10 +138,10 @@ class WorldObject:
             info["is_innkeeper"] = bool(int(info.get("npc_flags") or 0) & UNIT_NPC_FLAG_INNKEEPER)
             info["is_auctioneer"] = bool(int(info.get("npc_flags") or 0) & UNIT_NPC_FLAG_AUCTIONEER)
             info["can_repair"] = bool(int(info.get("npc_flags") or 0) & UNIT_NPC_FLAG_REPAIR)
-        if self.is_unit and F.UNIT_HEALTH in self.fields:
-            info["alive"] = info["health"] > 0
+        if self.is_unit:
+            info["alive"] = int(info.get("health") or 0) > 0
             info["lootable"] = not info["alive"] and bool(
-                info["dynamic_flags"] & UNIT_DYNFLAG_LOOTABLE
+                int(info.get("dynamic_flags") or 0) & UNIT_DYNFLAG_LOOTABLE
             )
         if self.gameobject_type is not None:
             info["gameobject_type"] = self.gameobject_type
