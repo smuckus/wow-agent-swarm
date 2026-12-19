@@ -189,6 +189,11 @@ def cast_spell_gameobject(spell: int, gameobject: int) -> bytes:
     return struct.pack("<IH", spell, 0x0800) + pack_guid(gameobject)
 
 
+def cast_spell_item(spell: int, item: int) -> bytes:
+    # TARGET_FLAG_ITEM = 0x0010; the item GUID is a packed GUID in 1.12.1.
+    return struct.pack("<IH", spell, 0x0010) + pack_guid(item)
+
+
 def use_item(
     bag_index: int, bag_slot: int, spell_index: int = 0, target: int | None = None
 ) -> bytes:

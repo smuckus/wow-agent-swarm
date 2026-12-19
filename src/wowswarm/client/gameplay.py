@@ -93,6 +93,24 @@ class GameplayMixin:
             self.journal.record("faced", target=guid_text(guid))
             return {"result": "sent"}
 
+    async def turn(self, heading: float) -> dict:
+        """Face a compass heading without requiring a visible unit target."""
+        if (
+            isinstance(heading, bool)
+            or not isinstance(heading, (int, float))
+            or not math.isfinite(float(heading))
+        ):
+            return self._failure("turn", "invalid_heading")
+        if self.conn is None or self.position is None:
+            return self._failure("turn", "not_in_world")
+        async with self._moving:
+            normalized = float(heading) % math.tau
+            self.position.orientation = normalized
+            self.conn.send(packets.MSG_MOVE_SET_FACING, self._movement(packets.MOVEFLAG_NONE))
+            await self.conn.drain()
+            self.journal.record("turned", heading=round(normalized, 4))
+            return {"result": "turned", "heading": round(normalized, 4)}
+
     async def release_spirit(self) -> dict:
         async with self._actions:
             if not self.dead:

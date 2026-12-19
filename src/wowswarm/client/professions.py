@@ -8,6 +8,8 @@ outcome of every crafting or gathering action.
 
 from __future__ import annotations
 
+import asyncio
+import math
 import os
 import struct
 from dataclasses import dataclass
@@ -25,6 +27,22 @@ SKILL_INFO_START = int(F.PLAYER_SKILL_INFO_0_SKILL_0)
 MAX_SKILL_SLOTS = 127
 SKILL_CATEGORY_PROFESSION = 11
 SECONDARY_PROFESSION_SKILL_IDS = frozenset({129, 185, 356})  # First Aid, Cooking, Fishing
+ENCHANTING_SKILL_ID = 333
+SKINNING_SKILL_ID = 393
+FISHING_SKILL_ID = 356
+HERBALISM_TRACKING_SPELL = 2383  # Find Herbs
+MINING_TRACKING_SPELL = 2580  # Find Minerals
+TRACKING_SPELLS = {
+    182: HERBALISM_TRACKING_SPELL,
+    186: MINING_TRACKING_SPELL,
+}
+TRACKING_RESOURCE_KEYS = {182: "herbs", 186: "minerals"}
+HERBALISM_TRACKING_MASK = 1 << 1  # Find Herbs has resource misc value 2.
+MINING_TRACKING_MASK = 1 << 2  # Find Minerals has resource misc value 3.
+DISENCHANT_SPELL = 13262
+FISHING_EFFECT = 50
+FISHING_NODE_TYPE = 17
+SKINNING_EFFECT = 95
 LOCK_KEY_SKILL = 2
 LOCKTYPE_HERBALISM = 2
 LOCKTYPE_MINING = 3
@@ -283,9 +301,11 @@ def _skill_rows(fields: dict[int, int], catalog: ProfessionCatalog) -> list[dict
 class ProfessionMixin:
     def _init_professions(self) -> None:
         self._last_professions: list[dict] = []
+        self._fishing_ready: set[int] = set()
 
     def _reset_profession_observations(self) -> None:
         self._last_professions = []
+        self._fishing_ready = set()
 
     def _profession_catalog(self) -> ProfessionCatalog:
         return load_profession_catalog(self.settings.data_dir)
@@ -303,6 +323,51 @@ class ProfessionMixin:
             if row.get("category_id") == SKILL_CATEGORY_PROFESSION
             or row.get("id") in SECONDARY_PROFESSION_SKILL_IDS
         ]
+
+    def tracked_resources(self) -> dict:
+        """The client-observed minimap tracking mask from the player update field."""
+        me = self.me
+        mask = int(me.fields.get(int(F.PLAYER_TRACK_RESOURCES), 0)) if me else 0
+        return {
+            "mask": mask,
+            "herbs": bool(mask & HERBALISM_TRACKING_MASK),
+            "minerals": bool(mask & MINING_TRACKING_MASK),
+        }
+
+    def tracked_nodes(self, radius: float = 100.0) -> list[dict]:
+        """Known gathering nodes surfaced by the active tracking resource bit."""
+        resources = self.tracked_resources()
+        if self.position is None or not (resources["herbs"] or resources["minerals"]):
+            return []
+        catalog = self._profession_catalog()
+        nodes = []
+        for obj in self.objects.nearby(self.position, radius):
+            if obj.kind != "gameobject" or obj.gameobject_type != 3:
+                continue
+            info = self._gameobject_info.get(obj.entry)
+            if not info or int(info.get("type") or info.get("info_type") or 0) != 3:
+                continue
+            raw_data = info.get("raw_data") or []
+            lock = catalog.locks.get(int(raw_data[0])) if raw_data else None
+            if lock is None:
+                continue
+            for case in lock.cases:
+                if case.type != LOCK_KEY_SKILL:
+                    continue
+                resource = None
+                if case.index == LOCKTYPE_HERBALISM and resources["herbs"]:
+                    resource = "herbs"
+                elif case.index == LOCKTYPE_MINING and resources["minerals"]:
+                    resource = "minerals"
+                if resource is None:
+                    continue
+                observation = obj.describe(self.position)
+                observation["tracked_resource"] = resource
+                observation["required_skill"] = case.required_skill
+                nodes.append(observation)
+                break
+        nodes.sort(key=lambda row: row.get("distance", math.inf))
+        return nodes
 
     def _refresh_professions(self) -> None:
         current = self.professions()
@@ -390,6 +455,37 @@ class ProfessionMixin:
         info = catalog.recipes.get(recipe_id)
         return self._recipe_view(info, catalog) if info is not None else None
 
+    async def track(self, skill_id: int) -> dict:
+        """Activate the learned minimap tracking ability for Herbalism or Mining."""
+        spell_id = TRACKING_SPELLS.get(skill_id)
+        if spell_id is None:
+            return self._failure("track", "tracking_not_available", skill=skill_id)
+        if spell_id not in self.spells:
+            return self._failure("track", "tracking_not_known", skill=skill_id, spell=spell_id)
+        result = await self.cast(spell_id)
+        if result["result"] != "launched":
+            return result
+        resource_key = TRACKING_RESOURCE_KEYS[skill_id]
+        if not await self.wait_until(lambda: self.tracked_resources()[resource_key], timeout=2.0):
+            return self._failure(
+                "track",
+                "tracking_not_applied",
+                skill=skill_id,
+                spell=spell_id,
+                tracked_resources=self.tracked_resources(),
+            )
+        catalog = self._profession_catalog()
+        skill = catalog.skill(skill_id)
+        response = {
+            "result": "tracking",
+            "skill_id": skill_id,
+            "skill": skill.name if skill else "",
+            "spell": spell_id,
+            "tracked_resources": self.tracked_resources(),
+        }
+        self.journal.record("tracking_activated", **response)
+        return response
+
     async def craft(self, recipe_id: int) -> dict:
         """Craft a known profession recipe through the normal player cast action."""
         async with self._actions:
@@ -438,6 +534,7 @@ class ProfessionMixin:
                         and p.message.spell == recipe_id
                     )
                 ),
+                timeout=30.0,
                 **details,
             )
             if reply is None:
@@ -584,6 +681,18 @@ class ProfessionMixin:
                 return self._failure("gather", "no_position", node=guid_text(node))
             if self.position.distance_to(position) > 6.0:
                 return self._failure("gather", "node_out_of_range", node=guid_text(node))
+            heading = (
+                math.atan2(position.y - self.position.y, position.x - self.position.x) % math.tau
+            )
+            orientation_error = abs(
+                (heading - self.position.orientation + math.pi) % math.tau - math.pi
+            )
+            if orientation_error > 0.1:
+                turned = await self.turn(heading)
+                if turned["result"] != "turned":
+                    return turned
+                # Movement runs on a separate server queue from spell casts.
+                await asyncio.sleep(0.2)
             self.loot_window = None
             reply = await self._game_request(
                 "gather",
@@ -631,4 +740,287 @@ class ProfessionMixin:
                 "items": [dict(item) for item in window.get("items", [])],
             }
             self.journal.record("gather_opened", **result)
+            return result
+
+    def _known_skill_spell(
+        self, catalog: ProfessionCatalog, skill_id: int, effect: int
+    ) -> int | None:
+        for spell_id in sorted(self.spells):
+            spell = catalog.spells.get(spell_id)
+            if spell is None or effect not in spell.effects:
+                continue
+            if any(
+                item.skill_id == skill_id for item in catalog.abilities_by_spell.get(spell_id, ())
+            ):
+                return spell_id
+        return None
+
+    async def skin(self, corpse: int) -> dict:
+        """Skin a fully looted, visible beast corpse and open its loot window."""
+        async with self._actions:
+            if self.conn is None:
+                return self._failure("skin", "not_connected", corpse=guid_text(corpse))
+            obj = self.objects.get(corpse)
+            if obj is None or obj.kind not in ("creature", "player"):
+                return self._failure("skin", "corpse_not_visible", corpse=guid_text(corpse))
+            if obj.fields.get(F.UNIT_HEALTH, 1) > 0:
+                return self._failure("skin", "target_alive", corpse=guid_text(corpse))
+            position = obj.current_position()
+            if self.position is None or position is None:
+                return self._failure("skin", "no_position", corpse=guid_text(corpse))
+            if self.position.distance_to(position) > 6.0:
+                return self._failure("skin", "corpse_out_of_range", corpse=guid_text(corpse))
+            catalog = self._profession_catalog()
+            spell_id = self._known_skill_spell(catalog, SKINNING_SKILL_ID, SKINNING_EFFECT)
+            if spell_id is None:
+                return self._failure("skin", "profession_missing", corpse=guid_text(corpse))
+
+            self.loot_window = None
+            reply = await self._game_request(
+                "skin",
+                packets.CMSG_CAST_SPELL,
+                packets.cast_spell(spell_id, corpse),
+                lambda packet: (
+                    (
+                        packet.name == "SMSG_CAST_RESULT"
+                        and packet.message.spell == spell_id
+                        and packet.message.result != wm.SimpleSpellCastResult.SUCCESS
+                    )
+                    or (
+                        packet.name == "SMSG_SPELL_FAILURE"
+                        and packet.message.guid == self.guid
+                        and packet.message.spell == spell_id
+                    )
+                    or (packet.name == "SMSG_LOOT_RESPONSE" and int(packet.message.guid) == corpse)
+                ),
+                corpse=guid_text(corpse),
+                spell=spell_id,
+            )
+            if reply is None:
+                return self._failure("skin", "timeout", corpse=guid_text(corpse))
+            if reply.name != "SMSG_LOOT_RESPONSE":
+                reason = reason_name(
+                    getattr(reply.message, "reason", getattr(reply.message, "result", "failed"))
+                )
+                return self._failure("skin", reason, corpse=guid_text(corpse))
+            if getattr(reply.message, "loot_error", None) is not None:
+                return self._failure(
+                    "skin", self._loot_reason(reply.message.loot_error), corpse=guid_text(corpse)
+                )
+            window = self.loot_window or {"guid": corpse, "gold": 0, "items": []}
+            result = {
+                "result": "opened",
+                "corpse": guid_text(corpse),
+                "name": obj.name,
+                "spell": spell_id,
+                "skill_id": SKINNING_SKILL_ID,
+                "skill": catalog.skill(SKINNING_SKILL_ID).name
+                if catalog.skill(SKINNING_SKILL_ID)
+                else "Skinning",
+                "gold": int(window.get("gold") or 0),
+                "items": [dict(item) for item in window.get("items", [])],
+            }
+            self.journal.record("skinning_opened", **result)
+            return result
+
+    async def disenchant(self, item: int) -> dict:
+        """Disenchant a carried uncommon-or-better item."""
+        async with self._actions:
+            if self.conn is None:
+                return self._failure("disenchant", "not_connected", item=guid_text(item))
+            obj = self.objects.get(item)
+            if obj is None or obj.kind != "item" or self._item_position(item) is None:
+                return self._failure("disenchant", "item_not_in_inventory", item=guid_text(item))
+            if DISENCHANT_SPELL not in self.spells:
+                return self._failure("disenchant", "profession_missing", item=guid_text(item))
+
+            self.loot_window = None
+            reply = await self._game_request(
+                "disenchant",
+                packets.CMSG_CAST_SPELL,
+                packets.cast_spell_item(DISENCHANT_SPELL, item),
+                lambda packet: (
+                    (
+                        packet.name == "SMSG_CAST_RESULT"
+                        and packet.message.spell == DISENCHANT_SPELL
+                        and packet.message.result != wm.SimpleSpellCastResult.SUCCESS
+                    )
+                    or (
+                        packet.name == "SMSG_SPELL_FAILURE"
+                        and packet.message.guid == self.guid
+                        and packet.message.spell == DISENCHANT_SPELL
+                    )
+                    or (packet.name == "SMSG_LOOT_RESPONSE" and int(packet.message.guid) == item)
+                ),
+                item=guid_text(item),
+                spell=DISENCHANT_SPELL,
+            )
+            if reply is None:
+                return self._failure("disenchant", "timeout", item=guid_text(item))
+            if reply.name != "SMSG_LOOT_RESPONSE":
+                reason = reason_name(
+                    getattr(reply.message, "reason", getattr(reply.message, "result", "failed"))
+                )
+                return self._failure("disenchant", reason, item=guid_text(item))
+            if getattr(reply.message, "loot_error", None) is not None:
+                return self._failure(
+                    "disenchant",
+                    self._loot_reason(reply.message.loot_error),
+                    item=guid_text(item),
+                )
+            window = self.loot_window or {"guid": item, "gold": 0, "items": []}
+            catalog = self._profession_catalog()
+            result = {
+                "result": "opened",
+                "item": guid_text(item),
+                "spell": DISENCHANT_SPELL,
+                "skill_id": ENCHANTING_SKILL_ID,
+                "skill": catalog.skill(ENCHANTING_SKILL_ID).name
+                if catalog.skill(ENCHANTING_SKILL_ID)
+                else "Enchanting",
+                "gold": int(window.get("gold") or 0),
+                "items": [dict(item) for item in window.get("items", [])],
+            }
+            self.journal.record("disenchant_opened", **result)
+            return result
+
+    def _on_SMSG_GAMEOBJECT_CUSTOM_ANIM(self, message) -> None:
+        guid = int(message.guid)
+        self._fishing_ready.add(guid)
+        self.journal.record(
+            "gameobject_custom_anim",
+            object=guid_text(guid),
+            animation_id=int(message.animation_id),
+        )
+
+    def _on_SMSG_FISH_ESCAPED(self, message) -> None:
+        del message
+        self.journal.record("fish_escaped")
+
+    def _on_SMSG_FISH_NOT_HOOKED(self, message) -> None:
+        del message
+        self.journal.record("fish_not_hooked")
+
+    async def fish(self, *, timeout: float = 60.0) -> dict:
+        """Cast Fishing, wait for the bobber splash and loot the resulting catch."""
+        async with self._actions:
+            if self.conn is None or self.position is None:
+                return self._failure("fish", "not_connected")
+            catalog = self._profession_catalog()
+            spell_id = self._known_skill_spell(catalog, FISHING_SKILL_ID, FISHING_EFFECT)
+            if spell_id is None:
+                return self._failure("fish", "profession_missing")
+            existing_bobbers = {
+                guid
+                for guid, obj in self.objects.objects.items()
+                if obj.kind == "gameobject" and obj.gameobject_type == FISHING_NODE_TYPE
+            }
+            self._fishing_ready.clear()
+            self.loot_window = None
+            reply = await self._game_request(
+                "fish",
+                packets.CMSG_CAST_SPELL,
+                packets.cast_spell(spell_id),
+                lambda packet: (
+                    (
+                        packet.name == "SMSG_CAST_RESULT"
+                        and packet.message.spell == spell_id
+                        and packet.message.result == wm.SimpleSpellCastResult.SUCCESS
+                    )
+                    or (
+                        packet.name == "SMSG_CAST_RESULT"
+                        and packet.message.spell == spell_id
+                        and packet.message.result != wm.SimpleSpellCastResult.SUCCESS
+                    )
+                    or (
+                        packet.name == "SMSG_SPELL_FAILURE"
+                        and packet.message.guid == self.guid
+                        and packet.message.spell == spell_id
+                    )
+                    or (
+                        packet.name == "SMSG_SPELL_GO"
+                        and packet.message.caster == self.guid
+                        and packet.message.spell == spell_id
+                    )
+                ),
+                spell=spell_id,
+            )
+            if reply is None:
+                return self._failure("fish", "timeout", spell=spell_id)
+            if (
+                reply.name == "SMSG_CAST_RESULT"
+                and reply.message.result != wm.SimpleSpellCastResult.SUCCESS
+            ) or reply.name == "SMSG_SPELL_FAILURE":
+                reason = reason_name(
+                    getattr(reply.message, "reason", getattr(reply.message, "result", "failed"))
+                )
+                return self._failure("fish", reason, spell=spell_id)
+
+            def current_bobber() -> int | None:
+                return next(
+                    (
+                        guid
+                        for guid, obj in self.objects.objects.items()
+                        if obj.kind == "gameobject"
+                        and obj.gameobject_type == FISHING_NODE_TYPE
+                        and guid not in existing_bobbers
+                    ),
+                    None,
+                )
+
+            if not await self.wait_until(lambda: current_bobber() is not None, timeout=5.0):
+                return self._failure("fish", "no_bobber", spell=spell_id)
+            bobber = current_bobber()
+            assert bobber is not None
+            if not await self.wait_until(lambda: bobber in self._fishing_ready, timeout=timeout):
+                return self._failure("fish", "bobber_timeout", spell=spell_id)
+            self._fishing_ready.discard(bobber)
+            caught = await self._game_request(
+                "fish",
+                packets.CMSG_GAMEOBJ_USE,
+                packets.guid_body(bobber),
+                lambda packet: (
+                    (packet.name == "SMSG_LOOT_RESPONSE" and int(packet.message.guid) == bobber)
+                    or packet.name in ("SMSG_FISH_ESCAPED", "SMSG_FISH_NOT_HOOKED")
+                    or (
+                        packet.name == "SMSG_CAST_RESULT"
+                        and packet.message.spell == spell_id
+                        and packet.message.result != wm.SimpleSpellCastResult.SUCCESS
+                    )
+                    or (
+                        packet.name == "SMSG_SPELL_FAILURE"
+                        and packet.message.guid == self.guid
+                        and packet.message.spell == spell_id
+                    )
+                ),
+                bobber=guid_text(bobber),
+                spell=spell_id,
+            )
+            if caught is None:
+                return self._failure("fish", "timeout", spell=spell_id)
+            if caught.name == "SMSG_FISH_ESCAPED":
+                return self._failure("fish", "fish_escaped", spell=spell_id)
+            if caught.name == "SMSG_FISH_NOT_HOOKED":
+                return self._failure("fish", "fish_not_hooked", spell=spell_id)
+            if caught.name != "SMSG_LOOT_RESPONSE":
+                reason = reason_name(
+                    getattr(caught.message, "reason", getattr(caught.message, "result", "failed"))
+                )
+                return self._failure("fish", reason, spell=spell_id)
+            if getattr(caught.message, "loot_error", None) is not None:
+                return self._failure(
+                    "fish", self._loot_reason(caught.message.loot_error), spell=spell_id
+                )
+            window = self.loot_window or {"guid": bobber, "gold": 0, "items": []}
+            skill = catalog.skill(FISHING_SKILL_ID)
+            result = {
+                "result": "opened",
+                "bobber": guid_text(bobber),
+                "spell": spell_id,
+                "skill_id": FISHING_SKILL_ID,
+                "skill": skill.name if skill else "Fishing",
+                "gold": int(window.get("gold") or 0),
+                "items": [dict(item) for item in window.get("items", [])],
+            }
+            self.journal.record("fishing_opened", **result)
             return result
