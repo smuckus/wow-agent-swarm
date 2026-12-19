@@ -44,6 +44,7 @@ from wowswarm.client.objects import (
 )
 from wowswarm.client.party import PartyMixin
 from wowswarm.client.quests import QuestMixin, questgiver_marker
+from wowswarm.client.readable import ReadableMixin
 from wowswarm.client.talents import TalentMixin
 from wowswarm.client.trainer import TrainerMixin
 from wowswarm.client.world import Packet, WorldConnection
@@ -151,6 +152,7 @@ class ClientError(Exception):
 class HeadlessClient(
     GameplayMixin,
     QuestMixin,
+    ReadableMixin,
     MailMixin,
     PartyMixin,
     ItemMixin,
@@ -202,6 +204,7 @@ class HeadlessClient(
         self._init_gameplay()
         self._init_items()
         self._init_quests()
+        self._init_readable()
         self._init_mail()
         self._init_party()
         self._reset_trainer_observations()
@@ -377,6 +380,7 @@ class HeadlessClient(
         self._vendor_inventory = None
         self._reset_gameplay_observations()
         self._reset_quest_observations()
+        self._reset_readable_observations()
         self._reset_mail_observations()
         self._reset_party_observations()
         self._reset_trainer_observations()
@@ -787,6 +791,7 @@ class HeadlessClient(
         if m.name1:
             self._gameobject_names[entry] = m.name1
             self._named("gameobject", lambda o: o.entry == entry, m.name1)
+        self._observe_gameobject_template(entry, m)
 
     def _on_SMSG_NAME_QUERY_RESPONSE(self, m) -> None:
         self._pending_queries.discard(("player", m.guid))

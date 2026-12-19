@@ -135,6 +135,16 @@ The scenario starts a level-5 dwarf paladin outside the cave with its
 prerequisite quests complete and the journal quest active. She fights in and
 out, loots Grik'nir's journal, and claims the reward from Grelin Whitebeard.
 
+The readable-landmark scenario starts a disposable human in Goldshire and walks
+to Sentinel Hill across Elwynn Forest and Westfall. It reads the two multi-page
+history plaques, verifies the server-returned page chains, samples the
+character's position, zone and health every 0.5 seconds during travel, and
+checks the final saved position without changing money or inventory.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_readable_objects.py
+```
+
 The road baseline also uses `--long-scenarios` because its five characters follow
 five distinct adjacent-zone routes of up to roughly 5,200 yards, each starting
 and ending at a different innkeeper. See `docs/headless-client.md` for its

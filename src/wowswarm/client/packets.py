@@ -18,6 +18,7 @@ CMSG_PLAYER_LOGIN = 0x03D
 CMSG_LOGOUT_REQUEST = 0x04B
 CMSG_NAME_QUERY = 0x050
 CMSG_ITEM_QUERY_SINGLE = 0x056
+CMSG_PAGE_TEXT_QUERY = 0x05A
 CMSG_GAMEOBJECT_QUERY = 0x05E
 CMSG_CREATURE_QUERY = 0x060
 CMSG_MESSAGECHAT = 0x095
@@ -335,6 +336,10 @@ def item_query(entry: int, guid: int) -> bytes:
 
 def gameobject_query(entry: int, guid: int) -> bytes:
     return struct.pack("<IQ", entry, guid)
+
+
+def page_text_query(page_id: int, guid: int) -> bytes:
+    return struct.pack("<IQ", page_id, guid)
 
 
 def say(message: str, language: int) -> bytes:

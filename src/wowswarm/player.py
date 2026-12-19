@@ -28,6 +28,8 @@ class PlayerAPI:
             "spellbook": self.spellbook(),
             "nearby": client.nearby(radius),
             "dialog": deepcopy(client.dialog),
+            "readable": deepcopy(client.readable),
+            "page_texts": deepcopy(client.page_texts),
             "quests": deepcopy(client.quests),
             "quest_log": client.quest_log,
             "party": client.party,
@@ -107,6 +109,12 @@ class PlayerAPI:
 
     async def talk_to(self, guid: int) -> dict:
         return await self._client.talk_to(guid)
+
+    async def read_object(self, guid: int) -> dict:
+        return await self._client.read_object(guid)
+
+    async def read_page(self, page_id: int) -> dict:
+        return await self._client.read_page(page_id)
 
     async def select_gossip(self, guid: int, option: int, code: str | None = None) -> dict:
         return await self._client.select_gossip(guid, option, code)
