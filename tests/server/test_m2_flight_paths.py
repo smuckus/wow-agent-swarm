@@ -1,7 +1,9 @@
 """Discover a flight destination from the flight master and fly there."""
 
 import asyncio
+import contextlib
 import math
+import time
 
 import pytest
 
@@ -57,7 +59,9 @@ async def observed_flightmaster(player: PlayerAPI) -> dict:
             await asyncio.sleep(0.05)
 
 
-def test_flight_master_discovers_and_flies_to_sentinel_hill(world, eventually, saveall, at_dungar):
+def test_flight_master_discovers_and_flies_to_sentinel_hill(
+    world, query, eventually, saveall, at_dungar
+):
     async def scenario(new_client):
         # R28: exactly the 110-copper fare is funded on this disposable account.
         client = await new_client(before_login=at_dungar)
@@ -81,7 +85,59 @@ def test_flight_master_discovers_and_flies_to_sentinel_hill(world, eventually, s
         assert 60 <= destination["estimated_seconds"] <= 90
         assert player.snapshot()["flight"]["current_node"] == STORMWIND_NODE
 
-        flight = await player.fly_to(flightmaster_guid, SENTINEL_HILL_NODE)
+        samples: list[dict] = []
+        database_samples: list[dict] = []
+        start_position = player.snapshot()["character"]["position"]
+        stop_monitor = asyncio.Event()
+        monitor_failure: BaseException | None = None
+
+        async def monitor() -> None:
+            nonlocal monitor_failure
+            last_database = 0.0
+            while not stop_monitor.is_set():
+                try:
+                    now = time.monotonic()
+                    character = player.snapshot()["character"]
+                    assert character is not None and character["alive"], character
+                    assert character["health"] > 0 and character["map_id"] == 0, character
+                    samples.append(
+                        {
+                            "at": now,
+                            "health": character["health"],
+                            "money": character["money"],
+                            "position": character["position"],
+                        }
+                    )
+                    if now - last_database >= 2.0:
+                        await asyncio.to_thread(saveall)
+                        server = await asyncio.to_thread(
+                            query,
+                            "characters",
+                            "SELECT map, health, money, position_x AS x, "
+                            "position_y AS y, position_z AS z FROM characters WHERE guid = %s",
+                            client.guid,
+                        )
+                        assert len(server) == 1, server
+                        row = server[0]
+                        assert row["map"] == 0 and row["health"] > 0, row
+                        assert row["money"] in {0, FLIGHT_COST}, row
+                        database_samples.append(row)
+                        last_database = time.monotonic()
+                except BaseException as exc:
+                    monitor_failure = exc
+                    stop_monitor.set()
+                    return
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(stop_monitor.wait(), timeout=0.25)
+
+        monitor_task = asyncio.create_task(monitor())
+        try:
+            flight = await player.fly_to(flightmaster_guid, SENTINEL_HILL_NODE)
+        finally:
+            stop_monitor.set()
+            await monitor_task
+        if monitor_failure is not None:
+            raise monitor_failure
         assert flight["result"] == "arrived", flight
         assert flight["from_node"] == STORMWIND_NODE
         assert flight["to_node"] == SENTINEL_HILL_NODE
@@ -95,6 +151,22 @@ def test_flight_master_discovers_and_flies_to_sentinel_hill(world, eventually, s
             < 10
         )
         assert player.snapshot()["character"]["money"] == 0
+        assert len(samples) >= 20, samples
+        assert all(sample["health"] > 0 for sample in samples)
+        assert any(sample["money"] == 0 for sample in samples)
+        assert database_samples
+        assert any(
+            math.dist(
+                (row["x"], row["y"], row["z"]),
+                (
+                    start_position["x"],
+                    start_position["y"],
+                    start_position["z"],
+                ),
+            )
+            > 100.0
+            for row in database_samples
+        )
 
         await asyncio.to_thread(
             eventually,

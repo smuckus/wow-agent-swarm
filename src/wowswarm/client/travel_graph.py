@@ -208,11 +208,11 @@ def _rounded_position(position: Any) -> dict[str, float] | None:
             "y": round(float(position["y"]), 2),
             "z": round(float(position["z"]), 2),
         }
-    if isinstance(position, (tuple, list)) and len(position) >= 3:
+    if isinstance(position, (tuple, list)) and len(position) >= 2:
         return {
             "x": round(float(position[0]), 2),
             "y": round(float(position[1]), 2),
-            "z": round(float(position[2]), 2),
+            "z": round(float(position[2]), 2) if len(position) >= 3 else 0.0,
         }
     return None
 
@@ -531,7 +531,11 @@ class TravelKnowledge:
             "details": copy.deepcopy(details or {}),
         }
         evidence["id"] = _evidence_id(evidence)
-        current = copy.deepcopy(self.connections.get(connection_id))
+        stored = self.connections.get(connection_id)
+        seen = self._evidence_ids.get(connection_id)
+        if stored is not None and seen is not None and evidence["id"] in seen:
+            return copy.deepcopy(stored), None
+        current = copy.deepcopy(stored)
         new = current is None
         if current is None:
             current = {
@@ -652,7 +656,11 @@ class TravelKnowledge:
             "details": copy.deepcopy(details or {}),
         }
         evidence["id"] = _evidence_id(evidence)
-        current = copy.deepcopy(self.places.get(place_id))
+        stored = self.places.get(place_id)
+        seen = self._place_evidence_ids.get(place_id)
+        if stored is not None and seen is not None and evidence["id"] in seen:
+            return copy.deepcopy(stored), False
+        current = copy.deepcopy(stored)
         new = current is None
         if current is None:
             current = {
@@ -2094,7 +2102,6 @@ class TravelKnowledgeMixin:
                 details={
                     "segment": segment_id,
                     "length": segment.get("length"),
-                    "near": segment.get("near"),
                 },
                 directionality="bidirectional",
                 schedules={"length_yards": segment.get("length")},
@@ -2205,6 +2212,43 @@ class TravelKnowledgeMixin:
             confidence=1.0,
             verified=True,
             outcome="arrived",
+        )
+
+    def _travel_on_road_outcome(
+        self,
+        *,
+        action: str,
+        result: str,
+        map_id: int,
+        start: dict,
+        end: dict,
+        road_distance: float,
+        segments: int,
+        **details: Any,
+    ) -> None:
+        if result not in {"arrived", "partial"} or road_distance <= 0.0:
+            return
+        start_x, start_y = round(float(start["x"])), round(float(start["y"]))
+        end_x, end_y = round(float(end["x"])), round(float(end["y"]))
+        self._travel_record(
+            f"road:traversed:{map_id}:{start_x}:{start_y}->{end_x}:{end_y}",
+            mode="road",
+            source_endpoint=travel_endpoint(kind="road_point", map_id=map_id, position=start),
+            destination_endpoint=travel_endpoint(kind="road_point", map_id=map_id, position=end),
+            source="road_following",
+            event="road_finished",
+            details={
+                "action": action,
+                "result": result,
+                "road_distance": round(float(road_distance), 1),
+                "segments": int(segments),
+                **details,
+            },
+            directionality="bidirectional",
+            schedules={"length_yards": round(float(road_distance), 1)},
+            confidence=1.0,
+            verified=True,
+            outcome=result,
         )
 
     def _travel_on_gameobject_template(self, entry: int, info: dict, name: str | None) -> None:
