@@ -665,6 +665,14 @@ def test_ironforge_to_stormwind_innkeepers_by_deeprun_tram(world, query, saveall
         if monitor_failure is not None:
             raise monitor_failure
 
+        arrival_server = await wait_for_saved_position(
+            TRAM_MAP,
+            arrival_snapshot["character"]["position"],
+            "Stormwind tram arrival",
+            tolerance=5.0,
+        )
+        server_samples.append({"at": time.monotonic(), **arrival_server})
+
         riding = [sample for sample in client_samples if sample["riding"]]
         assert riding and any(sample["stopped"] is False for sample in riding)
         assert (
