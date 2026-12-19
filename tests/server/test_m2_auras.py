@@ -42,7 +42,7 @@ async def cast_when_ready(player, spell, target=None):
 def test_own_buff_and_hostile_debuffs_are_observed_at_game_speed(
     world, settings, query, eventually, saveall
 ):
-    # Position the disposable character near an ordinary Defias Trapper spawn.
+    # Start outside aggro range, including during the viewer attach countdown.
     # Neither the packet interface nor the reaction receives this database row.
     spawn = query(
         "mangos",
@@ -51,14 +51,14 @@ def test_own_buff_and_hostile_debuffs_are_observed_at_game_speed(
         "+ POW(position_y - 90, 2) LIMIT 1",
     )[0]
     navigator = Navigator(settings.navigation_url)
-    floor = navigator.nearest(0, (spawn["x"] + 12, spawn["y"], spawn["z"]), search=(6, 15, 6))
+    floor = navigator.nearest(0, (spawn["x"] + 55, spawn["y"], spawn["z"]), search=(6, 15, 6))
     assert floor is not None
 
     def prepare(name):
         eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
         query(
             "characters",
-            "UPDATE characters SET level = 14, health = 65535, power1 = 65535, "
+            "UPDATE characters SET level = 18, health = 65535, power1 = 65535, "
             "position_x = %s, position_y = %s, position_z = %s WHERE name = %s",
             *floor,
             name,
@@ -104,7 +104,7 @@ def test_own_buff_and_hostile_debuffs_are_observed_at_game_speed(
                 return next(
                     (
                         unit
-                        for unit in player.snapshot()["nearby"]
+                        for unit in player.snapshot(radius=75)["nearby"]
                         if unit.get("name") == "Defias Trapper" and unit["alive"]
                     ),
                     None,
@@ -113,6 +113,16 @@ def test_own_buff_and_hostile_debuffs_are_observed_at_game_speed(
             assert await client.wait_until(nearest_trapper)
             unit = nearest_trapper()
             enemy_guid = int(unit["guid"], 16)
+            position = unit["position"]
+            if unit["distance"] > 30:
+                result = await player.move_to(
+                    position["x"],
+                    position["y"],
+                    position["z"],
+                    max_yards=max(1.0, unit["distance"] - 27.0),
+                )
+                assert result["result"] in ("arrived", "partial"), result
+                await asyncio.sleep(1)
             assert (await player.face(enemy_guid))["result"] == "sent"
             async with player.observe_events(("aura_applied", "aura_removed")) as roots:
                 await cast_when_ready(player, FIREBALL, enemy_guid)
