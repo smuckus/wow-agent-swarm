@@ -450,6 +450,33 @@ only from server replies (R4). `client.inventory_view` arranges the observed
 equipment, backpack and equipped-bag slots for dashboard telemetry;
 `client.inventory` keeps the owned item list and GUIDs.
 
+### Phase 1 combat and recovery baseline
+
+`PlayerAPI.snapshot()["character"]` reports the server's combat state through
+`UNIT_FLAG_IN_COMBAT`, and `PlayerAPI.target()` / `stop_attack()` expose the
+ordinary targeting and auto-attack controls. The live combat-recovery scenario
+starts a disposable injured level-1 warrior with exactly one Minor Healing
+Potion and one class-12 quest item, Clara's Fresh Apple. Both temporary items
+are supplied to that character and consumed through their normal item-use
+spells (R28).
+
+The scenario chooses two currently spawned Kobold Vermin from the client's own
+visible objects. It engages and fights the first, uses the healing potion while
+`in_combat` is true, and verifies both the health gained and the saved inventory
+consumption. It then engages the second Kobold to create a real two-attacker
+pull, retreats in grounded 10-yard legs until the authoritative combat flag
+clears, waits for the server to process `MSG_MOVE_STOP`, and uses the
+quest-class item out of combat. Sampling covers health, position and combat
+state every 0.25 seconds with periodic saved character checks; the final
+assertions verify the quest item's recovery effect, both consumptions, saved
+database health and zero money. The disposable account and any remaining items
+are removed at teardown.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 \
+  tests/server/test_m2_combat_recovery.py
+```
+
 ### Phase 1 vendor baseline
 
 `PlayerAPI.list_vendor_stock(vendor)` opens a visible merchant within 5 yards.
@@ -660,6 +687,10 @@ names or route graph, so travel knowledge remains the caller's observation
 (R4, R6b, R27). The result includes the road distance, segment count,
 entry/exit points, off-road distances and distance to the requested goal. Road
 travel records `road_started`, `road_finished` and `road_failed` journal events.
+Locally visible segments enter the client's travel graph as bidirectional
+`road_visibility` connections, and a completed follow or `travel_road_to`
+outcome promotes the traversed start-to-end points to a verified
+`road_following` connection with its actual length.
 
 The live baseline launches five disposable, race-matched characters from ten
 distinct innkeepers. Each character follows one of five road routes across an
@@ -669,7 +700,10 @@ Ashenvale. The scenario samples every character at 0.5-second intervals and
 verifies the off-road departure, road adherence through the middle of the
 trip, the off-road turn to the destination innkeeper, each zone transition,
 journal events, and saved database positions. It changes only level, health and
-power on the disposable characters, with no money or items (R28).
+power on the disposable characters, with no money or items (R28). It also
+verifies that each character's travel graph contains locally observed road
+segments and exactly one verified road-following connection matching the live
+traversed distance.
 
 ```sh
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_road_travel.py

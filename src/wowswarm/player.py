@@ -24,6 +24,7 @@ class PlayerAPI:
             character["position"] = client.position.rounded() if client.position else None
             character["map_id"] = client.map_id
             character["money"] = client.money
+            character["in_combat"] = bool(int(character.get("flags") or 0) & 0x00080000)
         # Capture this immediately after the character state above. Building
         # the rest of the snapshot can take long enough for a moving transport
         # to advance, which would make the two positions describe different
@@ -116,8 +117,14 @@ class PlayerAPI:
     async def turn(self, heading: float) -> dict:
         return await self._client.turn(heading)
 
+    async def target(self, guid: int | None) -> dict:
+        return await self._client.target(guid)
+
     async def attack(self, guid: int) -> dict:
         return await self._client.attack(guid)
+
+    async def stop_attack(self) -> dict:
+        return await self._client.stop_attack()
 
     async def cast(self, spell: int, guid: int | None = None) -> dict:
         return await self._client.cast(spell, guid)
