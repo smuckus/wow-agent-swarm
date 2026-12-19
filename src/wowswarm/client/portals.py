@@ -1,0 +1,296 @@
+"""Area-trigger portals and instance entrances.
+
+In 1.12.1, instance entrances and most world portals are client-side area
+trigger volumes from ``AreaTrigger.dbc``. The server enforces requirements and
+answers with ``SMSG_AREA_TRIGGER_MESSAGE`` on denial, or teleports the player
+(``SMSG_NEW_WORLD`` / ``MSG_MOVE_TELEPORT_ACK``) on success. Only triggers
+within a local radius of the character are exposed, and destination/requirement
+facts come from those server responses rather than a preloaded topology.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import struct
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+from wowswarm.client import packets
+
+
+@dataclass(frozen=True)
+class AreaTrigger:
+    id: int
+    map_id: int
+    x: float
+    y: float
+    z: float
+    radius: float
+    box_x: float = 0.0
+    box_y: float = 0.0
+    box_z: float = 0.0
+    box_orientation: float = 0.0
+
+    def contains(self, map_id: int, x: float, y: float, z: float, delta: float = 0.0) -> bool:
+        if map_id != self.map_id:
+            return False
+        if self.radius > 0:
+            reach = max(0.0, self.radius + delta)
+            return math.dist((x, y, z), (self.x, self.y, self.z)) <= reach
+        dx, dy = self._box_coordinates(x, y)
+        dz = z - self.z
+        return (
+            abs(dx) <= self.box_x / 2 + delta
+            and abs(dy) <= self.box_y / 2 + delta
+            and abs(dz) <= self.box_z / 2 + delta
+        )
+
+    def distance_to(self, map_id: int, x: float, y: float, z: float) -> float:
+        if map_id != self.map_id:
+            return math.inf
+        if self.radius > 0:
+            return max(0.0, math.dist((x, y, z), (self.x, self.y, self.z)) - self.radius)
+        dx, dy = self._box_coordinates(x, y)
+        dz = z - self.z
+        excess_x = max(0.0, abs(dx) - self.box_x / 2)
+        excess_y = max(0.0, abs(dy) - self.box_y / 2)
+        excess_z = max(0.0, abs(dz) - self.box_z / 2)
+        return math.sqrt(excess_x**2 + excess_y**2 + excess_z**2)
+
+    def _box_coordinates(self, x: float, y: float) -> tuple[float, float]:
+        rotation = 2 * math.pi - self.box_orientation
+        sin_val = math.sin(rotation)
+        cos_val = math.cos(rotation)
+        dx = x - self.x
+        dy = y - self.y
+        return (
+            dx * cos_val - dy * sin_val,
+            dy * cos_val + dx * sin_val,
+        )
+
+    def describe(self, map_id: int, x: float, y: float, z: float) -> dict:
+        distance = self.distance_to(map_id, x, y, z)
+        payload = {
+            "trigger": self.id,
+            "map_id": self.map_id,
+            "position": {"x": round(self.x, 2), "y": round(self.y, 2), "z": round(self.z, 2)},
+            "distance": round(distance, 2),
+            "inside": self.contains(map_id, x, y, z, 0.5),
+        }
+        if self.radius > 0:
+            payload["shape"] = "circle"
+            payload["radius"] = round(self.radius, 2)
+        else:
+            payload["shape"] = "box"
+            payload["box"] = {
+                "x": round(self.box_x, 2),
+                "y": round(self.box_y, 2),
+                "z": round(self.box_z, 2),
+                "orientation": round(self.box_orientation, 3),
+            }
+        return payload
+
+
+EMPTY_AREA_TRIGGER_CATALOG: dict[int, AreaTrigger] = {}
+
+
+def read_area_trigger_catalog(path: Path) -> dict[int, AreaTrigger]:
+    data = path.read_bytes()
+    magic, count, fields, size, string_size = struct.unpack_from("<4s4I", data)
+    strings_start = 20 + count * size
+    if (
+        magic != b"WDBC"
+        or fields < 10
+        or size != fields * 4
+        or strings_start + string_size != len(data)
+    ):
+        raise ValueError(f"expected a valid {path.name}")
+    triggers: dict[int, AreaTrigger] = {}
+    for index in range(count):
+        row = struct.unpack_from("<IIffffffff", data, 20 + index * size)
+        trigger_id = int(row[0])
+        if trigger_id:
+            triggers[trigger_id] = AreaTrigger(
+                id=trigger_id,
+                map_id=int(row[1]),
+                x=float(row[2]),
+                y=float(row[3]),
+                z=float(row[4]),
+                radius=float(row[5]),
+                box_x=float(row[6]),
+                box_y=float(row[7]),
+                box_z=float(row[8]),
+                box_orientation=float(row[9]),
+            )
+    return triggers
+
+
+def _dbc_path(filename: str, data_dir: str | None) -> Path | None:
+    root_text = data_dir or os.environ.get("WOWSWARM_DATA_DIR")
+    if not root_text:
+        return None
+    root = Path(root_text)
+    for relative in (
+        Path("mangosd/extracted-data/5875/dbc"),
+        Path("extracted-data/5875/dbc"),
+        Path("5875/dbc"),
+    ):
+        candidate = root / relative / filename
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+@lru_cache(maxsize=4)
+def _cached_area_triggers(path: str, mtime_ns: int) -> dict[int, AreaTrigger]:
+    del mtime_ns
+    try:
+        return read_area_trigger_catalog(Path(path))
+    except (OSError, ValueError, struct.error):
+        return EMPTY_AREA_TRIGGER_CATALOG
+
+
+def load_area_trigger_catalog(data_dir: str | None = None) -> dict[int, AreaTrigger]:
+    path = _dbc_path("AreaTrigger.dbc", data_dir)
+    if path is None:
+        return EMPTY_AREA_TRIGGER_CATALOG
+    resolved = path.resolve()
+    try:
+        mtime = resolved.stat().st_mtime_ns
+    except OSError:
+        return EMPTY_AREA_TRIGGER_CATALOG
+    return _cached_area_triggers(str(resolved), mtime)
+
+
+class PortalMixin:
+    def _init_portals(self) -> None:
+        self.last_area_trigger_message: dict | None = None
+
+    def _reset_portal_observations(self) -> None:
+        self.last_area_trigger_message = None
+
+    def _area_trigger_catalog(self) -> dict[int, AreaTrigger]:
+        return load_area_trigger_catalog(self.settings.data_dir)
+
+    def nearby_area_triggers(self, radius: float = 20.0) -> list[dict]:
+        """Return client-known area triggers whose volume is within ``radius``."""
+        if (
+            self.map_id is None
+            or self.position is None
+            or isinstance(radius, bool)
+            or not isinstance(radius, (int, float))
+            or not math.isfinite(radius)
+            or radius < 0
+        ):
+            return []
+        found = []
+        for trigger in self._area_trigger_catalog().values():
+            if trigger.map_id != self.map_id:
+                continue
+            distance = trigger.distance_to(
+                self.map_id, self.position.x, self.position.y, self.position.z
+            )
+            if distance <= radius:
+                found.append(
+                    trigger.describe(self.map_id, self.position.x, self.position.y, self.position.z)
+                )
+        found.sort(key=lambda row: (row["distance"], row["trigger"]))
+        return found
+
+    async def enter_area_trigger(self, trigger_id: int) -> dict:
+        """Enter a nearby area-trigger portal and observe denial or map change."""
+        async with self._actions:
+            if isinstance(trigger_id, bool) or not isinstance(trigger_id, int) or trigger_id <= 0:
+                return self._failure("enter_area_trigger", "invalid_trigger", trigger=trigger_id)
+            trigger = self._area_trigger_catalog().get(trigger_id)
+            if trigger is None:
+                return self._failure("enter_area_trigger", "unknown_trigger", trigger=trigger_id)
+            if self.conn is None:
+                return self._failure("enter_area_trigger", "not_connected", trigger=trigger_id)
+            if self.map_id is None or self.position is None:
+                return self._failure("enter_area_trigger", "no_position", trigger=trigger_id)
+            if not trigger.contains(
+                self.map_id, self.position.x, self.position.y, self.position.z, delta=0.5
+            ):
+                return self._failure("enter_area_trigger", "not_inside_trigger", trigger=trigger_id)
+
+            from_map = self.map_id
+            from_position = self.position.rounded()
+            self.journal.record(
+                "area_trigger_used",
+                trigger=trigger_id,
+                map_id=from_map,
+                position=from_position,
+            )
+            reply = await self._game_request(
+                "enter_area_trigger",
+                packets.CMSG_AREATRIGGER,
+                packets.area_trigger(trigger_id),
+                lambda packet: (
+                    packet.name == "SMSG_AREA_TRIGGER_MESSAGE"
+                    or packet.name == "SMSG_NEW_WORLD"
+                    or (
+                        packet.name == "MSG_MOVE_TELEPORT_ACK_Server"
+                        and packet.message.guid == self.guid
+                    )
+                ),
+                trigger=trigger_id,
+            )
+            if reply is None:
+                return self._failure("enter_area_trigger", "timeout", trigger=trigger_id)
+            if reply.name == "SMSG_AREA_TRIGGER_MESSAGE":
+                message = str(reply.message.message)
+                result = {
+                    "result": "denied",
+                    "reason": "requirement_not_met",
+                    "trigger": trigger_id,
+                    "from_map": from_map,
+                    "position": from_position,
+                    "message": message,
+                }
+                self.journal.record(
+                    "area_trigger_denied",
+                    trigger=trigger_id,
+                    from_map=from_map,
+                    position=from_position,
+                    message=message,
+                )
+                return result
+
+            if reply.name == "SMSG_NEW_WORLD" and self.guid is not None:
+                if self.conn is not None:
+                    await self.conn.drain()
+                await self.wait_until(
+                    lambda: self.objects.get(self.guid) is not None,
+                    timeout=5.0,
+                )
+            to_map = self.map_id
+            to_position = self.position.rounded() if self.position else None
+            result = {
+                "result": "traversed",
+                "trigger": trigger_id,
+                "from_map": from_map,
+                "from_position": from_position,
+                "to_map": to_map,
+                "position": to_position,
+            }
+            self.journal.record(
+                "portal_traversed",
+                trigger=trigger_id,
+                from_map=from_map,
+                to_map=to_map,
+                from_position=from_position,
+                position=to_position,
+            )
+            return result
+
+    def _on_SMSG_AREA_TRIGGER_MESSAGE(self, m) -> None:
+        message = str(m.message)
+        self.last_area_trigger_message = {
+            "message": message,
+            "map_id": self.map_id,
+            "position": self.position.rounded() if self.position else None,
+        }
+        self.journal.record("area_trigger_message", **self.last_area_trigger_message)

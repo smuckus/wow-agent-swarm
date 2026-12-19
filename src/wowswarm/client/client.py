@@ -43,6 +43,7 @@ from wowswarm.client.objects import (
     position_from_block,
 )
 from wowswarm.client.party import PartyMixin
+from wowswarm.client.portals import PortalMixin
 from wowswarm.client.professions import ProfessionMixin
 from wowswarm.client.quests import QuestMixin, questgiver_marker
 from wowswarm.client.readable import ReadableMixin
@@ -155,6 +156,7 @@ class HeadlessClient(
     QuestMixin,
     ReadableMixin,
     ProfessionMixin,
+    PortalMixin,
     MailMixin,
     PartyMixin,
     ItemMixin,
@@ -209,6 +211,7 @@ class HeadlessClient(
         self._init_quests()
         self._init_readable()
         self._init_professions()
+        self._init_portals()
         self._init_mail()
         self._init_party()
         self._reset_trainer_observations()
@@ -387,6 +390,7 @@ class HeadlessClient(
         self._reset_quest_observations()
         self._reset_readable_observations()
         self._reset_profession_observations()
+        self._reset_portal_observations()
         self._reset_mail_observations()
         self._reset_party_observations()
         self._reset_trainer_observations()

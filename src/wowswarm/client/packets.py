@@ -87,6 +87,7 @@ CMSG_QUESTGIVER_REQUEST_REWARD = 0x18C
 CMSG_QUESTGIVER_CHOOSE_REWARD = 0x18E
 CMSG_QUESTLOG_REMOVE_QUEST = 0x194
 CMSG_GAMEOBJ_USE = 0x0B1
+CMSG_AREATRIGGER = 0x0B4
 CMSG_SEND_MAIL = 0x238
 CMSG_GET_MAIL_LIST = 0x23A
 CMSG_ITEM_TEXT_QUERY = 0x243
@@ -346,6 +347,10 @@ def item_query(entry: int, guid: int) -> bytes:
 
 def gameobject_query(entry: int, guid: int) -> bytes:
     return struct.pack("<IQ", entry, guid)
+
+
+def area_trigger(trigger_id: int) -> bytes:
+    return struct.pack("<I", trigger_id)
 
 
 def page_text_query(page_id: int, guid: int) -> bytes:

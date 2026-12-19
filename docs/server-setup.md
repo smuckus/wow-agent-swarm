@@ -179,6 +179,17 @@ WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_all_professions.py
 ```
 
+The portal scenario verifies the Stormwind Stockades entrance and exit area
+triggers. An under-level disposable character is denied with the server's
+level-15 message; a qualified character walks from a Stormwind street to the
+entrance, enters map 34, walks to the exit trigger, and returns to map 0. The
+test checks the character's position, map, trigger observations and saved
+database rows at each transition and changes no money or items.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_portals.py
+```
+
 The road baseline also uses `--long-scenarios` because its five characters follow
 five distinct adjacent-zone routes of up to roughly 5,200 yards, each starting
 and ending at a different innkeeper. See `docs/headless-client.md` for its
