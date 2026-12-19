@@ -50,6 +50,7 @@ from wowswarm.client.readable import ReadableMixin
 from wowswarm.client.talents import TalentMixin
 from wowswarm.client.trainer import TrainerMixin
 from wowswarm.client.transports import TransportMixin
+from wowswarm.client.travel_graph import TravelKnowledgeMixin
 from wowswarm.client.world import Packet, WorldConnection
 from wowswarm.config import ServerSettings
 from wowswarm.navigation import NavigationError, Navigator
@@ -167,6 +168,7 @@ class HeadlessClient(
     TalentMixin,
     AuctionMixin,
     FlightMixin,
+    TravelKnowledgeMixin,
 ):
     def __init__(
         self,
@@ -174,11 +176,13 @@ class HeadlessClient(
         account: str,
         password: str,
         journal_path: str | Path | None = None,
+        travel_knowledge_path: str | Path | None = None,
     ) -> None:
         self.settings = settings
         self.account = account
         self.password = password
         self.journal = Journal(journal_path)
+        self._init_travel_graph(travel_knowledge_path)
         self.navigator = Navigator(settings.navigation_url) if settings.navigation_url else None
         self.road_book = RoadBook(settings.data_dir)
         self.objects = ObjectManager()
@@ -391,6 +395,7 @@ class HeadlessClient(
         self._speed_changed.clear()
         self._carried_self_fields = None
         self._vendor_inventory = None
+        self._reset_travel_runtime_context()
         self._reset_gameplay_observations()
         self._reset_quest_observations()
         self._reset_readable_observations()
@@ -709,6 +714,8 @@ class HeadlessClient(
     def _on_MSG_MOVE_TELEPORT_ACK_Server(self, m) -> None:
         if m.guid != self.guid:
             return
+        from_map = self.map_id
+        from_position = self.position.rounded() if self.position is not None else None
         p = m.info.position
         self.position = Position(p.x, p.y, p.z, m.info.orientation)
         self._move_interrupted = True
@@ -718,8 +725,11 @@ class HeadlessClient(
             packets.teleport_ack(packets.pack_guid(self.guid), m.movement_counter, self._ms()),
         )
         self.journal.record("teleported", map=self.map_id, position=self.position.rounded())
+        self._travel_on_teleport(from_map, from_position, self.map_id, self.position.rounded())
 
     def _on_SMSG_NEW_WORLD(self, m) -> None:
+        from_map = self.map_id
+        from_position = self.position.rounded() if self.position is not None else None
         raw_position = Position(m.position.x, m.position.y, m.position.z, m.orientation)
         self.map_id = m.map.value
         self.position = raw_position
@@ -755,6 +765,7 @@ class HeadlessClient(
                     pending_transport=pending.get("transport") if pending else None,
                 )
         self.journal.record("teleported", **teleported)
+        self._travel_on_teleport(from_map, from_position, self.map_id, self.position.rounded())
 
     def _on_SMSG_TRIGGER_CINEMATIC(self, m) -> None:
         # A new character's first login plays the intro cinematic, and the server moves

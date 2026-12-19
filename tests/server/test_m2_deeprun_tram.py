@@ -812,6 +812,21 @@ def test_ironforge_to_stormwind_innkeepers_by_deeprun_tram(world, query, saveall
             start_npc["guid"],
             destination_npc["guid"],
         ]
+        tram_connections = [
+            connection
+            for connection in player.travel_graph(mode="tram")["connections"]
+            if connection["source"].get("transport_entry") == TRAM_ENTRY
+            and connection["status"] == "verified"
+        ]
+        assert len(tram_connections) == 1, tram_connections
+        tram = tram_connections[0]
+        assert tram["destination"]["map_id"] == TRAM_MAP
+        assert tram["schedules"]["period_ms"] == schedule.period_ms
+        assert tram["schedules"]["observed_seconds"] > 50.0
+        assert {"transport_observed", "transport_departed", "transport_stopped"} <= {
+            evidence["event"] for evidence in tram["evidence"]
+        }
+        assert tram["confidence"] == 1.0 and tram["directionality"] == "directed"
         assert not player.events(("unparsed", "client_error"))
 
         return {

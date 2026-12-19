@@ -1258,6 +1258,21 @@ def test_menethil_to_auberdine_innkeepers_by_ship(world, query, saveall, transpo
             start_npc["guid"],
             destination_npc["guid"],
         ]
+        boat_connections = [
+            connection
+            for connection in player.travel_graph(mode="boat")["connections"]
+            if connection["source"].get("transport_entry") == TRANSPORT_ENTRY
+            and connection["status"] == "verified"
+        ]
+        assert len(boat_connections) == 1, boat_connections
+        boat = boat_connections[0]
+        assert boat["destination"]["map_id"] == AUBERDINE_MAP
+        assert boat["schedules"]["period_ms"] == server_period
+        assert boat["schedules"]["observed_seconds"] > 40.0
+        assert {"transport_observed", "transport_departed", "transport_stopped"} <= {
+            evidence["event"] for evidence in boat["evidence"]
+        }
+        assert boat["confidence"] == 1.0 and boat["directionality"] == "directed"
         assert not player.events(("unparsed", "client_error"))
 
         return {

@@ -51,6 +51,7 @@ class BindingMixin:
             "position": _rounded_position(m.position),
         }
         self.journal.record("bindpoint", **deepcopy(self.home))
+        self._travel_on_player_bound(deepcopy(self.home))
 
     def _on_SMSG_PLAYERBOUND(self, m) -> None:
         binder = guid_text(int(m.guid))
@@ -66,6 +67,7 @@ class BindingMixin:
         self.home["area_id"] = area_id
         self.home["binder"] = binder
         self.journal.record("player_bound", binder=binder, area=area, area_id=area_id)
+        self._travel_on_player_bound(deepcopy(self.home))
 
     async def bind_home(self, innkeeper: int) -> dict:
         """Bind this character at a visible, living innkeeper within 5 yards."""
@@ -94,4 +96,5 @@ class BindingMixin:
             self.home["area_id"] = int(getattr(reply.message.area, "value", 0))
             home = deepcopy(self.home)
             self.journal.record("home_bound", **deepcopy(home))
+            self._travel_on_player_bound(deepcopy(home))
             return {"result": "bound", **home}

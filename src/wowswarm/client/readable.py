@@ -44,6 +44,7 @@ class ReadableMixin:
         page_id = self._template_page_id(info)
         if page_id > 0:
             self._known_page_ids.add(page_id)
+        self._travel_on_gameobject_template(entry, info, message.name1)
 
     @staticmethod
     def _template_page_id(info: dict) -> int:
@@ -213,5 +214,7 @@ class ReadableMixin:
                 self.readable["name"] = obj.name
             self.readable.update(page)
             self.journal.record("page_text", **self.readable)
+            self._travel_on_readable_page(page, source=self.readable)
         else:
             self.journal.record("page_text", **page)
+            self._travel_on_readable_page(page)

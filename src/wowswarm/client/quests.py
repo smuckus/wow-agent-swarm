@@ -599,6 +599,7 @@ class QuestMixin:
         for q in data.get("quests", data.get("quest_items", [])):
             self.quests.setdefault(q["quest_id"], {}).update(q)
         self.journal.record("dialog", dialog=copy.deepcopy(self.dialog))
+        self._travel_on_dialog(copy.deepcopy(self.dialog))
 
     def _on_SMSG_GOSSIP_MESSAGE(self, m):
         self._set_dialog("gossip", m)
@@ -609,6 +610,7 @@ class QuestMixin:
     def _on_SMSG_NPC_TEXT_UPDATE(self, m):
         self.npc_texts[m.text_id] = observation(m.texts)
         self.journal.record("npc_text", text_id=m.text_id, texts=observation(m.texts))
+        self._travel_on_npc_text(int(m.text_id), self.npc_texts[m.text_id])
 
     def _on_SMSG_QUESTGIVER_QUEST_LIST(self, m):
         self._set_dialog("quest_list", m)

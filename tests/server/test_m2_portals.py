@@ -255,6 +255,15 @@ def test_stockades_portal_requirement_and_round_trip(world, eventually, saveall,
             (0, INSTANCE_MAP),
             (INSTANCE_MAP, 0),
         ]
+        high_entrance = high_player.travel_connection(f"portal:{ENTRANCE_TRIGGER}")
+        high_exit = high_player.travel_connection(f"portal:{EXIT_TRIGGER}")
+        assert high_entrance is not None and high_entrance["status"] == "verified"
+        assert high_entrance["destination"]["map_id"] == INSTANCE_MAP
+        assert high_entrance["destination"]["known"] == "position"
+        assert high_exit is not None and high_exit["status"] == "verified"
+        assert high_exit["destination"]["map_id"] == 0
+        assert high_entrance["outcomes"][-1]["result"] == "traversed"
+        assert high_exit["outcomes"][-1]["result"] == "traversed"
         assert not high_player.events(("unparsed", "client_error"))
 
         # Under-level character inside the entrance volume: the server must refuse
@@ -279,6 +288,12 @@ def test_stockades_portal_requirement_and_round_trip(world, eventually, saveall,
             "area_trigger_denied",
         ]
         assert not low_player.events(("portal_traversed",))
+        low_portal = low_player.travel_connection(f"portal:{ENTRANCE_TRIGGER}")
+        assert low_portal is not None
+        assert low_portal["status"] == "blocked"
+        assert low_portal["requirements"]["level"] == REQUIRED_LEVEL
+        assert low_portal["known_endpoints"]["destination"] == "missing"
+        assert low_portal["outcomes"][-1]["result"] == "denied"
         assert not low_player.events(("unparsed", "client_error"))
 
         return {
