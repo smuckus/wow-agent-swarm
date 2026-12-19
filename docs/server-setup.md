@@ -203,6 +203,20 @@ and the disposable character is removed at teardown under R28.
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_transports.py
 ```
 
+The Deeprun Tram scenario starts at Ironforge's Innkeeper Firebrew, walks to
+the tram entrance, enters map `369`, waits for Subway entry `176081` at the
+south station, boards and rides through the tunnel to Stormwind, then exits to
+map `0`, reaches Innkeeper Allison and binds home there. It reconstructs the
+car motion from `TransportAnimation.dbc`, continuously compares client and
+saved server positions across the 143.333-second cycle, validates the tunnel
+depth and full north-south travel, and leaves both the final character row and
+the destination home bind on the disposable test character. No money or items
+are changed and the temporary account is removed at teardown under R28.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_deeprun_tram.py
+```
+
 The road baseline also uses `--long-scenarios` because its five characters follow
 five distinct adjacent-zone routes of up to roughly 5,200 yards, each starting
 and ending at a different innkeeper. See `docs/headless-client.md` for its
