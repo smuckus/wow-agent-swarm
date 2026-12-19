@@ -26,6 +26,7 @@ A successful agent starts with only the controls and knowledge a new player has,
 
   - character sheet, equipment, inventory, item use (including quest items) and item stats;
   - spellbook, costs, cooldowns and usable abilities;
+  - active buffs and debuffs on the character and visible units (identity, remaining duration when known, stacks and removal);
   - quests, full dialog, offers, rewards and quest log;
   - vendors (stock, purchase, sale, buyback and repair);
   - trainers (offers, costs, requirements and training);
@@ -156,7 +157,7 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 
 ### Phase 1: Player-equivalent interface and scripted baselines
 
-**Build:** the client and policy API surface required by R6, R6b, R5b and R25a, including services, dialogs, equipment, inventory, item use in and out of combat (including quest items), trainers, talents and talent points, vendors, repair, mailboxes, visible players and /say history, party invites, social events, auction house, road visibility and following, travel signs and NPC directions, flight paths, boats, zeppelins and trams, portals, hearthstones and innkeepers, professions and recipes, gathering, maps, navigation, discovered travel connections, ordered live observation events, state-versioned snapshots, generic condition evaluation, structured errors and the event journal. Include the read-only 1.12.1 game manual (R6a).
+**Build:** the client and policy API surface required by R6, R6b, R5b and R25a, including services, dialogs, equipment, inventory, item use in and out of combat (including quest items), active buff and debuff observations, trainers, talents and talent points, vendors, repair, mailboxes, visible players and /say history, party invites, social events, auction house, road visibility and following, travel signs and NPC directions, flight paths, boats, zeppelins and trams, portals, hearthstones and innkeepers, professions and recipes, gathering, maps, navigation, discovered travel connections, ordered live observation events, state-versioned snapshots, generic condition evaluation, structured errors and the event journal. Include the read-only 1.12.1 game manual (R6a).
 
 **Exit gate:** hand-written Tier 1 policies, with no LLM, reliably:
 
@@ -164,6 +165,7 @@ Advance only when a phase's exit gate passes. If a gate fails, fix the interface
 - see and follow a visible road through junctions and zone transitions without prior knowledge of its destination, using it to reach and discover the next settlement;
 - pull and fight single targets, retreat from bad pulls, rest and recover;
 - use items in and out of combat, including consumables and quest items;
+- apply and maintain a buff, observe its expiration or removal, and recognize and respond to an active hostile debuff;
 - buy, sell, repair, manage inventory and equipment, train abilities, and spend a talent point;
 - use mailboxes and the auction house end to end;
 - discover road, flight, scheduled transport and portal connections from in-world signs, NPC directions, flight masters, docks, observed transports and portals, and record each connection with its source rather than using seeded route data;
