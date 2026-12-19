@@ -156,6 +156,8 @@ Use these selectors with the same command:
 | Vendor purchase, sale, and buyback | `tests/server/test_m2_vendor.py` |
 | Mailbox delivery and read | `tests/server/test_m2_mail.py::test_text_mail_is_delivered_read_and_deleted` |
 | Readable landmarks | `tests/server/test_m2_readable_objects.py` with `--long-scenarios` |
+| Hearthstone bind and teleport | `tests/server/test_m2_hearthstone.py` |
+| Discovered flight to Sentinel Hill | `tests/server/test_m2_flight_paths.py` with `--long-scenarios` |
 | Professions and crafting | `tests/server/test_m2_professions.py` with `--long-scenarios` |
 | Stockades portal traversal | `tests/server/test_m2_portals.py` with `--long-scenarios` |
 | Menethil to Auberdine by ship | `tests/server/test_m2_transports.py` with `--long-scenarios` |
