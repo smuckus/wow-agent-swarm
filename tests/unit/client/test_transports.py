@@ -13,10 +13,14 @@ from wowswarm.client.objects import GAMEOBJECT_TYPE_ID, F, Position, WorldObject
 from wowswarm.client.transports import (
     TaxiPathNode,
     _catmull_eval,
+    build_elevator_schedule,
     build_transport_schedule,
+    load_elevator_schedule,
     load_taxi_path_nodes,
+    load_transport_animations,
     load_transport_schedule,
     read_taxi_path_nodes,
+    read_transport_animations,
 )
 from wowswarm.config import ServerSettings
 from wowswarm.player import PlayerAPI
@@ -33,7 +37,7 @@ def pack_path_nodes(rows):
 
 def write_transport_dbc(root):
     dbc = root / "mangosd/extracted-data/5875/dbc"
-    dbc.mkdir(parents=True)
+    dbc.mkdir(parents=True, exist_ok=True)
     rows = []
     route = [
         (0, 0, 0.0, 0.0, 0.0, 0, 0),
@@ -56,6 +60,44 @@ def write_transport_dbc(root):
     path = dbc / "TaxiPathNode.dbc"
     path.write_bytes(pack_path_nodes(rows))
     return dbc
+
+
+def float_bits(value):
+    return struct.unpack("<I", struct.pack("<f", value))[0]
+
+
+def pack_transport_animations(rows):
+    fields = 7
+    packed = b"".join(
+        struct.pack(
+            "<7I",
+            index,
+            entry,
+            time_ms,
+            float_bits(x),
+            float_bits(y),
+            float_bits(z),
+            162,
+        )
+        for index, (entry, time_ms, x, y, z) in enumerate(rows)
+    )
+    return struct.pack("<4s4I", b"WDBC", len(rows), fields, fields * 4, 0) + packed
+
+
+def write_transport_animation_dbc(root):
+    dbc = root / "mangosd/extracted-data/5875/dbc"
+    dbc.mkdir(parents=True, exist_ok=True)
+    rows = [
+        (905, 0, 0.0, 0.0, 0.0),
+        (905, 1000, 0.0, 0.0, 0.0),
+        (905, 5000, 100.0, 0.0, 0.0),
+        (905, 7000, 100.0, 0.0, 0.0),
+        (905, 11000, 0.0, 0.0, 0.0),
+        (905, 15000, 0.0, 0.0, 0.0),
+    ]
+    path = dbc / "TransportAnimation.dbc"
+    path.write_bytes(pack_transport_animations(rows))
+    return path
 
 
 def transport_client(tmp_path):
@@ -123,6 +165,97 @@ def test_taxi_path_node_catalog_builds_stops_and_map_legs(tmp_path):
     next_stop = schedule.next_stop(schedule.stops[0].depart_ms + 1)
     assert next_stop is not None and next_stop["map_id"] == 1
     assert next_stop["wait_ms"] > 0
+
+
+def test_transport_animation_catalog_builds_rotated_periodic_tram(tmp_path):
+    path = write_transport_animation_dbc(tmp_path)
+    catalog = read_transport_animations(path)
+    assert set(catalog) == {905}
+    assert [node.time_ms for node in catalog[905]] == [0, 1000, 5000, 7000, 11000, 15000]
+    assert load_transport_animations(str(tmp_path)) == catalog
+
+    origin = (10.0, 20.0, 30.0)
+    orientation = math.pi / 2.0
+    rotation = (0.0, 0.0, math.sqrt(0.5), math.sqrt(0.5))
+    schedule = build_elevator_schedule(905, 369, origin, orientation, rotation, catalog[905])
+    assert schedule is not None and schedule.period_ms == 15000
+    loaded = load_elevator_schedule(905, 369, origin, orientation, rotation, str(tmp_path))
+    assert loaded is not None and loaded.period_ms == schedule.period_ms
+    assert [(row.node_index, row.arrive_ms, row.depart_ms) for row in schedule.stops] == [
+        (2, 5000, 7000),
+        (0, 11000, 16000),
+    ]
+    assert schedule.stops[1].y == pytest.approx(20.0)
+    assert schedule.stops[0].y == pytest.approx(120.0)
+
+    docked = schedule.state_at_phase(14000)
+    assert docked is not None and docked.stopped
+    assert (docked.x, docked.y, docked.z) == pytest.approx(origin)
+    halfway = schedule.state_at_phase(3000)
+    assert halfway is not None and not halfway.stopped
+    assert (halfway.x, halfway.y, halfway.z) == pytest.approx((10.0, 70.0, 30.0))
+    far = schedule.state_at_phase(6000)
+    assert far is not None and far.stopped
+    assert (far.x, far.y, far.z) == pytest.approx((10.0, 120.0, 30.0))
+
+    approaching = schedule.next_stop(1500)
+    assert approaching is not None
+    assert approaching["docked"] is False and approaching["wait_ms"] == 3500
+    waiting_far = schedule.next_stop(6000)
+    assert waiting_far is not None
+    assert waiting_far["docked"] is True and waiting_far["remaining_ms"] == 1000
+    waiting_origin = schedule.next_stop(14000)
+    assert waiting_origin is not None
+    assert waiting_origin["docked"] is True and waiting_origin["remaining_ms"] == 2000
+
+
+def test_observe_and_board_elevator_transport_from_animation_progress(tmp_path):
+    write_transport_dbc(tmp_path)
+    write_transport_animation_dbc(tmp_path)
+    client = transport_client(tmp_path)
+    client.map_id = 369
+    rotation = (0.0, 0.0, math.sqrt(0.5), math.sqrt(0.5))
+    fields = {
+        F.OBJECT_ENTRY: 905,
+        GAMEOBJECT_TYPE_ID: 11,
+        int(F.GAME_OBJECT_ROTATION) + 2: float_bits(rotation[2]),
+        int(F.GAME_OBJECT_ROTATION) + 3: float_bits(rotation[3]),
+    }
+    obj = WorldObject(
+        0x6000000000000001,
+        "gameobject",
+        fields,
+        position=Position(10.0, 20.0, 30.0, math.pi / 2.0),
+        transport_progress_ms=0,
+        transport_progress_at=time.monotonic(),
+    )
+    client.objects.objects[obj.guid] = obj
+    client._gameobject_info[905] = {"type": 11, "raw_data": []}
+    client.position = Position(10.0, 20.0, 17.8, 0.0)
+
+    async def scenario():
+        observed = await client.observe_transports()
+        assert len(observed) == 1
+        row = observed[0]
+        assert row["entry"] == 905 and row["map_id"] == 369
+        assert row["stopped"] is True
+        assert row["next_stop"]["remaining_ms"] > 0
+        assert client.journal.query(["transport_observed"])[-1]["source"] == "gameobject_update"
+
+        deck = await client.transport_point(obj.guid, 0.0, 0.0, -12.2)
+        assert deck is not None
+        assert deck["position"] == {"x": 10.0, "y": 20.0, "z": 17.8}
+        boarded = await client.board_transport(obj.guid)
+        assert boarded["result"] == "boarded"
+        assert boarded["local_position"]["z"] == pytest.approx(-12.2)
+        opcode, body = client.sent[-1]
+        assert opcode == packets.MSG_MOVE_HEARTBEAT
+        movement = packets.MovementInfo.unpack(body)
+        assert movement.flags & packets.MOVEFLAG_ONTRANSPORT
+        assert movement.transport_guid == obj.guid
+        assert movement.transport_z == pytest.approx(-12.2)
+
+    asyncio.run(scenario())
 
 
 def test_moving_schedule_interpolates_the_current_spline_segment():

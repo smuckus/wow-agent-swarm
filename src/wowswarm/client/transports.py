@@ -1,17 +1,20 @@
-"""Scheduled boats, zeppelins and other moving transports.
+"""Scheduled boats, zeppelins, trams and other moving transports.
 
-In 1.12.1 the server creates transport game objects with ``UPDATEFLAG_TRANSPORT``
-and sends their path progress in the movement block. The client reconstructs the
-transport's current position, stops and map changes from the local ``TaxiPathNode``
-DBC and the transport's game-object template fields. Boarding is done exactly as
-a player does it: the character stands at a docking point and sends a movement
-packet with ``MOVEFLAG_ONTRANSPORT``, the full transport GUID and a local deck
-offset. The server then moves the passenger with the transport.
+In 1.12.1 the server creates moving transport game objects with
+``UPDATEFLAG_TRANSPORT`` and sends their path progress in the movement block.
+Boats and zeppelins reconstruct their route from the local ``TaxiPathNode`` DBC
+and the game-object template fields. Trams, elevators and similar type-11
+transports reconstruct their local animation from ``TransportAnimation``. In
+both cases boarding is done exactly as a player does it: the character stands
+at a station and sends a movement packet with ``MOVEFLAG_ONTRANSPORT``, the full
+transport GUID and a local deck offset. The server then moves the passenger
+with the transport.
 """
 
 from __future__ import annotations
 
 import asyncio
+import bisect
 import copy
 import math
 import os
@@ -23,10 +26,15 @@ from pathlib import Path
 
 from wowswarm.client import packets
 from wowswarm.client.gameplay import guid_text
-from wowswarm.client.objects import Position
+from wowswarm.client.objects import F, Position, as_float
 
 TWO_PI = 2.0 * math.pi
+ELEVATOR_TRANSPORT_GAMEOBJECT_TYPE = 11
 TRANSPORT_GAMEOBJECT_TYPE = 15
+TRANSPORT_GAMEOBJECT_TYPES = {
+    ELEVATOR_TRANSPORT_GAMEOBJECT_TYPE,
+    TRANSPORT_GAMEOBJECT_TYPE,
+}
 TRANSPORT_STOP_FLAG = 0x02
 TRANSPORT_PASSENGER_RANGE = 65.0
 TRANSPORT_POLL_INTERVAL_S = 0.25
@@ -221,6 +229,151 @@ class TransportSchedule:
                     "docked": docked,
                 }
         return best
+
+
+@dataclass(frozen=True)
+class TransportAnimationNode:
+    id: int
+    transport_entry: int
+    time_ms: int
+    x: float
+    y: float
+    z: float
+    movement_id: int
+
+
+@dataclass(frozen=True)
+class ElevatorAnimationSample:
+    time_ms: int
+    x: float
+    y: float
+    z: float
+
+
+@dataclass
+class ElevatorTransportSchedule:
+    """One periodic type-11 transport, already placed in its spawn frame."""
+
+    entry: int
+    map_id: int
+    period_ms: int
+    orientation: float
+    samples: tuple[ElevatorAnimationSample, ...]
+    stops: tuple[TransportStop, ...]
+
+    def phase_at(self, progress_ms: int, observed_at: float, now: float | None = None) -> float:
+        elapsed_ms = max(0.0, (time.monotonic() if now is None else now) - observed_at) * 1000.0
+        return (float(progress_ms) + elapsed_ms) % float(self.period_ms)
+
+    @staticmethod
+    def _stop_window(stop: TransportStop, phase_ms: float, period_ms: int):
+        duration = stop.depart_ms - stop.arrive_ms
+        cycle = math.floor((phase_ms - stop.arrive_ms) / period_ms)
+        for candidate in (cycle, cycle + 1):
+            start = stop.arrive_ms + candidate * period_ms
+            end = start + duration
+            if start <= phase_ms < end:
+                return start, end, True
+            if start >= phase_ms:
+                return start, end, False
+        return None
+
+    def _docked_stop(self, phase_ms: float) -> tuple[TransportStop, int, int] | None:
+        for stop in self.stops:
+            window = self._stop_window(stop, phase_ms, self.period_ms)
+            if window is not None and window[2]:
+                return stop, window[0], window[1]
+        return None
+
+    def _current_stop_node(self, phase_ms: float) -> int:
+        best: tuple[int, int] | None = None
+        for stop in self.stops:
+            duration = stop.depart_ms - stop.arrive_ms
+            base_depart = stop.arrive_ms + duration
+            cycle = math.floor((phase_ms - base_depart) / self.period_ms)
+            for candidate in (cycle - 1, cycle, cycle + 1):
+                departure = base_depart + candidate * self.period_ms
+                if departure <= phase_ms and (best is None or departure > best[0]):
+                    best = (departure, stop.node_index)
+        return best[1] if best is not None else (self.stops[0].node_index if self.stops else 0)
+
+    def state_at_phase(self, phase_ms: float) -> TransportState | None:
+        if self.period_ms <= 0 or not self.samples:
+            return None
+        phase = float(phase_ms) % float(self.period_ms)
+        docked = self._docked_stop(phase)
+        if docked is not None:
+            stop = docked[0]
+            return TransportState(
+                map_id=self.map_id,
+                x=stop.x,
+                y=stop.y,
+                z=stop.z,
+                orientation=self.orientation,
+                stopped=True,
+                phase_ms=phase,
+                node_index=stop.node_index,
+            )
+
+        times = [sample.time_ms for sample in self.samples]
+        index = bisect.bisect_left(times, phase)
+        if index <= 0:
+            sample = self.samples[0]
+            x, y, z = sample.x, sample.y, sample.z
+        else:
+            previous = self.samples[index - 1]
+            if index >= len(self.samples):
+                next_sample = previous
+                index = len(self.samples)
+            else:
+                next_sample = self.samples[index]
+            span = next_sample.time_ms - previous.time_ms
+            fraction = 0.0 if span <= 0 else min(1.0, max(0.0, (phase - previous.time_ms) / span))
+            x = previous.x + (next_sample.x - previous.x) * fraction
+            y = previous.y + (next_sample.y - previous.y) * fraction
+            z = previous.z + (next_sample.z - previous.z) * fraction
+        return TransportState(
+            map_id=self.map_id,
+            x=x,
+            y=y,
+            z=z,
+            orientation=self.orientation,
+            stopped=False,
+            phase_ms=phase,
+            node_index=self._current_stop_node(phase),
+        )
+
+    def next_stop(self, phase_ms: float, map_id: int | None = None) -> dict | None:
+        if not self.stops or (map_id is not None and map_id != self.map_id):
+            return None
+        phase = float(phase_ms) % float(self.period_ms)
+        best: dict | None = None
+        for stop in self.stops:
+            window = self._stop_window(stop, phase, self.period_ms)
+            if window is None:
+                continue
+            start, end, docked = window
+            wait_ms = 0.0 if docked else max(0.0, start - phase)
+            if best is not None and wait_ms >= best["wait_ms"]:
+                continue
+            best = {
+                "node_index": stop.node_index,
+                "map_id": stop.map_id,
+                "position": {
+                    "x": round(stop.x, 2),
+                    "y": round(stop.y, 2),
+                    "z": round(stop.z, 2),
+                },
+                "arrive_ms": stop.arrive_ms,
+                "depart_ms": stop.depart_ms,
+                "wait_ms": int(round(wait_ms)),
+                "docked": docked,
+                "remaining_ms": int(round(max(0.0, end - phase))) if docked else 0,
+            }
+        return best
+
+
+TransportScheduleLike = TransportSchedule | ElevatorTransportSchedule
 
 
 def _normalize_angle(angle: float) -> float:
@@ -472,6 +625,148 @@ def build_transport_schedule(
     )
 
 
+def _elevator_local_to_world(
+    origin: tuple[float, float, float],
+    rotation: tuple[float, float, float, float],
+    local: tuple[float, float, float],
+) -> tuple[float, float, float]:
+    """Apply VMaNGOS's type-11 spawn rotation and historical Y sign flip."""
+    qx, qy, qz, qw = rotation
+    magnitude = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+    if magnitude <= 1e-12:
+        return (origin[0] + local[0], origin[1] + local[1], origin[2] + local[2])
+    qx, qy, qz, qw = qx / magnitude, qy / magnitude, qz / magnitude, qw / magnitude
+    xx = 2.0 * qx * qx
+    xy = 2.0 * qx * qy
+    xz = 2.0 * qx * qz
+    xw = 2.0 * qx * qw
+    yy = 2.0 * qy * qy
+    yz = 2.0 * qy * qz
+    yw = 2.0 * qy * qw
+    zz = 2.0 * qz * qz
+    zw = 2.0 * qz * qw
+    m00, m01, m02 = 1.0 - yy - zz, xy - zw, xz + yw
+    m10, m11, m12 = xy + zw, 1.0 - xx - zz, yz - xw
+    m20, m21, m22 = xz - yw, yz + xw, 1.0 - xx - yy
+    vx, vy, vz = local
+    # G3D's Vector3 * Matrix3 is Matrix3.transpose() * Vector3.
+    world_x = vx * m00 + vy * m10 + vz * m20
+    world_y = -(vx * m01 + vy * m11 + vz * m21)
+    world_z = vx * m02 + vy * m12 + vz * m22
+    return origin[0] + world_x, origin[1] + world_y, origin[2] + world_z
+
+
+def build_elevator_schedule(
+    entry: int,
+    map_id: int,
+    origin: tuple[float, float, float],
+    orientation: float,
+    rotation: tuple[float, float, float, float],
+    animation_nodes: tuple[TransportAnimationNode, ...],
+) -> ElevatorTransportSchedule | None:
+    if not animation_nodes:
+        return None
+    by_time = {node.time_ms: node for node in animation_nodes}
+    nodes = tuple(sorted(by_time.values(), key=lambda node: node.time_ms))
+    period_ms = nodes[-1].time_ms
+    if period_ms <= 0:
+        return None
+    samples = tuple(
+        ElevatorAnimationSample(
+            node.time_ms, *_elevator_local_to_world(origin, rotation, (node.x, node.y, node.z))
+        )
+        for node in nodes
+    )
+
+    runs: list[tuple[int, int]] = []
+    start = 0
+    for index in range(1, len(nodes)):
+        previous = (nodes[index - 1].x, nodes[index - 1].y, nodes[index - 1].z)
+        current = (nodes[index].x, nodes[index].y, nodes[index].z)
+        if current != previous:
+            runs.append((start, index - 1))
+            start = index
+    runs.append((start, len(nodes) - 1))
+
+    stops: list[TransportStop] = []
+
+    def add_stop(first_index: int, arrive_ms: int, duration_ms: int) -> None:
+        node = nodes[first_index]
+        x, y, z = _elevator_local_to_world(origin, rotation, (node.x, node.y, node.z))
+        stops.append(
+            TransportStop(
+                node_index=first_index,
+                map_id=map_id,
+                x=x,
+                y=y,
+                z=z,
+                orientation=orientation,
+                arrive_ms=int(arrive_ms),
+                depart_ms=int(arrive_ms + duration_ms),
+            )
+        )
+
+    first_start, first_end = runs[0]
+    last_start, last_end = runs[-1]
+    first_pos = (nodes[first_start].x, nodes[first_start].y, nodes[first_start].z)
+    last_pos = (nodes[last_start].x, nodes[last_start].y, nodes[last_start].z)
+    if first_pos == last_pos and (first_end > first_start or last_end > last_start):
+        arrive_ms = nodes[last_start].time_ms
+        end_ms = nodes[first_end].time_ms
+        add_stop(first_start, arrive_ms, period_ms - arrive_ms + end_ms)
+    else:
+        if first_end > first_start:
+            add_stop(first_start, nodes[first_start].time_ms, nodes[first_end].time_ms)
+        if last_end > last_start:
+            add_stop(
+                last_start,
+                nodes[last_start].time_ms,
+                nodes[last_end].time_ms - nodes[last_start].time_ms,
+            )
+    for run_start, run_end in runs[1:-1]:
+        if run_end > run_start:
+            add_stop(
+                run_start,
+                nodes[run_start].time_ms,
+                nodes[run_end].time_ms - nodes[run_start].time_ms,
+            )
+    stops.sort(key=lambda stop: stop.arrive_ms)
+    return ElevatorTransportSchedule(
+        entry=entry,
+        map_id=map_id,
+        period_ms=period_ms,
+        orientation=orientation,
+        samples=samples,
+        stops=tuple(stops),
+    )
+
+
+def read_transport_animations(path: Path) -> dict[int, tuple[TransportAnimationNode, ...]]:
+    data = path.read_bytes()
+    magic, count, fields, size, string_size = struct.unpack_from("<4s4I", data)
+    strings_start = 20 + count * size
+    if magic != b"WDBC" or fields < 7 or size < 28 or strings_start + string_size != len(data):
+        raise ValueError(f"expected a valid {path.name}")
+    by_entry: dict[int, list[TransportAnimationNode]] = {}
+    for index in range(count):
+        row = struct.unpack_from("<7I", data, 20 + index * size)
+        node = TransportAnimationNode(
+            id=int(row[0]),
+            transport_entry=int(row[1]),
+            time_ms=int(row[2]),
+            x=as_float(row[3]),
+            y=as_float(row[4]),
+            z=as_float(row[5]),
+            movement_id=int(row[6]),
+        )
+        if node.transport_entry:
+            by_entry.setdefault(node.transport_entry, []).append(node)
+    return {
+        entry: tuple(sorted(nodes, key=lambda node: node.time_ms))
+        for entry, nodes in by_entry.items()
+    }
+
+
 def read_taxi_path_nodes(path: Path) -> dict[int, tuple[TaxiPathNode, ...]]:
     data = path.read_bytes()
     magic, count, fields, size, string_size = struct.unpack_from("<4s4I", data)
@@ -540,6 +835,91 @@ def load_taxi_path_nodes(data_dir: str | None = None) -> dict[int, tuple[TaxiPat
     except OSError:
         return {}
     return _cached_taxi_path_nodes(str(resolved), mtime)
+
+
+@lru_cache(maxsize=4)
+def _cached_transport_animations(
+    path: str, mtime_ns: int
+) -> dict[int, tuple[TransportAnimationNode, ...]]:
+    del mtime_ns
+    try:
+        return read_transport_animations(Path(path))
+    except (OSError, ValueError, struct.error):
+        return {}
+
+
+def load_transport_animations(
+    data_dir: str | None = None,
+) -> dict[int, tuple[TransportAnimationNode, ...]]:
+    path = _dbc_path("TransportAnimation.dbc", data_dir)
+    if path is None:
+        return {}
+    resolved = path.resolve()
+    try:
+        mtime = resolved.stat().st_mtime_ns
+    except OSError:
+        return {}
+    return _cached_transport_animations(str(resolved), mtime)
+
+
+@lru_cache(maxsize=64)
+def _cached_elevator_schedule(
+    entry: int,
+    map_id: int,
+    origin_x: float,
+    origin_y: float,
+    origin_z: float,
+    orientation: float,
+    rotation_x: float,
+    rotation_y: float,
+    rotation_z: float,
+    rotation_w: float,
+    animation_path: str,
+    mtime_ns: int,
+) -> ElevatorTransportSchedule | None:
+    nodes = _cached_transport_animations(animation_path, mtime_ns).get(entry)
+    if not nodes:
+        return None
+    return build_elevator_schedule(
+        entry,
+        map_id,
+        (origin_x, origin_y, origin_z),
+        orientation,
+        (rotation_x, rotation_y, rotation_z, rotation_w),
+        nodes,
+    )
+
+
+def load_elevator_schedule(
+    entry: int,
+    map_id: int,
+    origin: tuple[float, float, float],
+    orientation: float,
+    rotation: tuple[float, float, float, float],
+    data_dir: str | None = None,
+) -> ElevatorTransportSchedule | None:
+    path = _dbc_path("TransportAnimation.dbc", data_dir)
+    if path is None:
+        return None
+    resolved = path.resolve()
+    try:
+        mtime = resolved.stat().st_mtime_ns
+    except OSError:
+        return None
+    return _cached_elevator_schedule(
+        entry,
+        map_id,
+        float(origin[0]),
+        float(origin[1]),
+        float(origin[2]),
+        float(orientation),
+        float(rotation[0]),
+        float(rotation[1]),
+        float(rotation[2]),
+        float(rotation[3]),
+        str(resolved),
+        mtime,
+    )
 
 
 @lru_cache(maxsize=32)
@@ -628,19 +1008,45 @@ class TransportMixin:
         if task is not None and not task.done():
             task.cancel()
 
-    def _transport_schedule(self, entry: int, info: dict | None) -> TransportSchedule | None:
-        if not info or info.get("type") != TRANSPORT_GAMEOBJECT_TYPE:
-            return None
-        raw_data = info.get("raw_data") or []
-        if len(raw_data) < 3:
-            return None
-        path_id, speed, accel = int(raw_data[0]), float(raw_data[1]), float(raw_data[2])
-        if path_id <= 0 or speed <= 0 or accel <= 0:
-            return None
-        return load_transport_schedule(entry, path_id, speed, accel, self.settings.data_dir)
+    @staticmethod
+    def _transport_rotation(obj) -> tuple[float, float, float, float]:
+        rotation_fields = [
+            obj.fields.get(int(F.GAME_OBJECT_ROTATION) + offset, 0) for offset in range(4)
+        ]
+        rotation = tuple(as_float(int(value)) for value in rotation_fields)
+        if any(abs(component) > 1e-12 for component in rotation):
+            return rotation
+        orientation = obj.position.orientation if obj.position is not None else 0.0
+        return (0.0, 0.0, math.sin(orientation / 2.0), math.cos(orientation / 2.0))
+
+    def _transport_schedule(self, obj, info: dict | None) -> TransportScheduleLike | None:
+        transport_type = info.get("type") if info else obj.gameobject_type
+        if transport_type == TRANSPORT_GAMEOBJECT_TYPE:
+            if not info:
+                return None
+            raw_data = info.get("raw_data") or []
+            if len(raw_data) < 3:
+                return None
+            path_id, speed, accel = int(raw_data[0]), float(raw_data[1]), float(raw_data[2])
+            if path_id <= 0 or speed <= 0 or accel <= 0:
+                return None
+            return load_transport_schedule(obj.entry, path_id, speed, accel, self.settings.data_dir)
+        if transport_type == ELEVATOR_TRANSPORT_GAMEOBJECT_TYPE:
+            if self.map_id is None or obj.position is None:
+                return None
+            position = obj.position
+            return load_elevator_schedule(
+                obj.entry,
+                self.map_id,
+                (position.x, position.y, position.z),
+                position.orientation,
+                self._transport_rotation(obj),
+                self.settings.data_dir,
+            )
+        return None
 
     @staticmethod
-    def _transport_phase(obj, schedule: TransportSchedule) -> float | None:
+    def _transport_phase(obj, schedule: TransportScheduleLike) -> float | None:
         if obj.transport_progress_ms is None or obj.transport_progress_at is None:
             return None
         return schedule.phase_at(obj.transport_progress_ms, obj.transport_progress_at)
@@ -650,7 +1056,7 @@ class TransportMixin:
         guid: int,
         entry: int,
         name: str,
-        schedule: TransportSchedule,
+        schedule: TransportScheduleLike,
         phase_ms: float,
         *,
         local: tuple[float, float, float, float] | None = None,
@@ -691,10 +1097,10 @@ class TransportMixin:
         """Return moving transports currently present in the client's world."""
         result = []
         for obj in self.objects.objects.values():
-            if obj.kind != "gameobject" or obj.gameobject_type != TRANSPORT_GAMEOBJECT_TYPE:
+            if obj.kind != "gameobject" or obj.gameobject_type not in TRANSPORT_GAMEOBJECT_TYPES:
                 continue
             info = await self._ensure_gameobject_info(obj.entry, obj.guid)
-            schedule = self._transport_schedule(obj.entry, info)
+            schedule = self._transport_schedule(obj, info)
             if schedule is None:
                 continue
             phase = self._transport_phase(obj, schedule)
@@ -723,10 +1129,14 @@ class TransportMixin:
         if self._transport and self._transport["guid"] == guid:
             return self.transport_ride_summary()
         obj = self.objects.get(guid)
-        if obj is None or obj.kind != "gameobject" or obj.gameobject_type != 15:
+        if (
+            obj is None
+            or obj.kind != "gameobject"
+            or obj.gameobject_type not in TRANSPORT_GAMEOBJECT_TYPES
+        ):
             return None
         info = await self._ensure_gameobject_info(obj.entry, guid)
-        schedule = self._transport_schedule(obj.entry, info)
+        schedule = self._transport_schedule(obj, info)
         if schedule is None:
             return None
         phase = self._transport_phase(obj, schedule)
@@ -749,10 +1159,14 @@ class TransportMixin:
             state = schedule.state_at_phase(phase)
         else:
             obj = self.objects.get(guid)
-            if obj is None or obj.kind != "gameobject" or obj.gameobject_type != 15:
+            if (
+                obj is None
+                or obj.kind != "gameobject"
+                or obj.gameobject_type not in TRANSPORT_GAMEOBJECT_TYPES
+            ):
                 return None
             info = await self._ensure_gameobject_info(obj.entry, guid)
-            schedule = self._transport_schedule(obj.entry, info)
+            schedule = self._transport_schedule(obj, info)
             if schedule is None:
                 return None
             phase = self._transport_phase(obj, schedule)
@@ -861,13 +1275,13 @@ class TransportMixin:
             if (
                 obj is None
                 or obj.kind != "gameobject"
-                or obj.gameobject_type != TRANSPORT_GAMEOBJECT_TYPE
+                or obj.gameobject_type not in TRANSPORT_GAMEOBJECT_TYPES
             ):
                 return self._failure(
                     "board_transport", "transport_not_visible", transport=guid_text(guid)
                 )
             info = await self._ensure_gameobject_info(obj.entry, guid)
-            schedule = self._transport_schedule(obj.entry, info)
+            schedule = self._transport_schedule(obj, info)
             if schedule is None:
                 return self._failure(
                     "board_transport", "missing_transport_path", transport=guid_text(guid)
