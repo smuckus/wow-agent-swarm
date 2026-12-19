@@ -27,6 +27,7 @@ import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
 from wowswarm.client.auction import AuctionMixin
+from wowswarm.client.auras import AURA_FIELDS, AuraMixin
 from wowswarm.client.auth import LoginSession, login
 from wowswarm.client.binding import BindingMixin
 from wowswarm.client.flight import FlightMixin
@@ -155,6 +156,7 @@ class ClientError(Exception):
 
 class HeadlessClient(
     GameplayMixin,
+    AuraMixin,
     QuestMixin,
     ReadableMixin,
     ProfessionMixin,
@@ -214,6 +216,7 @@ class HeadlessClient(
         self._speed_changed = asyncio.Event()
         self.closed = asyncio.Event()
         self._init_gameplay()
+        self._reset_aura_observations()
         self._init_items()
         self._init_quests()
         self._init_readable()
@@ -398,6 +401,7 @@ class HeadlessClient(
         self._vendor_inventory = None
         self._reset_travel_runtime_context()
         self._reset_gameplay_observations()
+        self._reset_aura_observations()
         self._reset_quest_observations()
         self._reset_readable_observations()
         self._reset_profession_observations()
@@ -524,6 +528,8 @@ class HeadlessClient(
                         obj.transport_progress_ms % self._transport["schedule"].period_ms
                     )
                     self._transport["phase_at"] = obj.transport_progress_at or time.monotonic()
+                if obj.is_unit:
+                    self._observe_auras(obj, created=True)
                 if obj.guid == self.guid:
                     self._refresh_quest_log()
                     self._refresh_professions()
@@ -544,6 +550,8 @@ class HeadlessClient(
                     self._refresh_quest_log()
                     self._refresh_professions()
                 if obj is not None and obj.is_unit:
+                    if any(field in AURA_FIELDS for field in changed):
+                        self._observe_auras(obj)
                     stats = obj.unit_stats()
                     keys = {
                         wm.UpdateMaskValue.UNIT_HEALTH,
@@ -580,6 +588,7 @@ class HeadlessClient(
 
     def _forget(self, guid: int) -> None:
         self._forget_party_observation(guid)
+        self._auras.pop(guid, None)
         obj = self.objects.remove(guid)
         if (
             obj is not None
@@ -743,6 +752,10 @@ class HeadlessClient(
         if self.me is not None:
             self._carried_self_fields = dict(self.me.fields)
         self.objects.clear()
+        own_auras = self._auras.get(self.guid, {})
+        self._auras.clear()
+        if self.guid is not None:
+            self._auras[self.guid] = own_auras
         self._clear_visible_party_observations()
         assert self.conn is not None
         self.conn.send(packets.MSG_MOVE_WORLDPORT_ACK)
@@ -982,6 +995,8 @@ class HeadlessClient(
 
     def _describe_nearby(self, obj: WorldObject) -> dict:
         observation = obj.describe(self.position)
+        if obj.is_unit:
+            observation["auras"] = self.auras(obj.guid)
         if obj.guid in self.questgiver_statuses:
             status = self.questgiver_statuses[obj.guid]
             observation["quest_status"] = status

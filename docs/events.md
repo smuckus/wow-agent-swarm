@@ -57,6 +57,15 @@ A condition includes the triggering fact and the version of the snapshot
 used to evaluate it. Callback actions and condition parameters belong to
 the script. Both live and historical player APIs filter chat to /say.
 
+Active auras are available in character and nearby-unit snapshots and through
+`player.auras(guid)`. `aura_observed` reports an effect already present on a newly
+visible unit. Applied, changed, refreshed and removed events describe updates
+received while that unit is visible. Only the owner receives remaining
+duration. Applications report the packed count from the server, which can
+include proc charges. Stacks are separate when the spell metadata makes the
+count unambiguous. `player.cancel_aura(spell)` waits for server-confirmed
+removal of a cancelable buff.
+
 ## Common event properties
 
 - An immutable payload with a kind, schema version and client-scoped sequence

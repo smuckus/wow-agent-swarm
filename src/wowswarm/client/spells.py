@@ -26,6 +26,8 @@ class SpellInfo:
     effect_misc: tuple[int, ...] = ()
     reagents: tuple[tuple[int, int], ...] = ()
     outputs: tuple[tuple[int, int], ...] = ()
+    proc_charges: int = 0
+    stack_limit: int = 0
 
 
 POWER_TYPES = {
@@ -100,6 +102,8 @@ def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
             effect_misc=tuple(_signed32(int(value)) for value in row[106:109]),
             reagents=reagents,
             outputs=tuple(outputs),
+            proc_charges=int(row[26]),
+            stack_limit=int(row[39]),
         )
     return catalog
 
