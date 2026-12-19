@@ -33,6 +33,7 @@ class PlayerAPI:
             character["position"] = client.position.rounded() if client.position else None
             character["map_id"] = client.map_id
             character["money"] = client.money
+            character["auras"] = client.auras()
             character["in_combat"] = bool(int(character.get("flags") or 0) & 0x00080000)
         # Capture this immediately after the character state above. Building
         # the rest of the snapshot can take long enough for a moving transport
@@ -182,6 +183,12 @@ class PlayerAPI:
 
     async def stop_attack(self) -> dict:
         return await self._client.stop_attack()
+
+    def auras(self, guid: int | None = None) -> list[dict]:
+        return self._client.auras(guid)
+
+    async def cancel_aura(self, spell: int) -> dict:
+        return await self._client.cancel_aura(spell)
 
     async def cast(self, spell: int, guid: int | None = None) -> dict:
         return await self._client.cast(spell, guid)
