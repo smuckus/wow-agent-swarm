@@ -92,20 +92,42 @@ def percentile(values: list[float], fraction: float) -> float:
     return ordered[index]
 
 
-async def wait_innkeeper(player: PlayerAPI, name: str, *, radius: float) -> dict:
-    async with asyncio.timeout(15):
-        while True:
-            unit = next(
-                (
-                    item
-                    for item in player.snapshot(radius=radius)["nearby"]
-                    if item.get("is_innkeeper") and item.get("name") == name
-                ),
-                None,
-            )
-            if unit is not None:
-                return unit
-            await asyncio.sleep(0.1)
+DIAGNOSTIC_EVENTS = (
+    "move_interrupted",
+    "move_failed",
+    "action_failed",
+    "road_failed",
+    "client_error",
+    "unparsed",
+)
+
+
+async def wait_innkeeper(player: PlayerAPI, name: str, *, radius: float, label: str = "") -> dict:
+    try:
+        async with asyncio.timeout(15):
+            while True:
+                unit = next(
+                    (
+                        item
+                        for item in player.snapshot(radius=radius)["nearby"]
+                        if item.get("is_innkeeper") and item.get("name") == name
+                    ),
+                    None,
+                )
+                if unit is not None:
+                    return unit
+                await asyncio.sleep(0.1)
+    except TimeoutError as exc:
+        snapshot = player.snapshot(radius=max(radius, 30.0))
+        nearby = [
+            (item.get("name"), round(float(item.get("distance", 0.0)), 1))
+            for item in snapshot["nearby"][:12]
+        ]
+        errors = player.events(DIAGNOSTIC_EVENTS)[-8:]
+        raise AssertionError(
+            f"{label}: did not see {name} within {radius} yards at "
+            f"{snapshot['character']['position']}; nearby={nearby}; errors={errors}"
+        ) from exc
 
 
 @pytest.fixture
@@ -234,7 +256,10 @@ def test_five_characters_follow_roads_between_distinct_adjacent_zone_innkeepers(
         route = item["route"]
         map_id = spec.map_id
 
-        start_innkeeper = await wait_innkeeper(player, spec.start_name, radius=30)
+        route_label = f"{spec.start_name} -> {spec.end_name}"
+        start_innkeeper = await wait_innkeeper(
+            player, spec.start_name, radius=30, label=route_label
+        )
         initial_roads = client.nearby_roads(300)
         assert initial_roads["available"] is True, initial_roads
         assert initial_roads["on_road"] is False, initial_roads
@@ -273,9 +298,16 @@ def test_five_characters_follow_roads_between_distinct_adjacent_zone_innkeepers(
             stop = True
             sampler.cancel()
             await asyncio.gather(sampler, return_exceptions=True)
-        end_innkeeper = await wait_innkeeper(player, spec.end_name, radius=15)
+        assert result["result"] == "arrived", (
+            route_label,
+            result,
+            player.snapshot(radius=30)["character"],
+            player.events(DIAGNOSTIC_EVENTS)[-8:],
+        )
+        end_innkeeper = await wait_innkeeper(player, spec.end_name, radius=15, label=route_label)
         final_roads = client.nearby_roads(300)
         assert final_roads["available"] is True, final_roads
+        road_connections = client.travel_graph(mode="road")["connections"]
         final_sample = observe(final_roads["distance"])
         if math.dist(samples[-1][:2], final_sample[:2]) > 0.05:
             samples.append(final_sample)
@@ -292,6 +324,7 @@ def test_five_characters_follow_roads_between_distinct_adjacent_zone_innkeepers(
             "result": result,
             "samples": samples,
             "final": client.position,
+            "road_connections": road_connections,
         }
 
     async def scenario(new_client):
@@ -388,3 +421,16 @@ def test_five_characters_follow_roads_between_distinct_adjacent_zone_innkeepers(
         kinds = [event["kind"] for event in outcome["client"].journal.query()]
         assert "road_started" in kinds and "road_finished" in kinds
         assert "move_failed" not in kinds
+        road_connections = outcome["road_connections"]
+        visible = [row for row in road_connections if "road_visibility" in row["sources"]]
+        traversed = [row for row in road_connections if "road_following" in row["sources"]]
+        assert visible, f"{spec.start_name} recorded no visible road segments"
+        assert all(row["directionality"] == "bidirectional" for row in visible)
+        assert all(row["known_endpoints"]["source"] == "position" for row in visible)
+        assert len(traversed) == 1, traversed
+        assert traversed[0]["status"] == "verified"
+        assert traversed[0]["confidence"] == 1.0
+        assert traversed[0]["schedules"]["length_yards"] == pytest.approx(
+            route["distance"], abs=0.11
+        )
+        assert traversed[0]["outcomes"][-1]["result"] == "arrived"
