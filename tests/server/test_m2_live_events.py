@@ -19,7 +19,7 @@ def test_party_and_chat_callbacks_deliver_live_while_script_keeps_working(
         receiver = await new_client()
         player = PlayerAPI(receiver)
         heard_say = asyncio.Event()
-        visible = asyncio.Event()
+        visible_players = asyncio.Queue()
         invited = asyncio.Event()
         delivered = []
         conditions = []
@@ -36,7 +36,7 @@ def test_party_and_chat_callbacks_deliver_live_while_script_keeps_working(
             delivered.append(event)
             assert player.snapshot()["state_version"] >= event.state_version
             if event.kind == "identified" and event.data.get("type") == "player":
-                visible.set()
+                visible_players.put_nowait(event.data["guid"])
             elif event.kind == "chat" and event.data.get("message") == "Ready at the abbey":
                 heard_say.set()
             elif event.kind == "party_invite":
@@ -59,7 +59,8 @@ def test_party_and_chat_callbacks_deliver_live_while_script_keeps_working(
             ):
                 sender = await new_client()
                 sender_guid = f"0x{sender.guid:016X}"
-                await visible.wait()
+                while await visible_players.get() != sender_guid:
+                    pass
                 assert any(
                     event.kind == "appeared" and event.data.get("guid") == sender_guid
                     for event in delivered
