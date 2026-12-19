@@ -1,6 +1,7 @@
 """Learn professions, gather herbs and craft a potion through the player API."""
 
 import asyncio
+import contextlib
 import math
 import os
 import time
@@ -25,8 +26,9 @@ INTERRUPT_REASONS = {"interrupted", "interrupted_combat"}
 UNIT_FLAG_IN_COMBAT = 0x00080000
 ELWYNN_HOSTILE_FACTIONS = frozenset({17, 22, 25, 32, 38, 189})
 HERB_SEARCH_RADIUS = 110.0
-HERB_COVER_RADIUS = 80.0
+HERB_COVER_RADIUS = 95.0
 THORNS_SPELL = 9910  # Rank 6, the highest 1.12.1 Druid Thorns rank.
+FIND_HERBS = 2383
 
 TRAINERS = (
     ("Herbalist Pomeroy", "Apprentice Herbalist", HERBALISM_SKILL),
@@ -238,6 +240,87 @@ async def wait_skill(player: PlayerAPI, skill_id: int, value: int) -> dict:
             await asyncio.sleep(0.05)
 
 
+def read_character_sample(player: PlayerAPI, expected_map: int) -> dict:
+    snapshot = player.snapshot(radius=10)
+    character = snapshot["character"]
+    assert character is not None and character["alive"], character
+    assert character["health"] > 0 and character["map_id"] == expected_map, character
+    inventory: dict[int, int] = {}
+    for item in snapshot["inventory"]:
+        entry = int(item["entry"])
+        inventory[entry] = inventory.get(entry, 0) + int(item["count"])
+    return {
+        "health": character["health"],
+        "map": character["map_id"],
+        "money": character["money"],
+        "position": character["position"],
+        "in_combat": bool(int(character.get("flags") or 0) & UNIT_FLAG_IN_COMBAT),
+        "professions": len(snapshot["professions"]),
+        "profession_values": {int(row["id"]): int(row["value"]) for row in snapshot["professions"]},
+        "inventory": sum(inventory.values()),
+        "inventory_entries": inventory,
+        "tracked_resources": snapshot["tracked_resources"],
+        "tracked_nodes": snapshot["tracked_nodes"],
+    }
+
+
+def player_in_combat(player: PlayerAPI) -> bool:
+    character = player.snapshot()["character"]
+    return bool(int(character.get("flags") or 0) & UNIT_FLAG_IN_COMBAT)
+
+
+async def move_to_gather_spot(
+    client,
+    player: PlayerAPI,
+    spot: tuple[float, float, float],
+    *,
+    max_yards: float | None = None,
+):
+    moved = None
+    for _attempt in range(5):
+        if player_in_combat(player):
+            await client.wait_until(lambda: not player_in_combat(player), timeout=25.0)
+        moved = await player.move_to(*spot, max_yards=max_yards)
+        if moved["result"] == "arrived":
+            return moved
+        if moved.get("result") != "interrupted":
+            return moved
+        await asyncio.sleep(0.5)
+    assert moved is not None
+    return moved
+
+
+@contextlib.asynccontextmanager
+async def sample_character(player: PlayerAPI, *, expected_map: int):
+    stop = asyncio.Event()
+    failure: BaseException | None = None
+    samples: list[dict] = []
+
+    async def monitor() -> None:
+        nonlocal failure
+        while not stop.is_set():
+            try:
+                samples.append(read_character_sample(player, expected_map))
+            except BaseException as exc:
+                failure = exc
+                stop.set()
+                return
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=0.25)
+
+    task = asyncio.create_task(monitor())
+    try:
+        yield samples
+    finally:
+        stop.set()
+        await task
+    if failure is not None:
+        raise failure
+    samples.append(read_character_sample(player, expected_map))
+    assert samples and all(sample["health"] > 0 for sample in samples)
+    assert {sample["map"] for sample in samples} == {expected_map}
+
+
 async def try_gather_herb(
     client,
     player: PlayerAPI,
@@ -311,6 +394,13 @@ async def try_gather_herb(
             await wait_out_of_combat()
         return cleared
 
+    async def move_to_spot(spot: tuple[float, float, float]) -> dict:
+        moved = await move_to_gather_spot(client, player, spot)
+        if moved["result"] not in {"arrived", "partial"} and in_combat():
+            await clear_attackers()
+            moved = await move_to_gather_spot(client, player, spot)
+        return moved
+
     async def maybe_provoke_interrupt(
         node: int, node_position: dict
     ) -> tuple[dict | None, list[str], int]:
@@ -318,7 +408,7 @@ async def try_gather_herb(
 
         async def return_to_node() -> bool:
             for _ in range(3):
-                moved = await player.move_to(*gather_spot)
+                moved = await move_to_spot(gather_spot)
                 if moved["result"] in {"arrived", "partial"}:
                     return True
                 if moved.get("result") != "interrupted":
@@ -402,7 +492,7 @@ async def try_gather_herb(
         if position is None:
             failures.append((observed, "no position"))
             continue
-        moved = await player.move_to(position["x"] + 1.5, position["y"], position["z"])
+        moved = await move_to_spot((position["x"] + 1.5, position["y"], position["z"]))
         if moved["result"] != "arrived":
             failures.append((observed, moved))
             continue
@@ -446,6 +536,17 @@ async def try_gather_herb(
                 pytest.fail(f"cannot gather {name}: {gathered}")
             failures.append((observed, gathered))
             continue
+        current_character = player.snapshot()["character"]
+        character_position = current_character["position"]
+        heading = (
+            math.atan2(
+                position["y"] - character_position["y"],
+                position["x"] - character_position["x"],
+            )
+            % math.tau
+        )
+        facing_error = abs((heading - character_position["o"] + math.pi) % math.tau - math.pi)
+        assert facing_error < 0.15, (heading, character_position, facing_error)
         matching = [item for item in gathered["items"] if item.get("item") == item_entry]
         if not matching:
             await player.release_loot()
@@ -453,25 +554,60 @@ async def try_gather_herb(
             continue
         looted = sum(item["count"] for item in matching)
         assert looted > 0
-        before = sum(
-            item["count"] for item in player.snapshot()["inventory"] if item["entry"] == item_entry
-        )
-        for item in gathered["items"]:
-            stored = await player.loot_item(item["slot"])
-            assert stored["result"] == "stored", stored
+
+        def item_count(entry: int = item_entry) -> int:
+            return sum(
+                item["count"] for item in player.snapshot()["inventory"] if item["entry"] == entry
+            )
+
+        before = item_count()
+        expected = before + looted
+
+        async def loot_items(items: list[dict]) -> dict | None:
+            for item in items:
+                stored = await player.loot_item(item["slot"])
+                if stored["result"] == "stored":
+                    continue
+                if stored.get("reason") == "server_released":
+                    # The server can auto-release an open loot window before the
+                    # autostore request arrives. The item may already be stored,
+                    # or the node can be opened again while it remains in world.
+                    await asyncio.sleep(0.25)
+                    return stored
+                raise AssertionError(stored)
+            return None
+
+        loot_failure = await loot_items(list(gathered["items"]))
+        for _attempt in range(3):
+            if loot_failure is None:
+                break
+            if await client.wait_until(
+                lambda expected=expected: item_count() >= expected, timeout=1.0
+            ):
+                loot_failure = None
+                break
+            await player.release_loot()
+            reopened = await player.gather(node)
+            if reopened["result"] != "opened":
+                if reopened.get("reason") == "try_again":
+                    await asyncio.sleep(0.5)
+                    continue
+                loot_failure = reopened
+                break
+            reopened_matching = [
+                item for item in reopened["items"] if item.get("item") == item_entry
+            ]
+            if reopened_matching:
+                expected += sum(item["count"] for item in reopened_matching)
+            loot_failure = await loot_items(list(reopened["items"]))
         closed = await player.release_loot()
         assert closed["result"] == "closed", closed
-        assert await client.wait_until(
-            lambda before=before, looted=looted: (
-                sum(
-                    item["count"]
-                    for item in player.snapshot()["inventory"]
-                    if item["entry"] == item_entry
-                )
-                == before + looted
-            ),
+        if loot_failure is not None or not await client.wait_until(
+            lambda expected=expected: item_count() >= expected,
             timeout=5.0,
-        )
+        ):
+            failures.append((observed, gathered, loot_failure, item_count(), expected))
+            continue
         after_skill = await wait_skill(player, HERBALISM_SKILL, skill["value"] + 1)
         if in_combat():
             cleared_attackers.extend(await clear_attackers())
@@ -535,6 +671,23 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
             before=saveall,
         )
 
+        monitor_stop = asyncio.Event()
+        monitor_failure: list[BaseException] = []
+        samples: list[dict] = [read_character_sample(player, 0)]
+
+        async def monitor_character() -> None:
+            while not monitor_stop.is_set():
+                try:
+                    samples.append(read_character_sample(player, 0))
+                except BaseException as exc:
+                    monitor_failure.append(exc)
+                    monitor_stop.set()
+                    return
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(monitor_stop.wait(), timeout=0.25)
+
+        monitor_task = asyncio.create_task(monitor_character())
+
         def inventory_counts() -> dict[int, int]:
             counts: dict[int, int] = {}
             for item in player.snapshot()["inventory"]:
@@ -559,7 +712,12 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
             await wait_skill(player, skill_id, 1)
 
         assert await client.wait_until(
-            lambda: {HERB_GATHERING, ALCHEMY, MINOR_HEALING_POTION}.issubset(client.spells),
+            lambda: {
+                HERB_GATHERING,
+                ALCHEMY,
+                MINOR_HEALING_POTION,
+                FIND_HERBS,
+            }.issubset(client.spells),
             timeout=5.0,
         )
         professions = {row["id"]: row for row in player.professions()}
@@ -569,9 +727,90 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
         )
         assert (professions[ALCHEMY_SKILL]["value"], professions[ALCHEMY_SKILL]["max"]) == (1, 75)
         assert player.snapshot()["character"]["money"] == vial_price
+        assert player.snapshot()["tracked_resources"] == {
+            "mask": 0,
+            "herbs": False,
+            "minerals": False,
+        }
+        tracking = await player.track(HERBALISM_SKILL)
+        assert tracking == {
+            "result": "tracking",
+            "skill_id": HERBALISM_SKILL,
+            "skill": "Herbalism",
+            "spell": FIND_HERBS,
+            "tracked_resources": {"mask": 2, "herbs": True, "minerals": False},
+        }
+        assert player.snapshot()["tracked_resources"] == {
+            "mask": 2,
+            "herbs": True,
+            "minerals": False,
+        }
+        assert player.snapshot(radius=HERB_SEARCH_RADIUS)["tracked_nodes"] == [] or all(
+            node["tracked_resource"] == "herbs"
+            for node in player.snapshot(radius=HERB_SEARCH_RADIUS)["tracked_nodes"]
+        )
+        await asyncio.to_thread(
+            eventually,
+            "characters",
+            "SELECT spell, duration FROM character_aura WHERE guid = %s AND spell = %s",
+            client.guid,
+            FIND_HERBS,
+            check=lambda rows: len(rows) == 1,
+            before=saveall,
+        )
 
-        moved = await player.move_to(vendor["x"] + 1.5, vendor["y"], vendor["z"])
-        assert moved["result"] == "arrived", moved
+        needed = {"Silverleaf": SILVERLEAF, "Peacebloom": PEACEBLOOM}
+        gathered = {}
+        gather_failures = []
+        interruption_tried = False
+        vendor_spot = (vendor["x"] + 1.5, vendor["y"], vendor["z"])
+        travel_seen: set[str] = set()
+        travel_steps = 0
+
+        # Walk toward the vial vendor in pathfinder segments. After each one,
+        # use the client's active tracking view to divert to a real herb that
+        # enters visibility instead of walking blindly between spawn points.
+        while len(gathered) < len(needed):
+            tracked = [
+                node
+                for node in player.tracked_nodes(HERB_SEARCH_RADIUS)
+                if node.get("name") in needed
+                and node.get("name") not in gathered
+                and node.get("guid") not in travel_seen
+            ]
+            if tracked:
+                node = min(tracked, key=lambda item: item.get("distance", math.inf))
+                travel_seen.add(node["guid"])
+                name = node["name"]
+                result, failures = await try_gather_herb(
+                    client,
+                    player,
+                    name,
+                    needed[name],
+                    [node],
+                    provoke_interrupt=False,
+                )
+                gather_failures.extend(failures)
+                if result is not None:
+                    gathered[name] = result
+                    if result.get("interruptions"):
+                        interruption_tried = True
+                continue
+            moved = await move_to_gather_spot(client, player, vendor_spot, max_yards=45.0)
+            if moved["result"] == "arrived":
+                break
+            assert moved["result"] == "partial", moved
+            travel_steps += 1
+            if travel_steps > 30:
+                pytest.fail(
+                    f"tracking could not identify herbs on the vendor route: {gather_failures}"
+                )
+
+        current = player.snapshot()["character"]["position"]
+        if distance(current, {"x": vendor_spot[0], "y": vendor_spot[1]}) > 2.0:
+            moved = await move_to_gather_spot(client, player, vendor_spot)
+            assert moved["result"] == "arrived", moved
+
         vendor_npc = await wait_object(player, "Tharynn Bouden", kind="creature", radius=10)
         vendor_guid = int(vendor_npc["guid"], 16)
         stock = await player.list_vendor_stock(vendor_guid)
@@ -594,11 +833,9 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
             )
         )
 
-        needed = {"Silverleaf": SILVERLEAF, "Peacebloom": PEACEBLOOM}
-        gathered = {}
-        gather_failures = []
-        interruption_tried = False
         for name, item_entry in needed.items():
+            if name in gathered:
+                continue
             remaining = list(profession_setup["herb_candidates"][name])
             tried_points: set[tuple[float, float]] = set()
             scanned_centers: list[dict] = []
@@ -606,10 +843,9 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
             while True:
                 observed_nodes = [
                     item
-                    for item in player.snapshot(radius=HERB_SEARCH_RADIUS)["nearby"]
-                    if item.get("type") == "gameobject"
-                    and item.get("gameobject_type") == 3
-                    and item.get("name") == name
+                    for item in player.tracked_nodes(HERB_SEARCH_RADIUS)
+                    if item.get("name") == name
+                    and item.get("tracked_resource") == "herbs"
                     and item.get("guid") not in tried_nodes
                 ]
                 if not observed_nodes:
@@ -635,7 +871,9 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
                         ),
                     )
                     tried_points.add((round(candidate["x"], 1), round(candidate["y"], 1)))
-                    moved = await player.move_to(candidate["x"], candidate["y"], candidate["z"])
+                    moved = await move_to_gather_spot(
+                        client, player, (candidate["x"], candidate["y"], candidate["z"])
+                    )
                     if moved["result"] != "arrived":
                         gather_failures.append((name, candidate, moved))
                         continue
@@ -643,10 +881,9 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
                     await asyncio.sleep(1.0)
                     observed_nodes = [
                         item
-                        for item in player.snapshot(radius=HERB_SEARCH_RADIUS)["nearby"]
-                        if item.get("type") == "gameobject"
-                        and item.get("gameobject_type") == 3
-                        and item.get("name") == name
+                        for item in player.tracked_nodes(HERB_SEARCH_RADIUS)
+                        if item.get("name") == name
+                        and item.get("tracked_resource") == "herbs"
                         and item.get("guid") not in tried_nodes
                     ]
                     if not observed_nodes:
@@ -661,7 +898,7 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
                     name,
                     item_entry,
                     observed_nodes,
-                    provoke_interrupt=not interruption_tried,
+                    provoke_interrupt=not interruption_tried and "Silverleaf" in gathered,
                 )
                 gather_failures.extend(failures)
                 if result is not None:
@@ -788,9 +1025,34 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
             ),
             before=saveall,
         )
+        await asyncio.to_thread(
+            eventually,
+            "characters",
+            "SELECT spell FROM character_aura WHERE guid = %s AND spell IN (%s, %s) ORDER BY spell",
+            client.guid,
+            THORNS_SPELL,
+            FIND_HERBS,
+            check=lambda rows: {row["spell"] for row in rows} == {THORNS_SPELL, FIND_HERBS},
+            before=saveall,
+        )
+
+        monitor_stop.set()
+        await monitor_task
+        if monitor_failure:
+            raise monitor_failure[0]
+        samples.append(read_character_sample(player, 0))
+        assert len(samples) >= 20, len(samples)
+        assert samples[0]["money"] == funds and samples[0]["professions"] == 0
+        assert any(sample["professions"] == 2 for sample in samples)
+        assert samples[-1]["money"] == 0 and samples[-1]["professions"] == 2
+        assert any(sample["tracked_resources"]["herbs"] for sample in samples)
+        assert samples[-1]["tracked_resources"]["herbs"] is True
+        assert any(sample["tracked_nodes"] for sample in samples)
+        assert all(sample["health"] > 0 for sample in samples)
 
         kinds = [event["kind"] for event in player.events()]
         assert kinds.count("spell_trained") == 2
+        assert kinds.count("tracking_activated") == 1
         assert kinds.count("gather_opened") == 2
         assert kinds.count("crafted") == len(crafts)
         assert "professions" in kinds
