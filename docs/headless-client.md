@@ -62,6 +62,7 @@ a time `t`, a `kind`, and data. Current kinds:
 | `auction_listed`, `auction_bid_placed`, `auction_bought_out`, `auction_cancelled` | Auction writes and local transaction outcomes |
 | `auction_owner_notification`, `auction_bidder_notification`, `auction_removed_notification`, `auction_result` | Auction events and command results received from the server |
 | `flight_map`, `new_taxi_path`, `taxi_node_status`, `flight_started`, `flight_arrived` | Flight master maps, node discovery and taxi travel outcomes |
+| `road_started`, `road_finished`, `road_failed` | Local or destination-directed road travel outcomes |
 | `vendor_stock`, `item_bought`, `item_sold`, `item_bought_back` | Observed vendor offers and transaction results |
 | `dialog`, `dialog_closed`, `npc_text`, `questgiver_status`, `quest_info` | NPC dialogue, gossip options and quest text received |
 | `quest_log`, `quest_accepted`, `quest_abandoned` | This character's quest log and confirmed changes |
@@ -142,6 +143,10 @@ real client could not do (too fast, teleporting, climbing walls, flying and so
 on) is written to `Anticheat.log` and changes nothing in the game. Every server
 test fails if its characters cause such a line. A check needs a few detections
 before it logs, so a single bad step can go unnoticed; continuous errors cannot.
+The `Botting` heuristic is excluded from that failure because it measures a low
+turn-packet ratio over five minutes, which an intentionally scripted path
+follower produces even while moving normally. Physical movement checks still
+fail the test.
 
 ### Knowing the server applied a move
 
@@ -584,6 +589,53 @@ WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_
 ```
 
 For a watched run, add `--watch-scenario -s`.
+
+### Phase 1 road baseline
+
+The client loads prebaked road geometry lazily from
+`WOWSWARM_DATA_DIR/mangosd/extracted-data/roads/<map>.roads.json.gz`. The files
+contain only segments, junctions and a tile index, with no destination names or
+preloaded travel connections. Build them after extracting the client data:
+
+```sh
+scripts/server roads
+```
+
+`nearby_roads(radius=50)` returns the local road segments, nearest point,
+distance, bearings, junctions and endpoints; `snapshot()["roads"]` carries the
+same observation. `follow_road(heading=None, max_yards=50,
+stop_at_junction=True)` follows nearby road geometry in the requested direction
+and stops at the next junction by default. Passing `stop_at_junction=False`
+continues along the straightest branch. Both methods resolve the route through
+the normal navigation service and move the character with the ordinary ground
+movement controller.
+
+`travel_road_to(x, y, z=None, max_yards=None)` takes observed world coordinates,
+snaps the character to nearby connected road geometry, and follows that route
+before allowing an off-road approach to the destination. The lead-in is
+important for settlement departures: the character may begin at an innkeeper
+away from the road, walk to the connected road, follow it, and then leave it
+near the destination for the final approach. The action accepts no destination
+names or route graph, so travel knowledge remains the caller's observation
+(R4, R6b, R27). The result includes the road distance, segment count,
+entry/exit points, off-road distances and distance to the requested goal. Road
+travel records `road_started`, `road_finished` and `road_failed` journal events.
+
+The live baseline launches five disposable, race-matched characters from ten
+distinct innkeepers. Each character follows one of five road routes across an
+adjacent-zone boundary: Elwynn Forest to Westfall, Tirisfal Glades to Silverpine
+Forest, Mulgore to The Barrens, The Barrens to Durotar, and Darkshore to
+Ashenvale. The scenario samples every character at 0.5-second intervals and
+verifies the off-road departure, road adherence through the middle of the
+trip, the off-road turn to the destination innkeeper, each zone transition,
+journal events, and saved database positions. It changes only level, health and
+power on the disposable characters, with no money or items (R28).
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_road_travel.py
+```
+
+Add `--watch-scenario -s` only when you want to watch the run in the viewer.
 
 ## Parties and raid targets (M2)
 

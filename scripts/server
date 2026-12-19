@@ -4,6 +4,7 @@
 #   scripts/server extract     copy the client's Data/ and extract maps, vmaps, mmaps, dbc (hours)
 #   scripts/server zone-art    compose zone map art for the dashboard from those MPQs (~30s)
 #   scripts/server item-icons  extract item icons and their display-ID manifest (~10s)
+#   scripts/server roads       prebake road segments from the copied terrain MPQs
 #   scripts/server up          start database, realmd and mangosd; wait until they are healthy
 #   scripts/server bootstrap   create the SOAP admin account (once, after the first `up`)
 #   scripts/server gm CMD...   run a GM command over SOAP
@@ -107,6 +108,16 @@ case "$cmd" in
     cd "$repo" && uv run --with mpyq --with pillow python scripts/extract-item-icons.py \
       "$source_dir" "$WOWSWARM_DATA_DIR/dashboard/item-icons"
     ;;
+  roads)
+    source_dir="$WOWSWARM_DATA_DIR/mangosd/client-data/Data"
+    [[ -d "$source_dir" ]] || {
+      echo "No copied client MPQs yet: run scripts/server extract first." >&2; exit 1; }
+    prepare_dirs
+    extracted_dir="$WOWSWARM_DATA_DIR/mangosd/extracted-data"
+    cd "$repo" && uv run --with mpyq --with numpy --with scipy --with scikit-image \
+      python scripts/bake-roads.py "$source_dir" "$extracted_dir/roads" \
+      --extracted-dir "$extracted_dir" "$@"
+    ;;
   up)
     prepare_dirs
     [[ -d "$WOWSWARM_DATA_DIR/mangosd/extracted-data/maps" ]] || {
@@ -130,6 +141,6 @@ case "$cmd" in
   viewer)  compose -f "$repo/server/compose.viewer.yaml" "$@" ;;
   all)     compose -f "$repo/server/compose.viewer.yaml" "$@" ;;
   *)
-    sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     ;;
 esac

@@ -6,6 +6,19 @@ import pytest
 from wowswarm.config import ServerSettings
 
 
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("Cheat Botting(Total:54), Penalty: ", False),
+        ("Cheat TeleportHack(Total:8), Penalty: ", True),
+        ("Cheat Botting(Total:54)/TeleportHack(Total:8), Penalty: ", True),
+        ("DesyncMs 0 DesyncDist 0 Cheats ", False),
+    ],
+)
+def test_movement_referee_ignores_only_the_scripted_botting_heuristic(line, expected):
+    assert conftest._physical_movement_cheat(line) is expected
+
+
 def test_referee_failure_does_not_skip_temporary_account_cleanup(monkeypatch):
     commands = []
 

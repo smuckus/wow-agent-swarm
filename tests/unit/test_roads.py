@@ -1,0 +1,136 @@
+import gzip
+import json
+import math
+from pathlib import Path
+
+from wowswarm.roads import RoadBook, RoadMap
+
+
+def road_payload():
+    return {
+        "version": 1,
+        "map": 0,
+        "nodes": [
+            {"id": 0, "x": 0, "y": 0},
+            {"id": 1, "x": 10, "y": 0},
+            {"id": 2, "x": 20, "y": 0},
+            {"id": 3, "x": 10, "y": 10},
+        ],
+        "segments": [
+            {"id": 0, "start": 0, "end": 1, "points": [[0, 0], [10, 0]], "length": 10},
+            {"id": 1, "start": 1, "end": 2, "points": [[10, 0], [20, 0]], "length": 10},
+            {"id": 2, "start": 1, "end": 3, "points": [[10, 0], [10, 10]], "length": 10},
+        ],
+        "tiles": {"32_32": [0], "32_31": [0, 1, 2], "31_31": [2]},
+    }
+
+
+def write_road(root: Path, map_id: int = 0, payload: dict | None = None) -> Path:
+    path = root / "mangosd/extracted-data/roads" / f"{map_id:03d}.roads.json.gz"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(path, "wt", encoding="utf-8") as file:
+        json.dump(payload or road_payload(), file)
+    return path
+
+
+def test_nearby_returns_segments_junctions_and_bearings(tmp_path):
+    write_road(tmp_path)
+    roads = RoadBook(tmp_path).map(0)
+    result = roads.nearby(15, 0, radius=20)
+
+    assert result["available"] is True
+    assert result["on_road"] is True
+    assert result["distance"] == 0.0
+    assert result["nearest"]["segment"] == 1
+    assert result["nearest"]["bearing_to_end"] == 0.0
+    assert [segment["id"] for segment in result["segments"]][:3] == [1, 0, 2]
+    junction = result["junctions"][0]
+    assert (junction["id"], junction["x"], junction["y"], junction["degree"]) == (1, 10.0, 0.0, 3)
+    assert [bearing["segment"] for bearing in junction["bearings"]] == [1, 2, 0]
+    assert {point["id"] for point in result["endpoints"]} == {0, 2, 3}
+
+
+def test_road_trace_stops_at_junctions_and_continues_straight_when_asked(tmp_path):
+    write_road(tmp_path)
+    roads = RoadBook(tmp_path).map(0)
+
+    stopped = roads.trace(0, 0, heading=0, max_yards=50, stop_at_junction=True)
+    assert stopped["found"] is True
+    assert stopped["distance"] == 10.0
+    assert stopped["stopped"] == "junction"
+    assert stopped["junction"]["id"] == 1
+    assert stopped["points"] == [[0.0, 0.0], [10.0, 0.0]]
+    assert stopped["segments"] == [0]
+
+    continued = roads.trace(0, 0, heading=0, max_yards=50, stop_at_junction=False)
+    assert continued["distance"] == 20.0
+    assert continued["stopped"] == "end_of_road"
+    assert continued["junction"] is None
+    assert continued["points"] == [[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]]
+    assert continued["segments"] == [0, 1]
+
+
+def test_road_trace_bounds_distance_and_returns_off_road_result(tmp_path):
+    write_road(tmp_path)
+    roads = RoadBook(tmp_path).map(0)
+
+    bounded = roads.trace(0, 0, heading=0, max_yards=5, stop_at_junction=True)
+    assert bounded["found"] is True
+    assert bounded["distance"] == 5.0
+    assert bounded["stopped"] == "max_yards"
+    assert bounded["points"] == [[0.0, 0.0], [5.0, 0.0]]
+    assert roads.trace(0, 0, heading=0, max_yards=5, stop_at_junction=False)["distance"] == 5.0
+
+    missed = roads.trace(500, 500, heading=0)
+    assert missed == {"found": False, "reason": "no_nearby_road"}
+    assert roads.trace(0, 0, max_yards=0)["found"] is False
+    assert roads.trace(0, 0, max_yards=10, heading=math.nan)["reason"] == "invalid_heading"
+
+
+def test_road_route_crosses_a_junction_and_snaps_endpoints(tmp_path):
+    write_road(tmp_path)
+    roads = RoadMap(0, road_payload())
+
+    route = roads.route(-5, 0, 25, 0, start_snap=20, goal_snap=20)
+    assert route["found"] is True
+    assert route["distance"] == 20.0
+    assert route["points"] == [[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]]
+    assert route["segments"] == [0, 1]
+    assert route["start_distance"] == 5.0
+    assert route["goal_distance"] == 5.0
+
+    same_run = roads.route(5, 0, 15, 0, start_snap=20, goal_snap=20)
+    assert same_run["points"] == [[5.0, 0.0], [10.0, 0.0], [15.0, 0.0]]
+    assert same_run["distance"] == 10.0
+
+    branch = roads.route(0, 0, 10, 10, start_snap=20, goal_snap=20)
+    assert branch["points"] == [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]
+    assert branch["segments"] == [0, 2]
+
+
+def test_road_book_handles_missing_and_malformed_data(tmp_path):
+    book = RoadBook(tmp_path)
+    assert book.map(0) is None
+    assert book.nearby(0, 0, 0)["available"] is False
+    assert book.trace(0, 0, 0) == {"found": False, "reason": "no_road_data"}
+    assert book.route(0, 0, 0, 1, 1) == {"found": False, "reason": "no_road_data"}
+
+    write_road(tmp_path, payload={"version": 999, "map": 0})
+    assert RoadBook(tmp_path).map(0) is None
+
+
+def test_disconnected_road_route_reports_no_connection():
+    payload = road_payload()
+    payload["nodes"] += [
+        {"id": 4, "x": 100, "y": 100},
+        {"id": 5, "x": 110, "y": 100},
+    ]
+    payload["segments"].append(
+        {"id": 3, "start": 4, "end": 5, "points": [[100, 100], [110, 100]], "length": 10}
+    )
+    payload["tiles"]["31_31"].append(3)
+    roads = RoadMap(0, payload)
+    assert roads.route(0, 0, 100, 100, start_snap=20, goal_snap=20) == {
+        "found": False,
+        "reason": "no_road_connection",
+    }
