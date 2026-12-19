@@ -49,6 +49,7 @@ from wowswarm.client.portals import PortalMixin
 from wowswarm.client.professions import ProfessionMixin
 from wowswarm.client.quests import QuestMixin, questgiver_marker
 from wowswarm.client.readable import ReadableMixin
+from wowswarm.client.social import SocialMixin
 from wowswarm.client.talents import TalentMixin
 from wowswarm.client.trainer import TrainerMixin
 from wowswarm.client.transports import TransportMixin
@@ -159,6 +160,7 @@ class HeadlessClient(
     GameplayMixin,
     AuraMixin,
     CooldownMixin,
+    SocialMixin,
     QuestMixin,
     ReadableMixin,
     ProfessionMixin,
@@ -220,6 +222,7 @@ class HeadlessClient(
         self._init_gameplay()
         self._reset_aura_observations()
         self._reset_cooldowns()
+        self._reset_trade()
         self._init_items()
         self._init_quests()
         self._init_readable()
@@ -406,6 +409,7 @@ class HeadlessClient(
         self._reset_gameplay_observations()
         self._reset_aura_observations()
         self._reset_cooldowns()
+        self._reset_trade()
         self._reset_quest_observations()
         self._reset_readable_observations()
         self._reset_profession_observations()
@@ -591,6 +595,7 @@ class HeadlessClient(
         self._forget(m.guid)
 
     def _forget(self, guid: int) -> None:
+        self._forget_trade_peer(guid)
         self._forget_party_observation(guid)
         self._auras.pop(guid, None)
         obj = self.objects.remove(guid)
@@ -761,6 +766,7 @@ class HeadlessClient(
         if self.guid is not None:
             self._auras[self.guid] = own_auras
         self._clear_visible_party_observations()
+        self._reset_trade()
         assert self.conn is not None
         self.conn.send(packets.MSG_MOVE_WORLDPORT_ACK)
         teleported = {"map": self.map_id, "position": self.position.rounded()}
