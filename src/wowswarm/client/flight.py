@@ -296,6 +296,7 @@ class FlightMixin:
             }
             self.flight = {"guid": flightmaster, **screen}
             self.journal.record("flight_map", **screen)
+            self._travel_on_flight_map(screen)
             return {"result": "opened", **screen}
 
     async def fly_to(self, flightmaster: int, destination_node: int) -> dict:
@@ -337,11 +338,16 @@ class FlightMixin:
                 destination_node=destination_node,
             )
             if reply is None:
+                self._travel_on_flight_failed(
+                    flightmaster, source_node, destination_node, "timeout"
+                )
                 return self._failure(action, "timeout")
             if reply.message.reply != wm.ActivateTaxiReply.OK:
+                reason = reason_name(reply.message.reply)
+                self._travel_on_flight_failed(flightmaster, source_node, destination_node, reason)
                 return self._failure(
                     action,
-                    reason_name(reply.message.reply),
+                    reason,
                     flightmaster=guid_text(flightmaster),
                     destination_node=destination_node,
                 )
@@ -377,6 +383,9 @@ class FlightMixin:
                 )
 
             if not await self.wait_until(arrived, timeout=timeout):
+                self._travel_on_flight_failed(
+                    flightmaster, source_node, destination_node, "arrival_timeout"
+                )
                 return self._failure(
                     action,
                     "arrival_timeout",
@@ -396,6 +405,7 @@ class FlightMixin:
                 "flight_arrived",
                 **{key: value for key, value in result.items() if key != "result"},
             )
+            self._travel_on_flight_result(result)
             return result
 
     def _on_SMSG_NEW_TAXI_PATH(self, _m) -> None:

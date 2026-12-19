@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from wowswarm.client.objects import F
+from wowswarm.client.objects import F, Position
 from wowswarm.client.portals import load_area_trigger_catalog
 from wowswarm.client.transports import load_elevator_schedule
 from wowswarm.navigation import NavigationError, Navigator
@@ -235,6 +235,7 @@ def test_ironforge_to_stormwind_innkeepers_by_deeprun_tram(world, query, saveall
     far_stop = tram_setup["far_stop"]
     start_innkeeper = tram_setup["start_innkeeper"]
     destination_innkeeper = tram_setup["destination_innkeeper"]
+    start_spot = tram_setup["start_spot"]
     destination_spot = tram_setup["destination_spot"]
     if_entrance = tram_setup["if_entrance"]
     tram_entry = tram_setup["tram_entry"]
@@ -247,6 +248,10 @@ def test_ironforge_to_stormwind_innkeepers_by_deeprun_tram(world, query, saveall
     async def scenario(new_client):
         client = await new_client(class_="warrior", before_login=prepare)
         player = PlayerAPI(client)
+        before_learning = player.plan_travel("Stormwind City")
+        assert before_learning["result"] != "routes" or not any(
+            step["mode"] == "tram" for route in before_learning["routes"] for step in route["steps"]
+        )
 
         async def saved_character(*, expected_map: int | None = None, timeout: float = 2.0) -> dict:
             deadline = time.monotonic() + timeout
@@ -812,6 +817,34 @@ def test_ironforge_to_stormwind_innkeepers_by_deeprun_tram(world, query, saveall
             start_npc["guid"],
             destination_npc["guid"],
         ]
+        tram_connections = [
+            connection
+            for connection in player.travel_graph(mode="tram")["connections"]
+            if connection["source"].get("transport_entry") == TRAM_ENTRY
+            and connection["status"] == "verified"
+        ]
+        assert len(tram_connections) == 1, tram_connections
+        tram = tram_connections[0]
+        assert tram["destination"]["map_id"] == TRAM_MAP
+        assert tram["schedules"]["period_ms"] == schedule.period_ms
+        assert tram["schedules"]["observed_seconds"] > 50.0
+        assert {"transport_observed", "transport_departed", "transport_stopped"} <= {
+            evidence["event"] for evidence in tram["evidence"]
+        }
+        assert tram["confidence"] == 1.0 and tram["directionality"] == "directed"
+
+        destination_name = str(destination_bound["area"]).replace("_", " ").title()
+        saved_map, saved_position = client.map_id, client.position
+        client.map_id = 0
+        client.position = Position(start_spot["x"], start_spot["y"], start_spot["z"])
+        try:
+            planned = player.plan_travel(destination_name, policy="fastest")
+        finally:
+            client.map_id = saved_map
+            client.position = saved_position
+        assert planned["result"] == "routes", planned
+        assert planned["routes"][0]["mode"] == "tram", planned
+        assert any(step["mode"] == "tram" for step in planned["routes"][0]["steps"])
         assert not player.events(("unparsed", "client_error"))
 
         return {

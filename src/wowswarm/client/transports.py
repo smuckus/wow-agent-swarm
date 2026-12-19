@@ -1088,6 +1088,9 @@ class TransportMixin:
             "transport_orientation": round(state.orientation, 3),
             "phase_ms": round(state.phase_ms, 1),
             "period_ms": schedule.period_ms,
+            "transport_type": "elevator"
+            if isinstance(schedule, ElevatorTransportSchedule)
+            else "ship",
             "stopped": state.stopped,
             "node_index": state.node_index,
             "next_stop": schedule.next_stop(state.phase_ms),
@@ -1118,6 +1121,7 @@ class TransportMixin:
                     **{k: v for k, v in payload.items() if k != "next_stop"},
                     source="gameobject_update",
                 )
+            self._travel_on_transport_observed(payload)
         result.sort(key=lambda row: row["transport"])
         self._transport_cache = result
         return result
@@ -1434,6 +1438,18 @@ class TransportMixin:
                             arrive_ms=stop.arrive_ms if stop else None,
                             depart_ms=stop.depart_ms if stop else None,
                         )
+                        departed_at = ride.get("travel_departed_at")
+                        elapsed_seconds = (
+                            max(0.0, time.time() - departed_at) if departed_at is not None else None
+                        )
+                        self._travel_on_transport_stopped(
+                            ride.get("travel_connection_id"),
+                            ride,
+                            state,
+                            elapsed_seconds,
+                        )
+                        ride["travel_connection_id"] = None
+                        ride["travel_departed_at"] = None
                     elif was_stopped and not state.stopped:
                         self.journal.record(
                             "transport_departed",
@@ -1442,6 +1458,10 @@ class TransportMixin:
                             map_id=state.map_id,
                             position=self.position.rounded() if self.position else None,
                             node_index=state.node_index,
+                        )
+                        ride["travel_departed_at"] = time.time()
+                        ride["travel_connection_id"] = self._travel_on_transport_departed(
+                            ride, state, ride["schedule"]
                         )
                     ride["last_stopped"] = state.stopped
                     ride["last_stop_node"] = state.node_index
