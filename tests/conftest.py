@@ -272,9 +272,10 @@ async def _watch_first_character(client: HeadlessClient, dashboard: str) -> None
         try:
             view = await asyncio.to_thread(_viewer_request, dashboard, client.guid)
             break
-        except HTTPError as exc:
-            if exc.code not in (404, 503) or attempt == 9:
-                raise
+        except (HTTPError, OSError) as exc:
+            if not isinstance(exc, HTTPError) or exc.code not in (404, 503) or attempt == 9:
+                print(f"Viewer attach unavailable; continuing without camera: {exc}", flush=True)
+                return
             await asyncio.sleep(0.5)
 
     status = view
@@ -282,17 +283,79 @@ async def _watch_first_character(client: HeadlessClient, dashboard: str) -> None
         async with asyncio.timeout(20):
             while True:
                 status = await asyncio.to_thread(_viewer_request, dashboard)
+                if not status.get("viewer_connected"):
+                    print("Viewer is offline; continuing without camera.", flush=True)
+                    return
                 if status.get("guid") == str(client.guid):
                     if status.get("status") == "attached":
                         break
                     if status.get("status") == "failed":
-                        pytest.fail(f"Viewer attach failed: {status.get('error')}")
+                        print(
+                            f"Viewer attach failed; continuing without camera: "
+                            f"{status.get('error')}",
+                            flush=True,
+                        )
+                        return
                 await asyncio.sleep(0.25)
     except TimeoutError:
-        pytest.fail(f"Viewer did not attach to {client.character.name}: {status}")
+        print(
+            f"Viewer did not attach to {client.character.name}; "
+            f"continuing without camera: {status}",
+            flush=True,
+        )
+        return
 
     print(f"Watching {client.character.name} in WoW. Scenario starts in 10 seconds.", flush=True)
     await asyncio.sleep(10)
+
+
+async def _watch_map_changes(client: HeadlessClient, dashboard: str) -> None:
+    """Reattach the viewer after a loading screen when a map change occurs."""
+    last_map = client.map_id
+    while not client.closed.is_set():
+        await asyncio.sleep(0.25)
+        if client.map_id is None or client.map_id == last_map:
+            continue
+        last_map = client.map_id
+        # Give the viewer client time to finish its loading screen and the
+        # dashboard roster time to publish the new map.
+        await asyncio.sleep(0.5)
+        try:
+            await publish(dashboard, snapshot(client))
+            current = await asyncio.to_thread(_viewer_request, dashboard)
+        except (HTTPError, OSError):
+            continue
+        if not current.get("viewer_connected"):
+            continue
+        agent = current.get("agent")
+        if (
+            agent
+            and client.character is not None
+            and agent.lower() != client.character.name.lower()
+            and current.get("status") == "attached"
+        ):
+            continue
+        try:
+            await asyncio.to_thread(_viewer_request, dashboard, client.guid)
+        except (HTTPError, OSError):
+            continue
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            try:
+                status = await asyncio.to_thread(_viewer_request, dashboard)
+            except (HTTPError, OSError):
+                break
+            if not status.get("viewer_connected"):
+                break
+            if status.get("guid") == str(client.guid) and status.get("status") == "attached":
+                print(
+                    f"Reattached viewer to {client.character.name} after map change.",
+                    flush=True,
+                )
+                break
+            if status.get("guid") == str(client.guid) and status.get("status") == "failed":
+                break
+            await asyncio.sleep(0.25)
 
 
 @pytest.fixture
@@ -320,6 +383,7 @@ def world(settings, temp_account, tmp_path, pytestconfig):
         async def main():
             created: list[HeadlessClient] = []
             reports: list[asyncio.Task] = []
+            watchers: list[asyncio.Task] = []
 
             async def new_client(
                 name: str | None = None, *, before_login=None, **character
@@ -342,6 +406,12 @@ def world(settings, temp_account, tmp_path, pytestconfig):
                             reports.append(asyncio.create_task(report_loop(client, dashboard)))
                             if len(reports) == 1:
                                 await _watch_first_character(client, dashboard)
+                                watchers.append(
+                                    asyncio.create_task(
+                                        _watch_map_changes(client, dashboard),
+                                        name="viewer-map-watch",
+                                    )
+                                )
                         return client
                     except ClientError as exc:
                         # Random names can hit the server's reserved or profane name lists.
@@ -353,9 +423,9 @@ def world(settings, temp_account, tmp_path, pytestconfig):
             try:
                 return await asyncio.wait_for(scenario(new_client), timeout)
             finally:
-                for report in reports:
-                    report.cancel()
-                await asyncio.gather(*reports, return_exceptions=True)
+                for task in (*reports, *watchers):
+                    task.cancel()
+                await asyncio.gather(*reports, *watchers, return_exceptions=True)
                 for client in created:
                     await client.close()
 

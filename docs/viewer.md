@@ -140,7 +140,11 @@ camera to the first one, and waits for the addon to acknowledge the attach.
 The terminal prints the character name and gives you ten seconds before the
 gameplay starts. You can switch to another reporting character in the
 dashboard during a multi-character test. For long scenarios, also pass
-`--long-scenarios`.
+`--long-scenarios`. If the viewer is offline, the scenario prints a warning and
+continues so headless runs still execute. When a watched scenario crosses a
+loading screen, the harness republishes the character and explicitly requests
+another attach after the map change so the camera follows the character into
+the new map.
 
 Use these selectors with the same command:
 
