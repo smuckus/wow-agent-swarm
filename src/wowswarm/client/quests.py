@@ -6,6 +6,7 @@ import copy
 import enum
 import re
 import struct
+import time
 from dataclasses import asdict, dataclass, field, is_dataclass
 
 import wow_world_messages.vanilla as wm
@@ -436,12 +437,22 @@ class QuestMixin:
                 or not any(o["id"] == option for o in self.dialog.get("options", []))
             ):
                 return self._failure("select_gossip", "no_such_option")
-            return await self._dialog_action(
-                "select_gossip",
-                packets.CMSG_GOSSIP_SELECT_OPTION,
-                guid,
-                packets.gossip_option(guid, option, code),
-            )
+            selected = next(o for o in self.dialog["options"] if o["id"] == option)
+            self._travel_gossip_pending = {
+                "guid": guid,
+                "option": option,
+                "message": selected.get("message"),
+                "selected_at": time.monotonic(),
+            }
+            try:
+                return await self._dialog_action(
+                    "select_gossip",
+                    packets.CMSG_GOSSIP_SELECT_OPTION,
+                    guid,
+                    packets.gossip_option(guid, option, code),
+                )
+            finally:
+                self._travel_gossip_pending = None
 
     async def quest_details(self, guid: int, quest: int) -> dict:
         async with self._actions:
@@ -603,6 +614,19 @@ class QuestMixin:
 
     def _on_SMSG_GOSSIP_MESSAGE(self, m):
         self._set_dialog("gossip", m)
+
+    def _on_SMSG_GOSSIP_POI(self, m):
+        selected = copy.deepcopy(self._travel_gossip_pending)
+        self.journal.record(
+            "gossip_poi",
+            flags=int(m.flags),
+            position={"x": round(float(m.position.x), 2), "y": round(float(m.position.y), 2)},
+            icon=int(m.icon),
+            data=int(m.data),
+            location_name=m.location_name,
+            selected_option=selected.get("option") if selected else None,
+        )
+        self._travel_on_gossip_poi(m, selected)
 
     def _on_MSG_TALENT_WIPE_CONFIRM_Server(self, m):
         self._set_dialog("talent_wipe_confirm", m)

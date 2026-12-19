@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from wowswarm.client.objects import F
+from wowswarm.client.objects import F, Position
 from wowswarm.client.transports import load_transport_schedule
 from wowswarm.navigation import NavigationError, Navigator
 from wowswarm.player import PlayerAPI
@@ -275,6 +275,12 @@ def test_orgrimmar_to_undercity_by_zeppelin(world, query, saveall, zeppelin_setu
     async def scenario(new_client):
         client = await new_client(race="orc", class_="warrior", before_login=prepare)
         player = PlayerAPI(client)
+        before_learning = player.plan_travel("Undercity")
+        assert before_learning["result"] != "routes" or not any(
+            step["mode"] == "zeppelin"
+            for route in before_learning["routes"]
+            for step in route["steps"]
+        )
 
         async def saved_character(*, expected_map: int | None = None, timeout: float = 2.0) -> dict:
             deadline = time.monotonic() + timeout
@@ -641,6 +647,29 @@ def test_orgrimmar_to_undercity_by_zeppelin(world, query, saveall, zeppelin_setu
         assert [(event["from_map"], event["to_map"]) for event in map_changes] == [
             (ORGRIMMAR_MAP, UNDERCITY_MAP)
         ]
+        destination_places = [
+            place
+            for place in player.travel_graph()["places"]
+            if place.get("kind") == "area"
+            and place.get("map_id") == UNDERCITY_MAP
+            and place.get("position") is not None
+        ]
+        assert destination_places, "arrival did not disclose a destination area"
+        destination = min(
+            destination_places,
+            key=lambda place: distance(place["position"], undercity_dock),
+        )
+        saved_map, saved_position = client.map_id, client.position
+        client.map_id = ORGRIMMAR_MAP
+        client.position = Position(orgrimmar_dock["x"], orgrimmar_dock["y"], orgrimmar_dock["z"])
+        try:
+            planned = player.plan_travel(destination["name"], policy="fastest")
+        finally:
+            client.map_id = saved_map
+            client.position = saved_position
+        assert planned["result"] == "routes", planned
+        assert planned["routes"][0]["mode"] == "zeppelin", planned
+        assert any(step["mode"] == "zeppelin" for step in planned["routes"][0]["steps"])
         assert not player.events(("unparsed", "client_error"))
 
         return {
@@ -669,6 +698,7 @@ def test_menethil_to_auberdine_innkeepers_by_ship(world, query, saveall, transpo
     start_innkeeper = transport_setup["start_innkeeper"]
     destination_innkeeper = transport_setup["destination_innkeeper"]
     destination_spot = transport_setup["destination_spot"]
+    start_spot = transport_setup["start_spot"]
     menethil_dock = transport_setup["menethil_dock"]
     auberdine_dock = transport_setup["auberdine_dock"]
     prepare = transport_setup["prepare"]
@@ -676,6 +706,10 @@ def test_menethil_to_auberdine_innkeepers_by_ship(world, query, saveall, transpo
     async def scenario(new_client):
         client = await new_client(class_="warrior", before_login=prepare)
         player = PlayerAPI(client)
+        before_learning = player.plan_travel("Auberdine")
+        assert before_learning["result"] != "routes" or not any(
+            step["mode"] == "boat" for route in before_learning["routes"] for step in route["steps"]
+        )
 
         async def saved_character(*, expected_map: int | None = None, timeout: float = 2.0) -> dict:
             deadline = time.monotonic() + timeout
@@ -1273,6 +1307,19 @@ def test_menethil_to_auberdine_innkeepers_by_ship(world, query, saveall, transpo
             evidence["event"] for evidence in boat["evidence"]
         }
         assert boat["confidence"] == 1.0 and boat["directionality"] == "directed"
+
+        destination_name = str(destination_bound["area"]).replace("_", " ").title()
+        saved_map, saved_position = client.map_id, client.position
+        client.map_id = MENETHIL_MAP
+        client.position = Position(*start_spot)
+        try:
+            planned = player.plan_travel(destination_name, policy="fastest")
+        finally:
+            client.map_id = saved_map
+            client.position = saved_position
+        assert planned["result"] == "routes", planned
+        assert planned["routes"][0]["mode"] == "boat", planned
+        assert any(step["mode"] == "boat" for step in planned["routes"][0]["steps"])
         assert not player.events(("unparsed", "client_error"))
 
         return {

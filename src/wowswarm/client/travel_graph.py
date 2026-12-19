@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import heapq
 import json
 import math
 import re
@@ -20,11 +21,13 @@ from pathlib import Path
 from typing import Any
 
 from wowswarm.client.gameplay import guid_text
-from wowswarm.client.objects import Position
+from wowswarm.client.objects import UNIT_NPC_FLAG_FLIGHTMASTER, F, Position
+from wowswarm.dashboard.areas import AreaLookup
 
 TRAVEL_GRAPH_VERSION = 1
 TRAVEL_MODES = (
     "road",
+    "overland",
     "flight",
     "boat",
     "zeppelin",
@@ -148,6 +151,48 @@ def _slug(value: str) -> str:
 
 def _normalize_name(value: str | None) -> str:
     return " ".join(str(value or "").replace("_", " ").split()).casefold()
+
+
+def _name_aliases(value: str | None) -> set[str]:
+    normalized = _normalize_name(value).strip(" .,;:!?")
+    if not normalized:
+        return set()
+    aliases = {normalized}
+    if normalized.startswith("the "):
+        aliases.add(normalized[4:])
+    for part in normalized.split(","):
+        part = part.strip()
+        if part:
+            aliases.add(part)
+            if part.startswith("the "):
+                aliases.add(part[4:])
+    return aliases
+
+
+def _names_match(candidate: str | None, wanted: str | None) -> bool:
+    left = _name_aliases(candidate)
+    right = _name_aliases(wanted)
+    return bool(left and right and left & right)
+
+
+def _endpoint_is_full(endpoint: dict | None) -> bool:
+    return bool(
+        endpoint and endpoint.get("map_id") is not None and endpoint.get("position") is not None
+    )
+
+
+def _travel_area_lookup(data_dir: str | Path | None) -> AreaLookup | None:
+    if not data_dir:
+        return None
+    root = Path(data_dir).expanduser()
+    for candidate in (
+        root / "mangosd" / "extracted-data",
+        root / "extracted-data",
+        root,
+    ):
+        if (candidate / "5875" / "dbc" / "AreaTable.dbc").is_file():
+            return AreaLookup(candidate)
+    return None
 
 
 def _rounded_position(position: Any) -> dict[str, float] | None:
@@ -432,9 +477,11 @@ class TravelKnowledge:
 
     connections: dict[str, dict] = field(default_factory=dict)
     places: dict[str, dict] = field(default_factory=dict)
+    taxi_nodes: dict[int, dict] = field(default_factory=dict)
     path: Path | None = None
     _evidence_ids: dict[str, set[str]] = field(default_factory=dict, repr=False)
     _place_evidence_ids: dict[str, set[str]] = field(default_factory=dict, repr=False)
+    _taxi_evidence_ids: dict[int, set[str]] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         if self.path is not None:
@@ -446,6 +493,10 @@ class TravelKnowledge:
         for place_id, place in self.places.items():
             self._place_evidence_ids[place_id] = {
                 str(item.get("id") or _evidence_id(item)) for item in place.get("evidence", [])
+            }
+        for node_id, node in self.taxi_nodes.items():
+            self._taxi_evidence_ids[int(node_id)] = {
+                str(item.get("id") or _evidence_id(item)) for item in node.get("evidence", [])
             }
 
     def observe_connection(
@@ -650,6 +701,63 @@ class TravelKnowledge:
             self.save()
         return copy.deepcopy(current), new
 
+    def observe_taxi_nodes(
+        self,
+        known_nodes: list[dict],
+        *,
+        current_node: int | None,
+        source: str,
+        event: str,
+        details: dict | None = None,
+        now: float | None = None,
+    ) -> list[int]:
+        """Record only taxi nodes actually reported as known by the server."""
+        observed_at = _timestamp(now)
+        evidence = {
+            "event": event,
+            "source": source,
+            "observed_at": observed_at,
+            "details": copy.deepcopy(details or {}),
+        }
+        evidence["id"] = _evidence_id(evidence)
+        known_ids = []
+        for raw in known_nodes:
+            node_id = int(raw.get("node") or 0)
+            if not node_id:
+                continue
+            known_ids.append(node_id)
+            current = copy.deepcopy(self.taxi_nodes.get(node_id))
+            if current is None:
+                current = {
+                    "node": node_id,
+                    "known": True,
+                    "name": raw.get("name") or None,
+                    "map_id": raw.get("map_id"),
+                    "position": _rounded_position(raw.get("position")),
+                    "sources": [],
+                    "evidence": [],
+                    "first_seen_at": observed_at,
+                    "last_seen_at": observed_at,
+                }
+            if raw.get("name") and not current.get("name"):
+                current["name"] = raw["name"]
+            if raw.get("map_id") is not None:
+                current["map_id"] = int(raw["map_id"])
+            if raw.get("position") is not None:
+                current["position"] = _rounded_position(raw["position"])
+            if source not in current["sources"]:
+                current["sources"].append(source)
+            seen = self._taxi_evidence_ids.setdefault(node_id, set())
+            if evidence["id"] not in seen:
+                seen.add(evidence["id"])
+                current["evidence"].append(copy.deepcopy(evidence))
+            current["last_seen_at"] = max(float(current["last_seen_at"]), observed_at)
+            current["current"] = node_id == int(current_node or 0)
+            self.taxi_nodes[node_id] = current
+        if self.path is not None and known_ids:
+            self.save()
+        return sorted(set(known_ids))
+
     def resolve_named_endpoint(
         self,
         name: str,
@@ -661,11 +769,10 @@ class TravelKnowledge:
         details: dict | None = None,
         now: float | None = None,
     ) -> list[tuple[dict, str | None]]:
-        target = _normalize_name(name)
         updated = []
         for connection_id, connection in list(self.connections.items()):
             destination = connection.get("destination")
-            if not destination or _normalize_name(destination.get("name")) != target:
+            if not destination or not _names_match(destination.get("name"), name):
                 continue
             if destination.get("position") is not None and destination.get("map_id") is not None:
                 continue
@@ -758,13 +865,16 @@ class TravelKnowledge:
                 verified_by_mode[connection["mode"]] = (
                     verified_by_mode.get(connection["mode"], 0) + 1
                 )
+        taxi = [copy.deepcopy(self.taxi_nodes[node_id]) for node_id in sorted(self.taxi_nodes)]
         return {
             "version": TRAVEL_GRAPH_VERSION,
             "connections": copy.deepcopy(rows),
             "places": copy.deepcopy(places),
+            "taxi": {"known_node_ids": sorted(self.taxi_nodes), "nodes": taxi},
             "summary": {
                 "connections": len(rows),
                 "places": len(places),
+                "known_taxi_nodes": len(taxi),
                 "by_mode": by_mode,
                 "verified_by_mode": verified_by_mode,
             },
@@ -831,7 +941,40 @@ class TravelKnowledge:
                 self.connections[connection_id] = merged
                 updated += 1
         self.places.update(copy.deepcopy(other.places))
-        return {"merged_connections": updated, "connections": len(self.connections)}
+        for node_id, node in other.taxi_nodes.items():
+            current = copy.deepcopy(self.taxi_nodes.get(node_id))
+            if current is None:
+                self.taxi_nodes[node_id] = copy.deepcopy(node)
+                self._taxi_evidence_ids[node_id] = {
+                    str(item.get("id") or _evidence_id(item)) for item in node.get("evidence", [])
+                }
+                updated += 1
+                continue
+            seen = self._taxi_evidence_ids.setdefault(node_id, set())
+            for evidence in node.get("evidence", []):
+                evidence_id = str(evidence.get("id") or _evidence_id(evidence))
+                if evidence_id not in seen:
+                    seen.add(evidence_id)
+                    current["evidence"].append(copy.deepcopy(evidence))
+                    updated += 1
+            for source_name in node.get("sources", []):
+                if source_name not in current["sources"]:
+                    current["sources"].append(source_name)
+            current["first_seen_at"] = min(
+                float(current["first_seen_at"]), float(node["first_seen_at"])
+            )
+            current["last_seen_at"] = max(
+                float(current["last_seen_at"]), float(node["last_seen_at"])
+            )
+            for key in ("name", "map_id", "position"):
+                if current.get(key) is None and node.get(key) is not None:
+                    current[key] = copy.deepcopy(node[key])
+            self.taxi_nodes[node_id] = current
+        return {
+            "merged_connections": updated,
+            "connections": len(self.connections),
+            "taxi_nodes": len(self.taxi_nodes),
+        }
 
     def to_dict(self) -> dict:
         return {
@@ -840,6 +983,7 @@ class TravelKnowledge:
                 copy.deepcopy(self.connections[key]) for key in sorted(self.connections)
             ],
             "places": [copy.deepcopy(self.places[key]) for key in sorted(self.places)],
+            "taxi_nodes": [copy.deepcopy(self.taxi_nodes[key]) for key in sorted(self.taxi_nodes)],
         }
 
     @classmethod
@@ -862,7 +1006,20 @@ class TravelKnowledge:
                     places[str(item["id"])] = copy.deepcopy(item)
         elif isinstance(raw_places, dict):
             places = copy.deepcopy(raw_places)
-        return cls(connections=connections, places=places, path=Path(path) if path else None)
+        taxi_nodes = {}
+        raw_taxi_nodes = data.get("taxi_nodes") or []
+        if isinstance(raw_taxi_nodes, list):
+            for item in raw_taxi_nodes:
+                if isinstance(item, dict) and item.get("node"):
+                    taxi_nodes[int(item["node"])] = copy.deepcopy(item)
+        elif isinstance(raw_taxi_nodes, dict):
+            taxi_nodes = {int(key): copy.deepcopy(value) for key, value in raw_taxi_nodes.items()}
+        return cls(
+            connections=connections,
+            places=places,
+            taxi_nodes=taxi_nodes,
+            path=Path(path) if path else None,
+        )
 
     @classmethod
     def load(cls, path: str | Path) -> TravelKnowledge:
@@ -895,10 +1052,63 @@ class TravelKnowledgeMixin:
         self.travel_knowledge_path = resolved
         self._travel_pending_item: dict | None = None
         self._travel_active_action: str | None = None
+        self._travel_gossip_pending: dict | None = None
+        self.area_lookup = _travel_area_lookup(getattr(self.settings, "data_dir", None))
+        self._travel_area_anchor: dict | None = None
+        self._travel_area_previous: dict | None = None
 
     def _reset_travel_runtime_context(self) -> None:
         self._travel_pending_item = None
         self._travel_active_action = None
+        self._travel_gossip_pending = None
+        self._travel_reset_area_tracking()
+
+    def _travel_reset_area_tracking(self) -> None:
+        self._travel_area_anchor = None
+        self._travel_area_previous = None
+
+    def _travel_terrain_area(self, map_id: int | None, position: Any) -> dict | None:
+        lookup = getattr(self, "area_lookup", None)
+        if lookup is None or map_id is None or position is None:
+            return None
+        if isinstance(position, Position):
+            point = {"x": position.x, "y": position.y, "z": position.z}
+        elif isinstance(position, dict):
+            point = position
+        else:
+            return None
+        if point.get("x") is None or point.get("y") is None:
+            return None
+        flag = lookup.flag(int(map_id), float(point["x"]), float(point["y"]))
+        area = lookup.by_flag.get((int(map_id), flag)) if flag is not None else None
+        if area is None:
+            return None
+        zone = lookup.zone_of(area)
+        return {
+            "area_id": area.id,
+            "area_name": area.name,
+            "zone_id": zone.id if zone is not None else area.id,
+            "zone_name": zone.name if zone is not None else area.name,
+            "map_id": int(map_id),
+            "position": _rounded_position(point),
+        }
+
+    def _travel_track_position(self) -> None:
+        """Keep the last terrain area and its boundary position for overland edges."""
+        current = self._travel_terrain_area(
+            getattr(self, "map_id", None), getattr(self, "position", None)
+        )
+        if current is None:
+            return
+        anchor = self._travel_area_anchor
+        if anchor is None:
+            self._travel_area_anchor = current
+            return
+        if anchor["map_id"] != current["map_id"] or anchor["area_id"] != current["area_id"]:
+            self._travel_area_previous = anchor
+            self._travel_area_anchor = current
+        else:
+            self._travel_area_anchor = current
 
     def _travel_record(
         self,
@@ -965,6 +1175,861 @@ class TravelKnowledgeMixin:
             verified_only=verified_only,
             include_partial=include_partial,
         )
+
+    def taxi_knowledge(self) -> dict:
+        return copy.deepcopy(self.travel_knowledge.query()["taxi"])
+
+    def _travel_ground_steps(
+        self,
+        *,
+        origin_map: int,
+        origin_position: dict,
+        destination: dict,
+        name: str | None = None,
+    ) -> list[list[dict]]:
+        """Build executable ground routes, preferring prebaked roads over open terrain."""
+        if destination.get("map_id") != origin_map or destination.get("position") is None:
+            return []
+        target = destination["position"]
+        origin = origin_position
+        if _position_distance(origin, target) <= 2.0:
+            return [[]]
+        routes: list[list[dict]] = []
+        road_book = getattr(self, "road_book", None)
+        route = None
+        if road_book is not None:
+            route = road_book.route(
+                origin_map,
+                float(origin["x"]),
+                float(origin["y"]),
+                float(target["x"]),
+                float(target["y"]),
+            )
+        if route is not None and route.get("found"):
+            distance = float(route["distance"])
+            routes.append(
+                [
+                    {
+                        "mode": "road",
+                        "map_id": origin_map,
+                        "name": name,
+                        "destination": copy.deepcopy(destination),
+                        "distance": round(distance, 2),
+                        "estimated_seconds": round(distance / 7.0, 1),
+                        "cost": 0,
+                    }
+                ]
+            )
+        elif route is not None and road_book is not None:
+            nearby = road_book.nearby(
+                origin_map,
+                float(origin["x"]),
+                float(origin["y"]),
+                600.0,
+            )
+            nearest = nearby.get("nearest") if isinstance(nearby, dict) else None
+            if nearest is not None:
+                road_route = road_book.route(
+                    origin_map,
+                    float(nearest["x"]),
+                    float(nearest["y"]),
+                    float(target["x"]),
+                    float(target["y"]),
+                )
+                if road_route.get("found"):
+                    access_distance = float(nearby.get("distance") or 0.0)
+                    road_entry = {
+                        "kind": "road_point",
+                        "name": None,
+                        "map_id": origin_map,
+                        "position": {
+                            "x": round(float(nearest["x"]), 2),
+                            "y": round(float(nearest["y"]), 2),
+                            "z": None,
+                        },
+                        "known": "position",
+                    }
+                    road_distance = float(road_route["distance"])
+                    routes.append(
+                        [
+                            {
+                                "mode": "overland",
+                                "map_id": origin_map,
+                                "name": "road access",
+                                "destination": road_entry,
+                                "distance": round(access_distance, 2),
+                                "estimated_seconds": round(access_distance / 7.0, 1),
+                                "cost": 0,
+                            },
+                            {
+                                "mode": "road",
+                                "map_id": origin_map,
+                                "name": name,
+                                "destination": copy.deepcopy(destination),
+                                "distance": round(road_distance, 2),
+                                "estimated_seconds": round(road_distance / 7.0, 1),
+                                "cost": 0,
+                            },
+                        ]
+                    )
+        if getattr(self, "navigator", None) is not None and not routes:
+            distance = _position_distance(origin, target)
+            routes.append(
+                [
+                    {
+                        "mode": "overland",
+                        "map_id": origin_map,
+                        "name": name,
+                        "destination": copy.deepcopy(destination),
+                        "distance": round(distance, 2),
+                        "estimated_seconds": round(distance / 7.0, 1),
+                        "cost": 0,
+                    }
+                ]
+            )
+        routes.sort(
+            key=lambda steps: (
+                round(sum(float(step.get("estimated_seconds") or 0.0) for step in steps), 1),
+                0 if any(step["mode"] == "road" for step in steps) else 1,
+            )
+        )
+        return routes
+
+    def _travel_destination_matches(self, query: str) -> tuple[list[dict], list[dict]]:
+        places = [
+            place
+            for place in self.travel_knowledge.places.values()
+            if _names_match(place.get("name"), query)
+        ]
+        connections = [
+            connection
+            for connection in self.travel_knowledge.connections.values()
+            if _names_match((connection.get("destination") or {}).get("name"), query)
+        ]
+        return places, connections
+
+    def _travel_access_to(
+        self,
+        endpoint: dict,
+        *,
+        origin_map: int,
+        origin_position: dict,
+    ) -> list[list[dict]]:
+        if not _endpoint_is_full(endpoint):
+            return []
+        if endpoint["map_id"] != origin_map:
+            return []
+        if _position_distance(endpoint["position"], origin_position) <= 15.0:
+            return [[]]
+        return self._travel_ground_steps(
+            origin_map=origin_map,
+            origin_position=origin_position,
+            destination=endpoint,
+            name=endpoint.get("name"),
+        )
+
+    def _travel_transfer_seconds(self, connection: dict) -> float:
+        mode = connection.get("mode")
+        schedules = connection.get("schedules") or {}
+        if mode == "flight":
+            return float(schedules.get("estimated_seconds") or 0.0)
+        if mode in {"boat", "zeppelin", "tram"}:
+            period = float(schedules.get("period_ms") or 0.0) / 1000.0
+            observed = schedules.get("observed_seconds")
+            if observed is not None:
+                # Scheduled transports also require waiting for the next vehicle.
+                return float(observed) + period * 0.5
+            estimated = schedules.get("estimated_seconds")
+            if estimated is not None:
+                return float(estimated) + period * 0.5
+            return period or 0.0
+        if mode == "personal_teleport":
+            return float(schedules.get("cast_seconds_observed") or 0.0)
+        return 0.0
+
+    def _travel_transfer_step(self, connection: dict, *, known_taxi: set[int]) -> dict | None:
+        mode = connection.get("mode")
+        if mode not in {"flight", "boat", "zeppelin", "tram", "portal", "personal_teleport"}:
+            return None
+        if connection.get("status") == "blocked":
+            return None
+        source = connection.get("source") or {}
+        destination = connection.get("destination") or {}
+        if not _endpoint_is_full(source) or not _endpoint_is_full(destination):
+            return None
+        if mode == "flight":
+            source_node = int(source.get("node") or 0)
+            destination_node = int(destination.get("node") or 0)
+            if (
+                not source_node
+                or not destination_node
+                or source_node not in known_taxi
+                or destination_node not in known_taxi
+            ):
+                return None
+        transport_entry = source.get("transport_entry") or next(
+            (
+                evidence.get("details", {}).get("entry")
+                for evidence in reversed(connection.get("evidence", []))
+                if evidence.get("details", {}).get("entry")
+            ),
+            None,
+        )
+        if mode in {"boat", "zeppelin", "tram"} and (
+            not transport_entry
+            or source.get("kind") != "transport_dock"
+            or destination.get("kind") != "transport_dock"
+        ):
+            return None
+        return {
+            "mode": mode,
+            "connection_id": connection["id"],
+            "source": copy.deepcopy(source),
+            "destination": copy.deepcopy(destination),
+            "from_node": source.get("node"),
+            "to_node": destination.get("node"),
+            "cost": int((connection.get("costs") or {}).get("money") or 0),
+            "estimated_seconds": round(self._travel_transfer_seconds(connection), 1),
+            "service_name": connection.get("service_name"),
+            "requirements": copy.deepcopy(connection.get("requirements") or {}),
+            "flightmaster": next(
+                (
+                    evidence.get("details", {}).get("flightmaster")
+                    for evidence in reversed(connection.get("evidence", []))
+                    if evidence.get("details", {}).get("flightmaster")
+                ),
+                None,
+            ),
+            "transport_entry": transport_entry,
+            "trigger": source.get("trigger"),
+        }
+
+    def _travel_near_flightmaster(self, endpoint: dict, position: dict) -> bool:
+        if endpoint.get("kind") != "flight_node" or not endpoint.get("guid"):
+            return False
+        raw = endpoint["guid"]
+        try:
+            guid = (
+                int(raw, 16) if isinstance(raw, str) and raw.lower().startswith("0x") else int(raw)
+            )
+        except (TypeError, ValueError):
+            return False
+        obj = self.objects.get(guid)
+        return bool(
+            obj is not None
+            and obj.current_position() is not None
+            and _position_distance(obj.current_position().rounded(), position) <= 15.0
+        )
+
+    def _travel_best_ground(
+        self,
+        *,
+        origin_map: int,
+        origin_position: dict,
+        destination: dict,
+        name: str | None = None,
+    ) -> list[dict] | None:
+        if destination.get("map_id") != origin_map or destination.get("position") is None:
+            return None
+        if _position_distance(origin_position, destination["position"]) <= 15.0:
+            return []
+        options = self._travel_ground_steps(
+            origin_map=origin_map,
+            origin_position=origin_position,
+            destination=destination,
+            name=name,
+        )
+        if not options:
+            return None
+        return min(
+            options,
+            key=lambda steps: sum(float(step.get("estimated_seconds") or 0.0) for step in steps),
+        )
+
+    @staticmethod
+    def _travel_route_mode(steps: list[dict]) -> str:
+        modes = [step["mode"] for step in steps if step["mode"] not in {"road", "overland"}]
+        non_portal = [mode for mode in modes if mode != "portal"]
+        if not modes:
+            return "road" if any(step["mode"] == "road" for step in steps) else "overland"
+        if non_portal and len(set(non_portal)) == 1:
+            return non_portal[0]
+        if len(set(modes)) == 1:
+            return modes[0]
+        return "mixed"
+
+    def _travel_composed_route(
+        self,
+        *,
+        origin_map: int,
+        origin_position: dict,
+        targets: list[dict],
+        known_taxi: set[int],
+        policy: str,
+    ) -> dict | None:
+        """Find the best route through any number of discovered transfer edges."""
+        transfers = [
+            step
+            for connection in self.travel_knowledge.connections.values()
+            if (step := self._travel_transfer_step(connection, known_taxi=known_taxi))
+        ]
+        if not transfers:
+            return None
+
+        def score(cost: int, seconds: float) -> tuple[float, float]:
+            return (cost, seconds) if policy == "cheapest" else (seconds, cost)
+
+        def state_key(map_id: int, position: dict) -> tuple[int, int, int]:
+            return (
+                int(map_id),
+                round(float(position["x"]) * 10),
+                round(float(position["y"]) * 10),
+            )
+
+        start_key = state_key(origin_map, origin_position)
+        queue: list[
+            tuple[
+                tuple[float, float],
+                int,
+                tuple[int, int, int],
+                int,
+                dict,
+                list[dict],
+                int,
+                float,
+                set[int],
+            ]
+        ] = []
+        sequence = 0
+        best: dict[tuple[int, int, int], tuple[float, float]] = {start_key: score(0, 0.0)}
+        heapq.heappush(
+            queue,
+            (
+                score(0, 0.0),
+                sequence,
+                start_key,
+                origin_map,
+                copy.deepcopy(origin_position),
+                [],
+                0,
+                0.0,
+                set(),
+            ),
+        )
+        goal: dict | None = None
+        goal_score: tuple[float, float] | None = None
+
+        while queue:
+            current_score, _, key, map_id, position, steps, cost, seconds, used = heapq.heappop(
+                queue
+            )
+            if current_score > best.get(key, (math.inf, math.inf)):
+                continue
+            if goal_score is not None and current_score >= goal_score:
+                break
+
+            for transfer in transfers:
+                connection_id = transfer["connection_id"]
+                source = transfer["source"]
+                if source.get("map_id") != map_id:
+                    continue
+                ground = (
+                    []
+                    if self._travel_near_flightmaster(source, position)
+                    else self._travel_best_ground(
+                        origin_map=map_id,
+                        origin_position=position,
+                        destination=source,
+                        name=source.get("name"),
+                    )
+                )
+                if ground is None:
+                    continue
+                destination = transfer["destination"]
+                new_steps = [*steps, *ground, copy.deepcopy(transfer)]
+                ground_seconds = sum(float(step.get("estimated_seconds") or 0.0) for step in ground)
+                new_cost = cost + int(transfer.get("cost") or 0)
+                new_seconds = (
+                    seconds + ground_seconds + float(transfer.get("estimated_seconds") or 0.0)
+                )
+                destination_key = state_key(destination["map_id"], destination["position"])
+                new_score = score(new_cost, new_seconds)
+                next_used = used | {connection_id}
+                if new_score >= best.get(destination_key, (math.inf, math.inf)):
+                    continue
+                best[destination_key] = new_score
+                sequence += 1
+                heapq.heappush(
+                    queue,
+                    (
+                        new_score,
+                        sequence,
+                        destination_key,
+                        int(destination["map_id"]),
+                        copy.deepcopy(destination["position"]),
+                        new_steps,
+                        new_cost,
+                        new_seconds,
+                        next_used,
+                    ),
+                )
+
+            if not used:
+                continue
+            for target in targets:
+                if target.get("map_id") != map_id:
+                    continue
+                ground = self._travel_best_ground(
+                    origin_map=map_id,
+                    origin_position=position,
+                    destination=target,
+                    name=target.get("name"),
+                )
+                if ground is None:
+                    continue
+                final_steps = [*steps, *ground]
+                final_seconds = seconds + sum(
+                    float(step.get("estimated_seconds") or 0.0) for step in ground
+                )
+                final_score = score(cost, final_seconds)
+                if goal_score is None or final_score < goal_score:
+                    goal_score = final_score
+                    goal = {
+                        "mode": self._travel_route_mode(final_steps),
+                        "steps": final_steps,
+                        "estimated_seconds": round(final_seconds, 1),
+                        "cost": cost,
+                        "target": copy.deepcopy(target),
+                    }
+        return goal
+
+    def plan_travel(self, destination: str, *, policy: str = "fastest") -> dict:
+        """Plan from this character's discovered knowledge to a named destination."""
+        query = " ".join(str(destination or "").split())
+        if not query:
+            return {"result": "unknown_destination", "destination": destination}
+        if policy not in {"fastest", "cheapest"}:
+            return {"result": "failed", "reason": "invalid_policy", "policy": policy}
+        places, matching_connections = self._travel_destination_matches(query)
+        if not places and not matching_connections:
+            return {"result": "unknown_destination", "destination": query}
+        if self.map_id is None or self.position is None:
+            return {"result": "failed", "reason": "not_in_world"}
+        origin_map = int(self.map_id)
+        origin_position = self.position.rounded()
+        full_places = [
+            place for place in places if place.get("map_id") is not None and place.get("position")
+        ]
+        full_destinations = [
+            connection["destination"]
+            for connection in matching_connections
+            if _endpoint_is_full(connection.get("destination"))
+        ]
+        if not full_places and not full_destinations:
+            clues = []
+            for connection in matching_connections:
+                clues.append(
+                    {
+                        "id": connection["id"],
+                        "mode": connection["mode"],
+                        "status": connection["status"],
+                        "known_endpoints": copy.deepcopy(connection["known_endpoints"]),
+                    }
+                )
+            return {
+                "result": "needs_location",
+                "destination": query,
+                "reason": "name_known_without_coordinates",
+                "clues": clues,
+            }
+
+        targets: list[dict] = []
+        for place in full_places:
+            targets.append(
+                travel_endpoint(
+                    kind="place",
+                    name=place.get("name"),
+                    map_id=place.get("map_id"),
+                    position=place.get("position"),
+                    area_id=place.get("area_id"),
+                    place_id=place.get("id"),
+                )
+            )
+        targets.extend(copy.deepcopy(full_destinations))
+        unique_targets = []
+        seen_targets = set()
+        for target in targets:
+            key = (
+                target.get("map_id"),
+                round(float(target["position"]["x"]), 1),
+                round(float(target["position"]["y"]), 1),
+            )
+            if key not in seen_targets:
+                seen_targets.add(key)
+                unique_targets.append(target)
+        targets = unique_targets[:8]
+        if any(
+            target.get("map_id") == origin_map
+            and _position_distance(target["position"], origin_position) <= 15.0
+            for target in targets
+        ):
+            return {
+                "result": "arrived",
+                "destination": query,
+                "position": origin_position,
+                "map_id": origin_map,
+            }
+
+        routes: list[dict] = []
+        for target in targets:
+            for steps in self._travel_ground_steps(
+                origin_map=origin_map,
+                origin_position=origin_position,
+                destination=target,
+                name=query,
+            ):
+                if not steps:
+                    continue
+                mode = "road" if any(step["mode"] == "road" for step in steps) else "overland"
+                routes.append(
+                    {
+                        "mode": mode,
+                        "steps": steps,
+                        "estimated_seconds": round(
+                            sum(float(step.get("estimated_seconds") or 0.0) for step in steps),
+                            1,
+                        ),
+                        "cost": 0,
+                        "target": copy.deepcopy(target),
+                    }
+                )
+
+        known_taxi = set(self.travel_knowledge.taxi_nodes)
+        for connection in self.travel_knowledge.connections.values():
+            source = connection.get("source") or {}
+            destination_ep = connection.get("destination") or {}
+            mode = connection.get("mode")
+            destination_match = _names_match(destination_ep.get("name"), query) or any(
+                destination_ep.get("map_id") == target.get("map_id")
+                and _endpoint_is_full(destination_ep)
+                and _position_distance(destination_ep.get("position"), target.get("position"))
+                <= 25.0
+                for target in targets
+            )
+            if not destination_match or not _endpoint_is_full(destination_ep):
+                continue
+            if mode == "flight":
+                source_node = int(source.get("node") or 0)
+                destination_node = int(destination_ep.get("node") or 0)
+                if (
+                    not source_node
+                    or not destination_node
+                    or source_node not in known_taxi
+                    or destination_node not in known_taxi
+                ):
+                    continue
+            elif mode not in {"boat", "zeppelin", "tram", "portal", "personal_teleport"}:
+                continue
+            if not _endpoint_is_full(source):
+                continue
+            validated = self._travel_transfer_step(connection, known_taxi=known_taxi)
+            if validated is None:
+                continue
+            at_flightmaster = False
+            if mode == "flight" and source.get("guid"):
+                raw_guid = source["guid"]
+                try:
+                    guid = (
+                        int(raw_guid, 16)
+                        if isinstance(raw_guid, str) and raw_guid.lower().startswith("0x")
+                        else int(raw_guid)
+                    )
+                except (TypeError, ValueError):
+                    guid = None
+                obj = self.objects.get(guid) if guid is not None else None
+                if (
+                    obj is not None
+                    and obj.current_position() is not None
+                    and self.position is not None
+                    and obj.current_position().distance_to(self.position) <= 15.0
+                ):
+                    at_flightmaster = True
+            accesses = (
+                [[]]
+                if at_flightmaster
+                else self._travel_access_to(
+                    source,
+                    origin_map=origin_map,
+                    origin_position=origin_position,
+                )
+            )
+            if not accesses:
+                continue
+            for access in accesses:
+                direct = mode in {"flight", "boat", "zeppelin", "tram", "portal"}
+                transfer = copy.deepcopy(validated)
+                steps = [*access, transfer]
+                routes.append(
+                    {
+                        "mode": mode if direct else "mixed",
+                        "steps": steps,
+                        "estimated_seconds": round(
+                            sum(float(step.get("estimated_seconds") or 0.0) for step in steps),
+                            1,
+                        ),
+                        "cost": int(transfer["cost"]),
+                        "target": copy.deepcopy(destination_ep),
+                    }
+                )
+
+        composed = self._travel_composed_route(
+            origin_map=origin_map,
+            origin_position=origin_position,
+            targets=targets,
+            known_taxi=known_taxi,
+            policy=policy,
+        )
+        if composed is not None:
+
+            def route_signature(route: dict) -> tuple:
+                return tuple(
+                    step.get("connection_id")
+                    or json.dumps(
+                        [
+                            step["mode"],
+                            step.get("map_id"),
+                            (step.get("destination") or {}).get("position"),
+                        ],
+                        sort_keys=True,
+                    )
+                    for step in route.get("steps", [])
+                )
+
+            signatures = {route_signature(route) for route in routes}
+            if route_signature(composed) not in signatures:
+                routes.append(composed)
+
+        if not routes:
+            return {
+                "result": "needs_route",
+                "destination": query,
+                "reason": "location_known_without_navigable_route",
+                "targets": copy.deepcopy(targets),
+            }
+        if policy == "cheapest":
+            routes.sort(
+                key=lambda route: (
+                    int(route["cost"]),
+                    float(route["estimated_seconds"]),
+                    0 if route["mode"] == "road" else 1,
+                )
+            )
+        else:
+            routes.sort(
+                key=lambda route: (
+                    float(route["estimated_seconds"]),
+                    int(route["cost"]),
+                    0 if route["mode"] == "road" else 1,
+                )
+            )
+        return {
+            "result": "routes",
+            "destination": query,
+            "policy": policy,
+            "routes": routes,
+        }
+
+    async def _travel_resolve_step_z(self, step: dict) -> float:
+        destination = step.get("destination") or {}
+        position = destination.get("position") or {}
+        if (
+            position.get("z") is not None
+            and destination.get("coordinate_precision") != "map_pin_xy"
+        ):
+            return float(position["z"])
+        reference = float(self.position.z) if self.position is not None else 0.0
+        navigator = getattr(self, "navigator", None)
+        map_id = step.get("map_id")
+        if navigator is not None and map_id is not None:
+            try:
+                found = await navigator.anearest(
+                    int(map_id),
+                    (float(position["x"]), float(position["y"]), reference),
+                    search=(5.0, 5.0, 300.0),
+                )
+            except Exception:
+                found = None
+            if found is not None:
+                return float(found[2])
+        return reference
+
+    async def _travel_execute_flight(self, step: dict) -> dict:
+        flightmaster = step.get("flightmaster")
+        source_node = int(step.get("from_node") or 0)
+        destination_node = int(step.get("to_node") or 0)
+        if not source_node or not destination_node:
+            return self._failure(
+                "travel_to", "flight_nodes_unknown", connection=step.get("connection_id")
+            )
+        if flightmaster is None:
+            source_position = step.get("source", {}).get("position") or {}
+            candidates = []
+            for obj in self.objects.objects.values():
+                if obj.kind != "creature" or obj.current_position() is None:
+                    continue
+                flags = int(obj.fields.get(F.UNIT_NPC_FLAGS, 0))
+                if not flags & UNIT_NPC_FLAG_FLIGHTMASTER:
+                    continue
+                distance = _position_distance(obj.current_position().rounded(), source_position)
+                candidates.append((distance, obj.guid))
+            if candidates:
+                flightmaster = guid_text(min(candidates)[1])
+        guid = flightmaster
+        if isinstance(guid, str):
+            try:
+                guid = int(guid, 16) if guid.lower().startswith("0x") else int(guid)
+            except ValueError:
+                guid = None
+        if not isinstance(guid, int):
+            return self._failure(
+                "travel_to", "flightmaster_unknown", connection=step.get("connection_id")
+            )
+        opened = await self.flight_map(guid)
+        if opened.get("result") != "opened":
+            return opened
+        if int(opened.get("current_node") or 0) != source_node:
+            return self._failure(
+                "travel_to",
+                "wrong_flight_source",
+                expected=source_node,
+                actual=opened.get("current_node"),
+            )
+        if not any(row.get("node") == destination_node for row in opened.get("destinations", [])):
+            return self._failure(
+                "travel_to",
+                "flight_route_not_available",
+                source_node=source_node,
+                destination_node=destination_node,
+            )
+        return await self.fly_to(guid, destination_node)
+
+    async def _travel_execute_transport(self, step: dict) -> dict:
+        entry = int(step.get("transport_entry") or 0)
+        source = step.get("source") or {}
+        destination = step.get("destination") or {}
+        if not entry or source.get("map_id") is None or destination.get("map_id") is None:
+            return self._failure(
+                "travel_to", "transport_details_unknown", connection=step.get("connection_id")
+            )
+        stopped = await self.wait_for_transport_stop(
+            entry,
+            map_id=int(source["map_id"]),
+            timeout=300.0,
+        )
+        if stopped.get("result") != "stopped":
+            return stopped
+        position = stopped.get("position") or {}
+        if position:
+            moved = await self.move_to(position["x"], position["y"], position["z"])
+            if moved.get("result") != "arrived":
+                return moved
+        guid = int(str(stopped["transport"]), 16)
+        boarded = await self.board_transport(guid)
+        if boarded.get("result") != "boarded":
+            return boarded
+        target_map = int(destination["map_id"])
+        target_node = destination.get("node")
+
+        def arrived() -> bool:
+            summary = self.transport_ride_summary()
+            if summary is None or summary.get("map_id") != target_map or not summary.get("stopped"):
+                return False
+            return target_node is None or summary.get("node_index") == target_node
+
+        if not await self.wait_until(arrived, timeout=300.0):
+            return self._failure(
+                "travel_to", "transport_arrival_timeout", connection=step.get("connection_id")
+            )
+        left = await self.leave_transport()
+        if left.get("result") != "left":
+            return left
+        return {
+            "result": "arrived",
+            **{key: value for key, value in left.items() if key != "result"},
+        }
+
+    async def travel_to(self, destination: str, *, policy: str = "fastest") -> dict:
+        """Execute the best discovered route and verify each step's client state."""
+        plan = self.plan_travel(destination, policy=policy)
+        if plan.get("result") == "arrived":
+            return plan
+        if plan.get("result") != "routes":
+            return plan
+        route = plan["routes"][0]
+        outcomes = []
+        for step in route["steps"]:
+            mode = step["mode"]
+            if mode in {"road", "overland"}:
+                target = step["destination"]
+                position = target["position"]
+                z = await self._travel_resolve_step_z(step)
+                if mode == "road":
+                    outcome = await self.travel_road_to(
+                        float(position["x"]),
+                        float(position["y"]),
+                        None if target.get("coordinate_precision") == "map_pin_xy" else z,
+                    )
+                else:
+                    outcome = await self.move_to(float(position["x"]), float(position["y"]), z)
+                ground_ok = outcome.get("result") == "arrived" or (
+                    mode == "overland"
+                    and outcome.get("result") == "partial"
+                    and self.position is not None
+                    and _position_distance(self.position.rounded(), position) <= 3.0
+                )
+                if not ground_ok:
+                    return {
+                        "result": "failed",
+                        "reason": outcome.get("reason", "ground_route_failed"),
+                        "failed_step": copy.deepcopy(step),
+                        "outcome": copy.deepcopy(outcome),
+                        "completed_steps": outcomes,
+                        "plan": plan,
+                    }
+            elif mode == "flight":
+                outcome = await self._travel_execute_flight(step)
+            elif mode in {"boat", "zeppelin", "tram"}:
+                outcome = await self._travel_execute_transport(step)
+            elif mode == "portal" and step.get("trigger"):
+                outcome = await self.enter_area_trigger(int(step["trigger"]))
+            else:
+                return {
+                    "result": "failed",
+                    "reason": "mode_execution_not_supported",
+                    "failed_step": copy.deepcopy(step),
+                    "completed_steps": outcomes,
+                    "plan": plan,
+                }
+            outcomes.append(copy.deepcopy(outcome))
+            if outcome.get("result") not in {"arrived", "traversed", "left"}:
+                return {
+                    "result": "failed",
+                    "reason": outcome.get("reason", "travel_step_failed"),
+                    "failed_step": copy.deepcopy(step),
+                    "outcome": copy.deepcopy(outcome),
+                    "completed_steps": outcomes,
+                    "plan": plan,
+                }
+        return {
+            "result": "arrived",
+            "destination": destination,
+            "mode": route["mode"],
+            "position": self.position.rounded() if self.position is not None else None,
+            "map_id": self.map_id,
+            "cost": int(route.get("cost") or 0),
+            "steps": outcomes,
+            "plan": plan,
+        }
 
     def travel_connection(self, connection_id: str) -> dict | None:
         self._travel_capture_road_visibility()
@@ -1049,6 +2114,99 @@ class TravelKnowledgeMixin:
                 details={"degree": junction.get("degree"), "bearings": junction.get("bearings")},
             )
 
+    def _travel_on_area_discovered(self, area_id: int) -> None:
+        """Learn an exact area location from the server's exploration notification."""
+        if self.map_id is None or self.position is None:
+            return
+        self._travel_track_position()
+        map_id = int(self.map_id)
+        position = self.position.rounded()
+        lookup = getattr(self, "area_lookup", None)
+        area = lookup.areas.get(int(area_id)) if lookup is not None else None
+        zone = lookup.zone_of(area) if lookup is not None and area is not None else None
+        name = area.name if area is not None and area.name else f"Area {area_id}"
+        place_id = f"area:{map_id}:{int(area_id)}"
+        self._travel_record_place(
+            place_id,
+            kind="area",
+            name=name,
+            map_id=map_id,
+            position=position,
+            source="area_discovery",
+            event="area_discovered",
+            details={
+                "area_id": int(area_id),
+                "parent_id": area.parent if area is not None else None,
+                "zone_id": zone.id if zone is not None else None,
+                "zone_name": zone.name if zone is not None else None,
+                "flag": area.flag if area is not None else None,
+            },
+            area_id=int(area_id),
+            confidence=1.0,
+            verified=True,
+        )
+
+        names = [name]
+        if zone is not None and zone.name and not _names_match(zone.name, name):
+            names.append(zone.name)
+        for resolved_name in names:
+            for connection, event_kind in self.travel_knowledge.resolve_named_endpoint(
+                resolved_name,
+                map_id=map_id,
+                position=position,
+                event="area_discovered",
+                source="area_discovery",
+                details={"area_id": int(area_id), "area_name": name},
+            ):
+                self.journal.record(event_kind, connection=connection, resolved_place=place_id)
+
+        previous = self._travel_area_previous
+        moving_by_teleport = self._travel_active_action in {"portal", "flight"}
+        aboard_transport = getattr(self, "_transport", None) is not None
+        if (
+            previous is None
+            or moving_by_teleport
+            or aboard_transport
+            or previous.get("map_id") != map_id
+            or previous.get("area_id") == int(area_id)
+            or previous.get("position") is None
+        ):
+            return
+        source_name = previous.get("area_name") or previous.get("zone_name")
+        source_endpoint = travel_endpoint(
+            kind="area",
+            name=source_name,
+            map_id=map_id,
+            position=previous["position"],
+            area_id=previous.get("area_id"),
+        )
+        destination_endpoint = travel_endpoint(
+            kind="area",
+            name=name,
+            map_id=map_id,
+            position=position,
+            area_id=int(area_id),
+        )
+        self._travel_record(
+            f"overland:{map_id}:{previous.get('area_id')}->{int(area_id)}",
+            mode="overland",
+            source_endpoint=source_endpoint,
+            destination_endpoint=destination_endpoint,
+            source="area_discovery",
+            event="area_entered",
+            details={
+                "from_area_id": previous.get("area_id"),
+                "from_area_name": source_name,
+                "to_area_id": int(area_id),
+                "to_area_name": name,
+                "distance": round(_position_distance(previous["position"], position), 2),
+            },
+            directionality="bidirectional",
+            confidence=1.0,
+            verified=True,
+            outcome="arrived",
+        )
+
     def _travel_on_gameobject_template(self, entry: int, info: dict, name: str | None) -> None:
         if not name or info.get("type") != 5 or not sign_name_candidate(name):
             return
@@ -1120,6 +2278,94 @@ class TravelKnowledgeMixin:
         self._travel_observe_npc_texts(
             guid, npc_name, npc_endpoint, entries, option_ids=bool(options)
         )
+
+    def _travel_on_gossip_poi(self, message: Any, selected: dict | None = None) -> None:
+        """Record an NPC's exact map pin and enrich the selected gossip clue."""
+        if self.map_id is None:
+            return
+        map_id = int(self.map_id)
+        position = {
+            "x": round(float(message.position.x), 2),
+            "y": round(float(message.position.y), 2),
+            "z": 0.0,
+        }
+        pin_name = str(getattr(message, "location_name", "") or "").strip()
+        selected = selected or {}
+        option_text = str(selected.get("message") or "").strip()
+        name = pin_name or option_text
+        if not name:
+            return
+        details = {
+            "flags": int(getattr(message, "flags", 0) or 0),
+            "icon": int(getattr(message, "icon", 0) or 0),
+            "data": int(getattr(message, "data", 0) or 0),
+            "location_name": pin_name,
+            "option_id": selected.get("option"),
+            "option_text": option_text or None,
+            "coordinate_precision": "map_pin_xy",
+        }
+        self._travel_record_place(
+            f"poi:{map_id}:{_slug(name)}:{round(position['x'])}:{round(position['y'])}",
+            kind="poi",
+            name=name,
+            map_id=map_id,
+            position=position,
+            source="npc_gossip_poi",
+            event="gossip_poi",
+            details=details,
+            confidence=1.0,
+            verified=True,
+        )
+        if not selected:
+            return
+
+        parsed = parse_travel_clue(option_text)
+        if not parsed["modes"]:
+            parsed = parse_travel_clue(pin_name)
+        if not parsed["modes"]:
+            return
+        guid = int(selected.get("guid") or 0)
+        npc = self.objects.get(guid) if guid else None
+        npc_name = npc.name if npc is not None else None
+        source_endpoint = travel_endpoint(
+            kind="npc",
+            name=npc_name,
+            map_id=map_id,
+            position=npc.current_position() if npc is not None else self.position,
+            guid=guid or None,
+        )
+        for mode in parsed["modes"]:
+            destination_name = parsed["destination_name"]
+            destination_kind = "place"
+            if not destination_name and parsed["service_name"]:
+                destination_name = parsed["service_name"]
+                destination_kind = "service"
+            if not destination_name and parsed["landmarks"]:
+                destination_name = parsed["landmarks"][0]
+            if not destination_name:
+                destination_name = name
+                destination_kind = "place"
+            key_suffix = "service" if destination_kind == "service" else _slug(destination_name)
+            self._travel_record(
+                f"{mode}:npc:{guid}:{key_suffix}",
+                mode=mode,
+                source_endpoint=source_endpoint,
+                destination_endpoint=travel_endpoint(
+                    kind=destination_kind,
+                    name=destination_name,
+                    map_id=map_id,
+                    position=position,
+                    coordinate_precision="map_pin_xy",
+                    poi_name=pin_name or None,
+                ),
+                source="npc_gossip_poi",
+                event="gossip_poi",
+                details={"npc_guid": guid_text(guid) if guid else None, **details},
+                directionality="directed",
+                requirements=parsed["requirements"],
+                service_name=parsed["service_name"],
+                confidence=0.95,
+            )
 
     def _travel_on_npc_text(self, text_id: int, texts: list[dict]) -> None:
         dialog = getattr(self, "dialog", None)
@@ -1274,6 +2520,7 @@ class TravelKnowledgeMixin:
         to_map: int | None,
         to_position: dict | None,
     ) -> None:
+        self._travel_reset_area_tracking()
         if from_map is None or from_position is None or to_map is None or to_position is None:
             return
         if self._transport is not None or self._travel_active_action in {"portal", "flight"}:
@@ -1335,6 +2582,13 @@ class TravelKnowledgeMixin:
         known_by_node = {
             int(node["node"]): node for node in screen.get("known_nodes", []) if node.get("node")
         }
+        self.travel_knowledge.observe_taxi_nodes(
+            list(known_by_node.values()),
+            current_node=current_node,
+            source="flight_map",
+            event="flight_map",
+            details={"flightmaster": screen.get("flightmaster")},
+        )
         for node in known_by_node.values():
             if not node.get("name") or not node.get("position"):
                 continue

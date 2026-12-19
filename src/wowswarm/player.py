@@ -224,6 +224,15 @@ class PlayerAPI:
             include_partial=include_partial,
         )
 
+    def taxi_knowledge(self) -> dict:
+        return self._client.taxi_knowledge()
+
+    def plan_travel(self, destination: str, *, policy: str = "fastest") -> dict:
+        return self._client.plan_travel(destination, policy=policy)
+
+    async def travel_to(self, destination: str, *, policy: str = "fastest") -> dict:
+        return await self._client.travel_to(destination, policy=policy)
+
     def travel_connection(self, connection_id: str) -> dict | None:
         return self._client.travel_connection(connection_id)
 

@@ -316,6 +316,7 @@ class HeadlessClient(
                 m = packet.message
                 self.map_id = m.map.value
                 self.position = Position(m.position.x, m.position.y, m.position.z, m.orientation)
+                self._travel_track_position()
                 break
             if packet.name == "SMSG_CHARACTER_LOGIN_FAILED":
                 raise ClientError(f"login as {name} failed")
@@ -726,6 +727,7 @@ class HeadlessClient(
         )
         self.journal.record("teleported", map=self.map_id, position=self.position.rounded())
         self._travel_on_teleport(from_map, from_position, self.map_id, self.position.rounded())
+        self._travel_track_position()
 
     def _on_SMSG_NEW_WORLD(self, m) -> None:
         from_map = self.map_id
@@ -766,6 +768,7 @@ class HeadlessClient(
                 )
         self.journal.record("teleported", **teleported)
         self._travel_on_teleport(from_map, from_position, self.map_id, self.position.rounded())
+        self._travel_track_position()
 
     def _on_SMSG_TRIGGER_CINEMATIC(self, m) -> None:
         # A new character's first login plays the intro cinematic, and the server moves
@@ -860,6 +863,7 @@ class HeadlessClient(
 
     def _on_SMSG_EXPLORATION_EXPERIENCE(self, m) -> None:
         self.journal.record("area_discovered", area=int(m.area.value), experience=m.experience)
+        self._travel_on_area_discovered(int(m.area.value))
 
     def _on_SMSG_GAMEOBJECT_QUERY_RESPONSE(self, m) -> None:
         entry = m.entry_id & 0x7FFFFFFF
@@ -1078,6 +1082,7 @@ class HeadlessClient(
 
     def _movement(self, flags: int) -> bytes:
         """The body of a movement message about to be sent."""
+        self._travel_track_position()
         self._movement_flags = flags
         self._last_movement_at = time.monotonic()
         return self._movement_info().pack()

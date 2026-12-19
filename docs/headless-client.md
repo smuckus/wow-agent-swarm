@@ -69,7 +69,7 @@ a time `t`, a `kind`, and data. Current kinds:
 | `flight_map`, `new_taxi_path`, `taxi_node_status`, `flight_started`, `flight_arrived` | Flight master maps, node discovery and taxi travel outcomes |
 | `road_started`, `road_finished`, `road_failed` | Local or destination-directed road travel outcomes |
 | `vendor_stock`, `item_bought`, `item_sold`, `item_bought_back` | Observed vendor offers and transaction results |
-| `dialog`, `dialog_closed`, `npc_text`, `questgiver_status`, `quest_info` | NPC dialogue, gossip options and quest text received |
+| `dialog`, `dialog_closed`, `npc_text`, `gossip_poi`, `questgiver_status`, `quest_info` | NPC dialogue, gossip options, exact map pins and quest text received |
 | `readable_opened`, `page_text` | A readable object opened and the page chain returned by the server |
 | `area_trigger_used`, `area_trigger_message`, `area_trigger_denied`, `portal_traversed` | Area-trigger requests, server requirement messages, denials and observed map transitions |
 | `transport_observed`, `transport_boarded`, `transport_stopped`, `transport_departed`, `transport_map_changed`, `transport_left` | Moving transport discovery, boarding, dock stops, map changes and leaving |
@@ -863,8 +863,12 @@ learned only from observations and outcomes received by this client:
 - visible signpost and landmark objects (`world_sign`),
 - readable travel text (`readable_text`),
 - NPC gossip options and dialogue (`npc_gossip_option`, `npc_dialogue`),
+- exact NPC map pins from `SMSG_GOSSIP_POI` (`npc_gossip_poi`),
+- server exploration notices that locate an entered area (`area_discovery`) and
+  create an `overland` edge from the previously observed terrain area,
 - local road geometry when the road layer is loaded (`road_visibility`),
-- flight-master maps (`flight_map`) and flight outcomes (`flight_outcome`),
+- flight-master maps (`flight_map`), the server's known-node mask and flight
+  outcomes (`flight_outcome`),
 - transport sightings, departures and arrivals (`transport_observation`,
   `transport_departure`, `transport_arrival`),
 - area-trigger geometry and outcomes (`area_trigger_geometry`,
@@ -882,27 +886,40 @@ first/last/verified timestamps. `travel_connection(id)`, `travel_places()`, and
 is also written to the journal as `travel_connection_learned`,
 `travel_connection_updated` or `travel_connection_verified`.
 
+`PlayerAPI.taxi_knowledge()` returns only nodes the server actually marked
+known in `SMSG_SHOWTAXINODES`, with each node's name, map and position. Static
+taxi catalog entries are not treated as unlocked knowledge. The generic
+`plan_travel(destination, policy="fastest"|"cheapest")` API distinguishes an
+unknown destination, a name-only clue whose coordinates are missing, a known
+location with no discovered route, and executable routes. `travel_to(...)`
+executes the selected route. Ground access, flight, boat, zeppelin, tram,
+portal and personal-teleport steps can be composed into one trip, with
+`fastest` ranking elapsed time and `cheapest` ranking monetary cost.
+
 Pass `travel_knowledge_path=...` to `HeadlessClient` to persist the graph as
 JSON as observations arrive. The file is replaced atomically, and a newly
 constructed client loads it before connecting. `save_travel_knowledge()` and
 `load_travel_knowledge()` support explicit export and import as well. Recency
 uses wall-clock timestamps so it remains meaningful after a restart.
 
-The live baseline starts beside Innkeeper Allison in Stormwind, binds home,
-discovers a Goldshire signpost and the guard's Deeprun Tram direction, opens
-Dungar Longdrink's flight map, flies to Sentinel Hill while the exact
-110-copper fare is consumed by the normal flight sink, uses the Hearthstone to
-return home, and reloads the persisted graph in a second client. It samples
-client health/map/position and saved server health/map/position/money
-throughout, validating that every learned connection is backed by observed
-evidence rather than seeded route data.
+The live baseline uses three disposable characters. One sees only the Westfall
+signpost and is refused by the planner. One walks into Westfall, returns by
+Hearthstone, and executes the discovered road route without taxi knowledge.
+One walks into Westfall, learns Sentinel Hill's taxi node from the real flight
+master packet, and then uses the generic API for real flights in both
+directions while the exact fares are consumed by the normal flight sinks. The
+scenario also verifies a guard's exact `SMSG_GOSSIP_POI` map pin, samples client
+and saved server state throughout, and reloads persisted taxi knowledge in a
+fresh client.
 
 ```sh
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_travel_graph.py
 ```
 
 Run the flight, ship, tram and portal baselines as well to verify each modal
-connection is promoted to `verified` when actually used.
+connection is promoted to `verified` when actually used. The ship, zeppelin
+and tram baselines also compare planning before learning the transport route
+with planning after the live connection is verified.
 
 ### Phase 1 portal and instance-entrance baseline
 

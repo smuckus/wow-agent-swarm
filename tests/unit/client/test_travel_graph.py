@@ -1,4 +1,6 @@
+import asyncio
 import math
+from types import SimpleNamespace
 
 import pytest
 
@@ -9,8 +11,10 @@ from wowswarm.client.travel_graph import (
     TravelKnowledge,
     parse_travel_clue,
     sign_name_candidate,
+    travel_endpoint,
 )
 from wowswarm.config import ServerSettings
+from wowswarm.dashboard.areas import Area
 from wowswarm.player import PlayerAPI
 
 
@@ -475,3 +479,476 @@ def test_travel_knowledge_rejects_bad_schema_and_keeps_recency_monotonic(tmp_pat
     assert second["recency"]["last_verified_at"] == 100.0
     assert second["status"] == "verified"
     assert math.isclose(second["confidence"], 1.0)
+
+
+def test_gossip_poi_records_exact_map_pin_and_resolves_selected_connection(tmp_path):
+    client = make_client(tmp_path)
+    guard_guid = 0xF130000000004400
+    add_npc(client, guard_guid, "Stormwind City Guard", (-8854.0, 541.0, 96.0))
+    client.dialog = {
+        "kind": "gossip",
+        "guid": guard_guid,
+        "options": [{"id": 2, "message": "Deeprun Tram"}],
+    }
+    client._travel_on_dialog(client.dialog)
+    client._travel_gossip_pending = {
+        "guid": guard_guid,
+        "option": 2,
+        "message": "Deeprun Tram",
+    }
+    client._on_SMSG_GOSSIP_POI(
+        SimpleNamespace(
+            flags=99,
+            position=SimpleNamespace(x=-8387.53, y=565.012),
+            icon=6,
+            data=0,
+            location_name="The Deeprun Tram",
+        )
+    )
+
+    clue = client.travel_connection(f"tram:npc:{guard_guid}:service")
+    assert clue is not None
+    assert clue["destination"]["known"] == "full"
+    assert clue["destination"]["position"] == {"x": -8387.53, "y": 565.01, "z": 0.0}
+    assert clue["destination"]["coordinate_precision"] == "map_pin_xy"
+    assert clue["status"] == "observed"
+    assert clue["sources"] == ["npc_gossip_option", "npc_gossip_poi"]
+    assert clue["evidence"][-1]["event"] == "gossip_poi"
+    assert clue["evidence"][-1]["details"]["location_name"] == "The Deeprun Tram"
+    place = next(item for item in client.travel_graph()["places"] if item["kind"] == "poi")
+    assert place["name"] == "The Deeprun Tram"
+    assert place["position"]["x"] == -8387.53
+    assert client.journal.query(["gossip_poi"])[-1]["position"] == {
+        "x": -8387.53,
+        "y": 565.01,
+    }
+    client.travel_knowledge.observe_place(
+        "area:0:40",
+        kind="area",
+        name="Westfall",
+        map_id=0,
+        position={"x": -9803.24, "y": 843.58, "z": 52.34},
+        source="area_discovery",
+        event="area_discovered",
+        confidence=1.0,
+        verified=True,
+    )
+    planned = client.plan_travel("Westfall")
+    assert planned["result"] == "routes"
+    assert all(step["mode"] != "tram" for step in planned["routes"][0]["steps"])
+
+    # A coordinate pin is learned even when the selected option is not a travel service.
+    client._travel_gossip_pending = {
+        "guid": guard_guid,
+        "option": 1,
+        "message": "Bank of Stormwind",
+    }
+    client._on_SMSG_GOSSIP_POI(
+        SimpleNamespace(
+            flags=99,
+            position=SimpleNamespace(x=-8885.39, y=640.052),
+            icon=6,
+            data=0,
+            location_name="Stormwind Bank",
+        )
+    )
+    assert any(
+        place["name"] == "Stormwind Bank" and place["kind"] == "poi"
+        for place in client.travel_graph()["places"]
+    )
+
+
+def test_area_discovery_creates_overland_edge_and_resolves_name_only_sign(tmp_path):
+    client = make_client(tmp_path)
+    elwynn = Area(12, 0, 0, 126, "Elwynn Forest")
+    westfall = Area(40, 0, 0, 146, "Westfall")
+
+    class Lookup:
+        areas = {12: elwynn, 40: westfall}
+        by_flag = {(0, 126): elwynn, (0, 146): westfall}
+
+        @staticmethod
+        def flag(_map_id, x, _y):
+            return 146 if x < -9700 else 126
+
+        @staticmethod
+        def zone_of(area):
+            return area
+
+    client.area_lookup = Lookup()
+    client.position = Position(-9460.0, 20.0, 57.0)
+    client._travel_track_position()
+    sign = WorldObject(
+        0x8000000000009999,
+        "gameobject",
+        {F.OBJECT_ENTRY: 94},
+        position=Position(-9500.0, 68.0, 56.0),
+    )
+    client.objects.objects[sign.guid] = sign
+    client._travel_on_gameobject_template(94, {"type": 5, "display_id": 1}, "Westfall")
+    sign_id = f"road:sign:{sign.guid}:westfall"
+    assert client.travel_connection(sign_id)["destination"]["known"] == "name"
+    assert client.plan_travel("Westfall")["result"] == "needs_location"
+
+    client.position = Position(-9803.24, 843.58, 52.34)
+    client._travel_on_area_discovered(40)
+    place = next(item for item in client.travel_graph()["places"] if item["id"] == "area:0:40")
+    assert place["name"] == "Westfall"
+    assert place["position"] == {"x": -9803.24, "y": 843.58, "z": 52.34}
+    assert place["sources"] == ["area_discovery"]
+    overland = client.travel_graph(mode="overland")["connections"]
+    assert len(overland) == 1
+    assert overland[0]["id"] == "overland:0:12->40"
+    assert overland[0]["source"]["name"] == "Elwynn Forest"
+    assert overland[0]["destination"]["name"] == "Westfall"
+    assert overland[0]["status"] == "verified"
+    resolved = client.travel_connection(sign_id)
+    assert resolved["destination"]["known"] == "full"
+    assert resolved["destination"]["position"] == {"x": -9803.24, "y": 843.58, "z": 52.34}
+
+
+def test_planner_distinguishes_unknown_partial_visited_and_actual_taxi_knowledge(tmp_path):
+    client = make_client(tmp_path)
+    player = PlayerAPI(client)
+
+    unknown = player.plan_travel("Westfall")
+    assert unknown["result"] == "unknown_destination"
+    assert asyncio.run(player.travel_to("Westfall"))["result"] == "unknown_destination"
+    assert client.position == Position(-8854.0, 541.0, 97.0)
+
+    client.travel_knowledge.observe_connection(
+        "road:sign:westfall",
+        mode="road",
+        source_endpoint={
+            "known": "position",
+            "map_id": 0,
+            "position": {"x": -8854.0, "y": 541.0, "z": 97.0},
+        },
+        destination_endpoint={"name": "Westfall", "kind": "place", "known": "name"},
+        source="world_sign",
+        event="identified",
+    )
+    partial = player.plan_travel("Westfall")
+    assert partial["result"] == "needs_location"
+    assert partial["clues"][0]["known_endpoints"]["destination"] == "name"
+
+    westfall = client.travel_knowledge.observe_place(
+        "area:0:40",
+        kind="area",
+        name="Westfall",
+        map_id=0,
+        position={"x": -9803.24, "y": 843.58, "z": 52.34},
+        source="area_discovery",
+        event="area_discovered",
+        area_id=40,
+        confidence=1.0,
+        verified=True,
+    )[0]
+    assert westfall["verified"]
+
+    class RoadBook:
+        @staticmethod
+        def route(*_args):
+            return {"found": True, "distance": 1400.0}
+
+        @staticmethod
+        def nearby(*_args):
+            return {"nearest": None}
+
+    client.road_book = RoadBook()
+    visited = player.plan_travel("Westfall")
+    assert visited["result"] == "routes"
+    assert visited["routes"][0]["mode"] == "road"
+
+    client.road_book = None
+    client.navigator = SimpleNamespace()
+    overland = player.plan_travel("Westfall")
+    assert overland["result"] == "routes"
+    assert overland["routes"][0]["mode"] == "overland"
+
+    # Merely knowing the static catalog is insufficient: only the server's known-node
+    # mask creates taxi knowledge and a usable flight route.
+    stormwind = {
+        "node": 2,
+        "name": "Stormwind, Elwynn",
+        "map_id": 0,
+        "position": {"x": -8854.0, "y": 541.0, "z": 97.0},
+    }
+    client.position = Position(-8854.0, 541.0, 97.0)
+    client._travel_on_flight_map(
+        {
+            "flightmaster": "0xF130000000000160",
+            "current_node": 2,
+            "known_nodes": [stormwind],
+            "destinations": [],
+        }
+    )
+    assert player.taxi_knowledge()["known_node_ids"] == [2]
+    assert player.plan_travel("Westfall")["routes"][0]["mode"] == "overland"
+
+    sentinel = {
+        "node": 4,
+        "name": "Sentinel Hill, Westfall",
+        "map_id": 0,
+        "position": {"x": -10634.0, "y": 1037.0, "z": 34.0},
+    }
+    client._travel_on_flight_map(
+        {
+            "flightmaster": "0xF130000000000160",
+            "current_node": 2,
+            "known_nodes": [stormwind, sentinel],
+            "destinations": [
+                {
+                    **sentinel,
+                    "path": 6,
+                    "cost": 110,
+                    "estimated_seconds": 72,
+                }
+            ],
+        }
+    )
+    assert player.taxi_knowledge()["known_node_ids"] == [2, 4]
+    with_taxi = player.plan_travel("Westfall", policy="fastest")
+    assert with_taxi["result"] == "routes"
+    assert with_taxi["routes"][0]["mode"] == "flight"
+    assert with_taxi["routes"][0]["steps"][-1]["connection_id"] == "flight:2->4"
+
+
+def test_taxi_node_knowledge_persists_across_restart(tmp_path):
+    path = tmp_path / "travel.json"
+    client = make_client(tmp_path, path)
+    client._travel_on_flight_map(
+        {
+            "flightmaster": "0xF130000000000160",
+            "current_node": 2,
+            "known_nodes": [
+                {
+                    "node": 2,
+                    "name": "Stormwind, Elwynn",
+                    "map_id": 0,
+                    "position": {"x": -8871.0, "y": 489.0, "z": 109.0},
+                }
+            ],
+            "destinations": [],
+        }
+    )
+    assert path.is_file()
+    restarted = make_client(tmp_path, path)
+    taxi = restarted.taxi_knowledge()
+    assert taxi["known_node_ids"] == [2]
+    assert taxi["nodes"][0]["current"] is True
+    assert taxi["nodes"][0]["name"] == "Stormwind, Elwynn"
+
+
+def test_planner_composes_flight_and_deeprun_tram_routes_by_policy(tmp_path):
+    client = make_client(tmp_path)
+    client.position = Position(-5601.0, -531.0, 400.0)
+    client.road_book = None
+    client.navigator = SimpleNamespace()
+    client.travel_knowledge.observe_place(
+        "area:0:87",
+        kind="area",
+        name="Goldshire",
+        map_id=0,
+        position={"x": -9462.66, "y": 16.19, "z": 57.05},
+        source="area_discovery",
+        event="area_discovered",
+        area_id=87,
+        confidence=1.0,
+        verified=True,
+    )
+    ironforge = {
+        "node": 6,
+        "name": "Ironforge, Dun Morogh",
+        "map_id": 0,
+        "position": {"x": -4822.0, "y": -1155.0, "z": 502.0},
+    }
+    stormwind = {
+        "node": 2,
+        "name": "Stormwind, Elwynn",
+        "map_id": 0,
+        "position": {"x": -8841.0, "y": 490.0, "z": 110.0},
+    }
+    client._travel_on_flight_map(
+        {
+            "flightmaster": "0xF130000000000106",
+            "current_node": 6,
+            "known_nodes": [ironforge, stormwind],
+            "destinations": [
+                {
+                    **stormwind,
+                    "path": 7,
+                    "cost": 50,
+                    "estimated_seconds": 197,
+                }
+            ],
+        }
+    )
+
+    before = client.plan_travel("Goldshire", policy="cheapest")
+    assert before["result"] == "routes"
+    assert all(
+        step["mode"] not in {"tram", "boat", "zeppelin"}
+        for route in before["routes"]
+        for step in route["steps"]
+    )
+
+    def portal(connection_id: str, trigger: int, source: dict, destination: dict):
+        client.travel_knowledge.observe_connection(
+            connection_id,
+            mode="portal",
+            source_endpoint=travel_endpoint(
+                kind="area_trigger",
+                map_id=source["map_id"],
+                position=source["position"],
+                trigger=trigger,
+            ),
+            destination_endpoint=travel_endpoint(
+                kind="portal_destination",
+                map_id=destination["map_id"],
+                position=destination["position"],
+            ),
+            source="area_trigger_outcome",
+            event="portal_traversed",
+            directionality="directed",
+            confidence=1.0,
+            verified=True,
+            outcome="traversed",
+        )
+
+    portal(
+        "portal:2175",
+        2175,
+        {"map_id": 0, "position": {"x": -4840.26, "y": -1330.46, "z": 508.17}},
+        {"map_id": 369, "position": {"x": 69.23, "y": 10.39, "z": -4.3}},
+    )
+    client.travel_knowledge.observe_connection(
+        "tram:176081:369:5:8",
+        mode="tram",
+        source_endpoint=travel_endpoint(
+            kind="transport_dock",
+            map_id=369,
+            position={"x": 4.53, "y": 8.44, "z": 6.91},
+            transport_entry=176081,
+            node=0,
+        ),
+        destination_endpoint=travel_endpoint(
+            kind="transport_dock",
+            map_id=369,
+            position={"x": 4.53, "y": 2490.74, "z": 7.09},
+            transport_entry=176081,
+            node=26,
+        ),
+        source="transport_observation",
+        event="transport_observed",
+        directionality="directed",
+        schedules={"period_ms": 143333},
+        confidence=0.95,
+    )
+    portal(
+        "portal:2171",
+        2171,
+        {"map_id": 369, "position": {"x": 80.16, "y": 2490.88, "z": -1.86}},
+        {"map_id": 0, "position": {"x": -8354.23, "y": 524.07, "z": 91.8}},
+    )
+
+    fastest = client.plan_travel("Goldshire", policy="fastest")
+    cheapest = client.plan_travel("Goldshire", policy="cheapest")
+    assert fastest["routes"][0]["mode"] == "flight"
+    assert fastest["routes"][0]["cost"] == 50
+    assert [step["mode"] for step in fastest["routes"][0]["steps"]] == [
+        "overland",
+        "flight",
+        "overland",
+    ]
+    assert cheapest["routes"][0]["mode"] == "tram"
+    assert cheapest["routes"][0]["cost"] == 0
+    assert [step["mode"] for step in cheapest["routes"][0]["steps"]] == [
+        "overland",
+        "portal",
+        "overland",
+        "tram",
+        "overland",
+        "portal",
+        "overland",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("mode", "source_map", "source", "destination_map", "destination", "target"),
+    [
+        (
+            "boat",
+            0,
+            {"x": -3790.0, "y": -825.0, "z": 7.0},
+            1,
+            {"x": 6400.0, "y": 830.0, "z": 6.0},
+            {"x": 6340.0, "y": 780.0, "z": 10.0},
+        ),
+        (
+            "zeppelin",
+            1,
+            {"x": 1380.0, "y": -4300.0, "z": 90.0},
+            0,
+            {"x": 2070.0, "y": -4640.0, "z": 100.0},
+            {"x": 2000.0, "y": -4700.0, "z": 100.0},
+        ),
+    ],
+)
+def test_transport_route_is_planned_only_after_connection_is_learned(
+    tmp_path, mode, source_map, source, destination_map, destination, target
+):
+    client = make_client(tmp_path)
+    client.map_id = source_map
+    client.position = Position(source["x"] + 100.0, source["y"] + 100.0, source["z"])
+    client.road_book = None
+    client.navigator = SimpleNamespace()
+    client.travel_knowledge.observe_place(
+        f"area:{destination_map}:destination",
+        kind="area",
+        name="Destination",
+        map_id=destination_map,
+        position=target,
+        source="area_discovery",
+        event="area_discovered",
+        confidence=1.0,
+        verified=True,
+    )
+
+    before = client.plan_travel("Destination")
+    assert before["result"] == "needs_route", before
+
+    client.travel_knowledge.observe_connection(
+        f"{mode}:test",
+        mode=mode,
+        source_endpoint=travel_endpoint(
+            kind="transport_dock",
+            map_id=source_map,
+            position=source,
+            transport_entry=1,
+            node=0,
+        ),
+        destination_endpoint=travel_endpoint(
+            kind="transport_dock",
+            map_id=destination_map,
+            position=destination,
+            transport_entry=1,
+            node=1,
+        ),
+        source="transport_arrival",
+        event="transport_stopped",
+        directionality="directed",
+        schedules={"period_ms": 300000},
+        confidence=1.0,
+        verified=True,
+        outcome="arrived",
+    )
+
+    after = client.plan_travel("Destination", policy="fastest")
+    assert after["result"] == "routes", after
+    assert after["routes"][0]["mode"] == mode
+    assert [step["mode"] for step in after["routes"][0]["steps"]] == [
+        "overland",
+        mode,
+        "overland",
+    ]

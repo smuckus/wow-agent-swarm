@@ -10,21 +10,23 @@ from pathlib import Path
 import pytest
 
 from wowswarm.client.travel_graph import TRAVEL_MODES
+from wowswarm.dashboard.areas import AreaLookup
 from wowswarm.navigation import NavigationError, Navigator
 from wowswarm.player import PlayerAPI
+from wowswarm.roads import RoadBook
 
 pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 
 START_INNKEEPER = "Innkeeper Allison"
 GUARD_NAME = "Stormwind City Guard"
 FLIGHTMASTER = "Dungar Longdrink"
-SIGN_NAME = "Goldshire"
+SIGN_NAME = "Westfall"
 STORMWIND_NODE = 2
 SENTINEL_HILL_NODE = 4
 FLIGHT_COST = 110
+TOTAL_FLIGHT_COST = FLIGHT_COST * 2
+WESTFALL_AREA_ID = 40
 SENTINEL_HILL = {"x": -10628.9, "y": 1036.7, "z": 34.1}
-HEARTHSTONE_ENTRY = 6948
-HEARTHSTONE_SPELL = 8690
 
 
 def distance(a: dict, b: dict) -> float:
@@ -51,10 +53,10 @@ def travel_graph_setup(query, settings, eventually):
     signs = query(
         "mangos",
         "SELECT g.guid, g.id AS entry, g.position_x AS x, g.position_y AS y, "
-        "g.position_z AS z FROM gameobject g JOIN gameobject_template t ON t.entry = g.id "
+        "g.position_z AS z, g.map FROM gameobject g JOIN gameobject_template t ON t.entry = g.id "
         "WHERE g.map = 0 AND t.type = 5 AND t.name = %s "
-        "AND POW(g.position_x + 8880, 2) + POW(g.position_y - 565, 2) < 40000 "
-        "ORDER BY POW(g.position_x + 8880, 2) + POW(g.position_y - 565, 2) LIMIT 1",
+        "AND POW(g.position_x + 9500, 2) + POW(g.position_y - 68, 2) < 10000 "
+        "ORDER BY POW(g.position_x + 9500, 2) + POW(g.position_y - 68, 2) LIMIT 1",
         SIGN_NAME,
     )
     if not signs:
@@ -63,18 +65,30 @@ def travel_graph_setup(query, settings, eventually):
 
     guards = query(
         "mangos",
-        "SELECT c.guid, c.position_x AS x, c.position_y AS y, c.position_z AS z "
+        "SELECT c.guid, t.gossip_menu_id, c.position_x AS x, c.position_y AS y, "
+        "c.position_z AS z "
         "FROM creature c JOIN creature_template t ON t.entry = c.id "
         "WHERE c.map = 0 AND t.name = %s AND t.gossip_menu_id = 435 "
-        "AND c.position_z BETWEEN 85 AND 105 "
-        "ORDER BY POW(c.position_x - %s, 2) + POW(c.position_y - %s, 2) LIMIT 1",
+        "AND c.movement_type = 0 AND c.position_z BETWEEN 90 AND 110 "
+        "AND c.position_x BETWEEN -8950 AND -8800 AND c.position_y BETWEEN 450 AND 700 "
+        "ORDER BY POW(c.position_x + 8854, 2) + POW(c.position_y - 541, 2) LIMIT 1",
         GUARD_NAME,
-        sign["x"],
-        sign["y"],
     )
     if not guards:
-        pytest.skip(f"missing {GUARD_NAME} near the {SIGN_NAME} sign")
+        pytest.skip(f"missing {GUARD_NAME} in Stormwind")
     guard = guards[0]
+
+    points = query(
+        "mangos",
+        "SELECT p.x, p.y, p.flags, p.icon, p.data, p.icon_name "
+        "FROM points_of_interest p JOIN gossip_menu_option o ON o.action_poi_id = p.entry "
+        "WHERE o.menu_id = %s AND o.option_text = %s LIMIT 1",
+        guard["gossip_menu_id"],
+        "Deeprun Tram",
+    )
+    if not points:
+        pytest.skip("missing Deeprun Tram gossip POI")
+    tram_poi = points[0]
 
     flightmasters = query(
         "mangos",
@@ -86,6 +100,18 @@ def travel_graph_setup(query, settings, eventually):
     if not flightmasters:
         pytest.skip(f"missing {FLIGHTMASTER}")
     flightmaster = flightmasters[0]
+
+    westfall_flightmasters = query(
+        "mangos",
+        "SELECT DISTINCT c.guid, t.name, c.position_x AS x, c.position_y AS y, "
+        "c.position_z AS z "
+        "FROM creature c JOIN creature_template t ON t.entry = c.id "
+        "WHERE c.map = 0 AND t.npc_flags & 8 != 0 "
+        "AND c.position_x BETWEEN -11000 AND -10200 AND c.position_y BETWEEN 700 AND 1400 LIMIT 1",
+    )
+    if not westfall_flightmasters:
+        pytest.skip("missing Westfall flight master")
+    westfall_flightmaster = westfall_flightmasters[0]
 
     nav = Navigator(settings.navigation_url or "http://127.0.0.1:8090")
 
@@ -117,6 +143,15 @@ def travel_graph_setup(query, settings, eventually):
     start_floor = floor_near(start_innkeeper, START_INNKEEPER)
     guard_floor = floor_near(guard, GUARD_NAME)
     flightmaster_floor = floor_near(flightmaster, FLIGHTMASTER)
+    westfall_flightmaster_floor = floor_near(westfall_flightmaster, westfall_flightmaster["name"])
+    sign_floor = floor_near(sign, f"{SIGN_NAME} signpost")
+    sign_approach = navigation_call(
+        "Westfall sign approach",
+        lambda: nav.nearest(0, (-9200.0, 80.0, 80.0), search=(10.0, 10.0, 40.0)),
+    )
+    if sign_approach is None:
+        pytest.skip("missing floor near Westfall sign approach")
+    sign_approach_floor = point_dict(sign_approach)
     start_spot = {
         "x": start_floor["x"] + 1.5,
         "y": start_floor["y"],
@@ -134,62 +169,112 @@ def travel_graph_setup(query, settings, eventually):
             pytest.skip(reason)
         return route
 
+    if not settings.data_dir:
+        pytest.skip("missing game data for Westfall boundary")
+    areas = AreaLookup(Path(settings.data_dir) / "mangosd" / "extracted-data")
+    roads = RoadBook(settings.data_dir)
+    road_to_westfall = roads.route(0, -9460.0, 16.0, SENTINEL_HILL["x"], SENTINEL_HILL["y"])
+    if not road_to_westfall.get("found"):
+        pytest.skip("missing road route into Westfall")
+    boundary_xy = None
+    for point in road_to_westfall["points"]:
+        location = areas.locate(0, {"x": point[0], "y": point[1]})
+        if location and location.get("zone_id") == WESTFALL_AREA_ID:
+            boundary_xy = point
+            break
+    if boundary_xy is None:
+        pytest.skip("road route never enters Westfall")
+    boundary_path = navigation_call(
+        "Westfall exploration boundary",
+        lambda: nav.path(0, (-9460.0, 16.0, 57.0), (boundary_xy[0], boundary_xy[1], 30.0)),
+    )
+    if not boundary_path.found:
+        pytest.skip("navigation cannot reach Westfall boundary")
+    westfall_boundary = point_dict(boundary_path.points[-1])
+
     to_guard = path(start_spot, guard_floor, "Innkeeper Allison to Stormwind guard")
     to_flightmaster = path(guard_floor, flightmaster_floor, "Stormwind guard to Dungar")
+    to_sign = path(sign_approach_floor, sign_floor, f"approach to {SIGN_NAME} signpost")
     assert to_guard.length > 100.0
-    assert to_flightmaster.length > 200.0
+    assert to_flightmaster.length > 50.0
+    assert to_sign.length > 50.0
 
-    def prepare(name: str) -> None:
+    def prepare(name: str, *, start: dict, money: int) -> None:
         eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
-        # R28: fund only the exact 110-copper fare, consumed by the normal flight sink.
+        # R28: only the taxi character is funded, for the two exact fares it consumes.
         query(
             "characters",
             "UPDATE characters SET level = 60, money = %s, map = 0, position_x = %s, "
-            "position_y = %s, position_z = %s, orientation = 0, known_taxi_mask = %s "
+            "position_y = %s, position_z = %s, orientation = 0 "
             "WHERE name = %s",
-            FLIGHT_COST,
-            start_spot["x"],
-            start_spot["y"],
-            start_spot["z"],
-            f"{1 << (STORMWIND_NODE - 1) | 1 << (SENTINEL_HILL_NODE - 1)} 0 0 0 0 0 0 0 ",
+            money,
+            start["x"],
+            start["y"],
+            start["z"],
             name,
         )
 
     return {
         "start_innkeeper": start_innkeeper,
         "guard": guard,
+        "guard_guid": int(guard["guid"]),
         "sign": sign,
         "guard_floor": guard_floor,
         "flightmaster_floor": flightmaster_floor,
+        "westfall_flightmaster_floor": westfall_flightmaster_floor,
+        "westfall_flightmaster_guid": int(westfall_flightmaster["guid"]),
+        "sign_floor": sign_floor,
+        "sign_approach_floor": sign_approach_floor,
+        "tram_poi": tram_poi,
+        "westfall_boundary": westfall_boundary,
+        "start_spot": start_spot,
         "prepare": prepare,
     }
 
 
-def test_discovered_travel_graph_from_sign_npc_flight_and_hearthstone(
+def taxi_mask_has_node(mask: str, node: int) -> bool:
+    words = [int(word) for word in str(mask or "").split() if word]
+    index = node - 1
+    return index // 32 < len(words) and bool(words[index // 32] & (1 << (index % 32)))
+
+
+def test_discovered_travel_unknown_name_road_and_actual_taxi_scenarios(
     world, query, saveall, tmp_path, travel_graph_setup
 ):
-    start_innkeeper = travel_graph_setup["start_innkeeper"]
-    guard = travel_graph_setup["guard"]
-    sign = travel_graph_setup["sign"]
+    start_spot = travel_graph_setup["start_spot"]
     guard_floor = travel_graph_setup["guard_floor"]
     flightmaster_floor = travel_graph_setup["flightmaster_floor"]
+    guard_guid = travel_graph_setup["guard_guid"]
+    westfall_flightmaster_floor = travel_graph_setup["westfall_flightmaster_floor"]
+    westfall_flightmaster_guid = travel_graph_setup["westfall_flightmaster_guid"]
+    sign_floor = travel_graph_setup["sign_floor"]
+    sign_approach_floor = travel_graph_setup["sign_approach_floor"]
+    tram_poi = travel_graph_setup["tram_poi"]
+    westfall_boundary = travel_graph_setup["westfall_boundary"]
     prepare = travel_graph_setup["prepare"]
-    travel_path = tmp_path / "character-travel.json"
+    road_path = tmp_path / "road-travel.json"
+    taxi_path = tmp_path / "taxi-travel.json"
 
     async def scenario(new_client):
-        client = await new_client(
-            class_="warrior",
-            before_login=prepare,
-            travel_knowledge_path=travel_path,
-        )
-        player = PlayerAPI(client)
+        shared = {
+            "active": {},
+            "names": {},
+            "initial_money": {},
+            "modes": {},
+            "missing": {},
+            "client_samples": [],
+            "server_samples": [],
+            "monitor_failure": None,
+        }
+        stopped = asyncio.Event()
 
         async def wait_for_object(
+            player: PlayerAPI,
             name: str | None = None,
             *,
             guid: int | None = None,
             flightmaster: bool = False,
-            timeout: float = 15.0,
+            timeout: float = 20.0,
         ) -> dict:
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
@@ -197,10 +282,12 @@ def test_discovered_travel_graph_from_sign_npc_flight_and_hearthstone(
                 character = snapshot["character"]
                 assert character is not None and character["alive"] and character["health"] > 0
                 for row in snapshot["nearby"]:
-                    if guid is not None and (
-                        not row.get("guid") or int(row["guid"], 16) & 0xFFFFFF != guid
-                    ):
-                        continue
+                    if guid is not None:
+                        if not row.get("guid"):
+                            continue
+                        row_guid = int(row["guid"], 16)
+                        if row_guid & 0xFFFFFF != guid & 0xFFFFFF:
+                            continue
                     if name is not None and row.get("name") != name:
                         continue
                     if flightmaster and not row.get("is_flightmaster"):
@@ -209,22 +296,31 @@ def test_discovered_travel_graph_from_sign_npc_flight_and_hearthstone(
                 await asyncio.sleep(0.1)
             pytest.fail(f"object {name or guid} was not visible within {timeout}s")
 
-        async def wait_for_saved(expected_map: int, position: dict, label: str, tolerance=3.0):
-            deadline = time.monotonic() + 10.0
+        async def wait_for_graph(player: PlayerAPI, predicate, label: str, timeout=30.0) -> dict:
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                graph = player.travel_graph()
+                if predicate(graph):
+                    return graph
+                await asyncio.sleep(0.1)
+            pytest.fail(f"travel graph did not show {label} within {timeout}s")
+
+        async def wait_for_saved(client, position: dict, label: str, tolerance=5.0) -> dict:
+            deadline = time.monotonic() + 15.0
             server = None
             while time.monotonic() < deadline:
                 await asyncio.to_thread(saveall)
                 rows = await asyncio.to_thread(
                     query,
                     "characters",
-                    "SELECT map, health, money, position_x AS x, position_y AS y, "
-                    "position_z AS z FROM characters WHERE guid = %s",
+                    "SELECT map, health, money, known_taxi_mask, position_x AS x, "
+                    "position_y AS y, position_z AS z FROM characters WHERE guid = %s",
                     client.guid,
                 )
                 assert len(rows) == 1
                 server = rows[0]
                 if (
-                    server["map"] == expected_map
+                    server["map"] == 0
                     and server["health"] > 0
                     and distance(server, position) <= tolerance
                 ):
@@ -232,332 +328,460 @@ def test_discovered_travel_graph_from_sign_npc_flight_and_hearthstone(
                 await asyncio.sleep(0.2)
             pytest.fail(f"server never matched {label}: {server!r} vs {position!r}")
 
-        start_snapshot = player.snapshot()
-        character = start_snapshot["character"]
-        assert character is not None and character["alive"] is True
-        assert character["health"] > 0 and character["map_id"] == 0
-        assert character["money"] == FLIGHT_COST
-        assert distance(character["position"], start_innkeeper) < 5.0
-        initial_graph = start_snapshot["travel"]
-        assert all(connection["evidence"] for connection in initial_graph["connections"])
-        for mode in ("flight", "boat", "zeppelin", "tram", "portal", "personal_teleport"):
-            assert not player.travel_graph(mode=mode)["connections"], mode
+        async def bind_home(player: PlayerAPI) -> dict:
+            innkeeper = await wait_for_object(player, START_INNKEEPER)
+            bound = await player.bind_home(int(innkeeper["guid"], 16))
+            assert bound["result"] == "bound", bound
+            return bound
 
-        start_npc = await wait_for_object(START_INNKEEPER)
-        start_npc_guid = int(start_npc["guid"], 16)
-        bound = await player.bind_home(start_npc_guid)
-        assert bound["result"] == "bound", bound
-        assert bound["binder"] == start_npc["guid"] and bound["map_id"] == 0
-        await asyncio.to_thread(saveall)
-        home_rows = await asyncio.to_thread(
-            query,
-            "characters",
-            "SELECT map, zone, position_x AS x, position_y AS y, position_z AS z "
-            "FROM character_homebind WHERE guid = %s",
-            client.guid,
-        )
-        assert len(home_rows) == 1 and home_rows[0]["map"] == 0
-        assert distance(home_rows[0], start_innkeeper) < 15.0
-        home_position = bound["position"]
-
-        shared = {"phase": "ground"}
-        monitor_stop = asyncio.Event()
-        monitor_failure: BaseException | None = None
-        client_samples: list[dict] = []
-        server_samples: list[dict] = []
-
-        async def monitor() -> None:
-            nonlocal monitor_failure
-            last_database = 0.0
-            while not monitor_stop.is_set():
-                try:
-                    snapshot = player.snapshot()
-                    current = snapshot["character"]
-                    assert current is not None and current["alive"]
-                    assert current["health"] > 0 and current["map_id"] == 0
-                    now = time.monotonic()
-                    client_samples.append(
-                        {
-                            "at": now,
-                            "position": current["position"],
-                            "health": current["health"],
-                            "money": current["money"],
-                        }
-                    )
-                    if now - last_database >= 2.0:
-                        started = time.monotonic()
-                        await asyncio.to_thread(saveall)
-                        rows = await asyncio.to_thread(
-                            query,
-                            "characters",
-                            "SELECT map, health, money, position_x AS x, position_y AS y, "
-                            "position_z AS z FROM characters WHERE guid = %s",
-                            client.guid,
-                        )
-                        assert len(rows) == 1
-                        server = rows[0]
-                        assert server["map"] == 0 and server["health"] > 0
-                        if shared["phase"] != "flying":
-                            route = [
-                                item for item in client_samples if item["at"] >= started - 10.0
-                            ]
-                            assert route
-                            gap = min(distance(server, item["position"]) for item in route)
-                            assert gap < 35.0, (gap, server, route[-3:])
-                        server_samples.append({"at": time.monotonic(), **server})
-                        last_database = time.monotonic()
-                except BaseException as exc:
-                    monitor_failure = exc
-                    monitor_stop.set()
-                    return
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(monitor_stop.wait(), timeout=0.25)
-
-        monitor_task = asyncio.create_task(monitor())
-        try:
-            moved = await player.move_to(guard_floor["x"], guard_floor["y"], guard_floor["z"])
-            assert moved["result"] == "arrived", moved
-            at_guard = player.snapshot()["character"]
-            assert at_guard is not None and at_guard["alive"] and at_guard["health"] > 0
-            guard_object = await wait_for_object(guid=int(guard["guid"]))
-            assert guard_object["name"] == GUARD_NAME
-
-            deadline = time.monotonic() + 10.0
-            signed_connection = None
-            while time.monotonic() < deadline:
-                for connection in player.travel_graph(mode="road")["connections"]:
-                    if any(
-                        evidence.get("source") == "world_sign"
-                        and int(evidence.get("details", {}).get("guid") or "0x0", 16) & 0xFFFFFF
-                        == int(sign["guid"])
-                        for evidence in connection["evidence"]
-                    ):
-                        signed_connection = connection
-                        break
-                if signed_connection is not None:
-                    break
-                await asyncio.sleep(0.1)
-            assert signed_connection is not None, "Goldshire signpost was not journaled"
-            assert signed_connection["destination"]["name"] == SIGN_NAME
-            assert signed_connection["destination"]["known"] == "name"
-            assert signed_connection["confidence"] == 0.6
-            assert signed_connection["sources"] == ["world_sign"]
-            assert signed_connection["recency"]["observation_count"] == 1
-
-            guard_guid = int(guard_object["guid"], 16)
-            opened = await player.talk_to(guard_guid)
-            assert opened["result"] == "opened", opened
-            tram_option = next(
-                option
-                for option in opened.get("options", [])
-                if "tram" in str(option.get("message") or "").casefold()
-            )
-            assert tram_option["message"] == "Deeprun Tram"
-            selected = await player.select_gossip(guard_guid, int(tram_option["id"]))
-            assert selected["result"] == "opened", selected
-            tram_id = f"tram:npc:{guard_guid}:service"
-            tram_clue = player.travel_connection(tram_id)
-            assert tram_clue is not None, "guard dialogue did not produce a tram clue"
-            assert tram_clue["destination"]["name"] == "Deeprun Tram"
-            assert tram_clue["destination"]["kind"] == "service"
-            assert tram_clue["directionality"] == "directed"
-            assert tram_clue["confidence"] == 0.7 and tram_clue["status"] == "clue"
-            assert tram_clue["sources"] == ["npc_gossip_option", "npc_dialogue"]
-            assert "Dwarven District" in tram_clue["direction_hints"]
-            assert any(
-                evidence["event"] == "dialog"
-                and "Dwarven District" in str(evidence["details"].get("text"))
-                for evidence in tram_clue["evidence"]
-            )
-            assert tram_clue["recency"]["observation_count"] == len(tram_clue["evidence"])
-
-            moved = await player.move_to(
-                flightmaster_floor["x"],
-                flightmaster_floor["y"],
-                flightmaster_floor["z"],
-            )
-            assert moved["result"] == "arrived", moved
-            flightmaster_object = await wait_for_object(FLIGHTMASTER, flightmaster=True)
-            flightmaster_guid = int(flightmaster_object["guid"], 16)
-            screen = await player.flight_map(flightmaster_guid)
-            assert screen["result"] == "opened", screen
-            destination = next(
-                row for row in screen["destinations"] if row["node"] == SENTINEL_HILL_NODE
-            )
-            assert destination["cost"] == FLIGHT_COST
-            flight_id = f"flight:{STORMWIND_NODE}->{SENTINEL_HILL_NODE}"
-            flight_observed = player.travel_connection(flight_id)
-            assert flight_observed is not None
-            assert flight_observed["status"] == "observed"
-            assert flight_observed["known_endpoints"] == {
-                "source": "full",
-                "destination": "full",
-            }
-            assert flight_observed["directionality"] == "directed"
-            assert flight_observed["costs"]["money"] == FLIGHT_COST
-            assert (
-                flight_observed["schedules"]["estimated_seconds"]
-                == destination["estimated_seconds"]
-            )
-            assert flight_observed["sources"] == ["flight_map"]
-
-            shared["phase"] = "flying"
-            try:
-                flight = await player.fly_to(flightmaster_guid, SENTINEL_HILL_NODE)
-            finally:
-                shared["phase"] = "ground"
-            assert flight["result"] == "arrived", flight
-            assert flight["cost"] == FLIGHT_COST and flight["money_spent"] == FLIGHT_COST
-            arrived = player.snapshot()["character"]
-            assert arrived is not None and arrived["alive"] and arrived["health"] > 0
-            assert arrived["money"] == 0
-            assert distance(arrived["position"], SENTINEL_HILL) < 10.0
-            await wait_for_saved(0, arrived["position"], "Sentinel Hill arrival")
-
-            flight_verified = player.travel_connection(flight_id)
-            assert flight_verified["status"] == "verified"
-            assert flight_verified["confidence"] == 1.0
-            assert flight_verified["sources"] == ["flight_map", "flight_outcome"]
-            assert flight_verified["outcomes"][-1]["result"] == "arrived"
-            assert 60.0 <= flight_verified["schedules"]["observed_seconds"] <= 100.0
-            assert flight_verified["recency"]["last_verified_at"] is not None
-
+        async def use_hearthstone(player: PlayerAPI, client) -> None:
             stone = next(
-                (
-                    item
-                    for item in player.snapshot()["inventory"]
-                    if item["entry"] == HEARTHSTONE_ENTRY
-                ),
+                (item for item in player.snapshot()["inventory"] if item["entry"] == 6948),
                 None,
             )
             assert stone is not None
-            teleports_before = len(player.events(("teleported",)))
-            used = await player.use_item(int(stone["guid"], 16))
-            assert used["result"] in {"started", "launched"}, used
-            assert used["spell"] == HEARTHSTONE_SPELL
-            async with asyncio.timeout(20):
-                while len(player.events(("teleported",))) <= teleports_before:
-                    await asyncio.sleep(0.1)
-            home = player.snapshot()["home"]
-            assert home["map_id"] == 0 and home["area_id"] == bound["area_id"]
-            assert distance(home["position"], home_position) < 0.1
-            returned = player.snapshot()["character"]
-            assert returned is not None and returned["alive"] and returned["health"] > 0
-            assert returned["map_id"] == 0 and returned["money"] == 0
-            assert distance(returned["position"], home_position) < 2.0
-            assert distance(returned["position"], SENTINEL_HILL) > 1000.0
-            await wait_for_saved(0, returned["position"], "Hearthstone return")
+            before = len(player.events(("teleported",)))
+            shared["modes"][client.guid] = "teleport"
+            try:
+                used = await player.use_item(int(stone["guid"], 16))
+                assert used["result"] in {"started", "launched"}, used
+                async with asyncio.timeout(20):
+                    while len(player.events(("teleported",))) <= before:
+                        await asyncio.sleep(0.1)
+                async with asyncio.timeout(10):
+                    while True:
+                        current = player.snapshot()["character"]
+                        if current is not None and current["alive"]:
+                            break
+                        await asyncio.sleep(0.1)
+            finally:
+                shared["modes"].pop(client.guid, None)
 
-            personal = player.travel_graph(mode="personal_teleport")["connections"]
-            assert len(personal) == 1
-            teleport = personal[0]
-            assert teleport["status"] == "verified" and teleport["confidence"] == 1.0
-            assert teleport["source"]["known"] == "position"
-            assert distance(teleport["source"]["position"], SENTINEL_HILL) < 20.0
-            assert teleport["destination"]["kind"] == "home"
-            assert teleport["destination"]["known"] == "full"
-            assert distance(teleport["destination"]["position"], home_position) < 0.1
-            assert teleport["directionality"] == "directed"
-            assert teleport["requirements"]["home_bound"] is True
-            assert teleport["requirements"]["item_entry"] == HEARTHSTONE_ENTRY
-            assert teleport["requirements"]["spell"] == HEARTHSTONE_SPELL
-            assert 8.0 <= teleport["schedules"]["cast_seconds_observed"] <= 15.0
-            assert teleport["sources"] == ["character_teleport"]
-            assert teleport["outcomes"][-1]["result"] == "arrived"
-        finally:
-            monitor_stop.set()
-            await monitor_task
-        if monitor_failure is not None:
-            raise monitor_failure
+        async def monitor() -> None:
+            last_database = 0.0
+            try:
+                while not stopped.is_set():
+                    for guid, player in list(shared["active"].items()):
+                        snapshot = player.snapshot()
+                        current = snapshot["character"]
+                        if current is None:
+                            shared["missing"][guid] = shared["missing"].get(guid, 0) + 1
+                            assert shared["missing"][guid] <= 5, (
+                                guid,
+                                "character remained absent after object resync",
+                            )
+                            await asyncio.sleep(0.1)
+                            continue
+                        shared["missing"][guid] = 0
+                        assert current["alive"]
+                        assert current["health"] > 0 and current["map_id"] == 0
+                        assert 0 <= current["money"] <= shared["initial_money"][guid]
+                        graph = snapshot["travel"]
+                        assert graph["summary"]["connections"] == len(graph["connections"])
+                        for connection in graph["connections"]:
+                            assert connection["evidence"] and connection["sources"]
+                            assert 0.0 <= connection["confidence"] <= 1.0
+                            assert connection["mode"] in TRAVEL_MODES
+                        taxi = player.taxi_knowledge()
+                        assert taxi["known_node_ids"] == sorted(taxi["known_node_ids"])
+                        shared["client_samples"].append(
+                            {
+                                "at": time.monotonic(),
+                                "name": current.get("name") or shared["names"][guid],
+                                "guid": guid,
+                                "position": current["position"],
+                                "health": current["health"],
+                                "money": current["money"],
+                                "known_taxi": taxi["known_node_ids"],
+                                "connections": graph["summary"]["connections"],
+                                "mode": shared["modes"].get(guid, "ground"),
+                            }
+                        )
+                    now = time.monotonic()
+                    if now - last_database >= 2.0:
+                        await asyncio.to_thread(saveall)
+                        for guid, player in list(shared["active"].items()):
+                            rows = await asyncio.to_thread(
+                                query,
+                                "characters",
+                                "SELECT map, health, money, position_x AS x, position_y AS y, "
+                                "position_z AS z FROM characters WHERE guid = %s",
+                                guid,
+                            )
+                            assert len(rows) == 1
+                            server = rows[0]
+                            assert server["map"] == 0 and server["health"] > 0
+                            assert 0 <= server["money"] <= shared["initial_money"][guid]
+                            snapshot = player.snapshot()["character"]
+                            assert snapshot is not None
+                            if shared["modes"].get(guid, "ground") not in {"flight", "teleport"}:
+                                assert distance(server, snapshot["position"]) < 60.0
+                            shared["server_samples"].append(
+                                {"at": time.monotonic(), "guid": guid, **server}
+                            )
+                        last_database = time.monotonic()
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(stopped.wait(), timeout=0.25)
+            except BaseException as exc:
+                shared["monitor_failure"] = exc
+                stopped.set()
 
-        assert all(sample["health"] > 0 for sample in client_samples)
-        assert (
-            max(
-                distance(sample["position"], start_snapshot["character"]["position"])
-                for sample in client_samples
+        road = await new_client(
+            class_="warrior",
+            before_login=lambda name: prepare(name, start=start_spot, money=0),
+            travel_knowledge_path=road_path,
+        )
+        road_player = PlayerAPI(road)
+        name_only = await new_client(
+            class_="warrior",
+            before_login=lambda name: prepare(name, start=sign_approach_floor, money=0),
+        )
+        name_player = PlayerAPI(name_only)
+        taxi = await new_client(
+            class_="warrior",
+            before_login=lambda name: prepare(name, start=start_spot, money=TOTAL_FLIGHT_COST),
+            travel_knowledge_path=taxi_path,
+        )
+        taxi_player = PlayerAPI(taxi)
+        for client, player in (
+            (road, road_player),
+            (name_only, name_player),
+            (taxi, taxi_player),
+        ):
+            character = player.snapshot()["character"]
+            assert character is not None and character["alive"] and character["health"] > 0
+            shared["active"][client.guid] = player
+            shared["names"][client.guid] = client.character.name
+            shared["initial_money"][client.guid] = character["money"]
+
+        monitor_task = asyncio.create_task(monitor())
+        try:
+            await asyncio.gather(bind_home(road_player), bind_home(taxi_player))
+            initial_masks = {
+                client.guid: query(
+                    "characters",
+                    "SELECT known_taxi_mask FROM characters WHERE guid = %s",
+                    client.guid,
+                )[0]["known_taxi_mask"]
+                for client in (road, name_only, taxi)
+            }
+            assert not taxi_mask_has_node(initial_masks[road.guid], SENTINEL_HILL_NODE)
+            assert not taxi_mask_has_node(initial_masks[taxi.guid], SENTINEL_HILL_NODE)
+
+            # Case 1: no sign, place, or transport clue has taught these characters Westfall.
+            for player in (road_player, name_player, taxi_player):
+                unknown = player.plan_travel("Westfall")
+                assert unknown["result"] == "unknown_destination", unknown
+                assert not any(
+                    place.get("name") == "Westfall" for place in player.travel_graph()["places"]
+                )
+
+            async def watched_road_character() -> None:
+                moved = await road_player.move_to(
+                    guard_floor["x"], guard_floor["y"], guard_floor["z"]
+                )
+                assert moved["result"] == "arrived", moved
+                guard_object = None
+                for _ in range(6):
+                    guard_object = await wait_for_object(road_player, guid=guard_guid)
+                    if float(guard_object.get("distance") or math.inf) <= 4.0:
+                        break
+                    guard_position = guard_object["position"]
+                    approached = await road_player.move_to(
+                        guard_position["x"], guard_position["y"], guard_position["z"]
+                    )
+                    assert approached["result"] in {"arrived", "partial"}, approached
+                    await wait_for_saved(
+                        road,
+                        road_player.snapshot()["character"]["position"],
+                        "patrolling guard interaction position",
+                        tolerance=2.0,
+                    )
+                assert guard_object is not None
+                assert float(guard_object["distance"]) <= 5.0, guard_object
+                opened = await road_player.talk_to(int(guard_object["guid"], 16))
+                assert opened["result"] == "opened", opened
+                tram_option = next(
+                    option
+                    for option in opened.get("options", [])
+                    if "tram" in str(option.get("message") or "").casefold()
+                )
+                selected = await road_player.select_gossip(
+                    int(guard_object["guid"], 16), int(tram_option["id"])
+                )
+                assert selected["result"] == "opened", selected
+                clue = road_player.travel_connection(
+                    f"tram:npc:{int(guard_object['guid'], 16)}:service"
+                )
+                assert clue is not None
+                assert clue["destination"]["known"] == "full"
+                assert clue["destination"]["position"] == {
+                    "x": round(float(tram_poi["x"]), 2),
+                    "y": round(float(tram_poi["y"]), 2),
+                    "z": 0.0,
+                }
+                assert {"npc_gossip_option", "npc_gossip_poi"} <= set(clue["sources"])
+                assert clue["status"] == "observed"
+                assert any(
+                    event["kind"] == "gossip_poi"
+                    and event["selected_option"] == int(tram_option["id"])
+                    for event in road_player.events(("gossip_poi",))
+                )
+                moved = await road_player.move_to(
+                    westfall_boundary["x"],
+                    westfall_boundary["y"],
+                    westfall_boundary["z"],
+                )
+                assert moved["result"] == "arrived", moved
+
+            async def move_name_only_character() -> None:
+                moved = await name_player.move_to(
+                    sign_floor["x"] + 2.0,
+                    sign_floor["y"],
+                    sign_floor["z"],
+                )
+                assert moved["result"] == "arrived", moved
+                await wait_for_graph(
+                    name_player,
+                    lambda graph: any(
+                        evidence.get("source") == "world_sign"
+                        and evidence.get("details", {}).get("name") == SIGN_NAME
+                        for connection in graph["connections"]
+                        for evidence in connection["evidence"]
+                    ),
+                    f"{SIGN_NAME} signpost",
+                )
+
+            await asyncio.gather(
+                watched_road_character(),
+                move_name_only_character(),
+                taxi_player.move_to(
+                    westfall_boundary["x"],
+                    westfall_boundary["y"],
+                    westfall_boundary["z"],
+                ),
             )
-            > 1500.0
+
+            def has_westfall_area(graph: dict) -> bool:
+                return any(
+                    place.get("id") == f"area:0:{WESTFALL_AREA_ID}"
+                    and place.get("name") == "Westfall"
+                    and place.get("verified") is True
+                    for place in graph["places"]
+                )
+
+            road_graph = await wait_for_graph(road_player, has_westfall_area, "visited Westfall")
+            taxi_graph = await wait_for_graph(taxi_player, has_westfall_area, "visited Westfall")
+            for graph in (road_graph, taxi_graph):
+                assert graph["summary"]["by_mode"]["overland"] >= 1
+                overland = [row for row in graph["connections"] if row["mode"] == "overland"]
+                assert any(
+                    row["destination"]["name"] == "Westfall" and row["status"] == "verified"
+                    for row in overland
+                )
+                assert any(
+                    connection["destination"]["known"] == "full"
+                    and connection["destination"]["name"] == "Westfall"
+                    for connection in graph["connections"]
+                )
+
+            sign_graph = name_player.travel_graph()
+            assert not has_westfall_area(sign_graph)
+            sign_clue = next(
+                connection
+                for connection in sign_graph["connections"]
+                if (connection.get("destination") or {}).get("name") == SIGN_NAME
+                and (connection.get("destination") or {}).get("known") == "name"
+            )
+            partial_plan = name_player.plan_travel("Westfall")
+            assert partial_plan["result"] == "needs_location", partial_plan
+            assert partial_plan["clues"][0]["id"] == sign_clue["id"]
+            before_refusal = name_player.snapshot()["character"]["position"]
+            refused = await name_player.travel_to("Westfall")
+            assert refused["result"] == "needs_location"
+            after_refusal = name_player.snapshot()["character"]["position"]
+            assert distance(before_refusal, after_refusal) < 0.1
+            await wait_for_saved(name_only, after_refusal, "name-only character refusal")
+            assert not taxi_mask_has_node(initial_masks[taxi.guid], SENTINEL_HILL_NODE)
+
+            async def road_case() -> None:
+                await use_hearthstone(road_player, road)
+                home = road_player.snapshot()["character"]["position"]
+                assert distance(home, start_spot) < 5.0
+                await wait_for_saved(road, home, "road character Hearthstone return")
+                personal = road_player.travel_graph(mode="personal_teleport")["connections"]
+                assert len(personal) == 1 and personal[-1]["status"] == "verified"
+                assert SENTINEL_HILL_NODE not in road_player.taxi_knowledge()["known_node_ids"]
+                plan = road_player.plan_travel("Westfall")
+                assert plan["result"] == "routes", plan
+                assert plan["routes"][0]["mode"] == "road", plan
+                assert any(step["mode"] == "road" for step in plan["routes"][0]["steps"])
+                assert not any(step["mode"] == "flight" for step in plan["routes"][0]["steps"])
+                shared["modes"][road.guid] = "road"
+                try:
+                    result = await road_player.travel_to("Westfall")
+                finally:
+                    shared["modes"].pop(road.guid, None)
+                assert result["result"] == "arrived", result
+                assert result["mode"] == "road", result
+                arrived = road_player.snapshot()["character"]
+                assert (
+                    arrived is not None and distance(arrived["position"], westfall_boundary) < 10.0
+                )
+                saved = await wait_for_saved(road, arrived["position"], "road arrival in Westfall")
+                assert saved["money"] == 0
+
+            async def taxi_case() -> None:
+                moved = await taxi_player.move_to(
+                    westfall_flightmaster_floor["x"],
+                    westfall_flightmaster_floor["y"],
+                    westfall_flightmaster_floor["z"],
+                )
+                assert moved["result"] == "arrived", moved
+                await wait_for_saved(taxi, westfall_flightmaster_floor, "Westfall flight master")
+                westfall_fm = await wait_for_object(
+                    taxi_player, guid=westfall_flightmaster_guid, flightmaster=True
+                )
+                first_map = await taxi_player.flight_map(int(westfall_fm["guid"], 16))
+                assert first_map["result"] == "opened", first_map
+                assert first_map["current_node"] == SENTINEL_HILL_NODE
+                assert SENTINEL_HILL_NODE in taxi_player.taxi_knowledge()["known_node_ids"]
+                assert STORMWIND_NODE in taxi_player.taxi_knowledge()["known_node_ids"]
+                assert any(row["node"] == STORMWIND_NODE for row in first_map["destinations"])
+                assert taxi_player.travel_connection("flight:4->2")["status"] == "observed"
+
+                back_plan = taxi_player.plan_travel("Stormwind", policy="fastest")
+                assert back_plan["result"] == "routes", back_plan
+                assert back_plan["routes"][0]["mode"] == "flight", back_plan
+                shared["modes"][taxi.guid] = "flight"
+                try:
+                    back = await taxi_player.travel_to("Stormwind")
+                finally:
+                    shared["modes"].pop(taxi.guid, None)
+                assert back["result"] == "arrived", back
+                assert back["mode"] == "flight"
+                assert back["cost"] == FLIGHT_COST
+                after_one = taxi_player.snapshot()["character"]
+                assert after_one is not None and after_one["money"] == FLIGHT_COST
+                assert taxi_player.travel_connection("flight:4->2")["status"] == "verified"
+                await wait_for_saved(
+                    taxi, after_one["position"], "flight back to Stormwind", tolerance=6.0
+                )
+                await use_hearthstone(taxi_player, taxi)
+                at_home = taxi_player.snapshot()["character"]
+                assert at_home is not None and distance(at_home["position"], start_spot) < 5.0
+                await wait_for_saved(taxi, at_home["position"], "taxi Hearthstone return")
+                walked = await taxi_player.move_to(
+                    flightmaster_floor["x"],
+                    flightmaster_floor["y"],
+                    flightmaster_floor["z"],
+                )
+                assert walked["result"] == "arrived", walked
+                await wait_for_saved(taxi, flightmaster_floor, "Dungar after Hearthstone")
+                dungar = await wait_for_object(taxi_player, FLIGHTMASTER, flightmaster=True)
+                second_map = await taxi_player.flight_map(int(dungar["guid"], 16))
+                assert second_map["result"] == "opened", second_map
+                assert second_map["current_node"] == STORMWIND_NODE
+                assert any(row["node"] == SENTINEL_HILL_NODE for row in second_map["destinations"])
+                assert taxi_player.travel_connection("flight:2->4")["status"] == "observed"
+                westfall_plan = taxi_player.plan_travel("Westfall", policy="fastest")
+                assert westfall_plan["result"] == "routes", westfall_plan
+                assert westfall_plan["routes"][0]["mode"] == "flight", westfall_plan
+                assert westfall_plan["routes"][0]["steps"][0]["mode"] == "flight"
+
+                shared["modes"][taxi.guid] = "flight"
+                try:
+                    arrived_flight = await taxi_player.travel_to("Westfall")
+                finally:
+                    shared["modes"].pop(taxi.guid, None)
+                assert arrived_flight["result"] == "arrived", arrived_flight
+                assert arrived_flight["mode"] == "flight"
+                assert arrived_flight["cost"] == FLIGHT_COST
+                final = taxi_player.snapshot()["character"]
+                assert final is not None and final["money"] == 0
+                assert distance(final["position"], SENTINEL_HILL) < 10.0
+                assert taxi_player.travel_connection("flight:2->4")["status"] == "verified"
+                final_server = await wait_for_saved(
+                    taxi,
+                    final["position"],
+                    "flight arrival at Sentinel Hill",
+                    tolerance=6.0,
+                )
+                assert final_server["money"] == 0
+
+            await asyncio.gather(road_case(), taxi_case())
+
+            final_road = road_player.travel_graph()
+            final_name = name_player.travel_graph()
+            final_taxi = taxi_player.travel_graph()
+            assert final_road["summary"]["by_mode"]["road"] >= 1
+            assert final_road["summary"]["by_mode"]["overland"] >= 1
+            assert final_road["summary"]["by_mode"]["personal_teleport"] == 1
+            assert final_taxi["summary"]["verified_by_mode"]["flight"] == 2
+            assert SENTINEL_HILL_NODE in taxi_player.taxi_knowledge()["known_node_ids"]
+            assert SENTINEL_HILL_NODE not in road_player.taxi_knowledge()["known_node_ids"]
+            assert not any(place.get("name") == "Westfall" for place in final_name["places"])
+            assert not any(
+                connection["mode"] == "overland"
+                and (connection.get("destination") or {}).get("name") == "Westfall"
+                for connection in final_name["connections"]
+            )
+            assert all(client.journal.query(["gossip_poi"]) for client in (road,))
+            for client in (road, name_only, taxi):
+                assert not client.journal.query(["unparsed", "client_error"])
+
+            restored = await new_client(travel_knowledge_path=taxi_path)
+            restored_player = PlayerAPI(restored)
+            restored_graph = restored_player.travel_graph()
+            assert SENTINEL_HILL_NODE in restored_player.taxi_knowledge()["known_node_ids"]
+            assert restored_player.travel_connection("flight:2->4")["status"] == "verified"
+            assert restored_graph["summary"]["verified_by_mode"]["flight"] == 2
+        finally:
+            stopped.set()
+            await monitor_task
+        if shared["monitor_failure"] is not None:
+            raise shared["monitor_failure"]
+
+        unsorted = [tuple(sample["known_taxi"]) for sample in shared["client_samples"]]
+        assert all(codes == tuple(sorted(codes)) for codes in unsorted)
+        assert all(sample["health"] > 0 for sample in shared["client_samples"])
+        assert all(sample["health"] > 0 for sample in shared["server_samples"])
+        road_samples = [
+            sample for sample in shared["client_samples"] if sample["guid"] == road.guid
+        ]
+        taxi_samples = [
+            sample for sample in shared["client_samples"] if sample["guid"] == taxi.guid
+        ]
+        assert any(
+            distance(sample["position"], westfall_boundary) < 10.0 for sample in road_samples
         )
-        assert any(distance(sample["position"], SENTINEL_HILL) < 20.0 for sample in client_samples)
-        assert any(distance(sample["position"], home_position) < 3.0 for sample in client_samples)
-        assert client_samples[-1]["money"] == 0
-        assert server_samples and all(sample["health"] > 0 for sample in server_samples)
-        assert any(distance(sample, SENTINEL_HILL) < 20.0 for sample in server_samples), (
-            server_samples
+        assert any(distance(sample["position"], start_spot) < 6.0 for sample in road_samples)
+        assert any(
+            distance(sample["position"], westfall_boundary) < 10.0 for sample in taxi_samples
         )
-        assert any(distance(sample, home_position) < 5.0 for sample in server_samples)
-        assert server_samples[-1]["money"] == 0
+        assert any(
+            distance(sample["position"], westfall_flightmaster_floor) < 15.0
+            for sample in taxi_samples
+        )
+        assert any(distance(sample["position"], SENTINEL_HILL) < 15.0 for sample in taxi_samples)
+        assert any(sample["money"] == 0 for sample in taxi_samples)
+        assert any(sample["money"] == FLIGHT_COST for sample in taxi_samples)
+        for client in (road, name_only, taxi):
+            client_server = [
+                sample for sample in shared["server_samples"] if sample["guid"] == client.guid
+            ]
+            assert client_server and client_server[-1]["money"] == 0
 
-        graph = player.travel_graph()
-        assert graph["summary"]["by_mode"]["road"] >= 1
-        assert graph["summary"]["by_mode"]["flight"] >= 1
-        assert graph["summary"]["by_mode"]["tram"] == 1
-        assert graph["summary"]["by_mode"]["personal_teleport"] == 1
-        assert graph["summary"]["verified_by_mode"]["flight"] == 1
-        assert graph["summary"]["verified_by_mode"]["personal_teleport"] == 1
-        for connection in graph["connections"]:
-            assert connection["mode"] in TRAVEL_MODES
-            assert connection["evidence"] and connection["sources"]
-            assert 0.0 <= connection["confidence"] <= 1.0
-            assert connection["status"] in {"clue", "observed", "blocked", "verified"}
-            assert connection["directionality"] in {"unknown", "directed", "bidirectional"}
-            recency = connection["recency"]
-            assert recency["first_seen_at"] <= recency["last_seen_at"]
-            assert recency["observation_count"] == len(connection["evidence"])
-            if recency["last_verified_at"] is not None:
-                assert recency["last_verified_at"] <= recency["last_seen_at"]
-            assert connection["known_endpoints"]["source"] == connection["source"]["known"]
-
-        journal_kinds = [event["kind"] for event in client.journal.events]
-        assert "travel_connection_learned" in journal_kinds
-        assert "travel_connection_updated" in journal_kinds
-        assert "travel_connection_verified" in journal_kinds
-        verified_ids = {
-            event["connection"]["id"] for event in player.events(("travel_connection_verified",))
-        }
-        assert {flight_id, teleport["id"]} <= verified_ids
-        assert not player.events(("unparsed", "client_error"))
-
-        saved_path = Path(player.save_travel_knowledge()["path"])
-        assert saved_path == travel_path and saved_path.is_file()
-        original_ids = {connection["id"] for connection in graph["connections"]}
-        original_verified = {
-            connection["id"]
-            for connection in graph["connections"]
-            if connection["status"] == "verified"
-        }
-
-        restarted = await new_client(travel_knowledge_path=travel_path)
-        restarted_player = PlayerAPI(restarted)
-        restarted_character = restarted_player.snapshot()["character"]
-        assert restarted_character is not None and restarted_character["alive"]
-        restored = restarted_player.travel_graph()
-        assert original_ids <= {connection["id"] for connection in restored["connections"]}
-        assert original_verified <= {
-            connection["id"]
-            for connection in restored["connections"]
-            if connection["status"] == "verified"
-        }
-        restored_flight = restarted_player.travel_connection(flight_id)
-        assert restored_flight["status"] == "verified"
-        assert restored_flight["costs"]["money"] == FLIGHT_COST
-        restored_teleport = restarted_player.travel_connection(teleport["id"])
-        assert restored_teleport["status"] == "verified"
-        assert restored_teleport["requirements"]["spell"] == HEARTHSTONE_SPELL
-
+        assert road_path.is_file() and taxi_path.is_file()
         return {
-            "connections": graph["connections"],
-            "summary": graph["summary"],
-            "client_samples": client_samples,
-            "server_samples": server_samples,
-            "flight": flight,
-            "teleport": teleport,
-            "signed_connection": signed_connection,
-            "tram_clue": tram_clue,
+            "road_character": road.character.name,
+            "name_only_character": name_only.character.name,
+            "taxi_character": taxi.character.name,
+            "client_samples": shared["client_samples"],
+            "server_samples": shared["server_samples"],
         }
 
-    summary = world(scenario, timeout=420.0)
-    assert summary["summary"]["by_mode"]["road"] >= 1
-    assert summary["summary"]["verified_by_mode"]["flight"] == 1
-    assert summary["summary"]["verified_by_mode"]["personal_teleport"] == 1
-    assert summary["flight"]["money_spent"] == FLIGHT_COST
+    summary = world(scenario, timeout=1000.0)
+    assert summary["road_character"]
+    assert summary["name_only_character"]
+    assert summary["taxi_character"]
