@@ -57,6 +57,84 @@ class CompressedMoves:
     packets: list[Packet]
 
 
+async def _read_movement_block(reader: asyncio.StreamReader) -> wm.MovementBlock:
+    """Read a 1.12.1 movement block.
+
+    The generated parser checks the obsolete ``ON_TRANSPORT`` bit and treats the
+    living-unit transport GUID as packed.  VMaNGOS sets ``ONTRANSPORT`` and
+    writes the full eight-byte ObjectGuid followed by the four local transport
+    floats, so using the generated parser shifts every later field, including
+    the run speed and update mask of a player changing maps aboard a ship.
+    """
+    values: dict[str, Any] = {}
+    update_flag = wm.UpdateFlag(await wm.read_int(reader, 1))
+
+    if wm.UpdateFlag.LIVING in update_flag:
+        flags = wm.MovementFlags(await wm.read_int(reader, 4))
+        values["flags"] = flags
+        values["timestamp"] = await wm.read_int(reader, 4)
+        values["living_position"] = await wm.Vector3d.read(reader)
+        values["living_orientation"] = await wm.read_float(reader)
+
+        if wm.MovementFlags.ONTRANSPORT in flags:
+            values["transport_guid"] = await wm.read_int(reader, 8)
+            values["transport_position"] = await wm.Vector3d.read(reader)
+            values["transport_orientation"] = await wm.read_float(reader)
+
+        if wm.MovementFlags.SWIMMING in flags:
+            values["pitch"] = await wm.read_float(reader)
+
+        values["fall_time"] = await wm.read_float(reader)
+        if wm.MovementFlags.JUMPING in flags:
+            values["z_speed"] = await wm.read_float(reader)
+            values["cos_angle"] = await wm.read_float(reader)
+            values["sin_angle"] = await wm.read_float(reader)
+            values["xy_speed"] = await wm.read_float(reader)
+        if wm.MovementFlags.SPLINE_ELEVATION in flags:
+            values["spline_elevation"] = await wm.read_float(reader)
+
+        values["walking_speed"] = await wm.read_float(reader)
+        values["running_speed"] = await wm.read_float(reader)
+        values["backwards_running_speed"] = await wm.read_float(reader)
+        values["swimming_speed"] = await wm.read_float(reader)
+        values["backwards_swimming_speed"] = await wm.read_float(reader)
+        values["turn_rate"] = await wm.read_float(reader)
+
+        if wm.MovementFlags.SPLINE_ENABLED in flags:
+            spline_flags = wm.SplineFlag(await wm.read_int(reader, 4))
+            values["spline_flags"] = spline_flags
+            if wm.SplineFlag.FINAL_ANGLE in spline_flags:
+                values["angle"] = await wm.read_float(reader)
+            elif wm.SplineFlag.FINAL_TARGET in spline_flags:
+                values["target"] = await wm.read_int(reader, 8)
+            elif wm.SplineFlag.FINAL_POINT in spline_flags:
+                values["spline_final_point"] = await wm.Vector3d.read(reader)
+            values["time_passed"] = await wm.read_int(reader, 4)
+            values["duration"] = await wm.read_int(reader, 4)
+            values["id"] = await wm.read_int(reader, 4)
+            amount_of_nodes = await wm.read_int(reader, 4)
+            values["nodes"] = [await wm.Vector3d.read(reader) for _ in range(amount_of_nodes)]
+            values["final_node"] = await wm.Vector3d.read(reader)
+    elif wm.UpdateFlag.HAS_POSITION in update_flag:
+        values["position"] = await wm.Vector3d.read(reader)
+        values["orientation"] = await wm.read_float(reader)
+
+    if wm.UpdateFlag.HIGH_GUID in update_flag:
+        values["unknown0"] = await wm.read_int(reader, 4)
+    if wm.UpdateFlag.ALL in update_flag:
+        values["unknown1"] = await wm.read_int(reader, 4)
+    if wm.UpdateFlag.MELEE_ATTACKING in update_flag:
+        values["guid"] = await wm.read_packed_guid(reader)
+    if wm.UpdateFlag.TRANSPORT in update_flag:
+        values["transport_progress_in_ms"] = await wm.read_int(reader, 4)
+
+    return wm.MovementBlock(update_flag=update_flag, **values)
+
+
+# Both regular and compressed SMSG_UPDATE_OBJECT readers call this classmethod.
+wm.MovementBlock.read = staticmethod(_read_movement_block)
+
+
 async def parse_body(opcode: int, body: bytes) -> Packet:
     cls = wm.server_opcodes.get(opcode)
     if cls is None:

@@ -84,6 +84,8 @@ class WorldObject:
     spline: Spline | None = None
     name: str | None = None
     first_seen: float = field(default_factory=time.time)
+    transport_progress_ms: int | None = None
+    transport_progress_at: float | None = None
 
     @property
     def entry(self) -> int:
@@ -183,6 +185,10 @@ class ObjectManager:
         kind = OBJECT_KINDS.get(object_type, "object")
         obj = WorldObject(guid=guid, kind=kind, fields=dict(mask.fields) if mask else {})
         obj.position = position_from_block(block) or position_from_fields(obj)
+        progress = getattr(block, "transport_progress_in_ms", None)
+        if progress is not None:
+            obj.transport_progress_ms = int(progress)
+            obj.transport_progress_at = time.monotonic()
         self.objects[guid] = obj
         return obj
 
@@ -195,11 +201,16 @@ class ObjectManager:
         obj.fields.update(mask.fields)
         return obj, changed
 
-    def move(self, guid: int, position: Position) -> WorldObject | None:
+    def move(
+        self, guid: int, position: Position, *, transport_progress_ms: int | None = None
+    ) -> WorldObject | None:
         obj = self.objects.get(guid)
         if obj is not None:
             obj.position = position
             obj.spline = None
+            if transport_progress_ms is not None:
+                obj.transport_progress_ms = int(transport_progress_ms)
+                obj.transport_progress_at = time.monotonic()
         return obj
 
     def remove(self, guid: int) -> WorldObject | None:

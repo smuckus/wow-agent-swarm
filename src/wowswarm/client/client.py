@@ -30,7 +30,7 @@ from wowswarm.client.auction import AuctionMixin
 from wowswarm.client.auth import LoginSession, login
 from wowswarm.client.binding import BindingMixin
 from wowswarm.client.flight import FlightMixin
-from wowswarm.client.gameplay import GameplayMixin
+from wowswarm.client.gameplay import GameplayMixin, guid_text
 from wowswarm.client.items import ItemMixin
 from wowswarm.client.journal import Journal
 from wowswarm.client.mail import MailMixin
@@ -49,6 +49,7 @@ from wowswarm.client.quests import QuestMixin, questgiver_marker
 from wowswarm.client.readable import ReadableMixin
 from wowswarm.client.talents import TalentMixin
 from wowswarm.client.trainer import TrainerMixin
+from wowswarm.client.transports import TransportMixin
 from wowswarm.client.world import Packet, WorldConnection
 from wowswarm.config import ServerSettings
 from wowswarm.navigation import NavigationError, Navigator
@@ -157,6 +158,7 @@ class HeadlessClient(
     ReadableMixin,
     ProfessionMixin,
     PortalMixin,
+    TransportMixin,
     MailMixin,
     PartyMixin,
     ItemMixin,
@@ -201,6 +203,7 @@ class HeadlessClient(
         self._gameobject_names: dict[int, str] = {}
         self._player_names: dict[int, str] = {}
         self._pending_queries: set[tuple[str, int]] = set()
+        self._carried_self_fields: dict[int, int] | None = None
         self._ping_seq = 0
         self._moving = asyncio.Lock()
         self._move_interrupted = False
@@ -212,6 +215,7 @@ class HeadlessClient(
         self._init_readable()
         self._init_professions()
         self._init_portals()
+        self._init_transports()
         self._init_mail()
         self._init_party()
         self._reset_trainer_observations()
@@ -385,12 +389,14 @@ class HeadlessClient(
         self._last_movement_at = -math.inf
         self._move_interrupted = False
         self._speed_changed.clear()
+        self._carried_self_fields = None
         self._vendor_inventory = None
         self._reset_gameplay_observations()
         self._reset_quest_observations()
         self._reset_readable_observations()
         self._reset_profession_observations()
         self._reset_portal_observations()
+        self._reset_transport_observations()
         self._reset_mail_observations()
         self._reset_party_observations()
         self._reset_trainer_observations()
@@ -496,6 +502,18 @@ class HeadlessClient(
                 obj = self.objects.create(
                     update.guid3, update.object_type, update.movement2, update.mask2
                 )
+                if obj.guid == self.guid and self._carried_self_fields is not None:
+                    obj.fields = {**self._carried_self_fields, **obj.fields}
+                    self._carried_self_fields = None
+                if (
+                    self._transport is not None
+                    and obj.guid == self._transport["guid"]
+                    and obj.transport_progress_ms is not None
+                ):
+                    self._transport["phase_ms"] = (
+                        obj.transport_progress_ms % self._transport["schedule"].period_ms
+                    )
+                    self._transport["phase_at"] = obj.transport_progress_at or time.monotonic()
                 if obj.guid == self.guid:
                     self._refresh_quest_log()
                     self._refresh_professions()
@@ -534,7 +552,13 @@ class HeadlessClient(
             elif t == wm.UpdateType.MOVEMENT:
                 pos = position_from_block(update.movement1)
                 if pos is not None:
-                    self.objects.move(update.guid2, pos)
+                    self.objects.move(
+                        update.guid2,
+                        pos,
+                        transport_progress_ms=getattr(
+                            update.movement1, "transport_progress_in_ms", None
+                        ),
+                    )
             elif t == wm.UpdateType.OUT_OF_RANGE_OBJECTS:
                 for guid in update.guids or []:
                     self._forget(guid)
@@ -696,14 +720,41 @@ class HeadlessClient(
         self.journal.record("teleported", map=self.map_id, position=self.position.rounded())
 
     def _on_SMSG_NEW_WORLD(self, m) -> None:
+        raw_position = Position(m.position.x, m.position.y, m.position.z, m.orientation)
         self.map_id = m.map.value
-        self.position = Position(m.position.x, m.position.y, m.position.z, m.orientation)
+        self.position = raw_position
         self._move_interrupted = True
+        if self.me is not None:
+            self._carried_self_fields = dict(self.me.fields)
         self.objects.clear()
         self._clear_visible_party_observations()
         assert self.conn is not None
         self.conn.send(packets.MSG_MOVE_WORLDPORT_ACK)
-        self.journal.record("teleported", map=self.map_id, position=self.position.rounded())
+        teleported = {"map": self.map_id, "position": self.position.rounded()}
+        if self._transport is not None:
+            ride = self._transport
+            previous_map = ride.get("map_id")
+            ride["map_id"] = self.map_id
+            # A transport passenger's SMSG_NEW_WORLD carries the local deck
+            # offset, not a world position. Reconstruct the world position
+            # from the schedule and the boarded local offset.
+            self._sync_transport_position()
+            teleported["position"] = self.position.rounded()
+            teleported["transport"] = guid_text(ride["guid"])
+            teleported["transport_local_position"] = raw_position.rounded()
+            pending = self._pending_transport_transfer
+            self._pending_transport_transfer = None
+            if previous_map != self.map_id:
+                self.journal.record(
+                    "transport_map_changed",
+                    transport=guid_text(self._transport["guid"]),
+                    entry=self._transport["entry"],
+                    from_map=previous_map,
+                    to_map=self.map_id,
+                    position=self.position.rounded(),
+                    pending_transport=pending.get("transport") if pending else None,
+                )
+        self.journal.record("teleported", **teleported)
 
     def _on_SMSG_TRIGGER_CINEMATIC(self, m) -> None:
         # A new character's first login plays the intro cinematic, and the server moves
@@ -990,10 +1041,29 @@ class HeadlessClient(
         """The movement block the client would send in its current state."""
         assert self.position is not None
         flags = self._movement_flags | self._forced_movement_flags
+        transport_guid = None
+        transport_x = transport_y = transport_z = transport_orientation = 0.0
+        if self._transport is not None:
+            self._sync_transport_position()
+            flags |= packets.MOVEFLAG_ONTRANSPORT
+            transport_guid = self._transport["guid"]
+            transport_x, transport_y, transport_z, transport_orientation = self._transport["local"]
         if flags & packets.MOVEFLAG_ROOT:
             flags &= ~packets.MOVEFLAG_MASK_MOVING
         p = self.position
-        return packets.MovementInfo(p.x, p.y, p.z, p.orientation, self._ms(), flags)
+        return packets.MovementInfo(
+            p.x,
+            p.y,
+            p.z,
+            p.orientation,
+            self._ms(),
+            flags,
+            transport_guid=transport_guid,
+            transport_x=transport_x,
+            transport_y=transport_y,
+            transport_z=transport_z,
+            transport_orientation=transport_orientation,
+        )
 
     def _movement(self, flags: int) -> bytes:
         """The body of a movement message about to be sent."""
