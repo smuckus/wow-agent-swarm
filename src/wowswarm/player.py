@@ -1,9 +1,18 @@
 """Player-facing observations and controls for a single logged-in character."""
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from copy import deepcopy
 
 from wowswarm.client.client import HeadlessClient
+from wowswarm.client.events import (
+    Callback,
+    CallbackSubscription,
+    ConditionEvent,
+    ObservationEvent,
+    ObservationStream,
+    invoke_callback,
+    player_visible,
+)
 from wowswarm.client.spells import describe_spells
 from wowswarm.roads import DEFAULT_ROAD_VIEW_RADIUS
 
@@ -57,6 +66,8 @@ class PlayerAPI:
             "auction": deepcopy(client.auction_house),
             "flight": deepcopy(client.flight),
             "roads": client.nearby_roads(radius),
+            "state_version": client.journal.state_version,
+            "event_sequence": client.journal.sequence,
         }
 
     def events(
@@ -65,16 +76,62 @@ class PlayerAPI:
         *,
         since: float | None = None,
         until: float | None = None,
+        after: int | None = None,
     ) -> list[dict]:
         """Read detached journal entries, with player chat restricted to /say."""
-        entries = self._client.journal.query(kinds, since=since, until=until)
-        return deepcopy(
-            [
-                entry
-                for entry in entries
-                if entry["kind"] != "chat" or entry.get("chat_type") in ("say", "monster_say")
-            ]
+        entries = self._client.journal.query(kinds, since=since, until=until, after=after)
+        return deepcopy([entry for entry in entries if player_visible(entry)])
+
+    def observe_events(
+        self,
+        kinds: Iterable[str] | None = None,
+        *,
+        after: int | None = None,
+        max_pending: int = 256,
+    ) -> ObservationStream:
+        """Subscribe now, optionally replaying retained observations after a cursor."""
+        return ObservationStream(self._client.journal, kinds, after, max_pending)
+
+    def on_event(
+        self,
+        callback: Callback[ObservationEvent],
+        kinds: Iterable[str] | None = None,
+        *,
+        after: int | None = None,
+        max_pending: int = 256,
+    ) -> CallbackSubscription:
+        """Deliver each matching observation to a synchronous or async callback."""
+        return CallbackSubscription(
+            self.observe_events(kinds, after=after, max_pending=max_pending), callback
         )
+
+    def on_condition(
+        self,
+        kind: str,
+        predicate: Callable[[ObservationEvent, dict], bool],
+        callback: Callback[ConditionEvent],
+        kinds: Iterable[str] | None = None,
+        *,
+        mode: str = "rising",
+        max_pending: int = 256,
+    ) -> CallbackSubscription:
+        """Evaluate a policy-supplied condition on matching observations."""
+        if mode not in ("rising", "level", "changed"):
+            raise ValueError("mode must be rising, level, or changed")
+        previous = False
+
+        async def evaluate(event: ObservationEvent) -> None:
+            nonlocal previous
+            snapshot = self.snapshot()
+            active = bool(predicate(event, snapshot))
+            changed = active != previous
+            previous = active
+            if (active and (mode == "level" or changed)) or (changed and mode == "changed"):
+                await invoke_callback(
+                    callback, ConditionEvent(kind, active, snapshot["state_version"], event)
+                )
+
+        return self.on_event(evaluate, kinds, max_pending=max_pending)
 
     async def move_to(
         self,
