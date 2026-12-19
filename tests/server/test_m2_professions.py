@@ -670,7 +670,6 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
             ),
             before=saveall,
         )
-
         monitor_stop = asyncio.Event()
         monitor_failure: list[BaseException] = []
         samples: list[dict] = [read_character_sample(player, 0)]
@@ -1048,6 +1047,8 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
         assert any(sample["tracked_resources"]["herbs"] for sample in samples)
         assert samples[-1]["tracked_resources"]["herbs"] is True
         assert any(sample["tracked_nodes"] for sample in samples)
+        assert {funds, 0}.issubset({sample["money"] for sample in samples})
+        assert any(sample["inventory"] > 0 for sample in samples)
         assert all(sample["health"] > 0 for sample in samples)
 
         kinds = [event["kind"] for event in player.events()]

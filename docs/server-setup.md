@@ -230,6 +230,17 @@ connection retains its source, evidence, confidence and recency.
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_travel_graph.py
 ```
 
+The combat-recovery scenario starts an injured disposable level-1 warrior near
+the Northshire Kobold camp and verifies a single pull, potion use while in
+combat, a deliberate two-enemy pull, retreat until the server clears combat,
+and out-of-combat recovery with a class-12 quest item. It samples character
+health, position and combat state continuously, checks periodic and final
+saved database rows, and verifies both temporary items are consumed by their
+normal use spells with no money involved (R28):
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_combat_recovery.py
+```
 The road baseline also uses `--long-scenarios` because its five characters follow
 five distinct adjacent-zone routes of up to roughly 5,200 yards, each starting
 and ending at a different innkeeper. See `docs/headless-client.md` for its
