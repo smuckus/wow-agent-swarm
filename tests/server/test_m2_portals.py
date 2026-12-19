@@ -1,8 +1,10 @@
 """Discover and traverse the Stockades portal with server-verified state."""
 
 import asyncio
+import contextlib
 import math
 import os
+import time
 
 import pytest
 
@@ -161,7 +163,9 @@ async def walk_to(player: PlayerAPI, point: dict, *, attempts: int = 8) -> dict:
     return last
 
 
-def test_stockades_portal_requirement_and_round_trip(world, eventually, saveall, portal_setup):
+def test_stockades_portal_requirement_and_round_trip(
+    world, query, eventually, saveall, portal_setup
+):
     entrance = portal_setup["entrance"]
     exit_trigger = portal_setup["exit"]
     entrance_destination = portal_setup["entrance_destination"]
@@ -184,7 +188,65 @@ def test_stockades_portal_requirement_and_round_trip(world, eventually, saveall,
             row["trigger"] == ENTRANCE_TRIGGER for row in high_player.nearby_area_triggers(radius=5)
         )
 
-        moved = await walk_to(high_player, entrance)
+        samples: list[dict] = []
+        database_samples: list[dict] = []
+
+        async def monitored(awaitable):
+            stop = asyncio.Event()
+            failure: BaseException | None = None
+            local_samples: list[dict] = []
+
+            async def monitor() -> None:
+                nonlocal failure
+                last_database = 0.0
+                while not stop.is_set():
+                    try:
+                        now = time.monotonic()
+                        character = high_player.snapshot()["character"]
+                        if character is None:
+                            await asyncio.sleep(0.1)
+                            continue
+                        assert character["alive"] and character["health"] > 0, character
+                        assert character["map_id"] in {0, INSTANCE_MAP}, character
+                        local_samples.append(
+                            {
+                                "map": character["map_id"],
+                                "health": character["health"],
+                                "position": character["position"],
+                            }
+                        )
+                        if now - last_database >= 2.0:
+                            await asyncio.to_thread(saveall)
+                            rows = await asyncio.to_thread(
+                                query,
+                                "characters",
+                                "SELECT map, health FROM characters WHERE guid = %s",
+                                high.guid,
+                            )
+                            assert len(rows) == 1, rows
+                            row = rows[0]
+                            assert row["map"] in {0, INSTANCE_MAP} and row["health"] > 0, row
+                            database_samples.append(row)
+                            last_database = time.monotonic()
+                    except BaseException as exc:
+                        failure = exc
+                        stop.set()
+                        return
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(stop.wait(), timeout=0.25)
+
+            task = asyncio.create_task(monitor())
+            try:
+                result = await awaitable
+            finally:
+                stop.set()
+                await task
+            samples.extend(local_samples)
+            if failure is not None:
+                raise failure
+            return result
+
+        moved = await monitored(walk_to(high_player, entrance))
         assert moved["result"] in {"arrived", "partial"}, moved
         assert await high.wait_until(
             lambda: any(
@@ -194,7 +256,7 @@ def test_stockades_portal_requirement_and_round_trip(world, eventually, saveall,
             timeout=5.0,
         )
 
-        entered = await high_player.enter_area_trigger(ENTRANCE_TRIGGER)
+        entered = await monitored(high_player.enter_area_trigger(ENTRANCE_TRIGGER))
         assert entered["result"] == "traversed", entered
         assert entered["trigger"] == ENTRANCE_TRIGGER
         assert entered["from_map"] == 0 and entered["to_map"] == INSTANCE_MAP
@@ -219,7 +281,7 @@ def test_stockades_portal_requirement_and_round_trip(world, eventually, saveall,
 
         inside_triggers = high_player.nearby_area_triggers(radius=10)
         assert any(row["trigger"] == EXIT_TRIGGER for row in inside_triggers), inside_triggers
-        moved = await walk_to(high_player, exit_trigger)
+        moved = await monitored(walk_to(high_player, exit_trigger))
         assert moved["result"] in {"arrived", "partial"}, moved
         assert await high.wait_until(
             lambda: any(
@@ -228,7 +290,7 @@ def test_stockades_portal_requirement_and_round_trip(world, eventually, saveall,
             ),
             timeout=5.0,
         )
-        left = await high_player.enter_area_trigger(EXIT_TRIGGER)
+        left = await monitored(high_player.enter_area_trigger(EXIT_TRIGGER))
         assert left["result"] == "traversed", left
         assert left["trigger"] == EXIT_TRIGGER
         assert left["from_map"] == INSTANCE_MAP and left["to_map"] == 0
@@ -295,6 +357,12 @@ def test_stockades_portal_requirement_and_round_trip(world, eventually, saveall,
         assert low_portal["known_endpoints"]["destination"] == "missing"
         assert low_portal["outcomes"][-1]["result"] == "denied"
         assert not low_player.events(("unparsed", "client_error"))
+        assert len(samples) >= 10, samples
+        assert {sample["map"] for sample in samples} == {0, INSTANCE_MAP}
+        assert all(sample["health"] > 0 for sample in samples)
+        assert all(
+            row["map"] in {0, INSTANCE_MAP} and row["health"] > 0 for row in database_samples
+        )
 
         return {
             "denied": denied,
