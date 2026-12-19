@@ -27,6 +27,36 @@ them through hand-written Tier 1 baselines. Phase 2 integrates the same events
 with agent-authored reactions and adds the scheduler, action ownership,
 preemption, nested skill results, planner wakeups and controller records.
 
+## Live player API
+
+Use `async with player.observe_events(kinds, after=cursor) as stream` to consume
+ordered facts with `async for event in stream`. Omit `after` to start with the
+next fact. A snapshot supplies `event_sequence` for resuming, and the retained
+journal supports `player.events(after=cursor)` for retrospective queries.
+Cursors belong to a client instance and continue across its reconnects.
+
+`event.data` is a read-only mapping. `event.source` identifies the packet
+or local client action that emitted the fact. Events produced by one packet
+share a state version. A callback sees an already-applied observation and
+may read a newer snapshot if additional packets have arrived. Snapshot state
+versions represent observation revisions. Interpolated positions and countdowns
+can advance between revisions.
+
+`async with player.on_event(callback, kinds)` delivers the same facts
+sequentially. Use an async callback to read or act through the live API.
+Plain callbacks run in a worker thread and receive only the immutable event.
+A callback failure stops that subscription and surfaces through its
+`wait()` method or context exit. Streams use bounded queues. When a consumer
+falls behind, `ObservationGap.after` identifies its last delivered cursor
+so it can replay retained facts or resume from a fresh snapshot.
+
+`player.on_condition(name, predicate, callback, kinds, mode="rising")` runs
+the policy's predicate against each matching fact and the current snapshot.
+Use `changed` for both edges and `level` to report each true evaluation.
+A condition includes the triggering fact and the version of the snapshot
+used to evaluate it. Callback actions and condition parameters belong to
+the script. Both live and historical player APIs filter chat to /say.
+
 ## Common event properties
 
 - An immutable payload with a kind, schema version and client-scoped sequence

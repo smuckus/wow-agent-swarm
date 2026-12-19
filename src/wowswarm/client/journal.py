@@ -12,6 +12,7 @@ import json
 import time
 from collections import deque
 from collections.abc import Callable, Iterable
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -22,12 +23,40 @@ class Journal:
         self.events: deque[dict[str, Any]] = deque(maxlen=keep)
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
         self._file = None
+        self.sequence = 0
+        self.state_version = 0
+        self._source: str | None = None
         if self.path:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self._file = self.path.open("a", encoding="utf-8")
 
+    @property
+    def oldest_sequence(self) -> int:
+        return self.events[0]["sequence"] if self.events else self.sequence + 1
+
+    @contextmanager
+    def packet(self, name: str):
+        previous = self._source
+        if previous is None:
+            self.state_version += 1
+        self._source = name
+        try:
+            yield
+        finally:
+            self._source = previous
+
     def record(self, kind: str, **data: Any) -> dict[str, Any]:
-        event = {"t": round(time.time(), 3), "kind": kind, **data}
+        self.sequence += 1
+        if self._source is None:
+            self.state_version += 1
+        event = {
+            **data,
+            "t": round(time.time(), 3),
+            "kind": kind,
+            "sequence": self.sequence,
+            "state_version": self.state_version,
+            "event_source": self._source or "client",
+        }
         self.events.append(event)
         if self._file:
             self._file.write(json.dumps(event, ensure_ascii=False, default=str) + "\n")
@@ -38,13 +67,20 @@ class Journal:
 
     def subscribe(self, listener: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
         self._listeners.append(listener)
-        return lambda: self._listeners.remove(listener)
+
+        def unsubscribe() -> None:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+        return unsubscribe
 
     def query(
         self,
         kinds: Iterable[str] | None = None,
         since: float | None = None,
         until: float | None = None,
+        *,
+        after: int | None = None,
     ) -> list[dict[str, Any]]:
         wanted = set(kinds) if kinds else None
         return [
@@ -53,6 +89,7 @@ class Journal:
             if (wanted is None or e["kind"] in wanted)
             and (since is None or e["t"] >= since)
             and (until is None or e["t"] <= until)
+            and (after is None or e["sequence"] > after)
         ]
 
     def close(self) -> None:

@@ -483,6 +483,10 @@ class HeadlessClient(
             self.closed.set()
 
     def _dispatch(self, packet: Packet) -> None:
+        with self.journal.packet(packet.name):
+            self._dispatch_observation(packet)
+
+    def _dispatch_observation(self, packet: Packet) -> None:
         if packet.error is not None:
             if packet.error != "unknown opcode":
                 self.journal.record("unparsed", opcode=packet.name, error=packet.error)
