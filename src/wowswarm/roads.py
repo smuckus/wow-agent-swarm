@@ -411,6 +411,7 @@ class RoadMap:
         max_yards: float = 50.0,
         stop_at_junction: bool = True,
         max_snap: float = DEFAULT_ROAD_SNAP,
+        segment: int | None = None,
     ) -> dict:
         if not _finite(x) or not _finite(y) or not _finite(max_yards) or max_yards <= 0:
             return {"found": False, "reason": "invalid_query"}
@@ -419,7 +420,12 @@ class RoadMap:
         found = self.nearest_segments(x, y, max_snap)
         if not found:
             return {"found": False, "reason": "no_nearby_road"}
-        nearest = found[0]
+        if segment is not None:
+            nearest = next((item for item in found if item["segment"].id == segment), None)
+            if nearest is None:
+                return {"found": False, "reason": "segment_not_nearby"}
+        else:
+            nearest = found[0]
         segment = nearest["segment"]
         forward = nearest["forward_bearing"]
         backward = nearest["backward_bearing"]

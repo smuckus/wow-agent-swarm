@@ -544,6 +544,7 @@ def test_ironforge_to_stormwind_innkeepers_by_deeprun_tram(world, query, saveall
 
         trajectory_task = asyncio.create_task(monitor_trajectory())
         database_task = asyncio.create_task(monitor_database())
+        live_arrivals = None
         try:
             target = None
             deadline = time.monotonic() + 190.0
@@ -608,6 +609,7 @@ def test_ironforge_to_stormwind_innkeepers_by_deeprun_tram(world, query, saveall
             )
             assert player.events(("transport_boarded",))[-1]["transport"] == target_guid
 
+            live_arrivals = player.observe_events(("transport_stopped",))
             ride, _snapshot = await wait_for_ride(
                 lambda ride, _snapshot: not ride["stopped"],
                 "Ironforge tram departure",
@@ -656,15 +658,14 @@ def test_ironforge_to_stormwind_innkeepers_by_deeprun_tram(world, query, saveall
             }
             assert distance(arrival_snapshot["character"]["position"], expected_deck_arrival) < 2.0
             assert distance(arrival["position"], expected_deck_arrival) < 2.0
-            stopped = await wait_for_event(
-                "transport_stopped",
-                "Stormwind tram stop event",
-                predicate=lambda event: (
-                    event["entry"] == TRAM_ENTRY and event["map_id"] == TRAM_MAP
-                ),
-            )
-            assert stopped["node_index"] == far_stop.node_index
+            async with asyncio.timeout(10):
+                async for event in live_arrivals:
+                    if event.data["entry"] == TRAM_ENTRY and event.data["map_id"] == TRAM_MAP:
+                        assert event.data["node_index"] == far_stop.node_index
+                        break
         finally:
+            if live_arrivals is not None:
+                live_arrivals.close()
             ride_stop.set()
             await asyncio.gather(trajectory_task, database_task, return_exceptions=True)
         if monitor_failure is not None:

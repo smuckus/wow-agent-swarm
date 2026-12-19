@@ -152,3 +152,144 @@ def test_mail_failures_return_the_servers_reason(world, at_mailbox):
         assert not sender.journal.query(["unparsed", "client_error"])
 
     world(scenario)
+
+
+def test_cod_attachment_payment_and_return(world, query, eventually, saveall, at_mailbox):
+    postage, price = 30, 5
+    cod_subject = "COD " + secrets.token_hex(4)
+    return_subject = "Return " + secrets.token_hex(4)
+
+    async def inbox(player):
+        return (await player.mailbox(await observed_mailbox(player)))["mails"]
+
+    async def wait_offline(client):
+        await client.close()
+        await asyncio.to_thread(
+            eventually,
+            "characters",
+            "SELECT online FROM characters WHERE guid = %s",
+            client.guid,
+            check=lambda rows: rows == [{"online": 0}],
+        )
+
+    def deliver_disposable_mail(from_guid, to_guid, mail_ids):
+        # The realm's normal delivery delay is an hour for cross-account items.
+        # Advance only these known letters between the disposable characters,
+        # with the recipient offline so the server reloads them on next login.
+        for mail_id in mail_ids:
+            query(
+                "characters",
+                "UPDATE mail SET deliver_time = UNIX_TIMESTAMP() - 1 "
+                "WHERE id = %s AND sender_guid = %s AND receiver_guid = %s",
+                mail_id,
+                from_guid,
+                to_guid,
+            )
+
+    async def scenario(new_client):
+        sender = await new_client(class_="mage", before_login=at_mailbox(money=2 * postage))
+        receiver = await new_client(class_="warrior", before_login=at_mailbox(money=price))
+        sending, receiving = PlayerAPI(sender), PlayerAPI(receiver)
+        await wait_offline(receiver)
+        box = await observed_mailbox(sending)
+        assert await sender.wait_until(
+            lambda: (
+                sum(item["category"] == "Consumable" for item in sending.snapshot()["inventory"])
+                >= 2
+            )
+        ), sending.snapshot()["inventory"]
+        carried = {item["entry"]: item for item in sending.snapshot()["inventory"]}
+        food = next(
+            entry
+            for entry, item in carried.items()
+            if entry not in (159, 6948) and item["category"] == "Consumable"
+        )
+        # The test uses ordinary starting stacks. All postage and COD funds
+        # stay between these two disposable accounts or enter the postage sink.
+        for entry, subject, cod in ((159, cod_subject, price), (food, return_subject, 0)):
+            sent = await sending.send_mail(
+                box,
+                receiver.character.name,
+                subject,
+                "Disposable test delivery",
+                item=int(carried[entry]["guid"], 16),
+                cod=cod,
+            )
+            assert sent["result"] == "sent", sent
+        rows = await asyncio.to_thread(
+            eventually,
+            "characters",
+            "SELECT id, subject, cod, has_items FROM mail WHERE sender_guid = %s "
+            "AND receiver_guid = %s AND subject IN (%s, %s)",
+            sender.guid,
+            receiver.guid,
+            cod_subject,
+            return_subject,
+            check=lambda rows: len(rows) == 2,
+        )
+        assert {row["subject"]: row["cod"] for row in rows} == {
+            cod_subject: price,
+            return_subject: 0,
+        }
+        assert all(row["has_items"] for row in rows)
+        assert sending.snapshot()["character"]["money"] == 0
+        deliver_disposable_mail(sender.guid, receiver.guid, [row["id"] for row in rows])
+        await wait_offline(sender)
+        await receiver.reconnect()
+
+        letters = {letter["subject"]: letter for letter in await inbox(receiving)}
+        paid = letters[cod_subject]
+        assert paid["cash_on_delivery_amount"] == price
+        assert (await receiving.take_mail_item(paid["id"]))["result"] == "done"
+        assert (await receiving.return_mail(letters[return_subject]["id"]))["result"] == "done"
+        assert await receiver.wait_until(lambda: receiving.snapshot()["character"]["money"] == 0)
+        receipt = await asyncio.to_thread(
+            eventually,
+            "characters",
+            "SELECT id, money, has_items FROM mail WHERE sender_guid = %s AND receiver_guid = %s",
+            receiver.guid,
+            sender.guid,
+            check=lambda rows: (
+                any(row["money"] == price for row in rows) and any(row["has_items"] for row in rows)
+            ),
+            before=saveall,
+        )
+        deliver_disposable_mail(receiver.guid, sender.guid, [row["id"] for row in receipt])
+        await sender.reconnect()
+        replies = await inbox(sending)
+        payment = next(letter for letter in replies if letter["money"] == price)
+        returned = next(letter for letter in replies if letter["item"])
+        assert (await sending.take_mail_money(payment["id"]))["result"] == "done"
+        assert (await sending.take_mail_item(returned["id"]))["result"] == "done"
+
+        await asyncio.to_thread(
+            eventually,
+            "characters",
+            "SELECT ci.guid, ci.item_id FROM character_inventory ci WHERE ci.item_guid IN (%s, %s)",
+            int(carried[159]["guid"], 16) & 0xFFFFFFFF,
+            int(carried[food]["guid"], 16) & 0xFFFFFFFF,
+            check=lambda rows: (
+                {(row["guid"], row["item_id"]) for row in rows}
+                == {(receiver.guid, 159), (sender.guid, food)}
+            ),
+            before=saveall,
+        )
+        await asyncio.to_thread(
+            eventually,
+            "characters",
+            "SELECT guid, money FROM characters WHERE guid IN (%s, %s)",
+            sender.guid,
+            receiver.guid,
+            check=lambda rows: (
+                {row["guid"]: row["money"] for row in rows}
+                == {
+                    sender.guid: price,
+                    receiver.guid: 0,
+                }
+            ),
+            before=saveall,
+        )
+        assert not sending.events(("unparsed", "client_error"))
+        assert not receiving.events(("unparsed", "client_error"))
+
+    world(scenario)

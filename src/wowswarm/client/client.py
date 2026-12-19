@@ -1291,13 +1291,15 @@ class HeadlessClient(
         *,
         max_yards: float = 50.0,
         stop_at_junction: bool = True,
+        segment: int | None = None,
     ) -> dict:
         """Follow the nearby road in one local direction.
 
         The heading is in radians, using the same convention as position
         orientation and movement packets. If omitted, the character's current
         facing is used. Following stops at the next junction by default; passing
-        stop_at_junction=False continues along the straightest branch.
+        stop_at_junction=False continues along the straightest branch. A local
+        segment ID selects a particular branch at a junction.
         """
         async with self._moving:
             if self.conn is None or self.position is None or self.map_id is None:
@@ -1347,6 +1349,7 @@ class HeadlessClient(
                 desired_heading,
                 max_yards=float(max_yards),
                 stop_at_junction=stop_at_junction,
+                segment=segment,
             )
             if not trace.get("found"):
                 reason = trace.get("reason", "no_nearby_road")

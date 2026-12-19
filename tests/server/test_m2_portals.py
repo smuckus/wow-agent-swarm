@@ -256,7 +256,14 @@ def test_stockades_portal_requirement_and_round_trip(
             timeout=5.0,
         )
 
-        entered = await monitored(high_player.enter_area_trigger(ENTRANCE_TRIGGER))
+        async with high_player.observe_events(("teleported", "portal_traversed")) as transitions:
+            entered = await monitored(high_player.enter_area_trigger(ENTRANCE_TRIGGER))
+            async with asyncio.timeout(5):
+                async for event in transitions:
+                    if event.kind == "portal_traversed":
+                        assert event.data["to_map"] == INSTANCE_MAP
+                        assert event.data["trigger"] == ENTRANCE_TRIGGER
+                        break
         assert entered["result"] == "traversed", entered
         assert entered["trigger"] == ENTRANCE_TRIGGER
         assert entered["from_map"] == 0 and entered["to_map"] == INSTANCE_MAP

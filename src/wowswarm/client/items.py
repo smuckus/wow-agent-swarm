@@ -332,7 +332,7 @@ class ItemMixin:
     def carried_inventory(self) -> list[dict]:
         """Items in equipment slots, the backpack, or equipped bags."""
         return [
-            item
+            {**item, **self._item_metadata(item["entry"])}
             for item in self.inventory
             if self._item_position(int(item["guid"], 16)) is not None
         ]

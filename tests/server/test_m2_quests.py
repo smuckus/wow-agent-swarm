@@ -307,6 +307,32 @@ async def sarkoth_bounty(player: PlayerAPI) -> dict:
     return reward
 
 
+async def report_to_gornek(player: PlayerAPI) -> dict:
+    hana = await approach_visible_npc(player, "Hana'zua")
+    menu = await player.talk_to(hana)
+    assert menu["result"] == "opened", menu
+    offered = (
+        [menu["quest_id"]]
+        if menu.get("quest_id")
+        else [quest["quest_id"] for quest in menu.get("quests", menu.get("quest_items", []))]
+    )
+    assert 804 in offered, menu
+    info = await player.quest_info(804)
+    assert info["result"] == "read" and "Gornek" in info["objective_text"], info
+    assert (await player.accept_quest(hana, 804))["result"] == "accepted"
+
+    # The scripted baseline knows the approach to the Den. It finds Gornek
+    # from local visibility and interacts with the current server GUID.
+    moved = await player.move_to(-562.13, -4187.73, 48.15)
+    assert moved["result"] == "arrived", moved
+    gornek = await approach_visible_npc(player, "Gornek")
+    turn_in = await player.complete_quest(gornek, 804)
+    if turn_in["kind"] == "request_items":
+        turn_in = await player.request_reward(gornek, 804)
+    assert turn_in["kind"] == "offer_reward", turn_in
+    return await player.choose_reward(gornek, 804)
+
+
 def test_sarkoth_single_kill_baseline(world, db, eventually, saveall):
     def prepare(name):
         eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
@@ -322,24 +348,29 @@ def test_sarkoth_single_kill_baseline(world, db, eventually, saveall):
     async def scenario(new_client):
         client = await new_client(race="orc", class_="rogue", before_login=prepare)
         player = PlayerAPI(client)
+        assert not ({790, 804} & player.snapshot()["quest_log"].keys())
         reward = await sarkoth_bounty(player)
         assert reward["quest_id"] == 790
+        report = await report_to_gornek(player)
+        assert report["result"] == "rewarded" and report["quest_id"] == 804, report
         await asyncio.to_thread(
             eventually,
             "characters",
-            "SELECT qs.rewarded, c.xp FROM character_queststatus qs "
-            "JOIN characters c ON c.guid = qs.guid WHERE c.name = %s AND qs.quest = 790",
+            "SELECT qs.quest, qs.rewarded, c.xp FROM character_queststatus qs "
+            "JOIN characters c ON c.guid = qs.guid WHERE c.name = %s AND qs.quest IN (790, 804)",
             client.character.name,
             check=lambda rows: (
-                bool(rows)
-                and rows[0]["rewarded"] == 1
-                and rows[0]["xp"] >= reward["experience_reward"]
+                {row["quest"] for row in rows if row["rewarded"]} == {790, 804}
+                and all(
+                    row["xp"] >= reward["experience_reward"] + report["experience_reward"]
+                    for row in rows
+                )
             ),
             before=saveall,
         )
         assert not player.events(("unparsed", "client_error"))
 
-    world(scenario, timeout=150)
+    world(scenario, timeout=210)
 
 
 def test_gossip_contains_the_npcs_text_and_visible_options(world):

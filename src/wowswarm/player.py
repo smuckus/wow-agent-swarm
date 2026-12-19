@@ -156,9 +156,10 @@ class PlayerAPI:
         *,
         max_yards: float = 50.0,
         stop_at_junction: bool = True,
+        segment: int | None = None,
     ) -> dict:
         return await self._client.follow_road(
-            heading, max_yards=max_yards, stop_at_junction=stop_at_junction
+            heading, max_yards=max_yards, stop_at_junction=stop_at_junction, segment=segment
         )
 
     async def travel_road_to(

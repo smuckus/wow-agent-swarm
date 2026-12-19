@@ -247,7 +247,16 @@ def test_pull_retreat_rest_and_item_use_in_and_out_of_combat(
         monitor_task = asyncio.create_task(monitor())
         try:
             first_guid = int(first_mob["guid"], 16)
-            await engage(first_guid)
+            own_guid = player.snapshot()["character"]["guid"]
+            attacked = asyncio.Event()
+
+            async def react_to_attack(event):
+                if event.data.get("target") == own_guid:
+                    attacked.set()
+
+            async with player.on_event(react_to_attack, ("attack_started", "melee")):
+                await engage(first_guid)
+                await asyncio.wait_for(attacked.wait(), timeout=10)
             combat = player.snapshot()["character"]
             assert combat is not None and combat["alive"] and combat["in_combat"]
 

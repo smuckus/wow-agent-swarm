@@ -318,3 +318,24 @@ WOWSWARM_DATABASE_IMAGE=registry.example/wow/vmangos-database@sha256:...
 
 Run `scripts/server images` after changing either value to confirm Compose will
 use the intended digests.
+
+### Phase 1 acceptance scenarios
+
+The unknown-road scenario starts with a road and a heading, chooses branches
+from local junction observations, and stops at the first visible settlement.
+The Sarkoth baseline plays both quest steps, from Hana'zua's offer through
+the scorpion fight to the report at the Den. Both verify saved server state.
+
+The live event tests use callbacks for nearby-player discovery, speech and
+invitation, attack reactions, and learned travel connections. Portal and
+tram scenarios consume live transition and arrival observations. The aura
+scenario maintains Frost Armor and uses Escape Artist in response to a
+Defias Trapper's Net. The exchange tests exercise visible equipment, trade,
+and cash-on-delivery settlement and return. They use only disposable accounts.
+The mail test advances the delivery timestamp on its own disposable letters
+so the scenario can run with the realm's ordinary delivery setting.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_{live_events,auras,trade,mail,hearthstone,quests}.py
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_{combat_recovery,road_travel,portals,deeprun_tram}.py
+```
