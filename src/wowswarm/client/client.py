@@ -722,7 +722,7 @@ class HeadlessClient(
         assert self.conn is not None
         self.conn.send(
             packets.MSG_MOVE_TELEPORT_ACK,
-            packets.teleport_ack(packets.pack_guid(self.guid), m.movement_counter, self._ms()),
+            packets.teleport_ack(self.guid, m.movement_counter, self._ms()),
         )
         self.journal.record("teleported", map=self.map_id, position=self.position.rounded())
         self._travel_on_teleport(from_map, from_position, self.map_id, self.position.rounded())
