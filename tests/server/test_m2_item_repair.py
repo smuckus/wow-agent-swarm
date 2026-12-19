@@ -6,6 +6,7 @@ import pytest
 
 from wowswarm.client.client import HeadlessClient
 from wowswarm.client.objects import F
+from wowswarm.player import PlayerAPI
 
 pytestmark = pytest.mark.server
 
@@ -84,7 +85,7 @@ def test_repair_item_restores_durability_and_pays_the_server_cost(
                 10,
             )
             broken = next(item for item in client.inventory if item.get("broken") is True)
-            result = await client.repair_item(int(broken["guid"], 16))
+            result = await PlayerAPI(client).repair_item(int(broken["guid"], 16))
             assert result["result"] == "repaired", result
             assert result["durability"] == weapon["max_durability"]
             assert result["broken"] is False

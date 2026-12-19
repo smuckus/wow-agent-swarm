@@ -106,6 +106,9 @@ def test_player_spellbook_reads_static_client_metadata_from_the_data_dir(tmp_pat
             "passive": False,
             "power_type": "rage",
             "power_cost": 15,
+            "power_cost_percent": 0,
+            "cooldown": {"remaining_ms": 0, "source": None},
+            "ready": False,
         },
         {
             "id": 999,
@@ -115,6 +118,9 @@ def test_player_spellbook_reads_static_client_metadata_from_the_data_dir(tmp_pat
             "passive": None,
             "power_type": "",
             "power_cost": 0,
+            "power_cost_percent": 0,
+            "cooldown": {"remaining_ms": 0, "source": None},
+            "ready": False,
         },
     ]
     assert player.snapshot()["spellbook"] == player.spellbook()

@@ -106,8 +106,10 @@ def test_bind_home_and_hearthstone_teleport(world, eventually, saveall, at_innke
 
         stone = hearthstone(player)
         assert stone is not None
+        stone_guid = int(stone["guid"], 16)
+        assert player.item_cooldowns(stone_guid)[HEARTHSTONE_SPELL]["remaining_ms"] == 0
         teleports_before = len(player.events(("teleported",)))
-        used = await player.use_item(int(stone["guid"], 16))
+        used = await player.use_item(stone_guid)
         assert used["result"] in ("started", "launched"), used
         assert used["spell"] == HEARTHSTONE_SPELL, used
 
@@ -133,6 +135,17 @@ def test_bind_home_and_hearthstone_teleport(world, eventually, saveall, at_innke
             before=saveall,
         )
 
+        cooldown = player.item_cooldowns(stone_guid)[HEARTHSTONE_SPELL]
+        assert 3_480_000 < cooldown["remaining_ms"] <= 3_600_000, cooldown
+        assert cooldown["source"] in ("server", "client_rules")
+
+        await client.reconnect()
+        assert await client.wait_until(
+            lambda: (
+                player.item_cooldowns(stone_guid).get(HEARTHSTONE_SPELL, {}).get("source")
+                == "server"
+            )
+        ), player.item_cooldowns(stone_guid)
         assert [
             event["kind"] for event in player.events(("home_bound", "player_bound", "teleported"))
         ] == ["player_bound", "home_bound", "teleported"]

@@ -28,6 +28,12 @@ class SpellInfo:
     outputs: tuple[tuple[int, int], ...] = ()
     proc_charges: int = 0
     stack_limit: int = 0
+    category: int = 0
+    recovery_ms: int = 0
+    category_recovery_ms: int = 0
+    global_category: int = 0
+    global_recovery_ms: int = 0
+    power_cost_percent: int = 0
 
 
 POWER_TYPES = {
@@ -104,6 +110,12 @@ def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
             outputs=tuple(outputs),
             proc_charges=int(row[26]),
             stack_limit=int(row[39]),
+            category=int(row[2]),
+            recovery_ms=int(row[19]),
+            category_recovery_ms=int(row[20]),
+            power_cost_percent=int(row[156]) if fields > 158 else 0,
+            global_category=int(row[157]) if fields > 158 else 0,
+            global_recovery_ms=int(row[158]) if fields > 158 else 0,
         )
     return catalog
 
@@ -167,6 +179,7 @@ def describe_spells(spell_ids: list[int], *, data_dir: str | None = None) -> lis
                 "passive": info.passive if info else None,
                 "power_type": info.power_type if info else "",
                 "power_cost": info.power_cost if info else 0,
+                "power_cost_percent": info.power_cost_percent if info else 0,
             }
         )
     return result
