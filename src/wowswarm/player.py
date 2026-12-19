@@ -60,6 +60,7 @@ class PlayerAPI:
             "quests": deepcopy(client.quests),
             "quest_log": client.quest_log,
             "party": client.party,
+            "trade": client.trade,
             "inventory": client.carried_inventory,
             "equipment": client.equipment,
             "buyback": client.buyback,
@@ -526,6 +527,30 @@ class PlayerAPI:
 
     async def return_mail(self, mail: int) -> dict:
         return await self._client.return_mail(mail)
+
+    async def inspect(self, guid: int) -> dict:
+        return await self._client.inspect(guid)
+
+    async def request_trade(self, guid: int) -> dict:
+        return await self._client.request_trade(guid)
+
+    async def open_trade(self) -> dict:
+        return await self._client.open_trade()
+
+    async def offer_trade_item(self, slot: int, item: int | None) -> dict:
+        return await self._client.offer_trade_item(slot, item)
+
+    async def offer_trade_money(self, copper: int) -> dict:
+        return await self._client.offer_trade_money(copper)
+
+    async def accept_trade(self, revision: int) -> dict:
+        return await self._client.accept_trade(revision)
+
+    async def withdraw_trade_acceptance(self) -> dict:
+        return await self._client.withdraw_trade_acceptance()
+
+    async def cancel_trade(self) -> dict:
+        return await self._client.cancel_trade()
 
     async def say(self, message: str) -> None:
         await self._client.say(message)

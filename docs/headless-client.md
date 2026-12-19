@@ -1097,3 +1097,14 @@ power, resistances, XP and rest state. Equipment and inventory metadata include
 server-returned damage, stat bonuses and on-use effects where available.
 Use `repair_item` or `repair_items` with a nearby repairer; the result reports
 observed durability and the observed change in money.
+
+### Inspect and trade
+
+`PlayerAPI.inspect(guid)` requests inspection of a nearby player and exposes
+the server-visible equipment slots. Trade starts with `request_trade(guid)`
+and opens on the recipient with `open_trade()`. The `trade` snapshot shows
+both sides' offers and acceptance state. Use its current revision when calling
+`accept_trade(revision)`. Changes to the offer require a fresh revision and
+acceptance. Offers report that the command was sent. Only the server's
+`trade_completed` event confirms settlement. Slot 6 is the game's
+non-transfer slot.
