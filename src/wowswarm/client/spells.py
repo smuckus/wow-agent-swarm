@@ -22,6 +22,10 @@ class SpellInfo:
     passive: bool
     power_type: str = ""
     power_cost: int = 0
+    effects: tuple[int, ...] = ()
+    effect_misc: tuple[int, ...] = ()
+    reagents: tuple[tuple[int, int], ...] = ()
+    outputs: tuple[tuple[int, int], ...] = ()
 
 
 POWER_TYPES = {
@@ -41,6 +45,10 @@ def _read_string(strings: bytes, offset: int) -> str:
     if end == -1:
         return ""
     return strings[offset:end].decode("utf-8", "replace")
+
+
+def _signed32(value: int) -> int:
+    return value - 0x100000000 if value & 0x80000000 else value
 
 
 def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
@@ -63,6 +71,21 @@ def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
         name = _read_string(strings, int(row[120]))
         if not spell_id or not name:
             continue
+        reagents = tuple(
+            (int(item), int(count))
+            for item, count in zip(row[42:50], row[50:58], strict=True)
+            if _signed32(int(item)) > 0 and int(count) > 0
+        )
+        effects = tuple(int(value) for value in row[61:64])
+        outputs = []
+        for effect_index, effect in enumerate(effects):
+            if effect != 24:  # SPELL_EFFECT_CREATE_ITEM
+                continue
+            item = int(row[103 + effect_index])
+            if item <= 0:
+                continue
+            count = max(1, _signed32(int(row[76 + effect_index])) + int(row[67 + effect_index]))
+            outputs.append((item, count))
         catalog[spell_id] = SpellInfo(
             id=spell_id,
             name=name,
@@ -73,6 +96,10 @@ def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
             # 1.12.1 Spell.dbc offsets 0x7C and 0x80 (columns 31 and 32).
             power_type=POWER_TYPES.get(int(row[31]), ""),
             power_cost=int(row[32]),
+            effects=effects,
+            effect_misc=tuple(_signed32(int(value)) for value in row[106:109]),
+            reagents=reagents,
+            outputs=tuple(outputs),
         )
     return catalog
 
@@ -114,6 +141,11 @@ def _catalog(data_dir: str | None) -> dict[int, SpellInfo]:
     except OSError:
         return {}
     return _cached_catalog(str(path.resolve()), mtime_ns)
+
+
+def load_spell_catalog(data_dir: str | None = None) -> dict[int, SpellInfo]:
+    """Return cached spell metadata from this private client-data directory."""
+    return _catalog(data_dir)
 
 
 def describe_spells(spell_ids: list[int], *, data_dir: str | None = None) -> list[dict]:

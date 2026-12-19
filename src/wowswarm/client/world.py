@@ -126,6 +126,17 @@ async def parse_body(opcode: int, body: bytes) -> Packet:
             message = await read_party_member_stats(reader)
         elif opcode == 0x130:
             message = await CastResult.read(reader)
+        elif opcode == 0x133:
+            # CMaNGOS sends SMSG_SPELL_FAILURE with a packed GUID, while the
+            # generated 1.12.1 definition reads a fixed 8-byte GUID. The
+            # generated parser otherwise drops interrupt notifications from
+            # gathering and crafting casts as unparsed packets.
+            guid = await wm.read_packed_guid(reader)
+            spell = await wm.read_int(reader, 4)
+            result = wm.SpellCastResult(await wm.read_int(reader, 1))
+            if not reader.at_eof():
+                raise ValueError("trailing spell failure bytes")
+            message = wm.SMSG_SPELL_FAILURE(guid=guid, spell=spell, result=result)
         elif opcode in (0x14A, 0x250):
             combat_reader = MeleeUpdate if opcode == 0x14A else SpellDamage
             message = await combat_reader.read(reader)

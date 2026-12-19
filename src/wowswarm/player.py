@@ -30,6 +30,8 @@ class PlayerAPI:
             "dialog": deepcopy(client.dialog),
             "readable": deepcopy(client.readable),
             "page_texts": deepcopy(client.page_texts),
+            "professions": client.professions(),
+            "recipes": client.recipes(),
             "quests": deepcopy(client.quests),
             "quest_log": client.quest_log,
             "party": client.party,
@@ -115,6 +117,24 @@ class PlayerAPI:
 
     async def read_page(self, page_id: int) -> dict:
         return await self._client.read_page(page_id)
+
+    def skills(self) -> list[dict]:
+        return self._client.skills()
+
+    def professions(self) -> list[dict]:
+        return self._client.professions()
+
+    def recipes(self) -> list[dict]:
+        return self._client.recipes()
+
+    def recipe(self, recipe_id: int) -> dict | None:
+        return self._client.recipe(recipe_id)
+
+    async def craft(self, recipe_id: int) -> dict:
+        return await self._client.craft(recipe_id)
+
+    async def gather(self, node: int) -> dict:
+        return await self._client.gather(node)
 
     async def select_gossip(self, guid: int, option: int, code: str | None = None) -> dict:
         return await self._client.select_gossip(guid, option, code)

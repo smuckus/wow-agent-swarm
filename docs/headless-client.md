@@ -56,6 +56,7 @@ a time `t`, a `kind`, and data. Current kinds:
 | `targeted`, `faced`, `action_sent`, `action_failed` | Combat/loot controls and failures, including server reasons |
 | `spellbook`, `spell_learned`, `spell_removed` | Spells the server says the character knows |
 | `trainer_offers`, `spell_trained` | Trainer offers and confirmed training purchases |
+| `professions`, `crafted`, `gather_opened` | Profession skill changes, crafting results and gathering node loot |
 | `unit_changed`, `attack_started`, `attack_stopped`, `melee` | Health/resources/flags and melee combat observed nearby |
 | `cast_started`, `spell_launched`, `spell_damage` | Casting, hits/misses and spell damage observed nearby |
 | `loot_opened`, `loot_removed`, `loot_closed`, `money_looted`, `item_received` | Loot windows, removed slots and received items/money |
@@ -131,10 +132,13 @@ individual updates. Creature stop messages clear their announced motion.
 
 The server can also force a speed change or a movement state such as root,
 water-walk, hover or slow-fall. The client applies the new state and sends the
-matching acknowledgement with its current movement block. A root interrupts
-local route progress and clears the moving flags, as a real client stops moving
-when rooted. Missing these acknowledgements makes VMaNGOS report the character
-to its movement anticheat.
+matching acknowledgement with its current movement block. A forced run-speed
+change (for example Daze) is integrated into the current route from the moment
+it arrives, so the character does not jump backward or forward. A root wakes
+and interrupts local route progress immediately, clears the moving flags, and a
+new `move_to` waits for the unroot before sending another movement start.
+Missing these acknowledgements or moving while rooted makes VMaNGOS report the
+character to its movement anticheat.
 
 A new character's first login plays the intro cinematic, during which the
 server shows the player the cinematic's view and nearby players do not see its
@@ -666,6 +670,53 @@ WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_
 ```
 
 Add `--watch-scenario -s` only when you want to watch the run in the viewer.
+
+### Phase 1 professions baseline
+
+Profession metadata comes from the local 1.12.1 `SkillLine.dbc`,
+`SkillLineAbility.dbc`, `Spell.dbc` and `Lock.dbc` files; the server remains the
+source of truth for learned spells, skill values, pooled world nodes, loot and
+the outcome of every crafting or gathering action.
+
+`PlayerAPI.skills()` reads the character's server-supplied skill slots from
+`PLAYER_SKILL_INFO_0_SKILL_0`: each slot pairs a low-16-bit skill ID with its
+step, and the paired value field carries the current value and maximum.
+`PlayerAPI.professions()` returns the category-11 profession skills plus the
+secondary skills First Aid, Cooking and Fishing. `recipes()` and
+`recipe(recipe_id)` expose known recipes with their reagents, output items,
+difficulty, `can_craft` and `missing_reagents` computed from the current
+inventory and skill values.
+
+`PlayerAPI.craft(recipe_id)` validates the known recipe, skill and reagents,
+then sends `CMSG_CAST_SPELL`. It waits for the server's cast result and verifies
+the resulting reagent consumption, output items and profession skill-up before
+returning `crafted`, `missing_reagents` or another structured server reason.
+
+`PlayerAPI.gather(node_guid)` accepts only a visible gathering game object. It
+reads the object's server-supplied template and lock data, chooses the matching
+known Herbalism or Mining open-lock spell, checks the node is in range, sends
+`CMSG_CAST_SPELL` with a game-object target, and waits for `SMSG_LOOT_RESPONSE`.
+Transient failures stay explicit: a random low-skill failure returns
+`try_again`, and a hostile hit during the five-second cast returns `interrupted`
+or `interrupted_combat`. Interrupt notifications use `SMSG_SPELL_FAILURE`'s
+packed GUID wire layout, so they are parsed instead of timing out. The caller
+can observe recent attackers, clear them, wait out combat and retry the same
+node.
+
+The live baseline trains Herbalism and Alchemy on a disposable human warrior,
+buys one five-vial bundle, discovers active pooled Silverleaf and Peacebloom
+spawns in Elwynn Forest, gathers both while inspecting health, combat state,
+inventory and skill values, and crafts a Minor Healing Potion. When a hostile
+mob interrupts a gather, the scenario inspects the journal, faces and kills the
+attacker, waits for combat to end and retries the node; the final assertions
+require any observed interruption to have been cleared. It also verifies the
+server database rows for money, skills, learned spells and inventory.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_professions.py
+```
+
+Add `--watch-scenario -s` to watch the character in the graphical viewer.
 
 ## Parties and raid targets (M2)
 

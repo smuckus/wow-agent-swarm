@@ -198,11 +198,16 @@ class GameplayMixin:
                         and p.message.victim == guid
                     )
                     or (p.name == "SMSG_ATTACKSTOP" and p.message.player == self.guid)
+                    or p.name.startswith("SMSG_ATTACKSWING_")
                 ),
                 target=target,
             )
             if p is None:
                 return self._failure("attack", "timeout", target=target)
+            if p.name.startswith("SMSG_ATTACKSWING_"):
+                return self._failure(
+                    "attack", p.name.removeprefix("SMSG_ATTACKSWING_").lower(), target=target
+                )
             if p.name == "SMSG_ATTACKSTOP":
                 if obj.fields.get(F.UNIT_HEALTH) == 0:
                     return {"result": "target_died", "target": target}
