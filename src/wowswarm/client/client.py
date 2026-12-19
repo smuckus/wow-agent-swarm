@@ -30,6 +30,7 @@ from wowswarm.client.auction import AuctionMixin
 from wowswarm.client.auras import AURA_FIELDS, AuraMixin
 from wowswarm.client.auth import LoginSession, login
 from wowswarm.client.binding import BindingMixin
+from wowswarm.client.cooldowns import CooldownMixin
 from wowswarm.client.flight import FlightMixin
 from wowswarm.client.gameplay import GameplayMixin, guid_text
 from wowswarm.client.items import ItemMixin
@@ -157,6 +158,7 @@ class ClientError(Exception):
 class HeadlessClient(
     GameplayMixin,
     AuraMixin,
+    CooldownMixin,
     QuestMixin,
     ReadableMixin,
     ProfessionMixin,
@@ -217,6 +219,7 @@ class HeadlessClient(
         self.closed = asyncio.Event()
         self._init_gameplay()
         self._reset_aura_observations()
+        self._reset_cooldowns()
         self._init_items()
         self._init_quests()
         self._init_readable()
@@ -402,6 +405,7 @@ class HeadlessClient(
         self._reset_travel_runtime_context()
         self._reset_gameplay_observations()
         self._reset_aura_observations()
+        self._reset_cooldowns()
         self._reset_quest_observations()
         self._reset_readable_observations()
         self._reset_profession_observations()

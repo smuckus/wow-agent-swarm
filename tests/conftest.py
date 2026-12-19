@@ -388,31 +388,37 @@ def world(settings, temp_account, tmp_path, pytestconfig):
             async def new_client(
                 name: str | None = None,
                 *,
+                account: str | None = None,
+                password: str = "testpass",
+                reconnect: bool = False,
+                watch_client: bool = False,
                 before_login=None,
                 travel_knowledge_path: str | Path | None = None,
                 **character,
             ) -> HeadlessClient:
-                account = temp_account()
+                selected_account = account or temp_account()
                 for attempt in range(5):
                     chosen = name or random_character_name()
+                    journal_name = f"{chosen}-reconnect" if reconnect else chosen
                     client = HeadlessClient(
                         settings,
-                        account,
-                        "testpass",
-                        journal_path=tmp_path / f"{chosen}.jsonl",
+                        selected_account,
+                        password,
+                        journal_path=tmp_path / f"{journal_name}.jsonl",
                         travel_knowledge_path=travel_knowledge_path,
                     )
                     created.append(client)
                     await client.connect()
                     try:
-                        if before_login is not None:
+                        if not reconnect:
                             # Authoritative fixture setup while the new character is offline.
                             await client.create_character(chosen, **character)
+                        if before_login is not None:
                             await asyncio.to_thread(before_login, chosen)
                         await client.enter_world(chosen, **character)
                         if watch:
                             reports.append(asyncio.create_task(report_loop(client, dashboard)))
-                            if len(reports) == 1:
+                            if len(reports) == 1 or watch_client:
                                 await _watch_first_character(client, dashboard)
                                 watchers.append(
                                     asyncio.create_task(

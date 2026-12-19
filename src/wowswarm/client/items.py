@@ -160,6 +160,10 @@ class ItemQueryResponse:
     item_level: int | None = None
     required_level: int | None = None
     container_slots: int | None = None
+    stat_bonuses: tuple[tuple[int, int], ...] = ()
+    damage: tuple[tuple[float, float, int], ...] = ()
+    resistances: tuple[int, ...] = ()
+    item_spells: tuple[tuple[int, int, int, int, int, int], ...] = ()
 
     @classmethod
     def unpack(cls, body: bytes) -> ItemQueryResponse:
@@ -187,6 +191,10 @@ class ItemQueryResponse:
         end = body.find(b"\0", size)
         if end < 0 or len(body) < end + 1 + 56:
             raise ValueError("truncated item query tail")
+        stats_offset = offset + 80
+        damage_offset = stats_offset + 80
+        resistance_offset = damage_offset + 60
+        spells_offset = resistance_offset + 40
         return cls(
             item=item,
             class_and_sub_class=class_and_sub_class,
@@ -197,6 +205,26 @@ class ItemQueryResponse:
             item_level=fields[8],
             required_level=fields[9],
             container_slots=fields[19],
+            stat_bonuses=tuple(
+                (stat, amount)
+                for stat, amount in struct.iter_unpack("<Ii", body[stats_offset:damage_offset])
+                if amount
+            ),
+            damage=tuple(
+                (low, high, school)
+                for low, high, school in struct.iter_unpack(
+                    "<ffI", body[damage_offset:resistance_offset]
+                )
+                if low or high
+            ),
+            resistances=struct.unpack_from("<7I", body, resistance_offset),
+            item_spells=tuple(
+                effect
+                for effect in struct.iter_unpack(
+                    "<IIiiIi", body[spells_offset : spells_offset + 120]
+                )
+                if effect[0]
+            ),
         )
 
 
@@ -340,6 +368,9 @@ class ItemMixin:
             "required_level": _unsigned(m.required_level),
             "container_slots": min(_unsigned(m.container_slots), MAX_BAG_SLOTS),
         }
+        for key in ("stat_bonuses", "damage", "resistances", "item_spells"):
+            if value := getattr(m, key, ()):
+                info[key] = value
         self._item_info[entry] = info
         for obj in self.objects.objects.values():
             if obj.kind in ("item", "container") and obj.entry == entry:
@@ -365,6 +396,11 @@ class ItemMixin:
             "display_id": int(info.get("display_id", 0)),
             "item_level": int(info.get("item_level", 0)),
             "required_level": int(info.get("required_level", 0)),
+            **{
+                key: info[key]
+                for key in ("stat_bonuses", "damage", "resistances", "item_spells")
+                if key in info
+            },
         }
 
     def _equipment_guid(self, slot: int) -> int:
@@ -1252,7 +1288,7 @@ class ItemMixin:
                 ):
                     repaired_any = True
                     last_change_at = time.monotonic()
-            if all(
+            if (self.money != money_before or money_before == 0) and all(
                 state[guid]["durability"] >= wear["max_durability"] for guid, wear in before.items()
             ):
                 break

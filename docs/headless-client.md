@@ -1081,3 +1081,19 @@ second client as an observer (R21):
 
 The `world` fixture in `tests/conftest.py` gives each scenario fresh accounts
 and characters, and removes them afterwards.
+
+## Player cooldowns and character details
+
+`PlayerAPI.spellbook()` includes the observed spell's cost, readiness and
+cooldown. Readiness checks resources and timers with the information available
+to the client. The server decides cast validity for the chosen target and
+position. `PlayerAPI.cooldown(spell)` and `PlayerAPI.item_cooldowns(guid)`
+return remaining milliseconds and timer provenance. Explicit server timers
+take precedence. A confirmed cast can also start an estimate from 1.12.1
+client spell or item rules. Login restores server-supplied timers.
+
+The character snapshot's `sheet` includes observed attributes, armor, attack
+power, resistances, XP and rest state. Equipment and inventory metadata include
+server-returned damage, stat bonuses and on-use effects where available.
+Use `repair_item` or `repair_items` with a nearby repairer; the result reports
+observed durability and the observed change in money.

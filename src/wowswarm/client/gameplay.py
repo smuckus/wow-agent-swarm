@@ -398,6 +398,15 @@ class GameplayMixin:
 
     def _on_SMSG_INITIAL_SPELLS(self, m):
         self.spells = {s.spell_id for s in m.initial_spells}
+        self._reset_cooldowns()
+        for cooldown in getattr(m, "cooldowns", ()):
+            self._record_cooldown(
+                cooldown.spell_id,
+                spell_ms=cooldown.cooldown,
+                category=cooldown.spell_category,
+                category_ms=cooldown.category_cooldown,
+                source="server",
+            )
         self.journal.record("spellbook", spells=sorted(self.spells))
 
     def _on_SMSG_LEARNED_SPELL(self, m):
@@ -451,12 +460,21 @@ class GameplayMixin:
 
     def _on_SMSG_SPELL_FAILURE(self, m):
         if m.guid == self.guid:
+            self._casting_spell = None
             self._failure("cast", reason_name(m.result), spell=m.spell)
 
     def _on_SMSG_SPELL_START(self, m):
+        if m.caster == self.guid:
+            self._casting_spell = m.spell
+            self._estimated_cooldown(m.spell, global_only=True)
         self.journal.record("cast_started", caster=guid_text(m.caster), spell=m.spell, ms=m.timer)
 
     def _on_SMSG_SPELL_GO(self, m):
+        if m.caster == self.guid:
+            self._estimated_cooldown(
+                m.spell, getattr(m, "cast_item", 0), update_global=self._casting_spell != m.spell
+            )
+            self._casting_spell = None
         self.journal.record(
             "spell_launched",
             caster=guid_text(m.caster),

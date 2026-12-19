@@ -118,6 +118,12 @@ def test_human_warrior_swaps_starting_equipment(world, eventually, saveall):
         )
 
         snapshot = player.snapshot()
+        sheet = snapshot["character"]["sheet"]
+        assert set(sheet["attributes"]) == {"strength", "agility", "stamina", "intellect", "spirit"}
+        assert sheet["attributes"]["strength"] > 0 and sheet["armor"] > 0
+        assert snapshot["character"]["class"] == "warrior"
+        weapon = snapshot["equipment"][15]
+        assert weapon["name"] and weapon["damage"][0][1] >= weapon["damage"][0][0] > 0
         assert snapshot["equipment"][6]["guid"] == pants["guid"]
         assert snapshot["equipment"][16]["guid"] == shield["guid"]
         assert [event["kind"] for event in player.events(("item_unequipped", "item_equipped"))] == [

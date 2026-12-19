@@ -13,6 +13,7 @@ from wowswarm.client.events import (
     invoke_callback,
     player_visible,
 )
+from wowswarm.client.objects import F
 from wowswarm.client.spells import describe_spells
 from wowswarm.roads import DEFAULT_ROAD_VIEW_RADIUS
 
@@ -34,7 +35,7 @@ class PlayerAPI:
             character["map_id"] = client.map_id
             character["money"] = client.money
             character["auras"] = client.auras()
-            character["in_combat"] = bool(int(character.get("flags") or 0) & 0x00080000)
+            character["sheet"] = me.character_sheet()
         # Capture this immediately after the character state above. Building
         # the rest of the snapshot can take long enough for a moving transport
         # to advance, which would make the two positions describe different
@@ -199,6 +200,21 @@ class PlayerAPI:
     async def loot_item(self, slot: int) -> dict:
         return await self._client.loot_item(slot)
 
+    async def loot_money(self) -> dict:
+        return await self._client.loot_money()
+
+    async def release_spirit(self) -> dict:
+        return await self._client.release_spirit()
+
+    async def corpse_query(self) -> dict:
+        return await self._client.corpse_query()
+
+    async def reclaim_corpse(self) -> dict:
+        return await self._client.reclaim_corpse()
+
+    async def spirit_heal(self, guid: int) -> dict:
+        return await self._client.spirit_heal(guid)
+
     async def release_loot(self) -> dict:
         return await self._client.release_loot()
 
@@ -339,6 +355,9 @@ class PlayerAPI:
     async def complete_quest(self, guid: int, quest: int) -> dict:
         return await self._client.complete_quest(guid, quest)
 
+    async def abandon_quest(self, quest: int) -> dict:
+        return await self._client.abandon_quest(quest)
+
     async def request_reward(self, guid: int, quest: int) -> dict:
         return await self._client.request_reward(guid, quest)
 
@@ -353,6 +372,12 @@ class PlayerAPI:
 
     async def sell_item(self, item: int, vendor: int, count: int | None = None) -> dict:
         return await self._client.sell_item(item, vendor, count)
+
+    async def repair_items(self, vendor: int | None = None) -> dict:
+        return await self._client.repair_items(vendor)
+
+    async def repair_item(self, item: int, vendor: int | None = None) -> dict:
+        return await self._client.repair_item(item, vendor)
 
     async def buyback_item(self, item: int, vendor: int) -> dict:
         return await self._client.buyback_item(item, vendor)
@@ -401,11 +426,55 @@ class PlayerAPI:
     async def unequip_item(self, item: int) -> dict:
         return await self._client.unequip_item(item)
 
+    async def destroy_item(self, item: int, count: int | None = None) -> dict:
+        return await self._client.destroy_item(item, count)
+
     async def use_item(self, item: int, target: int | None = None, spell_index: int = 0) -> dict:
         return await self._client.use_item(item, target, spell_index)
 
+    def cooldown(self, spell: int) -> dict:
+        return self._client.cooldown(spell)
+
+    def item_cooldowns(self, item: int) -> dict:
+        client = self._client
+        obj = client.objects.get(item)
+        if obj is None or client._item_position(item) is None:
+            return {}
+        return {
+            spell: client.cooldown(spell, category=category)
+            for spell, trigger, _, _, category, _ in client._item_info.get(obj.entry, {}).get(
+                "item_spells", ()
+            )
+            if trigger == 0
+        }
+
     def spellbook(self) -> list[dict]:
-        return describe_spells(list(self._client.spells), data_dir=self._client.settings.data_dir)
+        client = self._client
+        spells = describe_spells(client.spells, data_dir=client.settings.data_dir)
+        me = client.me
+        fields = me.fields if me else {}
+        resources = {
+            "mana": fields.get(F.UNIT_POWER1, 0),
+            "rage": fields.get(F.UNIT_POWER2, 0) / 10,
+            "energy": fields.get(F.UNIT_POWER4, 0),
+            "health": fields.get(F.UNIT_HEALTH, 0),
+        }
+        for spell in spells:
+            cooldown = self.cooldown(spell["id"])
+            resource = resources.get(spell["power_type"])
+            cost = spell["power_cost"]
+            percent = spell["power_cost_percent"]
+            if spell["power_type"] == "mana" and percent:
+                cost += fields.get(F.UNIT_BASE_MANA, 0) * percent // 100
+            spell["cooldown"] = cooldown
+            spell["ready"] = (
+                me is not None
+                and spell["passive"] is False
+                and not client.dead
+                and cooldown["remaining_ms"] == 0
+                and (resource is None or resource >= cost)
+            )
+        return spells
 
     async def list_trainer(self, trainer: int) -> dict:
         return await self._client.list_trainer(trainer)
@@ -463,6 +532,9 @@ class PlayerAPI:
 
     async def invite(self, guid: int) -> dict:
         return await self._client.invite(guid)
+
+    async def decline_invite(self) -> dict:
+        return await self._client.decline_invite()
 
     async def accept_invite(self) -> dict:
         return await self._client.accept_invite()

@@ -24,6 +24,9 @@ OBJECT_KINDS = {
 WORLD_KINDS = {"creature", "player", "gameobject", "dynamicobject", "corpse"}
 GAMEOBJECT_TYPE_ID = 0x15  # 1.12 update field, missing from the generated mask enum
 PLAYER_FLAGS_GHOST = 0x10
+PLAYER_FLAGS_RESTING = 0x20
+UNIT_FLAG_IN_COMBAT = 0x00080000
+REST_STATES = {1: "rested", 2: "normal", 3: "tired", 4: "very_tired", 5: "exhausted"}
 UNIT_DYNFLAG_LOOTABLE = 0x01
 UNIT_NPC_FLAG_VENDOR = 0x04
 UNIT_NPC_FLAG_FLIGHTMASTER = 0x08
@@ -121,6 +124,37 @@ class WorldObject:
             "npc_flags": f.get(F.UNIT_NPC_FLAGS, 0),
         }
 
+    def character_sheet(self) -> dict:
+        f = self.fields
+        return {
+            "attributes": {
+                key: f[field]
+                for key, field in zip(
+                    ("strength", "agility", "stamina", "intellect", "spirit"),
+                    range(F.UNIT_STRENGTH, F.UNIT_SPIRIT + 1),
+                    strict=True,
+                )
+                if field in f
+            },
+            "armor": f.get(F.UNIT_NORMAL_RESISTANCE),
+            "attack_power": f.get(F.UNIT_ATTACK_POWER),
+            "ranged_attack_power": f.get(F.UNIT_RANGED_ATTACK_POWER),
+            "resistances": {
+                school: f[field]
+                for school, field in zip(
+                    ("holy", "fire", "nature", "frost", "shadow", "arcane"),
+                    range(F.UNIT_HOLY_RESISTANCE, F.UNIT_ARCANE_RESISTANCE + 1),
+                    strict=True,
+                )
+                if field in f
+            },
+            "xp": f.get(F.PLAYER_XP),
+            "next_level_xp": f.get(F.PLAYER_NEXT_LEVEL_XP),
+            "resting": bool(f.get(F.PLAYER_FLAGS, 0) & PLAYER_FLAGS_RESTING),
+            "rest_state": REST_STATES.get((f.get(F.PLAYER_BYTES_2, 0) >> 24) & 0xFF),
+            "rested_xp": f.get(F.PLAYER_REST_STATE_EXPERIENCE),
+        }
+
     def describe(self, origin: Position | None = None) -> dict:
         info: dict = {"guid": f"0x{self.guid:016X}", "type": self.kind, "entry": self.entry}
         if self.name:
@@ -141,10 +175,21 @@ class WorldObject:
             info["is_auctioneer"] = bool(int(info.get("npc_flags") or 0) & UNIT_NPC_FLAG_AUCTIONEER)
             info["can_repair"] = bool(int(info.get("npc_flags") or 0) & UNIT_NPC_FLAG_REPAIR)
         if self.is_unit:
+            target = self.fields.get(F.UNIT_TARGET, 0) | (
+                self.fields.get(F.UNIT_TARGET + 1, 0) << 32
+            )
+            info["target"] = f"0x{target:016X}" if target else None
+            info["in_combat"] = bool(self.fields.get(F.UNIT_FLAGS, 0) & UNIT_FLAG_IN_COMBAT)
             info["alive"] = int(info.get("health") or 0) > 0
             info["lootable"] = not info["alive"] and bool(
                 int(info.get("dynamic_flags") or 0) & UNIT_DYNFLAG_LOOTABLE
             )
+        if self.kind == "player" and (identity := self.fields.get(F.UNIT_BYTES_0, 0)):
+            races, classes = wm.Race._value2member_map_, wm.Class._value2member_map_
+            if race := races.get(identity & 0xFF):
+                info["race"] = race.name.lower()
+            if class_type := classes.get((identity >> 8) & 0xFF):
+                info["class"] = class_type.name.lower()
         if self.gameobject_type is not None:
             info["gameobject_type"] = self.gameobject_type
         return info
