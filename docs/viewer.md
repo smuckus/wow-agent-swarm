@@ -155,6 +155,17 @@ Use these selectors with the same command:
 | In-person rendezvous | `tests/server/test_m2_parties.py::test_northshire_rendezvous_baseline` |
 | Vendor purchase, sale, and buyback | `tests/server/test_m2_vendor.py` |
 | Mailbox delivery and read | `tests/server/test_m2_mail.py::test_text_mail_is_delivered_read_and_deleted` |
+| Readable landmarks | `tests/server/test_m2_readable_objects.py` with `--long-scenarios` |
+| Hearthstone bind and teleport | `tests/server/test_m2_hearthstone.py` |
+| Discovered flight to Sentinel Hill | `tests/server/test_m2_flight_paths.py` with `--long-scenarios` |
+| Professions and crafting | `tests/server/test_m2_professions.py` with `--long-scenarios` |
+| Stockades portal traversal | `tests/server/test_m2_portals.py` with `--long-scenarios` |
+| Menethil to Auberdine by ship | `tests/server/test_m2_transports.py` with `--long-scenarios` |
+| Ironforge to Stormwind by tram | `tests/server/test_m2_deeprun_tram.py` with `--long-scenarios` |
+| Discovered travel and Hearthstone | `tests/server/test_m2_travel_graph.py` with `--long-scenarios` |
+| Five-route road travel | `tests/server/test_m2_road_travel.py` with `--long-scenarios` |
+| Combat, retreat, and recovery | `tests/server/test_m2_combat_recovery.py` with `--long-scenarios` |
+| Game-manual rule verification | `tests/server/test_m2_game_manual.py` with `--long-scenarios` |
 | The Stolen Journal | `tests/server/test_stolen_journal.py` with `--long-scenarios` |
 
 ## HTTP API

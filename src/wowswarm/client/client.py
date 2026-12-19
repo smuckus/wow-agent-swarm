@@ -723,7 +723,7 @@ class HeadlessClient(
         assert self.conn is not None
         self.conn.send(
             packets.MSG_MOVE_TELEPORT_ACK,
-            packets.teleport_ack(packets.pack_guid(self.guid), m.movement_counter, self._ms()),
+            packets.teleport_ack(self.guid, m.movement_counter, self._ms()),
         )
         self.journal.record("teleported", map=self.map_id, position=self.position.rounded())
         self._travel_on_teleport(from_map, from_position, self.map_id, self.position.rounded())
@@ -940,7 +940,11 @@ class HeadlessClient(
                 "junctions": [],
                 "endpoints": [],
             }
-        return self.road_book.nearby(self.map_id, self.position.x, self.position.y, float(radius))
+        observation = self.road_book.nearby(
+            self.map_id, self.position.x, self.position.y, float(radius)
+        )
+        self._travel_on_road_visibility(observation)
+        return observation
 
     def recent_attacker_guids(self, *, window_seconds: float = 600.0) -> set[int]:
         """Return units observed attacking this character in the recent journal."""
@@ -1343,6 +1347,7 @@ class HeadlessClient(
                 segments=trace["segments"],
                 heading=round(desired_heading, 4),
             )
+            start_position = self.position.rounded()
             result = await self._follow(planned, goal_position)
             if result["result"] == "arrived":
                 if trace["stopped"] == "max_yards" or info.get("partial"):
@@ -1365,6 +1370,17 @@ class HeadlessClient(
                 position=self.position.rounded(),
                 road_yards=trace["distance"],
                 stopped=trace["stopped"],
+            )
+            self._travel_on_road_outcome(
+                action="follow",
+                result=result["result"],
+                map_id=self.map_id,
+                start=start_position,
+                end=self.position.rounded(),
+                road_distance=trace["distance"],
+                segments=len(trace["segments"]),
+                stopped=trace["stopped"],
+                junction=trace.get("junction"),
             )
             return result
 
@@ -1444,6 +1460,7 @@ class HeadlessClient(
             offroad_goal = (
                 None if step_limited else (float(x), float(y), None if z is None else float(z))
             )
+            start_position = current.rounded()
             planned, info = await self._plan_road_movement(road_points, offroad_goal=offroad_goal)
             if planned is None:
                 reason = info.get("reason", "no route along road")
@@ -1508,6 +1525,17 @@ class HeadlessClient(
                 position=self.position.rounded(),
                 road_yards=round(original_distance, 1),
                 segments=len(route["segments"]),
+            )
+            self._travel_on_road_outcome(
+                action="travel",
+                result=result["result"],
+                map_id=self.map_id,
+                start=start_position,
+                end=self.position.rounded(),
+                road_distance=original_distance,
+                segments=len(route["segments"]),
+                entry=result.get("entry"),
+                exit=result.get("exit"),
             )
             return result
 

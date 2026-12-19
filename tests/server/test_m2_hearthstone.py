@@ -99,6 +99,8 @@ def test_bind_home_and_hearthstone_teleport(world, eventually, saveall, at_innke
             home["position"]["x"], home["position"]["y"] + 10, home["position"]["z"]
         )
         assert moved["result"] == "arrived", moved
+        # Let the server process MSG_MOVE_STOP before starting the Hearthstone cast.
+        await asyncio.sleep(1.5)
         before_use = player.snapshot()["character"]["position"]
         assert distance(before_use, home["position"]) > 8
 

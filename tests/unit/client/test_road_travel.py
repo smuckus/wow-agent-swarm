@@ -101,6 +101,19 @@ def test_nearby_roads_and_player_snapshot_expose_road_geometry(tmp_path):
     assert roads["nearest"]["segment"] == 1
     assert roads["junctions"][0]["id"] == 1
     assert player.snapshot(radius=20)["roads"] == roads
+    visible = player.travel_graph(mode="road")["connections"]
+    assert {"road:segment:0:1", "road:segment:0:2"} <= {connection["id"] for connection in visible}
+    segment = next(row for row in visible if row["id"] == "road:segment:0:1")
+    assert segment["sources"] == ["road_visibility"]
+    assert segment["directionality"] == "bidirectional"
+    assert segment["known_endpoints"] == {"source": "position", "destination": "position"}
+    assert len(segment["evidence"]) == 1
+    assert segment["recency"]["observation_count"] == 1
+    client.nearby_roads(20)
+    client.travel_graph()
+    repeated = client.travel_connection("road:segment:0:1")
+    assert len(repeated["evidence"]) == 1
+    assert repeated["recency"]["observation_count"] == 1
     assert client.nearby_roads(0)["reason"] == "invalid_radius"
     assert client.nearby_roads(math.nan)["reason"] == "invalid_radius"
 
@@ -118,7 +131,27 @@ def test_follow_road_stops_at_junctions_and_journals_the_outcome(tmp_path):
         assert result["segments"] == [0]
         assert (client.position.x, client.position.y) == (10.0, 0.0)
         kinds = [event["kind"] for event in player.events()]
-        assert kinds == ["road_started", "move_started", "move_finished", "road_finished"]
+        assert kinds == [
+            "road_started",
+            "move_started",
+            "move_finished",
+            "road_finished",
+            "travel_connection_verified",
+        ]
+        learned = [
+            row
+            for row in client.travel_graph(mode="road")["connections"]
+            if "road_following" in row["sources"]
+        ]
+        assert len(learned) == 1
+        assert learned[0]["status"] == "verified"
+        assert learned[0]["directionality"] == "bidirectional"
+        assert learned[0]["known_endpoints"] == {
+            "source": "position",
+            "destination": "position",
+        }
+        assert learned[0]["schedules"]["length_yards"] == 10.0
+        assert learned[0]["outcomes"][-1]["result"] == "arrived"
         assert packets.MSG_MOVE_START_FORWARD in client.conn.sent
         assert client.conn.sent[-1] == packets.MSG_MOVE_STOP
 
@@ -170,8 +203,13 @@ def test_travel_road_to_follows_prebaked_segments_to_the_goal(tmp_path):
         assert client.position.x == 25.0
         kinds = [event["kind"] for event in client.journal.query()]
         assert kinds[0] == "road_started"
-        assert kinds[-1] == "road_finished"
+        assert "road_finished" in kinds and kinds[-1] == "travel_connection_verified"
         assert "move_finished" in kinds
+        route = client.travel_graph(mode="road")["connections"]
+        assert any(
+            row["status"] == "verified" and row["schedules"]["length_yards"] == 20.0
+            for row in route
+        )
 
     asyncio.run(scenario())
 
