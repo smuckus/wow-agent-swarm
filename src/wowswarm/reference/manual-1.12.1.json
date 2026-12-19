@@ -1,0 +1,479 @@
+{
+  "title": "World of Warcraft 1.12.1 Game Manual",
+  "version": "1.12.1",
+  "interface_version": 5875,
+  "sources": [
+    {
+      "id": "client-5875",
+      "title": "World of Warcraft 1.12.1 client data and UI behavior",
+      "version": "1.12.1.5875",
+      "kind": "game-client-data"
+    },
+    {
+      "id": "server-1121",
+      "title": "VMaNGOS 1.12.1 server mechanics",
+      "version": "1.12.1",
+      "kind": "reference-server-behavior"
+    }
+  ],
+  "entries": [
+    {
+      "id": "movement_controls",
+      "title": "Movement, camera and world interaction",
+      "category": "controls",
+      "tags": ["move", "run", "walk", "camera", "jump", "interact", "target"],
+      "summary": "Movement changes position on the walkable ground mesh; world objects and units can be targeted or interacted with when the server reports them in range.",
+      "body": [
+        "A character moves relative to its facing direction. Turning changes facing; forward movement follows the terrain and must respect walls, cliffs, water and other collision.",
+        "Targeting selects a visible unit or object. Interaction requires the target to be visible, alive where applicable, within its normal interaction distance and not blocked by the server."
+      ],
+      "mechanics": {
+        "movement_requires_walkable_ground": true,
+        "client_observes_own_position": true,
+        "server_may_correct_position": true
+      },
+      "limitations": [
+        "A client cannot move through collision or force the server to accept an invalid position.",
+        "Visibility and range are judged from the character that receives the server observations."
+      ],
+      "source_ids": ["client-5875", "server-1121"]
+    },
+    {
+      "id": "targeting_and_combat",
+      "title": "Targeting, auto-attack and combat range",
+      "category": "combat",
+      "tags": ["combat", "attack", "target", "melee", "range", "facing", "weapon"],
+      "summary": "Auto-attack repeats the equipped weapon swing against a living hostile unit while the target remains in range and in front of the attacker.",
+      "body": [
+        "Starting auto-attack selects a living unit as the swing target. The server checks weapon speed, melee range and facing; moving out of range, turning away or stopping the attack ends or misses swings.",
+        "Melee abilities also require range and facing. Some abilities require a weapon, a specific stance or a resource, and the server rejects actions whose requirements are not met."
+      ],
+      "mechanics": {
+        "auto_attack_requires_living_target": true,
+        "auto_attack_requires_range_and_facing": true,
+        "weapon_swing_speed_limits_swings": true
+      },
+      "limitations": [
+        "A swing started before movement may still miss if the target is out of range or behind the attacker when it lands.",
+        "Other units' health is normally reported as a percentage rather than an exact value."
+      ],
+      "source_ids": ["client-5875", "server-1121"]
+    },
+    {
+      "id": "spells_casting",
+      "title": "Spells, casting, global cooldown and interruption",
+      "category": "combat",
+      "tags": ["spell", "cast", "cooldown", "interrupt", "gcd", "mana", "range", "line of sight"],
+      "summary": "Spells require a known ability, sufficient resources, a valid target and line of sight; most abilities trigger a short global cooldown and may have their own cooldown.",
+      "body": [
+        "An instant spell resolves as soon as the server accepts it. A spell with a cast time completes only after the full cast bar; moving, cancelling, becoming unable to cast or being interrupted can end the cast before completion.",
+        "Most abilities share a 1.5-second global cooldown. Some abilities are off the global cooldown but can still have a separate cooldown or resource cost. Damage can delay a cast through spell pushback."
+      ],
+      "mechanics": {
+        "global_cooldown_seconds": 1.5,
+        "movement_cancels_cast_time_spells": true,
+        "requires_line_of_sight": true,
+        "requires_known_spell": true
+      },
+      "limitations": [
+        "A timeout after sending a cast does not prove failure; the spell may still be in flight or queued.",
+        "Client spell metadata describes a spell but server state decides whether the character may cast it."
+      ],
+      "source_ids": ["client-5875", "server-1121"]
+    },
+    {
+      "id": "character_stats_auras",
+      "title": "Character resources, buffs, debuffs and cooldowns",
+      "category": "character",
+      "tags": ["health", "mana", "rage", "energy", "buff", "debuff", "aura", "cooldown", "character sheet"],
+      "summary": "The character sheet reports current and maximum health, class resource, combat ratings and active auras; tooltips report aura duration and stacks and ability cooldowns.",
+      "body": [
+        "A dead character has zero health. Rage builds through combat and decays outside combat, energy regenerates continuously, and mana regenerates according to spirit and regeneration rules.",
+        "Buffs and debuffs can change attributes, movement, damage, healing or behavior. Their remaining duration and stack count are server observations; an ability cooldown is separate from the global cooldown."
+      ],
+      "mechanics": {
+        "health_zero_means_dead": true,
+        "cooldowns_are_per_ability_or_category": true,
+        "auras_have_duration_and_stacks": true
+      },
+      "limitations": [
+        "Reported resource values can change again before the next action completes.",
+        "A client display conflict is resolved in favor of the latest server observation."
+      ],
+      "source_ids": ["client-5875", "server-1121"]
+    },
+    {
+      "id": "items_inventory_equipment",
+      "title": "Inventory, bags, equipment and item use",
+      "category": "inventory",
+      "tags": ["inventory", "bag", "item", "use", "equip", "durability", "stack", "consumable"],
+      "summary": "Items occupy backpack or bag slots; usable items are activated from a bag slot and equipped items occupy a matching equipment slot.",
+      "body": [
+        "Consumables normally decrement their stack or charge when the server accepts the use. Food and drink restore health or mana over time and can be interrupted by damage. Some items have cast times, cooldowns or target requirements.",
+        "Equipment must match the character's allowed weapon, armor or slot type. Equipping and unequipping moves items through normal inventory slots. Damaged equipment loses durability and must be repaired at a repair-capable vendor."
+      ],
+      "mechanics": {
+        "stack_decrements_after_accepted_use": true,
+        "equipment_has_durability": true,
+        "damage_interrupts_food_and_drink": true
+      },
+      "limitations": [
+        "The server may accept the use before the stack change arrives in a later inventory update.",
+        "Bind-on-pickup and unique items cannot be freely transferred or duplicated."
+      ],
+      "source_ids": ["client-5875", "server-1121"]
+    },
+    {
+      "id": "loot_rules",
+      "title": "Loot windows, group loot and item binding",
+      "category": "items",
+      "tags": ["loot", "corpse", "need", "greed", "pass", "bind", "coin", "party"],
+      "summary": "Lootable corpses and objects open a loot window; taking an item stores it in a free inventory slot and taking money adds coins to the character.",
+      "body": [
+        "A defeated creature becomes lootable only while the server permits it and the corpse remains available. The loot window lists slots and coins; taking a slot removes it from the server-side loot.",
+        "In a party, the group loot rules chosen by the leader determine whether members need, greed or pass on eligible items. Bind-on-pickup items become bound when taken and cannot be traded or mailed to another character."
+      ],
+      "mechanics": {
+        "looting_requires_available_slot": true,
+        "bind_on_pickup_forbids_trade_and_mail": true,
+        "group_loot_uses_need_greed_pass": true
+      },
+      "limitations": [
+        "Loot availability, corpse ownership and rolls are enforced by the server.",
+        "Closing the loot window does not create additional items or reset the loot table."
+      ],
+      "source_ids": ["client-5875", "server-1121"]
+    },
+    {
+      "id": "quests_dialogs",
+      "title": "Quest dialogs, objectives and rewards",
+      "category": "quests",
+      "tags": ["quest", "dialog", "gossip", "reward", "objective", "quest log", "turn in"],
+      "summary": "Quests are accepted, tracked and turned in through NPC or object dialog; the server updates the objective counters and grants rewards only when requirements are satisfied.",
+      "body": [
+        "Interacting with a quest giver opens gossip, quest list, quest details, required-item or reward screens. Accepting opens a quest-log slot, up to the 1.12 limit of 20 active quests.",
+        "The quest log reports kill and item objective counters. Turning in requires the character to talk to the correct quest ender and satisfy all requirements. The server grants experience, money, items or reputation only after a valid completion or reward choice."
+      ],
+      "mechanics": {
+        "maximum_active_quests": 20,
+        "requires_objective_completion_for_reward": true,
+        "some_rewards_offer_one_choice": true
+      },
+      "limitations": [
+        "Quest text describes intended objectives but can be incomplete or out of date compared with the live server state.",
+        "An elite or dungeon quest may require a party even though the dialog accepts it."
+      ],
+      "source_ids": ["client-5875", "server-1121"]
+    },
+    {
+      "id": "vendors_repair",
+      "title": "Vendors, buying, selling, buyback and repair",
+      "category": "services",
+      "tags": ["vendor", "merchant", "buy", "sell", "buyback", "repair", "durability", "coin"],
+      "summary": "Vendors sell a server-owned stock list and buy eligible items for coin; buyback restores recent sales and repair-capable vendors restore durability.",
+      "body": [
+        "Merchant stock is observed when the vendor window opens. Buying requires enough coin and a free inventory slot. Selling removes items from the bag and adds the vendor's offered coin.",
+        "Buyback keeps a limited list of recent sales for the character and prices included in the window. Repair restores equipment durability for a coin cost; the character must have enough money and be near the repair-capable vendor."
+      ],
+      "mechanics": {
+        "buy_requires_coin_and_free_slot": true,
+        "buyback_slots_per_character": 12,
+        "repair_requires_coin": true
+      },
+      "limitations": [
+        "Not every item can be sold to a vendor, and some items are bought back only under the vendor's normal rules.",
+        "Prices and stock belong to live observations and are not stored in this manual."
+      ],
+      "source_ids": ["client-5875", "server-1121"]
+    },
+    {
+      "id": "trainers_talents",
+      "title": "Class trainers, professions and talent points",
+      "category": "progression",
+      "tags": ["trainer", "train", "ability", "spell", "talent", "talent point", "respec", "profession"],
+      "summary": "Trainers sell abilities and profession ranks; talent points first become available at level 10 and can be spent or reset through the class trainer.",
+      "body": [
+        "A trainer lists the spells or profession ranks the character can learn, their requirements, prices and current state. Training requires enough coin and level or skill prerequisites; a learned ability appears in the spellbook.",
+        "A character gains one talent point at level 10 and one more per level thereafter. Talent points are spent in the class talent trees after unlocking prerequisite points in a tier. A class trainer can reset talents for an increasing coin cost."
+      ],
+      "mechanics": {
+        "first_talent_point_level": 10,
+        "talent_points_per_level_after_10": 1,
+        "training_requires_coin_and_prerequisites": true,
+        "respec_cost_increases_with_respecs": true
+      },
+      "limitations": [
+        "Trainer offers and costs are live server data, not preloaded in this manual.",
+        "A trainer cannot teach an ability whose prerequisite spell, skill or level is missing."
+      ],
+      "source_ids": ["client-5875", "server-1121"]
+    },
+    {
+      "id": "professions_recipes",
+      "title": "Professions, recipes and crafting",
+      "category": "professions",
+      "tags": ["profession", "recipe", "craft", "crafting", "skill", "reagent", "apprentice", "journeyman", "expert", "artisan"],
+      "summary": "A character may learn at most two primary professions; profession trainers teach ranks and recipes, and crafting consumes the listed reagents when the skill requirement is met.",
+      "body": [
+        "Primary professions include gathering and crafting professions. Unlearned recipes must be learned from a trainer, vendor, drop, quest or another allowed source before the character can craft them.",
+        "A recipe lists required reagents and the required profession skill. Casting a recipe consumes the listed reagents on a successful craft and may raise the profession skill. Recipe difficulty is shown by color: orange always offers a skill-up while available, yellow is likely, green is less likely and gray gives no skill-up."
+      ],
+      "mechanics": {
+        "maximum_primary_professions": 2,
+        "profession_ranks": {
+          "apprentice": {"max_skill": 75, "level": 5},
+          "journeyman": {"max_skill": 150, "level": 10},
+          "expert": {"max_skill": 225, "level": 20},
+          "artisan": {"max_skill": 300, "level": 35}
+        },
+        "recipe_consumes_reagents_on_success": true
+      },
+      "limitations": [
+        "Learning a recipe does not bypass profession rank, level or skill requirements.",
+        "A crafting attempt fails without consuming reagents when a requirement is missing."
+      ],
+      "source_ids": ["client-5875", "server-1121"]
+    },
+    {
+      "id": "gathering_nodes",
+      "title": "Gathering resource nodes",
+      "category": "professions",
+      "tags": ["gather", "gathering", "node", "herbalism", "mining", "skinning", "resource", "respawn"],
+      "summary": "Gathering nodes are visible world objects that require the matching gathering profession and sufficient skill; harvesting yields the node's loot and depletes it until respawn.",
+      "body": [
+        "Interacting with a gatherable node starts the profession-specific harvesting action. The character must know the matching profession and meet the node's skill requirement; mining and skinning may also require the appropriate tool or corpse.",
+        "A successful harvest opens or awards the node's loot, removes the node from its harvested state and raises the profession skill when eligible. The node returns after its server-defined respawn interval."
+      ],
+      "mechanics": {
+        "requires_matching_profession": true,
+        "requires_sufficient_skill": true,
+        "node_depletes_after_harvest": true,
+        "node_respawns_after_interval": true
+      },
+      "limitations": [
+        "Node spawn positions, respawn timing and contents are live world state and never preloaded in this manual.",
+        "A failed gather does not prove that a node is absent; the character may lack the required skill, tool or profession."
+      ],
+      "source_ids": ["client-5875", "server-1121"]
+    },
+    {
+      "id": "mail",
+      "title": "Mail, attachments, postage and COD",
+      "category": "services",
+      "tags": ["mail", "mailbox", "letter", "attachment", "postage", "cod", "inbox", "send"],
+      "summary": "Mailboxes send messages, money and eligible item stacks; text mail is delivered immediately while transported attachments follow delivery delay.",
+      "body": [
+        "Opening a mailbox shows the character's own inbox. A letter can contain a subject and body, coin, one eligible item attachment or a cash-on-delivery request. The send dialog shows the postage and COD charges before confirmation; ordinary postage is 30 copper and COD adds 30 copper.",
+        "Text-only mail arrives immediately. Money and item attachments travel with the mail delivery delay, one hour in the 1.12 rules. The recipient can read the letter, take available attachments, return the letter or delete it after emptying it."
+      ],
+      "mechanics": {
+        "ordinary_postage_copper": 30,
+        "cod_fee_copper": 30,
+        "attachment_delivery_delay_hours": 1,
+        "subject_max_bytes": 64,
+        "body_max_bytes": 500
+      },
+      "limitations": [
+        "Bind-on-pickup and some quest items cannot be mailed.",
+        "A returned or expired letter can carry a fee or delay according to the server's normal mail rules."
+      ],
+      "source_ids": ["client-5875", "server-1121"]
+    },
+    {
+      "id": "auction_house",
+      "title": "Auction house listings, bids, deposits and cut",
+      "category": "economy",
+      "tags": ["auction", "auctioneer", "bid", "buyout", "deposit", "listing", "cut", "cancel"],
+      "summary": "Auction houses list items for a chosen duration, accept bids and buyouts, charge a deposit based on vendor value and take a percentage cut when an item sells.",
+      "body": [
+        "A listing selects a duration of 12, 24 or 48 hours and requires a starting bid and optional buyout. The deposit is 15%, 30% or 60% of the item's vendor sell value for 12, 24 or 48 hours respectively; the deposit is returned when the item sells and lost if it expires or is cancelled without a sale.",
+        "A higher bid outbids the previous bidder and returns that bidder's money by mail. A buyout ends the auction immediately. A successful sale takes a 5% cut at a faction auction house or 15% at a neutral auction house, and delivers proceeds and unsold items by mail."
+      ],
+      "mechanics": {
+        "durations_hours": [12, 24, 48],
+        "deposit_percent_of_vendor_value": {"12": 15, "24": 30, "48": 60},
+        "deposit_returned_on_sale": true,
+        "faction_house_cut_percent": 5,
+        "neutral_house_cut_percent": 15
+      },
+      "limitations": [
+        "Item availability, current bids and prices are live observations and are not listed here.",
+        "Only eligible items can be listed, and a buyout must be at least the starting bid."
+      ],
+      "source_ids": ["client-5875", "server-1121"]
+    },
+    {
+      "id": "flight_paths",
+      "title": "Flight masters and taxi travel",
+      "category": "travel",
+      "tags": ["flight", "taxi", "flight master", "wyvern", "gryphon", "bat", "wind rider", "travel"],
+      "summary": "A flight master offers known destinations and their coin cost; accepting a route pays the fare and moves the character along a fixed flight to the chosen node.",
+      "body": [
+        "Talking to a flight master opens the route map. Only nodes the character has discovered and the server currently allows appear as usable. The character must have enough coin to pay the displayed fare.",
+        "Once a flight starts, the character is carried along the fixed path and cannot choose another route or control movement until arrival. The server reports the destination transition and the character arrives at the destination flight point."
+      ],
+      "mechanics": {
+        "fare_paid_at_departure": true,
+        "route_requires_discovered_node": true,
+        "midflight_control": false
+      },
+      "limitations": [
+        "The manual does not contain specific flight connections, node lists, routes or fares.",
+        "A route shown by an NPC or sign still requires the client to observe the flight master's actual offered node list."
+      ],
+      "source_ids": ["client-5875", "server-1121"]
+    },
+    {
+      "id": "boats_zeppelins_trams",
+      "title": "Boats, zeppelins and trams",
+      "category": "travel",
+      "tags": ["boat", "ship", "zeppelin", "tram", "transport", "dock", "board", "ride", "travel"],
+      "summary": "Scheduled transports are moving world objects that stop at terminals; a character boards while the transport is present and rides it until disembarking at a terminal.",
+      "body": [
+        "A transport can be observed at or approaching its terminal. Boarding requires the character to be at the transport while it is available; the character then moves with the transport rather than walking across the water or between continents.",
+        "A ride continues until the transport reaches a terminal and the character steps or uses the normal dismount/disembark action. Transports are scheduled by the live world and may be missed if the character is not present when they depart."
+      ],
+      "mechanics": {
+        "transport_moves_as_world_object": true,
+        "boarding_requires_transport_present": true,
+        "ride_requires_staying_aboard": true,
+        "schedule_and_connections_are_observed": true
+      },
+      "limitations": [
+        "The manual contains no specific routes, schedules, terminals or spawn coordinates.",
+        "Missing a departure is a live-world outcome; wait for the next observed transport rather than inferring a timetable."
+      ],
+      "source_ids": ["client-5875", "server-1121"]
+    },
+    {
+      "id": "portals_instances",
+      "title": "Portals, instance entrances and map transitions",
+      "category": "travel",
+      "tags": ["portal", "instance", "dungeon", "entrance", "instance lockout", "map transition", "gate"],
+      "summary": "A portal or instance entrance is activated by a spell, visible object or walk-in trigger; the server checks requirements and performs the actual map transition.",
+      "body": [
+        "Using a portal or crossing an instance entrance requests a map change. The client observes the server's new-world/map transition and must not assume arrival before that message arrives.",
+        "Dungeons and raids can require a minimum level, a quest, a key or item, a party, or an available instance lock. An entrance can reject the character with a server message, while a valid transition moves the character to the instance or destination map."
+      ],
+      "mechanics": {
+        "activation_is_server_authoritative": true,
+        "instance_requirements_may_apply": true,
+        "map_transition_observed_from_server": true
+      },
+      "limitations": [
+        "Specific portal destinations, attunements and lockout timers are live/server data and are not listed in this manual.",
+        "A visible portal does not guarantee the character meets its requirements."
+      ],
+      "source_ids": ["client-5875", "server-1121"]
+    },
+    {
+      "id": "innkeepers_hearthstones",
+      "title": "Innkeepers, home binding and Hearthstones",
+      "category": "travel",
+      "tags": ["innkeeper", "inn", "home", "bind", "hearthstone", "teleport", "cooldown", "rest"],
+      "summary": "Speaking to an innkeeper binds the character's home to that inn; the unique Hearthstone casts for 10 seconds and has a 60-minute cooldown before returning the character home.",
+      "body": [
+        "Interacting with an innkeeper while nearby sets the character's home bind location. The server confirms the binder, map, area and bind position; binding again replaces the previous home location.",
+        "Using the unique Hearthstone starts a 10-second cast and then returns the character to the bound inn. The spell has a 60-minute cooldown that continues while offline. Taking damage, moving or being unable to cast can interrupt the hearth cast before the teleport."
+      ],
+      "mechanics": {
+        "hearthstone_cast_seconds": 10,
+        "hearthstone_cooldown_minutes": 60,
+        "hearthstone_unique": true,
+        "requires_home_bind": true,
+        "cooldown_continues_offline": true
+      },
+      "limitations": [
+        "A Hearthstone cannot teleport until a home has been bound.",
+        "The Hearthstone cooldown is item-spell specific and is not reset by ordinary logout."
+      ],
+      "source_ids": ["client-5875", "server-1121"]
+    },
+    {
+      "id": "road_signs_landmarks",
+      "title": "Road signs, readable plaques and landmarks",
+      "category": "travel",
+      "tags": ["road", "sign", "signpost", "plaque", "landmark", "readable", "direction", "navigation"],
+      "summary": "Signs, plaques and landmarks are world objects that can provide visible names or readable text; their observations are local clues rather than a preloaded route graph.",
+      "body": [
+        "A readable object is opened only while visible and in interaction range. Its text is returned by the server as a page chain; each page is a client observation and may describe a place, direction, landmark or lore.",
+        "Roads and landmarks help orient movement, but a sign or plaque does not guarantee that its destination is reachable, discovered or currently available. Follow up with client observations of the road, settlement, NPC or transport."
+      ],
+      "mechanics": {
+        "readable_pages_are_server_observations": true,
+        "requires_visible_object_and_range": true,
+        "directions_are_not_preloaded": true
+      },
+      "limitations": [
+        "The manual does not contain sign locations, route names or travel graph connections.",
+        "A sign's text can be outdated or lore-only; the character's current client observation takes precedence."
+      ],
+      "source_ids": ["client-5875", "server-1121"]
+    },
+    {
+      "id": "party_say_trade",
+      "title": "Parties, /say and in-person trade",
+      "category": "social",
+      "tags": ["party", "group", "invite", "say", "chat", "trade", "inspect", "social"],
+      "summary": "Players communicate locally with /say, form parties by invitation and trade in person; party members receive shared quest credit and loot rules within the normal party system.",
+      "body": [
+        "A /say message is heard only by nearby characters. A party invitation targets a visible player in person; in this runtime invitations are limited to visible players within the /say range of 25 yards. Accepting adds the character to the party and shares party status observations.",
+        "Trading requires both characters to be present, select items and coin, and confirm the trade. Inspection reads the target's equipped gear and talents only while the target is visible. Bind-on-pickup items cannot be traded."
+      ],
+      "mechanics": {
+        "say_range_yards": 25,
+        "party_invite_requires_visible_target": true,
+        "trade_requires_both_confirmation": true,
+        "bind_on_pickup_cannot_trade": true
+      },
+      "limitations": [
+        "Party members outside visibility do not provide live positions or nearby-unit observations.",
+        "A declined or expired invitation does not create a party."
+      ],
+      "source_ids": ["client-5875", "server-1121"]
+    },
+    {
+      "id": "death_recovery",
+      "title": "Death, ghosts, corpse recovery and spirit healers",
+      "category": "character",
+      "tags": ["death", "dead", "ghost", "corpse", "release", "reclaim", "spirit healer", "resurrection", "durability"],
+      "summary": "At zero health the character dies and can release as a ghost, reclaim the corpse at its location or accept a spirit healer resurrection with durability and resurrection-sickness penalties.",
+      "body": [
+        "A dead character cannot perform normal movement, combat, service or item actions until resurrected. Releasing creates a ghost at the nearest spirit healer and records the corpse location for the character's map.",
+        "A ghost can run back to the corpse and reclaim it, or ask a spirit healer to resurrect it immediately. Spirit-healer resurrection damages equipment durability and can impose resurrection sickness; a normal corpse recovery avoids the spirit-healer penalties."
+      ],
+      "mechanics": {
+        "health_zero_triggers_death": true,
+        "ghost_cannot_use_normal_character_actions": true,
+        "spirit_healer_resurrection_has_penalties": true,
+        "corpse_reclaim_requires_corpse_map": true
+      },
+      "limitations": [
+        "The exact corpse location is a live observation and may be on a different map from a spirit healer.",
+        "A resurrection can be interrupted or rejected if the character is moved or the server no longer accepts it."
+      ],
+      "source_ids": ["client-5875", "server-1121"]
+    },
+    {
+      "id": "manual_usage",
+      "title": "Using this manual and resolving conflicts",
+      "category": "reference",
+      "tags": ["manual", "reference", "version", "source", "mechanics", "conflict", "observation"],
+      "summary": "This manual is version-locked to World of Warcraft 1.12.1 build 5875 and is read through search/get; live client observations override it when they disagree.",
+      "body": [
+        "Search returns compact summaries and entry ids. Retrieve one entry by id for its full mechanics, limits and source metadata. Do not copy the entire manual into every planning or reflection call.",
+        "The manual intentionally omits live world state, current prices, spawn coordinates, specific transport schedules or routes, quest walkthroughs and recommended plans. If a client observation conflicts with this text, follow the client observation and record the discrepancy."
+      ],
+      "mechanics": {
+        "game_version": "1.12.1",
+        "interface_version": 5875,
+        "uses_compact_search_and_get": true,
+        "client_observation_precedence": true
+      },
+      "limitations": [
+        "The manual is a mechanics reference, not a live oracle or a list of optimal actions."
+      ],
+      "source_ids": ["client-5875"]
+    }
+  ]
+}

@@ -36,6 +36,10 @@ Only what the server sends to this client:
   server accepts what clients report, checks it (see "Movement checks") and
   corrects it with teleports.
 
+The separate static mechanics reference is queried through
+`wowswarm.reference.load_manual()`; see [game-manual.md](game-manual.md). Live
+client observations take precedence when the manual and server disagree.
+
 ## The journal (R25)
 
 Every observation and action goes into the journal: in memory, and with
