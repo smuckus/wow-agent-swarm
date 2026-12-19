@@ -27,6 +27,8 @@ real-time skill contracts rather than porting the deleted controller.
   server-verified tests.
 - [docs/headless-client.md](docs/headless-client.md) — the retained protocol
   client and its observations and actions.
+- [docs/events.md](docs/events.md) — the observation, derived-condition and
+  controller event vocabulary and its consumers.
 - [docs/game-manual.md](docs/game-manual.md) — the version-locked 1.12.1
   mechanics reference and its search/get interface.
 - [docs/dashboard.md](docs/dashboard.md) — the character telemetry dashboard.
