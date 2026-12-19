@@ -17,12 +17,18 @@ class PlayerAPI:
     def snapshot(self, *, radius: float = 50.0) -> dict:
         """Return a detached view of the character's observations and current UI."""
         client = self._client
+        client._sync_transport_position()
         me = client.me
         character = me.describe() if me is not None else None
         if character is not None:
             character["position"] = client.position.rounded() if client.position else None
             character["map_id"] = client.map_id
             character["money"] = client.money
+        # Capture this immediately after the character state above. Building
+        # the rest of the snapshot can take long enough for a moving transport
+        # to advance, which would make the two positions describe different
+        # instants.
+        transport = client.transport_ride_summary()
         return {
             "character": character,
             "spellbook": self.spellbook(),
@@ -34,6 +40,10 @@ class PlayerAPI:
             "tracked_resources": client.tracked_resources(),
             "tracked_nodes": client.tracked_nodes(radius),
             "recipes": client.recipes(),
+            "area_triggers": client.nearby_area_triggers(20.0),
+            "last_area_trigger_message": deepcopy(client.last_area_trigger_message),
+            "transports": client.cached_transports(),
+            "transport": transport,
             "quests": deepcopy(client.quests),
             "quest_log": client.quest_log,
             "party": client.party,
@@ -65,9 +75,15 @@ class PlayerAPI:
         )
 
     async def move_to(
-        self, x: float, y: float, z: float, *, max_yards: float | None = None
+        self,
+        x: float,
+        y: float,
+        z: float,
+        *,
+        pathfind: bool = True,
+        max_yards: float | None = None,
     ) -> dict:
-        return await self._client.move_to(x, y, z, max_yards=max_yards)
+        return await self._client.move_to(x, y, z, pathfind=pathfind, max_yards=max_yards)
 
     def nearby_roads(self, radius: float = DEFAULT_ROAD_VIEW_RADIUS) -> dict:
         return self._client.nearby_roads(radius)
@@ -158,6 +174,41 @@ class PlayerAPI:
 
     async def fish(self, *, timeout: float = 60.0) -> dict:
         return await self._client.fish(timeout=timeout)
+
+    def nearby_area_triggers(self, radius: float = 20.0) -> list[dict]:
+        return self._client.nearby_area_triggers(radius=radius)
+
+    async def enter_area_trigger(self, trigger_id: int) -> dict:
+        return await self._client.enter_area_trigger(trigger_id)
+
+    async def transports(self) -> list[dict]:
+        return await self._client.observe_transports()
+
+    async def transport_status(self, guid: int) -> dict | None:
+        return await self._client.transport_status(guid)
+
+    async def transport_point(
+        self,
+        guid: int,
+        local_x: float = 0.0,
+        local_y: float = 0.0,
+        local_z: float = 0.0,
+        local_orientation: float = 0.0,
+    ) -> dict | None:
+        return await self._client.transport_point(
+            guid, local_x, local_y, local_z, local_orientation
+        )
+
+    async def wait_for_transport_stop(
+        self, entry: int, *, map_id: int | None = None, timeout: float = 600.0
+    ) -> dict:
+        return await self._client.wait_for_transport_stop(entry, map_id=map_id, timeout=timeout)
+
+    async def board_transport(self, guid: int) -> dict:
+        return await self._client.board_transport(guid)
+
+    async def leave_transport(self) -> dict:
+        return await self._client.leave_transport()
 
     async def select_gossip(self, guid: int, option: int, code: str | None = None) -> dict:
         return await self._client.select_gossip(guid, option, code)

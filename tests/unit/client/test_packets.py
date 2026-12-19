@@ -1,6 +1,8 @@
 import asyncio
 import struct
+import zlib
 
+import pytest
 import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
@@ -145,3 +147,60 @@ def test_item_query_parser_accepts_all_class_and_race_flags():
 def test_movement_info_round_trips():
     info = packets.MovementInfo(1.5, -2.25, 3.0, 0.5, 123456, packets.MOVEFLAG_FORWARD, 7)
     assert packets.MovementInfo.unpack(info.pack()) == info
+
+
+def test_compressed_update_object_reads_full_transport_guid_in_self_movement():
+    player_guid = 0x20E
+    transport_guid = 0x800000000002B0B6
+    update_flags = (
+        wm.UpdateFlag.SELF | wm.UpdateFlag.ALL | wm.UpdateFlag.LIVING | wm.UpdateFlag.HAS_POSITION
+    )
+    movement = bytearray([update_flags.value])
+    movement += struct.pack(
+        "<IIffff",
+        wm.MovementFlags.ONTRANSPORT.value,
+        1234,
+        5816.26,
+        1237.06,
+        6.1,
+        4.026,
+    )
+    movement += struct.pack("<Qffff", transport_guid, -5.0, -8.0, 6.1, 2.31)
+    movement += struct.pack("<f", 0.0)
+    movement += struct.pack("<6f", 2.5, 7.0, 4.5, 4.7, 2.5, 3.14)
+    movement += struct.pack("<I", 1)
+
+    mask = wm.UpdateMask(
+        {
+            wm.UpdateMaskValue.OBJECT_ENTRY: 0,
+            wm.UpdateMaskValue.UNIT_HEALTH: 2609,
+            wm.UpdateMaskValue.UNIT_MAXHEALTH: 2609,
+        }
+    )
+    fmt, data = mask.write("<", [])
+    mask_bytes = struct.pack(fmt, *data)
+    update = (
+        bytes([wm.UpdateType.CREATE_OBJECT.value])
+        + packets.pack_guid(player_guid)
+        + bytes([wm.ObjectType.PLAYER.value])
+        + bytes(movement)
+        + mask_bytes
+    )
+    decompressed = struct.pack("<IB", 1, 1) + update
+    compressed = struct.pack("<I", len(decompressed)) + zlib.compress(decompressed)
+
+    parsed = asyncio.run(parse_body(0x1F6, compressed))
+
+    assert parsed.error is None
+    assert len(parsed.message.objects) == 1
+    obj = parsed.message.objects[0]
+    assert obj.guid3 == player_guid
+    assert obj.movement2.transport_guid == transport_guid
+    assert obj.movement2.transport_position.x == -5.0
+    assert obj.movement2.transport_position.y == -8.0
+    assert obj.movement2.running_speed == 7.0
+    assert obj.movement2.transport_position.z == pytest.approx(6.1)
+    assert obj.movement2.transport_orientation == pytest.approx(2.31)
+    assert obj.movement2.running_speed == 7.0
+    assert obj.mask2.fields[wm.UpdateMaskValue.UNIT_HEALTH] == 2609
+    assert obj.mask2.fields[wm.UpdateMaskValue.UNIT_MAXHEALTH] == 2609

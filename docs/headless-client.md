@@ -71,6 +71,9 @@ a time `t`, a `kind`, and data. Current kinds:
 | `vendor_stock`, `item_bought`, `item_sold`, `item_bought_back` | Observed vendor offers and transaction results |
 | `dialog`, `dialog_closed`, `npc_text`, `questgiver_status`, `quest_info` | NPC dialogue, gossip options and quest text received |
 | `readable_opened`, `page_text` | A readable object opened and the page chain returned by the server |
+| `area_trigger_used`, `area_trigger_message`, `area_trigger_denied`, `portal_traversed` | Area-trigger requests, server requirement messages, denials and observed map transitions |
+| `transport_observed`, `transport_boarded`, `transport_stopped`, `transport_departed`, `transport_map_changed`, `transport_left` | Moving transport discovery, boarding, dock stops, map changes and leaving |
+| `transfer_pending` | A server-initiated map transfer, including transport identity when the character is aboard |
 | `quest_log`, `quest_accepted`, `quest_abandoned` | This character's quest log and confirmed changes |
 | `quest_kill`, `quest_item`, `quest_complete`, `quest_failed`, `quest_rewarded`, `xp_gained` | Objective credit, completion, failures and rewards |
 | `mail_arrived`, `mail_list`, `mail_sender_identified`, `mail_text`, `mail_read`, `mail_sent`, `mail_result`, `mail_changed` | Mail delivery, inbox/body observations, sends and server-confirmed changes |
@@ -123,6 +126,8 @@ measured along the ground; climbing does not slow a runner.
 
 `max_yards` bounds the route to one travel segment and returns `partial` with
 the remaining planned distance when the destination is beyond that budget.
+Set `pathfind=False` for a short straight-line move over known geometry, such
+as stepping from a dock onto an observed transport deck.
 Incoming attacks remain client observations in the journal; combat- and
 threat-aware movement belongs to the new runtime rather than the protocol
 client.
@@ -770,6 +775,90 @@ WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios --watch-scenario -n 0 -
   tests/server/test_m2_all_professions.py
 ```
 
+### Phase 1 scheduled-transport baseline
+
+Moving boats and zeppelins are server-created game objects with
+`GAMEOBJECT_TYPE_MO_TRANSPORT` (`15`). Their create update carries the
+server's path progress in `MovementBlock.transport_progress_in_ms`. The client
+reconstructs the route from the local 1.12.1 `TaxiPathNode.dbc` and the
+transport's game-object template fields (path id, speed and acceleration).
+The resulting period matches the server/client transport period to the
+millisecond; no server schedule or route table is loaded.
+
+`PlayerAPI.transports()` observes the transport objects currently present on
+the character's map and returns their current phase, computed position,
+period, stopped state, next stop and remaining dock wait. The same status is
+available for one transport through `transport_status(guid)`.
+`transport_point(guid, local_x, local_y, local_z, local_orientation=0)`
+converts a point in a transport's local frame into its current world position,
+so a caller can walk onto an observed deck at a specific local spot.
+`wait_for_transport_stop(entry, map_id=..., timeout=...)` waits for a named
+transport entry to reach a dock on the requested map.
+
+`PlayerAPI.board_transport(guid)` requires the transport to be stopped, on the
+character's current map and within the server's boarding range. It sends a
+movement heartbeat with `MOVEFLAG_ONTRANSPORT`, the full transport GUID and a
+local deck offset derived from the character's actual dock position. While
+aboard, the client sends movement heartbeats every 0.5 seconds carrying the
+transport block and local deck offset, and updates the character's world
+position from the transport schedule. The server applies the transport
+transform and relays those heartbeats to nearby clients, so observers see the
+passenger move with the vehicle. A passenger
+`SMSG_NEW_WORLD` carries the local deck offset rather than a world position; the
+client records that raw local value on the `teleported` event and reconstructs
+the world position from the schedule before exposing it to the player API.
+`PlayerAPI.leave_transport()` is allowed at a stopped dock and sends a normal
+non-transport movement packet so the server removes the passenger.
+
+The live baseline starts a disposable human beside Innkeeper Helbrek in
+Menethil, binds home, walks to the dock, steps onto the open deck of Serenity's
+Shore (entry `176310`), waits for and boards it, and rides to Auberdine
+(`map 1`). It continually compares the character's health, map, world position,
+transport phase and active ride against saved server positions, including
+motion across both map legs. After arrival it walks off the deck, reaches
+Innkeeper Shaussiy in Auberdine, binds home there, and verifies the final
+character and home-bound database rows. No money or items are granted; the
+temporary account is removed at teardown.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_transports.py
+```
+
+Add `--watch-scenario -s` to watch the ship and character in the graphical
+viewer.
+
+### Phase 1 portal and instance-entrance baseline
+
+In 1.12.1, instance entrances and most world portals are area-trigger volumes
+from the local client `AreaTrigger.dbc`. `PlayerAPI.nearby_area_triggers(radius)`
+returns only triggers within that local radius on the character's current map,
+including their circle or oriented-box geometry and whether the character is
+inside. It does not expose destinations or requirements from server tables.
+
+`PlayerAPI.enter_area_trigger(trigger_id)` requires the character to be inside
+the client-known volume, sends `CMSG_AREATRIGGER`, and waits for either
+`SMSG_AREA_TRIGGER_MESSAGE` or a map transition (`SMSG_NEW_WORLD` or
+`MSG_MOVE_TELEPORT_ACK`). A server denial returns the displayed requirement
+message and is journaled as `area_trigger_denied`; a successful traversal is
+journaled as `portal_traversed` with source and destination maps and positions.
+The client waits for the character to reappear in the new map before reporting
+the traversal. `snapshot()` exposes nearby triggers and the last requirement
+message.
+
+The live baseline starts an under-level character inside the Stormwind
+Stockades entrance trigger (a box volume) and verifies the server denies entry
+with its level-15 message while leaving the character on map 0. A qualified
+character walks 118 yards through Stormwind, discovers trigger 101 locally,
+enters the Stockades (map 34), verifies the saved database position, walks to
+the exit trigger, and returns to Stormwind (map 0). No money or items are
+changed.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_portals.py
+```
+
+Add `--watch-scenario -s` to watch the character in the graphical viewer.
+
 ## Parties and raid targets (M2)
 
 The client implements the in-person party rule (REQUIREMENTS.md R5a) on top of
@@ -810,6 +899,14 @@ way: an update or full set survives only for units currently in the object set.
   The mail writer also includes the final reserved byte omitted by the library.
   The party-stat reader also corrects the vanilla u16 zone, signed u16 position,
   and u32/u16 aura layouts, which the generated reader treats as newer fields.
+  `client/world.py` also corrects the vanilla living-unit movement block to read
+  the live `ONTRANSPORT` flag (`0x02000000`) and the full eight-byte transport
+  GUID that VMaNGOS sends; the generated parser checks the obsolete
+  `ON_TRANSPORT` bit and expects a packed GUID, which misaligns run speed and
+  self-update fields during a transport map transition. The client retains its
+  own received fields across `SMSG_NEW_WORLD` until the fresh self update
+  arrives, matching how a normal client keeps character state through a
+  loading screen.
 
 ## Tests
 

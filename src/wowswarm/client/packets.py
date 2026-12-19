@@ -87,6 +87,7 @@ CMSG_QUESTGIVER_REQUEST_REWARD = 0x18C
 CMSG_QUESTGIVER_CHOOSE_REWARD = 0x18E
 CMSG_QUESTLOG_REMOVE_QUEST = 0x194
 CMSG_GAMEOBJ_USE = 0x0B1
+CMSG_AREATRIGGER = 0x0B4
 CMSG_SEND_MAIL = 0x238
 CMSG_GET_MAIL_LIST = 0x23A
 CMSG_ITEM_TEXT_QUERY = 0x243
@@ -116,6 +117,7 @@ MOVEFLAG_NONE = 0x0
 MOVEFLAG_FORWARD = 0x1
 MOVEFLAG_MASK_MOVING = 0xF
 MOVEFLAG_ROOT = 0x1000
+MOVEFLAG_ONTRANSPORT = 0x02000000
 MOVEFLAG_WATERWALKING = 0x10000000
 MOVEFLAG_SAFE_FALL = 0x20000000
 MOVEFLAG_HOVER = 0x40000000
@@ -348,6 +350,10 @@ def gameobject_query(entry: int, guid: int) -> bytes:
     return struct.pack("<IQ", entry, guid)
 
 
+def area_trigger(trigger_id: int) -> bytes:
+    return struct.pack("<I", trigger_id)
+
+
 def page_text_query(page_id: int, guid: int) -> bytes:
     return struct.pack("<IQ", page_id, guid)
 
@@ -374,8 +380,7 @@ def raid_target(icon: int, guid: int) -> bytes:
 
 @dataclass
 class MovementInfo:
-    """The movement block every client movement message carries (no transport, not
-    swimming, not falling)."""
+    """The movement block every client movement message carries (no swimming/falling)."""
 
     x: float
     y: float
@@ -385,26 +390,71 @@ class MovementInfo:
     flags: int = MOVEFLAG_NONE
     fall_time: int = 0
     extra: bytes = field(default=b"", repr=False)
+    transport_guid: int | None = None
+    transport_x: float = 0.0
+    transport_y: float = 0.0
+    transport_z: float = 0.0
+    transport_orientation: float = 0.0
 
     def pack(self) -> bytes:
-        return (
+        parts = [
             struct.pack(
-                "<IIffffI",
+                "<IIffff",
                 self.flags,
                 self.timestamp & 0xFFFFFFFF,
                 self.x,
                 self.y,
                 self.z,
                 self.orientation,
-                self.fall_time,
             )
-            + self.extra
-        )
+        ]
+        if self.flags & MOVEFLAG_ONTRANSPORT:
+            parts.append(
+                struct.pack(
+                    "<Qffff",
+                    self.transport_guid or 0,
+                    self.transport_x,
+                    self.transport_y,
+                    self.transport_z,
+                    self.transport_orientation,
+                )
+            )
+        parts.append(struct.pack("<I", self.fall_time & 0xFFFFFFFF))
+        parts.append(self.extra)
+        return b"".join(parts)
 
     @classmethod
     def unpack(cls, body: bytes) -> MovementInfo:
-        flags, timestamp, x, y, z, orientation, fall_time = struct.unpack_from("<IIffffI", body)
-        return cls(x, y, z, orientation, timestamp, flags, fall_time, body[28:])
+        flags, timestamp, x, y, z, orientation = struct.unpack_from("<IIffff", body)
+        offset = 24
+        transport_guid = None
+        transport_x = transport_y = transport_z = transport_orientation = 0.0
+        if flags & MOVEFLAG_ONTRANSPORT:
+            (
+                transport_guid,
+                transport_x,
+                transport_y,
+                transport_z,
+                transport_orientation,
+            ) = struct.unpack_from("<Qffff", body, offset)
+            offset += 24
+        (fall_time,) = struct.unpack_from("<I", body, offset)
+        offset += 4
+        return cls(
+            x,
+            y,
+            z,
+            orientation,
+            timestamp,
+            flags,
+            fall_time,
+            body[offset:],
+            transport_guid,
+            transport_x,
+            transport_y,
+            transport_z,
+            transport_orientation,
+        )
 
 
 def teleport_ack(guid_packed: bytes, counter: int, timestamp: int) -> bytes:
