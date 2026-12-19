@@ -21,6 +21,12 @@ the result of a child invocation directly. Controller records provide status
 and evidence to fixed runtime components, inspection, replay, evaluation and
 learning; arbitrary gameplay reactions do not subscribe to them.
 
+Phase 1 implements the client-observed fact layer, ordered live delivery,
+state-versioned snapshots and generic condition evaluation, then exercises
+them through hand-written Tier 1 baselines. Phase 2 integrates the same events
+with agent-authored reactions and adds the scheduler, action ownership,
+preemption, nested skill results, planner wakeups and controller records.
+
 ## Common event properties
 
 - An immutable payload with a kind, schema version and client-scoped sequence
