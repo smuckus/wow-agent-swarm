@@ -34,6 +34,8 @@ class PlayerAPI:
             "tracked_resources": client.tracked_resources(),
             "tracked_nodes": client.tracked_nodes(radius),
             "recipes": client.recipes(),
+            "area_triggers": client.nearby_area_triggers(20.0),
+            "last_area_trigger_message": deepcopy(client.last_area_trigger_message),
             "quests": deepcopy(client.quests),
             "quest_log": client.quest_log,
             "party": client.party,
@@ -158,6 +160,12 @@ class PlayerAPI:
 
     async def fish(self, *, timeout: float = 60.0) -> dict:
         return await self._client.fish(timeout=timeout)
+
+    def nearby_area_triggers(self, radius: float = 20.0) -> list[dict]:
+        return self._client.nearby_area_triggers(radius=radius)
+
+    async def enter_area_trigger(self, trigger_id: int) -> dict:
+        return await self._client.enter_area_trigger(trigger_id)
 
     async def select_gossip(self, guid: int, option: int, code: str | None = None) -> dict:
         return await self._client.select_gossip(guid, option, code)

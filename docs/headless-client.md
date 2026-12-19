@@ -71,6 +71,7 @@ a time `t`, a `kind`, and data. Current kinds:
 | `vendor_stock`, `item_bought`, `item_sold`, `item_bought_back` | Observed vendor offers and transaction results |
 | `dialog`, `dialog_closed`, `npc_text`, `questgiver_status`, `quest_info` | NPC dialogue, gossip options and quest text received |
 | `readable_opened`, `page_text` | A readable object opened and the page chain returned by the server |
+| `area_trigger_used`, `area_trigger_message`, `area_trigger_denied`, `portal_traversed` | Area-trigger requests, server requirement messages, denials and observed map transitions |
 | `quest_log`, `quest_accepted`, `quest_abandoned` | This character's quest log and confirmed changes |
 | `quest_kill`, `quest_item`, `quest_complete`, `quest_failed`, `quest_rewarded`, `xp_gained` | Objective credit, completion, failures and rewards |
 | `mail_arrived`, `mail_list`, `mail_sender_identified`, `mail_text`, `mail_read`, `mail_sent`, `mail_result`, `mail_changed` | Mail delivery, inbox/body observations, sends and server-confirmed changes |
@@ -769,6 +770,38 @@ Add `--watch-scenario -s` to watch the character in the graphical viewer.
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios --watch-scenario -n 0 -s \
   tests/server/test_m2_all_professions.py
 ```
+
+### Phase 1 portal and instance-entrance baseline
+
+In 1.12.1, instance entrances and most world portals are area-trigger volumes
+from the local client `AreaTrigger.dbc`. `PlayerAPI.nearby_area_triggers(radius)`
+returns only triggers within that local radius on the character's current map,
+including their circle or oriented-box geometry and whether the character is
+inside. It does not expose destinations or requirements from server tables.
+
+`PlayerAPI.enter_area_trigger(trigger_id)` requires the character to be inside
+the client-known volume, sends `CMSG_AREATRIGGER`, and waits for either
+`SMSG_AREA_TRIGGER_MESSAGE` or a map transition (`SMSG_NEW_WORLD` or
+`MSG_MOVE_TELEPORT_ACK`). A server denial returns the displayed requirement
+message and is journaled as `area_trigger_denied`; a successful traversal is
+journaled as `portal_traversed` with source and destination maps and positions.
+The client waits for the character to reappear in the new map before reporting
+the traversal. `snapshot()` exposes nearby triggers and the last requirement
+message.
+
+The live baseline starts an under-level character inside the Stormwind
+Stockades entrance trigger (a box volume) and verifies the server denies entry
+with its level-15 message while leaving the character on map 0. A qualified
+character walks 118 yards through Stormwind, discovers trigger 101 locally,
+enters the Stockades (map 34), verifies the saved database position, walks to
+the exit trigger, and returns to Stormwind (map 0). No money or items are
+changed.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_portals.py
+```
+
+Add `--watch-scenario -s` to watch the character in the graphical viewer.
 
 ## Parties and raid targets (M2)
 
