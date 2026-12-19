@@ -457,8 +457,9 @@ class MovementInfo:
         )
 
 
-def teleport_ack(guid_packed: bytes, counter: int, timestamp: int) -> bytes:
-    return guid_packed + struct.pack("<II", counter, timestamp & 0xFFFFFFFF)
+def teleport_ack(guid: int, counter: int, timestamp: int) -> bytes:
+    """MSG_MOVE_TELEPORT_ACK uses a full ObjectGuid, counter and client time."""
+    return guid_body(guid) + struct.pack("<II", counter, timestamp & 0xFFFFFFFF)
 
 
 def forced_movement_ack(
