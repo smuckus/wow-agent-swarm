@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from wowswarm.client.objects import F
 from wowswarm.dashboard.areas import AreaLookup
 from wowswarm.navigation import NavigationError, Navigator
 from wowswarm.player import PlayerAPI
@@ -265,7 +266,9 @@ def test_five_characters_follow_roads_between_distinct_adjacent_zone_innkeepers(
         assert initial_roads["on_road"] is False, initial_roads
         assert initial_roads["distance"] > 5.0, initial_roads
 
-        def observe(road_distance: float | None = None) -> tuple[float, float, float, str | None]:
+        def observe(
+            road_distance: float | None = None,
+        ) -> tuple[float, float, float, str | None, int]:
             position = client.position
             assert position is not None
             if road_distance is None:
@@ -275,11 +278,13 @@ def test_five_characters_follow_roads_between_distinct_adjacent_zone_innkeepers(
             if lookup is not None:
                 location = lookup.locate(map_id, {"x": position.x, "y": position.y})
                 zone = location["zone"] if location else None
+            health = int(client.me.fields.get(F.UNIT_HEALTH, 0)) if client.me is not None else 0
             return (
                 position.x,
                 position.y,
                 math.inf if road_distance is None else float(road_distance),
                 zone,
+                health,
             )
 
         samples = [observe()]
@@ -389,6 +394,10 @@ def test_five_characters_follow_roads_between_distinct_adjacent_zone_innkeepers(
         assert math.dist((final.x, final.y, final.z), (end["x"], end["y"], end["z"])) < 5.0
 
         samples = outcome["samples"]
+        assert all(sample[4] > 0 for sample in samples), (
+            spec.start_name,
+            [sample for sample in samples if sample[4] <= 0][:3],
+        )
         planned_distances = [
             distance_to_polyline(route["points"], item[0], item[1]) for item in samples
         ]
