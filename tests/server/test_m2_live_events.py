@@ -286,3 +286,54 @@ def test_combat_callback_interrupts_travel_and_then_resumes(
         assert not player.events(("unparsed", "client_error"))
 
     world(scenario, timeout=120.0)
+
+
+def test_range_condition_fires_when_an_already_visible_player_walks_closer(world):
+    async def scenario(new_client):
+        watcher = await new_client()
+        walker = await new_client()
+        player = PlayerAPI(watcher)
+        walker_guid = f"0x{walker.guid:016X}"
+        location = player.snapshot()["character"]["position"]
+        assert (await walker.move_to(-8985.33, -149.461, 82.0318))["result"] == "arrived"
+
+        def local_player(snapshot):
+            return next((unit for unit in snapshot["nearby"] if unit["guid"] == walker_guid), None)
+
+        assert await watcher.wait_until(
+            lambda: (
+                (observed := local_player(player.snapshot(radius=75))) is not None
+                and observed["distance"] > 30
+            )
+        )
+
+        near = asyncio.Event()
+        evidence = []
+
+        async def on_near(event):
+            evidence.append(event)
+            near.set()
+
+        def entered_range(event, snapshot):
+            unit = local_player(snapshot)
+            return (
+                event.data.get("guid") == walker_guid and unit is not None and unit["distance"] < 25
+            )
+
+        async with player.on_condition(
+            "player_in_say_range", entered_range, on_near, ("entity_moved",)
+        ):
+            walking = asyncio.create_task(
+                walker.move_to(location["x"], location["y"], location["z"])
+            )
+            try:
+                await asyncio.wait_for(near.wait(), timeout=15)
+                assert not walking.done()
+                assert evidence[0].cause.kind == "entity_moved"
+                assert (await walking)["result"] == "arrived"
+            finally:
+                if not walking.done():
+                    walking.cancel()
+                    await asyncio.gather(walking, return_exceptions=True)
+
+    world(scenario)

@@ -563,6 +563,7 @@ class HeadlessClient(
                     stats = obj.unit_stats()
                     keys = {
                         wm.UpdateMaskValue.UNIT_HEALTH,
+                        wm.UpdateMaskValue.UNIT_LEVEL,
                         wm.UpdateMaskValue.UNIT_MAXHEALTH,
                         wm.UpdateMaskValue.UNIT_POWER1,
                         wm.UpdateMaskValue.UNIT_POWER2,
@@ -572,13 +573,21 @@ class HeadlessClient(
                         wm.UpdateMaskValue.UNIT_NPC_FLAGS,
                     }
                     if changed.keys() & keys:
-                        self.journal.record("unit_changed", guid=f"0x{obj.guid:016X}", **stats)
+                        self.journal.record("unit_changed", guid=guid_text(obj.guid), **stats)
+                    if changed.keys() & {
+                        wm.UpdateMaskValue.UNIT_TARGET,
+                        wm.UpdateMaskValue.UNIT_TARGET + 1,
+                    }:
+                        target = obj.describe()["target"]
+                        self.journal.record(
+                            "unit_target_changed", guid=guid_text(obj.guid), target=target
+                        )
                 if obj is not None and obj.kind in ("item", "container"):
                     self._observe_item_update(obj, changed)
             elif t == wm.UpdateType.MOVEMENT:
                 pos = position_from_block(update.movement1)
                 if pos is not None:
-                    self.objects.move(
+                    self._observe_world_movement(
                         update.guid2,
                         pos,
                         transport_progress_ms=getattr(
@@ -610,7 +619,21 @@ class HeadlessClient(
         if m.guid == self.guid:
             return
         p = m.info.position
-        self.objects.move(m.guid, Position(p.x, p.y, p.z, m.info.orientation))
+        self._observe_world_movement(m.guid, Position(p.x, p.y, p.z, m.info.orientation))
+
+    def _observe_world_movement(
+        self, guid: int, position: Position, *, transport_progress_ms: int | None = None
+    ) -> None:
+        previous_object = self.objects.get(guid)
+        previous = previous_object.current_position() if previous_object is not None else None
+        obj = self.objects.move(guid, position, transport_progress_ms=transport_progress_ms)
+        if (
+            obj is not None
+            and obj.kind == "player"
+            and guid != self.guid
+            and (previous is None or previous.distance_to(position) >= 0.1)
+        ):
+            self.journal.record("entity_moved", **self._describe_nearby(obj))
 
     def _send_forced_movement_ack(self, opcode: int, counter: int, value=None) -> None:
         if self.conn is None or self.guid is None or self.position is None:
