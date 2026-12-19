@@ -827,6 +827,32 @@ WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_
 Add `--watch-scenario -s` to watch the ship and character in the graphical
 viewer.
 
+Type-11 tram and elevator objects do not use the `transports` table. Their
+create update carries a server path-progress timestamp, and the client
+reconstructs the local motion from `TransportAnimation.dbc`. The spawn frame
+uses the game object's public quaternion fields and the same historical Y sign
+flip that VMaNGOS applies; contiguous equal animation positions become dock
+windows that can wrap across the period boundary. The same
+`transports()`, `transport_point()`, `board_transport()` and
+`leave_transport()` APIs work across both transport types.
+
+The Deeprun Tram live baseline starts at Innkeeper Firebrew in Ironforge,
+walks to the tram entrance, enters the tram map, waits for Subway entry `176081`
+at the south station, steps onto its deck and rides through the tunnel to
+Stormwind. It samples character health, map, world position and the car's
+animated position continuously, checks the saved server positions move across
+the full 2,400-yard tunnel and descend below `z = -90`, leaves at the north
+station, exits to Stormwind, reaches Innkeeper Allison and binds home there.
+No money or items are granted; the disposable character is removed at
+teardown.
+
+```sh
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_deeprun_tram.py
+```
+
+Add `--watch-scenario -s` to watch the tram ride in the graphical viewer when
+the viewer client is online.
+
 ### Phase 1 portal and instance-entrance baseline
 
 In 1.12.1, instance entrances and most world portals are area-trigger volumes
