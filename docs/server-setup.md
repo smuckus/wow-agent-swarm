@@ -154,19 +154,29 @@ a disposable character:
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_game_manual.py
 ```
 
-The professions scenario trains Herbalism and Alchemy at their Goldshire
-trainers, buys one five-vial bundle, gathers active pooled Silverleaf and
-Peacebloom spawns in Elwynn Forest, and crafts a Minor Healing Potion. It
-inspects health, combat flags, inventory, money and skill values throughout the
-run, recovers from real mid-cast interruptions by clearing the attacker and
-retrying the node, and verifies the saved server database rows. The disposable
-character is funded with exactly 40 copper: 10 copper for each Apprentice
-training fee and 20 copper for the vial bundle. Every copper is consumed by
-those normal game sinks, and the temporary account and its remaining items are
-removed at teardown under R28.
+The professions scenarios train Herbalism and Alchemy at their Goldshire
+trainers, buy one five-vial bundle, gather active pooled Silverleaf and
+Peacebloom spawns in Elwynn Forest, and crafts a Minor Healing Potion. The
+Herbalism runner activates Find Herbs and carries rank-six Thorns supplied by a
+disposable Druid. It inspects health, combat flags, inventory, money, tracked
+resources and skill values throughout the run, recovers from interruptions by
+clearing combat and facing and retrying the same node, and verifies the saved
+server database rows. The disposable character is funded with exactly 40
+copper: 10 copper for each Apprentice training fee and 20 copper for the vial
+bundle. Every copper is consumed by those normal game sinks.
+
+`test_m2_all_professions.py` covers the other nine primary/secondary paths:
+Skinning, Leatherworking, Tailoring, Enchanting, Mining (including Find
+Minerals, repeated taps on one vein and smelting), Blacksmithing, Engineering,
+First Aid, Cooking at a campfire, and Fishing with an equipped pole and real
+bobber catch. Each
+scenario continuously samples character/game state and verifies persisted
+skills and inventory. All temporary items stay on disposable characters and
+are consumed by normal profession sinks or removed at teardown under R28.
 
 ```sh
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_professions.py
+WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_all_professions.py
 ```
 
 The road baseline also uses `--long-scenarios` because its five characters follow
