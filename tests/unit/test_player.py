@@ -1,3 +1,4 @@
+import asyncio
 import struct
 from types import SimpleNamespace
 
@@ -111,6 +112,110 @@ def test_player_snapshot_resolves_observed_objective_creature_names():
     assert "label" not in client.quests[783]["objectives"][0]
     assert "label" not in client.quests[783]["objectives"][1]
     assert client.quests[783]["objectives"][2]["creature_id"] == 0x8002B7AA
+
+
+def test_player_recover_releases_spirit_walks_to_corpse_and_reclaims():
+    async def scenario():
+        state = {"alive": False, "ghost": False, "corpse_distance": 50.0}
+        calls = []
+        player = PlayerAPI.__new__(PlayerAPI)
+
+        def snapshot():
+            corpse = None
+            if state["ghost"]:
+                corpse = {
+                    "result": "found",
+                    "map": 0,
+                    "x": 50.0,
+                    "y": 0.0,
+                    "z": 0.0,
+                    "distance_yards": state["corpse_distance"],
+                }
+            return {
+                "character": {
+                    "alive": state["alive"],
+                    "ghost": state["ghost"],
+                    "map_id": 0,
+                },
+                "corpse": corpse,
+                "nearby": [],
+            }
+
+        async def release_spirit():
+            state["ghost"] = True
+            calls.append("release_spirit")
+            return {"result": "sent"}
+
+        async def move_to(x, y, z, **_kwargs):
+            calls.append(("move_to", x, y, z))
+            state["corpse_distance"] = 2.0
+            return {"result": "arrived"}
+
+        async def reclaim_corpse():
+            calls.append("reclaim_corpse")
+            state["alive"] = True
+            state["ghost"] = False
+            return {"result": "resurrected", "source": "corpse"}
+
+        async def spirit_heal(_guid):
+            raise AssertionError("a reachable corpse should be reclaimed first")
+
+        player.snapshot = snapshot
+        player.release_spirit = release_spirit
+        player.move_to = move_to
+        player.reclaim_corpse = reclaim_corpse
+        player.spirit_heal = spirit_heal
+
+        result = await player.recover()
+        assert result == {"result": "resurrected", "source": "corpse"}
+        assert calls == ["release_spirit", ("move_to", 50.0, 0.0, 0.0), "reclaim_corpse"]
+
+    asyncio.run(scenario())
+
+
+def test_player_recover_uses_spirit_healer_when_corpse_is_unavailable():
+    async def scenario():
+        state = {"alive": False, "ghost": True}
+        calls = []
+        player = PlayerAPI.__new__(PlayerAPI)
+
+        def snapshot():
+            return {
+                "character": {
+                    "alive": state["alive"],
+                    "ghost": state["ghost"],
+                    "map_id": 0,
+                },
+                "corpse": None,
+                "nearby": [{"guid": "0x20", "npc_flags": 0x20}],
+            }
+
+        async def release_spirit():
+            raise AssertionError("an existing ghost should not release again")
+
+        async def move_to(*_args, **_kwargs):
+            raise AssertionError("there is no corpse to walk to")
+
+        async def reclaim_corpse():
+            raise AssertionError("there is no corpse to reclaim")
+
+        async def spirit_heal(guid):
+            calls.append(guid)
+            state["alive"] = True
+            state["ghost"] = False
+            return {"result": "resurrected", "source": "spirit_healer"}
+
+        player.snapshot = snapshot
+        player.release_spirit = release_spirit
+        player.move_to = move_to
+        player.reclaim_corpse = reclaim_corpse
+        player.spirit_heal = spirit_heal
+
+        result = await player.recover()
+        assert result == {"result": "resurrected", "source": "spirit_healer"}
+        assert calls == [32]
+
+    asyncio.run(scenario())
 
 
 def test_player_snapshot_exposes_the_corpse_marker_without_low_level_trigger_apis():

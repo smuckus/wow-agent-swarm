@@ -1,5 +1,7 @@
 """Player-facing observations and controls for a single logged-in character."""
 
+import asyncio
+import time
 from collections.abc import Callable, Iterable
 from copy import deepcopy
 
@@ -40,6 +42,8 @@ class PlayerAPI:
             character["next_level_xp"] = me.fields.get(F.PLAYER_NEXT_LEVEL_XP)
             character["auras"] = client.auras()
             character["sheet"] = me.character_sheet()
+            character["ghost"] = client.ghost
+            character["dead"] = client.dead
         # Capture this immediately after the character state above. Building
         # the rest of the snapshot can take long enough for a moving transport
         # to advance, which would make the two positions describe different
@@ -305,6 +309,64 @@ class PlayerAPI:
 
     async def spirit_heal(self, guid: int) -> dict:
         return await self._client.spirit_heal(guid)
+
+    async def recover(self, *, path_segments: int = 4) -> dict:
+        """Release spirit, reclaim the corpse, or fall back to a visible spirit healer."""
+        if type(path_segments) is not int or path_segments < 0:
+            raise ValueError("path_segments must be a non-negative integer")
+        snapshot = self.snapshot()
+        character = snapshot.get("character") or {}
+        if character.get("alive"):
+            return {"result": "alive"}
+        if not character.get("ghost"):
+            released = await self.release_spirit()
+            if released.get("result") not in {"sent", "already_ghost"}:
+                return released
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                await asyncio.sleep(0.05)
+                snapshot = self.snapshot()
+                character = snapshot.get("character") or {}
+                if character.get("alive"):
+                    return {"result": "alive"}
+                if character.get("ghost"):
+                    break
+        for _ in range(path_segments):
+            snapshot = self.snapshot()
+            character = snapshot.get("character") or {}
+            if character.get("alive"):
+                return {"result": "alive"}
+            corpse = snapshot.get("corpse")
+            if not isinstance(corpse, dict) or corpse.get("result") != "found":
+                break
+            if corpse.get("map") != character.get("map_id"):
+                break
+            if float(corpse.get("distance_yards", float("inf"))) <= 15.0:
+                reclaimed = await self.reclaim_corpse()
+                if reclaimed.get("result") == "resurrected":
+                    return reclaimed
+                break
+            moved = await self.move_to(
+                float(corpse["x"]),
+                float(corpse["y"]),
+                float(corpse["z"]),
+                max_yards=100.0,
+            )
+            if moved.get("result") not in {"arrived", "partial"}:
+                break
+        snapshot = self.snapshot()
+        character = snapshot.get("character") or {}
+        if character.get("alive"):
+            return {"result": "alive"}
+        healer = next(
+            (unit for unit in snapshot.get("nearby", ()) if int(unit.get("npc_flags") or 0) & 0x20),
+            None,
+        )
+        if healer is not None:
+            healed = await self.spirit_heal(int(healer["guid"], 16))
+            if healed.get("result") == "resurrected":
+                return healed
+        return {"result": "failed", "reason": "no_recovery_path"}
 
     async def release_loot(self) -> dict:
         return await self._client.release_loot()
