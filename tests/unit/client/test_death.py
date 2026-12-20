@@ -58,6 +58,45 @@ def test_ghost_player_flag_counts_as_dead_with_positive_health():
     assert client.dead is True
 
 
+def test_becoming_a_ghost_requests_the_corpse_marker_once_and_clears_on_resurrection():
+    client = dead_client()
+    client.conn = Connection()
+    client.map_id = 1
+
+    def values(**fields):
+        return SimpleNamespace(
+            objects=[
+                SimpleNamespace(
+                    update_type=wm.UpdateType.VALUES,
+                    guid1=1,
+                    mask1=SimpleNamespace(
+                        fields={getattr(F, name): value for name, value in fields.items()}
+                    ),
+                )
+            ]
+        )
+
+    client._on_SMSG_UPDATE_OBJECT(values(PLAYER_FLAGS=PLAYER_FLAGS_GHOST))
+    client._on_SMSG_UPDATE_OBJECT(values(PLAYER_FLAGS=PLAYER_FLAGS_GHOST))
+    assert client.conn.sent == [(packets.MSG_CORPSE_QUERY, b"")]
+    assert [event["kind"] for event in client.journal.query(["corpse_query_requested"])] == [
+        "corpse_query_requested"
+    ]
+
+    client._on_MSG_CORPSE_QUERY_Server(
+        SimpleNamespace(
+            result=wm.CorpseQueryResult.FOUND,
+            map=SimpleNamespace(value=1),
+            position=SimpleNamespace(x=10.0, y=20.0, z=30.0),
+            corpse_map=SimpleNamespace(value=1),
+        )
+    )
+    assert client.corpse_summary()["distance_yards"] == 37.4
+
+    client._on_SMSG_UPDATE_OBJECT(values(PLAYER_FLAGS=0, UNIT_HEALTH=20))
+    assert client.corpse_summary() is None
+
+
 def test_corpse_query_returns_the_received_corpse_position():
     async def scenario():
         client = dead_client()

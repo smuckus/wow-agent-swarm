@@ -177,6 +177,41 @@ def test_quest_reward_completion_clears_the_cached_reward_dialog():
     assert client.dialog is None
 
 
+def test_complete_quest_handles_a_completed_item_handoff_but_stops_if_incomplete():
+    async def scenario():
+        client = HeadlessClient(ServerSettings(), "test", "test")
+        client.guid = 1
+        client.objects.objects[1] = WorldObject(1, "player", {QUEST_LOG_START: 7})
+        opcodes = []
+        screens = [
+            {"result": "opened", "kind": "request_items", "completable": "completeable"},
+            {"result": "opened", "kind": "offer_reward"},
+        ]
+
+        async def dialog_action(action, opcode, guid, body, quest=None):
+            del action, guid, body, quest
+            opcodes.append(opcode)
+            return screens.pop(0)
+
+        client._dialog_action = dialog_action
+        result = await client.complete_quest(2, 7)
+        assert result["kind"] == "offer_reward"
+        assert opcodes == [
+            packets.CMSG_QUESTGIVER_COMPLETE_QUEST,
+            packets.CMSG_QUESTGIVER_REQUEST_REWARD,
+        ]
+
+        opcodes.clear()
+        screens.append(
+            {"result": "opened", "kind": "request_items", "completable": "not_completable"}
+        )
+        result = await client.complete_quest(2, 7)
+        assert result["completable"] == "not_completable"
+        assert opcodes == [packets.CMSG_QUESTGIVER_COMPLETE_QUEST]
+
+    asyncio.run(scenario())
+
+
 def test_quest_and_gossip_requests_round_trip_with_protocol_readers():
     async def scenario():
         examples = [

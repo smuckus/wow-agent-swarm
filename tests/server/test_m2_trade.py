@@ -60,12 +60,12 @@ def test_inspect_and_trade_between_disposable_characters(world, query, eventuall
         assert buyer.trade["their_items"][0]["entry"] == water["entry"]
         assert buyer.trade["their_items"][0]["count"] == water["count"]
         assert await seller.wait_until(lambda: (seller.trade or {}).get("their_money") == allowance)
-        assert (await buying.accept_trade(stale_revision))["reason"] == "offer_changed"
+        assert (await buyer.accept_trade(stale_revision))["reason"] == "offer_changed"
 
         async def accept(player):
             async with asyncio.timeout(5):
                 while True:
-                    result = await player.accept_trade(player.snapshot()["trade"]["revision"])
+                    result = await player.accept_trade()
                     if result.get("reason") != "back_to_trade":
                         return result
                     await asyncio.sleep(0.25)

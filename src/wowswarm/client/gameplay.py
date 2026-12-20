@@ -32,6 +32,7 @@ class GameplayMixin:
         self.loot_window: dict | None = None
         self.corpse: dict | None = None
         self.corpse_reclaim_ready_at = 0.0
+        self._corpse_query_requested = False
         self.attacking: int | None = None
         self._actions = asyncio.Lock()
 
@@ -40,6 +41,7 @@ class GameplayMixin:
         self.loot_window = None
         self.corpse = None
         self.corpse_reclaim_ready_at = 0.0
+        self._corpse_query_requested = False
         self.attacking = None
 
     @property
@@ -150,19 +152,39 @@ class GameplayMixin:
             )
             if packet is None:
                 return self._failure("corpse_query", "timeout")
-            if self.corpse is None:
+            if (result := self.corpse_summary()) is None:
                 return self._failure("corpse_query", "invalid_response")
-            result = copy.deepcopy(self.corpse)
-            if (
-                result.get("map") == self.map_id
-                and self.position is not None
-                and all(axis in result for axis in ("x", "y", "z"))
-            ):
-                result["distance_yards"] = round(
-                    self.position.distance_to(Position(result["x"], result["y"], result["z"])),
-                    1,
-                )
             return result
+
+    def corpse_summary(self) -> dict | None:
+        """Return the server-known corpse marker with its distance from the character."""
+        if self.corpse is None:
+            return None
+        result = copy.deepcopy(self.corpse)
+        if (
+            result.get("map") == self.map_id
+            and self.position is not None
+            and all(axis in result for axis in ("x", "y", "z"))
+        ):
+            result["distance_yards"] = round(
+                self.position.distance_to(Position(result["x"], result["y"], result["z"])),
+                1,
+            )
+        return result
+
+    def _observe_corpse_state(self) -> None:
+        """Request the corpse marker automatically when the character becomes a ghost."""
+        if not self.dead:
+            self._corpse_query_requested = False
+            self.corpse = None
+            return
+        if not self.ghost or self._corpse_query_requested:
+            return
+        if self.conn is None or self.closed.is_set():
+            return
+        self._corpse_query_requested = True
+        self.conn.send(packets.MSG_CORPSE_QUERY, b"")
+        self.journal.record("corpse_query_requested")
 
     async def reclaim_corpse(self) -> dict:
         async with self._actions:

@@ -198,10 +198,12 @@ class SocialMixin:
             await self.conn.drain()
             return {"result": "sent"}
 
-    async def accept_trade(self, revision: int) -> dict:
+    async def accept_trade(self, revision: int | None = None) -> dict:
         async with self._actions:
             if (trade := self.trade) is None or trade["state"] != "open":
                 return self._failure("accept_trade", "trade_not_open")
+            if revision is None:
+                revision = trade["revision"]
             if revision != trade["revision"]:
                 return self._failure("accept_trade", "offer_changed", revision=trade["revision"])
             if trade["our_accepted"]:

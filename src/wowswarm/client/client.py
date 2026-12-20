@@ -548,6 +548,7 @@ class HeadlessClient(
                     if obj.position is not None:
                         self.position = obj.position
                         self._sync_area_triggers(reset=True)
+                    self._observe_corpse_state()
                     continue
                 if obj.kind in ("item", "container"):
                     self._identify_item(obj)
@@ -559,6 +560,7 @@ class HeadlessClient(
                 if update.guid1 == self.guid:
                     self._refresh_quest_log()
                     self._refresh_professions()
+                    self._observe_corpse_state()
                 if obj is not None and obj.is_unit:
                     if any(field in AURA_FIELDS for field in changed):
                         self._observe_auras(obj)

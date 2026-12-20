@@ -83,6 +83,33 @@ def test_player_snapshot_resolves_the_current_subzone_on_every_read():
     assert player.snapshot()["character"]["location"]["subzone"] == "Fargodeep Mine"
 
 
+def test_player_snapshot_exposes_the_corpse_marker_without_low_level_trigger_apis():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.map_id = 0
+    client.position = Position(0, 0, 0)
+    client.corpse = {
+        "result": "found",
+        "map": 0,
+        "x": 3.0,
+        "y": 4.0,
+        "z": 0.0,
+        "corpse_map": 0,
+    }
+    player = PlayerAPI(client)
+
+    snapshot = player.snapshot()
+    assert snapshot["corpse"]["distance_yards"] == 5.0
+    assert not any(
+        hasattr(player, name)
+        for name in (
+            "nearby_area_triggers",
+            "enter_area_trigger",
+            "corpse_query",
+            "request_reward",
+        )
+    )
+
+
 def test_player_api_exposes_local_speech_only():
     client = HeadlessClient(ServerSettings(), "test", "test")
     for chat_type in ("say", "monster_say", "party", "whisper", "guild", "channel"):

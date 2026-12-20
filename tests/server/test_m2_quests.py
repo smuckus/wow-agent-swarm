@@ -65,8 +65,6 @@ async def northshire_delivery(player: PlayerAPI) -> dict:
     mcbride = await approach_visible_npc(player, "Marshal McBride")
     turn_in = await player.complete_quest(mcbride, quest)
     assert turn_in["result"] == "opened", turn_in
-    if turn_in["kind"] == "request_items":
-        turn_in = await player.request_reward(mcbride, quest)
     assert turn_in["kind"] == "offer_reward", turn_in
     reward = await player.choose_reward(mcbride, quest)
     assert reward["result"] == "rewarded" and reward["experience_reward"] > 0, reward
@@ -299,8 +297,6 @@ async def sarkoth_bounty(player: PlayerAPI) -> dict:
     assert move["result"] == "arrived", move
     hana = await approach_visible_npc(player, questgiver)
     turn_in = await player.complete_quest(hana, quest)
-    if turn_in.get("kind") == "request_items":
-        turn_in = await player.request_reward(hana, quest)
     assert turn_in.get("kind") == "offer_reward", turn_in
     reward = await player.choose_reward(hana, quest)
     assert reward["result"] == "rewarded" and reward["experience_reward"] > 0, reward
@@ -327,8 +323,6 @@ async def report_to_gornek(player: PlayerAPI) -> dict:
     assert moved["result"] == "arrived", moved
     gornek = await approach_visible_npc(player, "Gornek")
     turn_in = await player.complete_quest(gornek, 804)
-    if turn_in["kind"] == "request_items":
-        turn_in = await player.request_reward(gornek, 804)
     assert turn_in["kind"] == "offer_reward", turn_in
     return await player.choose_reward(gornek, 804)
 
