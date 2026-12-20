@@ -362,6 +362,17 @@ def test_skill_input_schema_validation_reports_specific_errors(tmp_path):
             library.validate_inputs(ref, inputs)
 
 
+def test_skill_metadata_changes_require_a_new_revision(tmp_path):
+    library = SkillLibrary(tmp_path / "skills.sqlite", {"v1": lambda _: None})
+    old = SkillRef("goto", "2")
+    library.save(old, "v1", description="Approach a visible target.")
+    with pytest.raises(ValueError, match="already saved"):
+        library.save(old, "v1", description="Approach or search for a target.")
+    new = SkillRef("goto", "3")
+    library.save(new, "v1", description="Approach or search for a target.")
+    assert library.latest("goto").ref == new
+
+
 def test_saved_attempt_statuses_are_classified_without_counting_unstarted_skills(tmp_path):
     async def scenario():
         player = ObservedPlayer()

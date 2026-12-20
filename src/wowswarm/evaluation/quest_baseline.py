@@ -110,7 +110,8 @@ Action rules:
 - Coordinates increase north on x and west on y; quest text is the main source of
   direction when a new objective is unseen."""
 
-BUILTIN_SKILL_REVISION = "2"
+# Bump when built-in skill metadata or defaults change; revisions are immutable.
+BUILTIN_SKILL_REVISION = "3"
 SKILL_SPECS = {
     "talk": {
         "description": (
