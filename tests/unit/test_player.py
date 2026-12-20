@@ -553,6 +553,97 @@ def test_player_recover_reclaims_corpse_after_the_last_allowed_leg():
     asyncio.run(scenario())
 
 
+def test_player_recover_returns_server_delay_when_reclaiming_a_nearby_corpse():
+    async def scenario():
+        calls = []
+        player = PlayerAPI.__new__(PlayerAPI)
+
+        def snapshot(**_options):
+            return {
+                "character": {
+                    "alive": False,
+                    "ghost": True,
+                    "map_id": 0,
+                    "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+                },
+                "corpse": {
+                    "result": "found",
+                    "map": 0,
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0,
+                    "distance_yards": 0.0,
+                },
+                "nearby": [],
+            }
+
+        async def reclaim_corpse():
+            calls.append("reclaim_corpse")
+            return {"result": "delayed", "retry_after": 82.0}
+
+        async def spirit_heal(_guid):
+            raise AssertionError("the corpse is already within reclaim range")
+
+        player.snapshot = snapshot
+        player.reclaim_corpse = reclaim_corpse
+        player.spirit_heal = spirit_heal
+
+        result = await player.recover()
+        assert result == {"result": "delayed", "retry_after": 82.0}
+        assert calls == ["reclaim_corpse"]
+
+    asyncio.run(scenario())
+
+
+def test_player_recover_returns_server_delay_after_walking_to_corpse():
+    async def scenario():
+        state = {"x": 0.0}
+        calls = []
+        player = PlayerAPI.__new__(PlayerAPI)
+
+        def snapshot(**_options):
+            return {
+                "character": {
+                    "alive": False,
+                    "ghost": True,
+                    "map_id": 0,
+                    "position": {"x": state["x"], "y": 0.0, "z": 0.0},
+                },
+                "corpse": {
+                    "result": "found",
+                    "map": 0,
+                    "x": 50.0,
+                    "y": 0.0,
+                    "z": 0.0,
+                    "distance_yards": 50.0 - state["x"],
+                },
+                "nearby": [],
+            }
+
+        async def move_to(x, y, z, **_kwargs):
+            calls.append(("move_to", x, y, z))
+            state["x"] = x
+            return {"result": "arrived"}
+
+        async def reclaim_corpse():
+            calls.append("reclaim_corpse")
+            return {"result": "delayed", "retry_after": 40.0}
+
+        async def spirit_heal(_guid):
+            raise AssertionError("the delayed corpse reclaim is still the recovery path")
+
+        player.snapshot = snapshot
+        player.move_to = move_to
+        player.reclaim_corpse = reclaim_corpse
+        player.spirit_heal = spirit_heal
+
+        result = await player.recover()
+        assert result == {"result": "delayed", "retry_after": 40.0}
+        assert calls == [("move_to", 50.0, 0.0, 0.0), "reclaim_corpse"]
+
+    asyncio.run(scenario())
+
+
 def test_player_snapshot_exposes_the_corpse_marker_without_low_level_trigger_apis():
     client = HeadlessClient(ServerSettings(), "test", "test")
     client.map_id = 0

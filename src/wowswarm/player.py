@@ -436,7 +436,7 @@ class PlayerAPI:
         ghost_corpse_distance = self._corpse_distance(character, corpse)
         if ghost_corpse_distance is not None and ghost_corpse_distance <= 15.0:
             reclaimed = await self.reclaim_corpse()
-            if reclaimed.get("result") == "resurrected":
+            if reclaimed.get("result") in {"resurrected", "delayed"}:
                 return reclaimed
             snapshot = self.snapshot(radius=RECOVERY_OBSERVATION_RADIUS)
             character = snapshot.get("character") or {}
@@ -472,7 +472,7 @@ class PlayerAPI:
                 break
             if float(corpse.get("distance_yards", float("inf"))) <= 15.0:
                 reclaimed = await self.reclaim_corpse()
-                if reclaimed.get("result") == "resurrected":
+                if reclaimed.get("result") in {"resurrected", "delayed"}:
                     return reclaimed
                 break
             moved = await self.move_to(
@@ -495,7 +495,7 @@ class PlayerAPI:
             and float(corpse.get("distance_yards", float("inf"))) <= 15.0
         ):
             reclaimed = await self.reclaim_corpse()
-            if reclaimed.get("result") == "resurrected":
+            if reclaimed.get("result") in {"resurrected", "delayed"}:
                 return reclaimed
         healer = self._spirit_healer(snapshot)
         healer_distance = self._unit_distance(healer, character) if healer is not None else None
