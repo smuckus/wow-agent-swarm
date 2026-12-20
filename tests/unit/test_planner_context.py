@@ -458,6 +458,7 @@ def test_planner_context_keeps_task_directions_ahead_of_skill_cards(tmp_path):
     )
     prompt = asyncio.run(builder(PlannerWakeup(1, 1, (WakeupCause("step_ready"),))))
     context = json.loads(prompt.messages[1]["content"])
+    assert [quest["quest_id"] for quest in context["quest_log"]] == [404, 427]
     assert [quest["id"] for quest in context["task_observations"]["quests_and_directions"]] == [
         404,
         427,

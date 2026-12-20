@@ -227,6 +227,7 @@ class PlannerContext:
         }
         context = {
             "goal": _brief(state.plan.goal, text=240) if state is not None else None,
+            "quest_log": PlannerContext._quest_log_summary(snapshot),
             "plan": plan,
             "observations": observations,
             "wakeup": triggers,
@@ -346,6 +347,29 @@ class PlannerContext:
         keep_rows(*rows[-1])
 
         return PlannerPrompt(messages, tokens, limit, self._budget.output_tokens)
+
+    @staticmethod
+    def _quest_log_summary(snapshot: dict) -> list[dict]:
+        """Keep every active quest visible near the front of the prompt."""
+        log = snapshot.get("quest_log") or {}
+        quests = snapshot.get("quests") or {}
+        rows = []
+        for quest_id, state in list(log.items())[:8]:
+            observed = quests.get(quest_id)
+            observed = observed if isinstance(observed, Mapping) else {}
+            state = state if isinstance(state, Mapping) else {}
+            rows.append(
+                _pick(
+                    {
+                        **observed,
+                        **state,
+                        "quest_id": quest_id,
+                        "accepted": True,
+                    },
+                    "quest_id accepted title counts complete failed",
+                )
+            )
+        return rows
 
     @staticmethod
     def _extra_observations(snapshot: dict, refs: set[str | int]):
