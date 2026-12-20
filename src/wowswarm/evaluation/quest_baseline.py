@@ -23,7 +23,7 @@ from wowswarm.inference import (
     OpenAICompatibleBackend,
     QwenChatTokens,
 )
-from wowswarm.player import PlayerAPI
+from wowswarm.player import PlayerAPI, character_alive
 from wowswarm.runtime import (
     AgentTelemetry,
     PlannerContext,
@@ -1785,7 +1785,7 @@ class QuestBaseline:
                 await self._refresh_questgivers()
                 snapshot = self.player.snapshot()
                 self.tracker.observe(snapshot)
-                if not snapshot["character"]["alive"]:
+                if not character_alive(snapshot["character"]):
                     raise RuntimeError("character died")
                 self.wakeups.request(WakeupCause("step_ready", feedback[:250]))
                 try:

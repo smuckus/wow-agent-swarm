@@ -6,7 +6,7 @@ from wowswarm.client.client import HeadlessClient
 from wowswarm.client.items import PLAYER_INVENTORY_FIELD
 from wowswarm.client.objects import F, Position, WorldObject
 from wowswarm.config import ServerSettings
-from wowswarm.player import PlayerAPI
+from wowswarm.player import PlayerAPI, character_alive
 
 
 def test_player_snapshot_and_events_are_detached_from_client_state():
@@ -214,6 +214,47 @@ def test_player_recover_uses_spirit_healer_when_corpse_is_unavailable():
         result = await player.recover()
         assert result == {"result": "resurrected", "source": "spirit_healer"}
         assert calls == [32]
+
+    asyncio.run(scenario())
+
+
+def test_player_recover_treats_a_ghost_with_health_as_dead():
+    async def scenario():
+        state = {"alive": True, "dead": True, "ghost": True}
+        calls = []
+        player = PlayerAPI.__new__(PlayerAPI)
+
+        def snapshot():
+            return {
+                "character": {
+                    "alive": state["alive"],
+                    "dead": state["dead"],
+                    "ghost": state["ghost"],
+                    "map_id": 0,
+                },
+                "corpse": None,
+                "nearby": [{"guid": "0x20", "npc_flags": 0x20}],
+            }
+
+        async def release_spirit():
+            raise AssertionError("an existing ghost should not release again")
+
+        async def spirit_heal(guid):
+            calls.append(guid)
+            state.update(alive=True, dead=False, ghost=False)
+            return {"result": "resurrected", "source": "spirit_healer"}
+
+        player.snapshot = snapshot
+        player.release_spirit = release_spirit
+        player.move_to = lambda *_args, **_kwargs: None
+        player.reclaim_corpse = lambda: None
+        player.spirit_heal = spirit_heal
+
+        assert not character_alive(snapshot()["character"])
+        result = await player.recover()
+        assert result == {"result": "resurrected", "source": "spirit_healer"}
+        assert calls == [32]
+        assert character_alive(snapshot()["character"])
 
     asyncio.run(scenario())
 

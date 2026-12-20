@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
 
 from wowswarm.client.client import ClientError, HeadlessClient
@@ -18,6 +18,16 @@ from wowswarm.client.events import (
 from wowswarm.client.objects import F
 from wowswarm.client.spells import describe_spells
 from wowswarm.roads import DEFAULT_ROAD_VIEW_RADIUS
+
+
+def character_alive(character: Mapping | None) -> bool:
+    """Whether a snapshot describes a living, non-ghost character."""
+    return (
+        isinstance(character, Mapping)
+        and bool(character.get("alive"))
+        and not character.get("ghost")
+        and not character.get("dead")
+    )
 
 
 class PlayerAPI:
@@ -316,7 +326,7 @@ class PlayerAPI:
             raise ValueError("path_segments must be a non-negative integer")
         snapshot = self.snapshot()
         character = snapshot.get("character") or {}
-        if character.get("alive"):
+        if character_alive(character):
             return {"result": "alive"}
         if not character.get("ghost"):
             released = await self.release_spirit()
@@ -327,14 +337,14 @@ class PlayerAPI:
                 await asyncio.sleep(0.05)
                 snapshot = self.snapshot()
                 character = snapshot.get("character") or {}
-                if character.get("alive"):
+                if character_alive(character):
                     return {"result": "alive"}
                 if character.get("ghost"):
                     break
         for _ in range(path_segments):
             snapshot = self.snapshot()
             character = snapshot.get("character") or {}
-            if character.get("alive"):
+            if character_alive(character):
                 return {"result": "alive"}
             corpse = snapshot.get("corpse")
             if not isinstance(corpse, dict) or corpse.get("result") != "found":
@@ -356,7 +366,7 @@ class PlayerAPI:
                 break
         snapshot = self.snapshot()
         character = snapshot.get("character") or {}
-        if character.get("alive"):
+        if character_alive(character):
             return {"result": "alive"}
         healer = next(
             (unit for unit in snapshot.get("nearby", ()) if int(unit.get("npc_flags") or 0) & 0x20),
