@@ -14,8 +14,10 @@ from .plans import (
     WorkStep,
 )
 from .scheduler import Reaction, ReactionScheduler, Skill, SkillContext, SkillResult
+from .telemetry import AgentTelemetry
 
 __all__ = [
+    "AgentTelemetry",
     "PlanBusyError",
     "PlanState",
     "PlannerBudget",

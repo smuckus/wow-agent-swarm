@@ -227,6 +227,52 @@ def run_browser(base, bridge_requests):
                     },
                 ],
             }
+            report["journal"] = [
+                {
+                    "seq": 1,
+                    "t": 101.0,
+                    "kind": "quest_accepted",
+                    "text": "quest accepted: quest_id=790",
+                },
+                {
+                    "seq": 2,
+                    "t": 102.0,
+                    "kind": "chat",
+                    "text": "Mira [say]: Meet me at the gate",
+                },
+            ]
+            report["llm"] = {
+                "active": {
+                    "id": 2,
+                    "kind": "planner",
+                    "model": "qwen2.5:14b",
+                    "status": "streaming",
+                    "text": "Thinking about the next step",
+                    "duration_seconds": 0.4,
+                    "prompt_tokens": 900,
+                    "completion_tokens": 12,
+                    "finish_reason": "",
+                    "error": "",
+                    "started_at": 103.0,
+                    "updated_at": 103.4,
+                },
+                "recent": [
+                    {
+                        "id": 1,
+                        "kind": "planner",
+                        "model": "qwen2.5:14b",
+                        "status": "completed",
+                        "text": '{"action":"talk","target":"Hana\'zua","reason":"ask"}',
+                        "duration_seconds": 1.2,
+                        "prompt_tokens": 800,
+                        "completion_tokens": 18,
+                        "finish_reason": "stop",
+                        "error": "",
+                        "started_at": 100.0,
+                        "updated_at": 101.2,
+                    }
+                ],
+            }
         request = urllib.request.Request(
             base + "/api/telemetry",
             data=json.dumps(report).encode(),
@@ -282,11 +328,29 @@ def run_browser(base, bridge_requests):
             page.locator(".pin.stack").click()
             expect(page.locator("#group-roster button")).to_have_count(40)
             page.locator("#group-search").fill("Synthetic099")
-            page.get_by_role("button", name="Synthetic099", exact=False).click()
+            page.locator("#group-roster button").filter(has_text="Synthetic099").click()
+            page.locator("#close-detail").click()
+            expect(page.locator("#character-list .character-list-item")).to_have_count(101)
+            expect(page.locator("#characters-total")).to_have_text("101")
+            page.locator('#character-list .character-list-item[data-guid="99"]').click()
             expect(page.locator("#detail h2")).to_have_text("Synthetic099")
             expect(page.locator("#inspector-tabs")).to_be_visible()
+            expect(page.locator("#tab-button-agent")).to_have_attribute("aria-selected", "true")
+            expect(page.locator("#tab-agent")).to_be_visible()
+            expect(page.locator("#tab-button-character")).to_have_attribute(
+                "aria-selected", "false"
+            )
+            expect(page.locator("#tab-character")).to_be_hidden()
+            expect(page.locator("#agent-journal .agent-event")).to_have_count(2)
+            expect(page.locator("#agent-journal")).to_contain_text("quest accepted")
+            expect(page.locator("#agent-journal-count")).to_have_text("2")
+            expect(page.locator("#agent-llm .agent-llm-call")).to_have_count(2)
+            expect(page.locator("#agent-llm")).to_contain_text("Thinking about the next step")
+            expect(page.locator("#agent-llm-state")).to_have_text("streaming")
+            page.locator("#tab-button-character").click()
             expect(page.locator("#tab-button-character")).to_have_attribute("aria-selected", "true")
             expect(page.locator("#tab-character")).to_be_visible()
+            expect(page.locator("#tab-agent")).to_be_hidden()
             expect(page.locator("#tab-bags")).to_be_hidden()
             expect(page.locator("#tab-character .metric")).to_have_count(4)
             expect(page.locator("#tab-character .character-figure")).to_contain_text("Warrior")
@@ -431,8 +495,8 @@ def run_browser(base, bridge_requests):
             assert not errors, errors
             print(
                 "Browser checks passed: artwork, map projection, clustering, bounded groups, "
-                "Ctrl+F, off-map search, selection, character pane, tabs, inventory grid, "
-                "icons, tooltips, viewer attach, "
+                "Ctrl+F, off-map search, character list, Agent journal/LLM page, selection, "
+                "character pane, tabs, inventory grid, icons, tooltips, viewer attach, "
                 "zone/subzone, zone map cursor, zoom, mobile, stale state."
             )
         finally:

@@ -2,8 +2,10 @@ import asyncio
 
 import pytest
 
-from wowswarm.evaluation.quest_baseline import TrialTracker, decision
+from wowswarm.evaluation.quest_baseline import AuditedBackend, TrialTracker, decision
 from wowswarm.evaluation.quest_skills import QuestSkills
+from wowswarm.inference import ModelReply
+from wowswarm.runtime import AgentTelemetry
 
 
 def test_decision_validates_bounded_quest_actions():
@@ -96,5 +98,42 @@ def test_turn_in_reuses_an_open_reward_offer_and_honors_reward_choice():
         rewarded = await skill.turn_in(Context(choice=1))
         assert rewarded.status == "done"
         assert actions == [("choose_reward", 16, 790, 1)]
+
+    asyncio.run(scenario())
+
+
+def test_audited_streaming_backend_feeds_runtime_llm_telemetry():
+    async def scenario():
+        records = []
+
+        class Backend:
+            settings = type("Settings", (), {"model": "qwen-test"})()
+
+            async def complete_stream(self, _messages, on_delta, *, max_tokens=None):
+                assert max_tokens == 50
+                on_delta("ready")
+                return ModelReply(
+                    "ready",
+                    model="qwen-test",
+                    usage={"prompt_tokens": 20, "completion_tokens": 2},
+                    finish_reason="stop",
+                )
+
+        telemetry = AgentTelemetry()
+        backend = telemetry.wrap_backend(
+            AuditedBackend(Backend(), lambda kind, **data: records.append({"kind": kind, **data})),
+            kind="planner",
+        )
+        reply = await backend.complete([{"role": "user", "content": "plan"}], max_tokens=50)
+        assert reply.content == "ready"
+        assert len(records) == 1
+        assert records[0]["kind"] == "model_call"
+        assert records[0]["duration_seconds"] >= 0
+        assert records[0]["model"] == "qwen-test"
+        assert records[0]["usage"] == {"prompt_tokens": 20, "completion_tokens": 2}
+        assert records[0]["finish_reason"] == "stop"
+        assert telemetry.llm()["active"] is None
+        assert telemetry.llm()["recent"][0]["model"] == "qwen-test"
+        assert telemetry.llm()["recent"][0]["text"] == "ready"
 
     asyncio.run(scenario())

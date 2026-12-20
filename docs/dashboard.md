@@ -11,8 +11,8 @@ scripts/server compose up -d --build --no-deps dashboard
 ```
 
 The dashboard lists **reporting headless clients**, not every account or character
-in the game database. A future runtime publishes telemetry explicitly through
-`wowswarm.client.telemetry`; entering the world does not start background
+in the game database. An agent runtime publishes telemetry explicitly through
+`wowswarm.runtime.AgentTelemetry`; entering the world does not start background
 reporting. Regular WoW clients do not report; the optional viewer bridge is
 separate from telemetry ingestion.
 
@@ -29,6 +29,11 @@ character in a large group. **Ctrl+F** (or **Cmd+F**) focuses the search, which
 matches name, class, race, GUID, zone, and subzone. Details stay closed until a
 character is selected. Instance maps or missing positions remain searchable and
 are counted as off-map; no outdoor location is invented for them.
+
+A simple scrollable character list stays on the left. It shows every reporting
+character's name, level, zone and reporting state; selecting a row opens that
+character just like selecting a map pin. The list collapses below 900 px, where
+the header search remains available.
 
 ## Map art from your client
 
@@ -61,11 +66,14 @@ approximate city control points. In both modes, there are no external map
 requests, Node/npm packages, frontend build steps, or browser rendering inside
 the container. JavaScript runs in the viewer's browser.
 
-Select a character to open a tabbed inspector: **Character** shows health,
-resources, experience, active quest count and a paper-doll gear pane around a
-class-colored figure; **Bags** shows the backpack and equipped bag grids;
-**Location** shows the zone map with the character's cursor; and **Quests**
-shows the 20-slot quest log.
+Select a character to open a tabbed inspector. The default **Agent** page keeps
+the view intentionally small: it shows the runtime's recent player-visible
+**Journal** and the live **LLM feed**, including the currently streaming call
+and recent completed or failed calls. Other tabs retain the character
+observation tools: **Character** shows health, resources, experience, active
+quest count and a paper-doll gear pane around a class-colored figure; **Bags**
+shows the backpack and equipped bag grids; **Location** shows the zone map with
+the character's cursor; and **Quests** shows the 20-slot quest log.
 Tabs support click and keyboard navigation (arrow keys, Home and End). For
 active quests, the client requests the quest template with the normal
 `CMSG_QUEST_QUERY` packet. **Quests** renders the received objective text and
@@ -133,7 +141,9 @@ most 320 columns, ~55 KB for The Barrens).
   small quest log and observed inventory layout, avoiding delta resynchronization
   after dropped reports/restarts. If long item metadata would exceed 32 KiB, the
   publisher shortens display labels first and keeps slot structure, quality and
-  icon display IDs intact.
+  icon display IDs intact. Runtime reports also carry bounded journal summaries
+  and the active/recent LLM feed; those are compacted before optional inventory
+  details are removed.
 - Reporting uses asynchronous I/O and a 0.5s total timeout. Failures are dropped;
   there is no retry backlog, worker thread, or gameplay dependency on the service.
 - Visible browser tabs poll the cached roster and selected character once per
@@ -160,7 +170,9 @@ data is committed to the repo.
 
 The service makes **no game-server requests**: no SQL, SOAP, forced saves, extra
 in-game messages, or changes to the world's save interval. Browser tabs add work
-only to the dashboard. Game credentials and nearby objects are never reported.
+only to the dashboard. Game credentials, raw packet payloads and non-/say chat
+are never reported; journal summaries may include names involved in the agent's
+player-visible actions.
 
 ## Settings
 
@@ -177,8 +189,28 @@ only to the dashboard. Game credentials and nearby objects are never reported.
 
 Clients running inside the Compose network can use `http://dashboard:8091`.
 If changing the published port, also set the client URL. Clients outside Docker
-need an address they can reach. A runtime must schedule
-`wowswarm.client.telemetry.report_loop` explicitly to publish.
+need an address they can reach. A runtime attaches `AgentTelemetry` to its live
+client and planner backend, then schedules its explicit publish loop:
+
+```python
+import asyncio
+
+from wowswarm.runtime import AgentTelemetry
+
+telemetry = AgentTelemetry().attach(client)
+planner_backend = telemetry.wrap_backend(planner_backend, kind="planner")
+publisher = asyncio.create_task(telemetry.publish_loop(client, settings.dashboard_url))
+```
+
+`PlannerWakeups(..., telemetry=telemetry)` performs the backend wrapping
+automatically. Call `wrap_backend` directly for another runtime model role.
+
+Each report combines the normal character observation with a bounded
+`journal` list and the active/recent `llm` calls from
+`InferenceStreamBackend`. Journal entries contain only player-visible,
+high-signal summaries; raw packet payloads, credentials and non-/say chat are
+excluded. The transport may trim older entries, long text and optional inventory
+details to keep each report under 32 KiB.
 
 Like the other local services, this dashboard assumes a trusted local machine.
 There is no authentication; don't expose its port to an untrusted network.
@@ -188,7 +220,7 @@ The container runs without root privileges, filesystem writes, or writable data 
 
 ```bash
 uv run python -m wowswarm.dashboard
-uv run pytest tests/unit/test_dashboard.py tests/unit/client/test_telemetry.py tests/unit/client/test_items.py -n 0
+uv run pytest tests/unit/test_runtime_telemetry.py tests/unit/test_dashboard.py +  tests/unit/client/test_telemetry.py tests/unit/client/test_items.py -n 0
 ```
 
 These tests use synthetic client state and ephemeral HTTP ports. They never log

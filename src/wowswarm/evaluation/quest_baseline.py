@@ -21,6 +21,7 @@ from wowswarm.inference import (
 )
 from wowswarm.player import PlayerAPI
 from wowswarm.runtime import (
+    AgentTelemetry,
     PlannerContext,
     PlannerWakeup,
     PlannerWakeups,
@@ -212,18 +213,9 @@ class AuditedBackend:
     def __init__(self, backend: ModelBackend, audit) -> None:
         self.backend = backend
         self.audit = audit
+        self.settings = getattr(backend, "settings", None)
 
-    async def complete(self, messages: list[dict], *, max_tokens: int | None = None) -> ModelReply:
-        started = time.monotonic()
-        try:
-            reply = await self.backend.complete(messages, max_tokens=max_tokens)
-        except BaseException as exc:
-            self.audit(
-                "model_call_failed",
-                duration_seconds=round(time.monotonic() - started, 3),
-                error=type(exc).__name__,
-            )
-            raise
+    def _finished(self, started: float, reply: ModelReply) -> ModelReply:
         self.audit(
             "model_call",
             duration_seconds=round(time.monotonic() - started, 3),
@@ -232,6 +224,43 @@ class AuditedBackend:
             finish_reason=reply.finish_reason,
         )
         return reply
+
+    def _failed(self, started: float, exc: BaseException) -> None:
+        self.audit(
+            "model_call_failed",
+            duration_seconds=round(time.monotonic() - started, 3),
+            error=type(exc).__name__,
+        )
+
+    async def complete(self, messages: list[dict], *, max_tokens: int | None = None) -> ModelReply:
+        started = time.monotonic()
+        try:
+            reply = await self.backend.complete(messages, max_tokens=max_tokens)
+        except BaseException as exc:
+            self._failed(started, exc)
+            raise
+        return self._finished(started, reply)
+
+    async def complete_stream(
+        self,
+        messages: list[dict],
+        on_delta=None,
+        *,
+        max_tokens: int | None = None,
+    ) -> ModelReply:
+        started = time.monotonic()
+        try:
+            stream = getattr(self.backend, "complete_stream", None)
+            if callable(stream):
+                reply = await stream(messages, on_delta, max_tokens=max_tokens)
+            else:
+                reply = await self.backend.complete(messages, max_tokens=max_tokens)
+                if on_delta is not None:
+                    on_delta(reply.content)
+        except BaseException as exc:
+            self._failed(started, exc)
+            raise
+        return self._finished(started, reply)
 
 
 class QuestBaseline:
@@ -247,12 +276,14 @@ class QuestBaseline:
         *,
         interrupt_after_accept: bool = False,
         required_rewards: int | None = None,
+        telemetry: AgentTelemetry | None = None,
     ) -> None:
         if required_rewards is not None and required_rewards < 1:
             raise ValueError("required_rewards must be positive")
         self.player = player
         self.goal = goal
         self.required_rewards = required_rewards
+        self.telemetry = telemetry or AgentTelemetry()
         self.state_dir = Path(state_dir).resolve()
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.audit_path = self.state_dir / "decisions.jsonl"
@@ -302,6 +333,7 @@ class QuestBaseline:
             coalesce_for=0,
             min_interval=0,
             retry_after=1.0,
+            telemetry=self.telemetry,
         )
 
     def _audit(self, kind: str, **data) -> None:
@@ -706,6 +738,15 @@ async def run_evaluation(
         client = await _connect(settings, account, password, character, journal)
     else:
         client = await client_factory(journal)
+    telemetry = AgentTelemetry().attach(client)
+    publisher = (
+        asyncio.create_task(
+            telemetry.publish_loop(client, settings.dashboard_url),
+            name="agent-telemetry",
+        )
+        if settings.dashboard_url
+        else None
+    )
     try:
         baseline = QuestBaseline(
             PlayerAPI(client),
@@ -715,6 +756,7 @@ async def run_evaluation(
             goal,
             interrupt_after_accept=interrupt_after_accept,
             required_rewards=required_rewards,
+            telemetry=telemetry,
         )
         try:
             await baseline.run(max_decisions=max_decisions)
@@ -725,6 +767,10 @@ async def run_evaluation(
         _write_json(state / "report.json", report)
         return report
     finally:
+        if publisher is not None:
+            publisher.cancel()
+            await asyncio.gather(publisher, return_exceptions=True)
+        telemetry.detach()
         await client.close()
 
 

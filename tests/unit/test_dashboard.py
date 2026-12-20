@@ -105,6 +105,35 @@ def quest_with_objectives():
     }
 
 
+def runtime_journal():
+    return [
+        {"seq": 1, "t": 100.25, "kind": "chat", "text": "Mira [say]: Meet at the gate"},
+        {"seq": 2, "t": 101.5, "kind": "quest_accepted", "text": "quest accepted: quest_id=790"},
+    ]
+
+
+def runtime_llm():
+    return {
+        "active": None,
+        "recent": [
+            {
+                "id": 3,
+                "kind": "planner",
+                "model": "qwen2.5:14b",
+                "status": "completed",
+                "text": '{"action":"accept","quest":790,"reason":"take the offer"}',
+                "duration_seconds": 1.25,
+                "prompt_tokens": 821,
+                "completion_tokens": 16,
+                "finish_reason": "stop",
+                "error": "",
+                "started_at": 101.0,
+                "updated_at": 102.25,
+            }
+        ],
+    }
+
+
 def test_freshness_expiry_and_capacity_are_bounded_by_receipt_clock(monkeypatch):
     now = [1000.0]
     monkeypatch.setattr("wowswarm.dashboard.server.time.monotonic", lambda: now[0])
@@ -236,6 +265,55 @@ def test_legacy_agent_and_inference_payloads_are_not_retained():
     assert "activity_history" not in detail
     roster = store.read()[0]
     assert "agent" not in roster and "inference" not in roster
+
+
+def test_runtime_journal_and_llm_feed_are_validated_and_only_sent_in_detail():
+    store = Store()
+    character = report()
+    character["journal"] = runtime_journal()
+    character["llm"] = runtime_llm()
+
+    store.put(character)
+
+    detail = store.read("42")
+    assert detail["journal"] == runtime_journal()
+    assert detail["llm"] == runtime_llm()
+    roster = store.read()[0]
+    assert "journal" not in roster and "llm" not in roster
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("journal", [{}]),
+        ("journal", [{"seq": 0, "t": 1.0, "kind": "chat", "text": "bad"}]),
+        ("journal", [{"seq": 1, "t": 1.0, "kind": "chat", "text": "x" * 241}]),
+        ("journal", [{"seq": 1, "t": 1.0, "kind": "chat", "text": "bad"}] * 51),
+        ("llm", {"active": None}),
+        ("llm", {"active": None, "recent": [{"id": 1}]}),
+        (
+            "llm",
+            {
+                "active": None,
+                "recent": [runtime_llm()["recent"][0]] * 5,
+            },
+        ),
+    ],
+)
+def test_invalid_runtime_telemetry_does_not_replace_last_good_state(key, value):
+    store = Store()
+    good = report()
+    good["journal"] = runtime_journal()
+    good["llm"] = runtime_llm()
+    store.put(good)
+    bad = copy.deepcopy(good)
+    bad[key] = value
+
+    with pytest.raises(ValueError):
+        store.put(bad)
+
+    assert store.read("42")["journal"] == runtime_journal()
+    assert store.read("42")["llm"] == runtime_llm()
 
 
 @pytest.mark.parametrize(
