@@ -42,12 +42,17 @@ def questgiver_marker(status: str) -> str:
     return QUESTGIVER_MARKERS.get(status, "none")
 
 
+_SPEAK_TAIL = (
+    r"(?=\s+(?i:inside|in|at|near|outside|by|on|beside|within|between|"
+    r"when|after|before|once|if|and|then|to|from|for)\b|[.,;:]|$)"
+)
+_LOCATION_TAIL = r"(?=\s+(?i:when|after|before|once|if|and|then|to|from|for)\b|,|[.;:]|$)"
+
 _SPEAK_WITH = re.compile(
     r"\b(?i:(?:speak with|speak to|talk to|return to|report to|seek out|find|locate|"
     r"look for|meet)|(?:deliver|take|bring)\s+[^.,;:]+?\s+to)\s+"
     r"(?:(?i:the\s+)?[A-Za-z]+\s+(?i:known as|named)\s+)?"
-    r"([A-Z][A-Za-z'\" -]+?)"
-    r"(?=\s+(?i:inside|in|at|near|outside|by|on|beside|within|between)\b|[.,;:]|$)",
+    r"([A-Z][A-Za-z'\" -]+?)" + _SPEAK_TAIL
 )
 
 _BRING_RECIPIENT = re.compile(
@@ -61,9 +66,15 @@ _NPC_NEEDS_YOU = re.compile(
     r"^\s*([A-Z][A-Za-z'\" .-]+?)\s+(?:(?:needs|wants|asks)\s+you\b|requires\b)"
 )
 
-_RETURN_TO = re.compile(r"\breturn to\s+([A-Z][A-Za-z'\" .-]+?)(?=[.,;:]|$)")
+_RETURN_TO = re.compile(r"\breturn to\s+([A-Z][A-Za-z'\" .-]+?)" + _SPEAK_TAIL)
 
-_QUEST_LOCATION = re.compile(r"\b(?:to|at|near)\s+([A-Z][A-Za-z'\" .-]+?)(?=,|\bthen\b|[.;:]|$)")
+_RETURN_WITH_OBJECT = re.compile(r"\breturn\b[^.,;:]*?\bto\s+([A-Z][A-Za-z'\" .-]+?)" + _SPEAK_TAIL)
+
+_QUEST_LOCATION = re.compile(r"\b(?:to|at|near)\s+([A-Z][A-Za-z'\" .-]+?)" + _LOCATION_TAIL)
+
+_IN_LOCATION = re.compile(r"\b(?i:in|at|near)\s+([A-Z][A-Za-z'\" .-]+?)" + _LOCATION_TAIL)
+
+_NESTED_LOCATION = re.compile(r"\s(?i:in|at|near)\s+[A-Z]")
 
 
 def quest_target_summary(
@@ -136,7 +147,13 @@ def quest_target_summary(
             if match:
                 speak_with.append(match.group(1).strip())
             return_targets.extend(match.strip() for match in _RETURN_TO.findall(part))
-            location_targets.extend(match.strip() for match in _QUEST_LOCATION.findall(part))
+            return_targets.extend(match.strip() for match in _RETURN_WITH_OBJECT.findall(part))
+            speak_with.extend(match.strip() for match in _RETURN_WITH_OBJECT.findall(part))
+            location_targets.extend(match.strip() for match in _IN_LOCATION.findall(part))
+            for name in _QUEST_LOCATION.findall(part):
+                cleaned = name.strip()
+                if cleaned and not _NESTED_LOCATION.search(cleaned):
+                    location_targets.append(cleaned)
     return_targets = list(dict.fromkeys(return_targets))
     location_targets = [
         name
@@ -159,6 +176,16 @@ def quest_target_summary(
                 if not target.get("name"):
                     target["text_name"] = location_targets[0]
     speak_with = list(dict.fromkeys(speak_with))
+    speak_with_locations = []
+    for name in speak_with:
+        pattern = re.compile(
+            rf"\b(?i:{re.escape(name)})\s+(?i:in|at|near)\s+"
+            r"([A-Z][A-Za-z'\" .-]+?)" + _LOCATION_TAIL
+        )
+        for part in [text, *objective_lines]:
+            if part:
+                speak_with_locations.extend(match.strip() for match in pattern.findall(part))
+    speak_with_locations = list(dict.fromkeys(speak_with_locations))
     lowered_text = text.strip().casefold()
     if not speak_with:
         speak_with_role = ""
@@ -166,7 +193,7 @@ def quest_target_summary(
         speak_with_role = "turn_in"
     elif item_targets:
         deliver_now = lowered_text.startswith(("deliver ", "take "))
-        speak_with_role = "objective" if deliver_now else "turn_in"
+        speak_with_role = "objective" if deliver_now and return_targets else "turn_in"
     elif "then return" in lowered_text or "before returning" in lowered_text:
         speak_with_role = "turn_in"
     elif lowered_text.startswith(
@@ -196,6 +223,8 @@ def quest_target_summary(
         "item_targets": item_targets,
         "gameobject_ids": list(dict.fromkeys(item["gameobject_id"] for item in gameobject_targets)),
         "gameobject_targets": gameobject_targets,
+        "location_targets": location_targets,
+        "speak_with_locations": speak_with_locations,
     }
 
 

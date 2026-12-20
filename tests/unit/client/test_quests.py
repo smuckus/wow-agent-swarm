@@ -147,6 +147,49 @@ def test_bring_recipient_before_item_count_is_the_turn_in_target():
     assert located["speak_with"] == ["Zenn Foulhoof"]
 
 
+def test_delivery_target_and_named_location_are_distinguished():
+    delivered = quest_target_summary(
+        {
+            "objective_text": (
+                "Deliver the Scarlet Crusade Documents to Executor Zygand in Brill."
+            ),
+            "objectives": [
+                {
+                    "creature_id": 0,
+                    "kill_count": 0,
+                    "required_item_id": 2885,
+                    "required_item_count": 1,
+                }
+            ],
+        }
+    )
+    assert delivered["speak_with"] == ["Executor Zygand"]
+    assert delivered["speak_with_role"] == "turn_in"
+    assert delivered["location_targets"] == ["Brill"]
+    assert delivered["speak_with_locations"] == ["Brill"]
+
+    returned = quest_target_summary(
+        {
+            "objective_text": (
+                "Kill Meven Korgal, the messenger, at the Crusader camp, then return any "
+                "information you find to Executor Arren."
+            ),
+            "objectives": [
+                {
+                    "creature_id": 0,
+                    "kill_count": 0,
+                    "required_item_id": 2885,
+                    "required_item_count": 1,
+                }
+            ],
+        }
+    )
+    assert returned["speak_with"] == ["Executor Arren"]
+    assert returned["speak_with_role"] == "turn_in"
+    assert returned["location_targets"] == []
+    assert returned["speak_with_locations"] == []
+
+
 def test_questgiver_status_marks_available_yellow_exclamation_on_nearby_objects():
     client = HeadlessClient(ServerSettings(), "test", "test")
     client.position = Position(0, 0, 0)

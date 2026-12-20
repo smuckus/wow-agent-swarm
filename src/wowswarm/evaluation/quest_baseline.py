@@ -149,12 +149,12 @@ Action rules:
   automatically performs the bounded area search. Do not repeat the same scouting
   direction when the target is still unseen.
 - If a needed named target is unseen, prefer search(target) over repeating scout in
-  the same direction.
+  the same direction. If next_objective is travel, follow it to the named area first.
 - Coordinates increase north on x and west on y; quest text is the main source of
   direction when a new objective is unseen."""
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "14"
+BUILTIN_SKILL_REVISION = "15"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -247,6 +247,21 @@ SKILL_SPECS = {
         },
         "expected_effects": ("character moves and observes new ground",),
         "tags": ("movement", "explore"),
+    },
+    "travel": {
+        "description": (
+            "Travel to a named town or area using known routes and the road network. "
+            "After arriving, use goto/search for a specific unseen NPC."
+        ),
+        "input_schema": {
+            "destination": {
+                "type": "string",
+                "required": True,
+                "description": "Named place or area.",
+            }
+        },
+        "expected_effects": ("character travels to the named destination",),
+        "tags": ("movement", "explore", "travel"),
     },
     "fight": {
         "description": (
@@ -375,6 +390,7 @@ SKILL_SPECS = {
 }
 GAME_ACTIONS = (
     "move_to",
+    "travel_to",
     "talk_to",
     "quest_info",
     "accept_quest",
@@ -893,6 +909,23 @@ class QuestBaseline:
                 else set()
             )
             known = [name for name in names if name.casefold() in known_keys]
+            if not known:
+                character_location = (snapshot.get("character") or {}).get("location") or {}
+                current_locations = {
+                    str(character_location.get(key) or "").casefold()
+                    for key in ("zone", "subzone")
+                    if str(character_location.get(key) or "").strip()
+                }
+                for place in targets.get("speak_with_locations") or []:
+                    location = str(place or "").strip()
+                    key = location.casefold()
+                    if not location or key in current_locations or key in known_keys:
+                        continue
+                    return {
+                        "skill": "travel",
+                        "inputs": {"destination": location},
+                        "quest": quest,
+                    }
             if require_known and not known:
                 return None
             target_name = known[0] if known else names[0]

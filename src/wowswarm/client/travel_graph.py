@@ -1626,8 +1626,6 @@ class TravelKnowledgeMixin:
         if policy not in {"fastest", "cheapest"}:
             return {"result": "failed", "reason": "invalid_policy", "policy": policy}
         places, matching_connections = self._travel_destination_matches(query)
-        if not places and not matching_connections:
-            return {"result": "unknown_destination", "destination": query}
         if self.map_id is None or self.position is None:
             return {"result": "failed", "reason": "not_in_world"}
         origin_map = int(self.map_id)
@@ -1640,7 +1638,49 @@ class TravelKnowledgeMixin:
             for connection in matching_connections
             if _endpoint_is_full(connection.get("destination"))
         ]
+        resolved_areas = []
         if not full_places and not full_destinations:
+            resolver = getattr(getattr(self, "area_lookup", None), "coordinates_for_name", None)
+            if callable(resolver):
+                names = [query]
+                normalized_names = {_normalize_name(query)}
+                for connection in matching_connections:
+                    destination_ep = connection.get("destination")
+                    name = destination_ep.get("name") if isinstance(destination_ep, dict) else None
+                    if not isinstance(name, str) or not name.strip():
+                        continue
+                    normalized = _normalize_name(name)
+                    if normalized not in normalized_names:
+                        normalized_names.add(normalized)
+                        names.append(name)
+                for name in names:
+                    try:
+                        located = resolver(name, map_id=origin_map)
+                    except (TypeError, ValueError):
+                        located = None
+                    if not isinstance(located, dict):
+                        continue
+                    located_position = _rounded_position(located.get("position"))
+                    located_map = located.get("map_id")
+                    if located_position is None or located_map is None:
+                        continue
+                    area_id = located.get("area_id")
+                    resolved_areas.append(
+                        travel_endpoint(
+                            kind="place",
+                            name=located.get("name") or name,
+                            map_id=located_map,
+                            position=located_position,
+                            area_id=area_id,
+                            place_id=(
+                                f"area:{located_map}:{area_id}" if area_id is not None else None
+                            ),
+                            coordinate_precision="map_pin_xy",
+                        )
+                    )
+        if not places and not matching_connections and not resolved_areas:
+            return {"result": "unknown_destination", "destination": query}
+        if not full_places and not full_destinations and not resolved_areas:
             clues = []
             for connection in matching_connections:
                 clues.append(
@@ -1671,6 +1711,7 @@ class TravelKnowledgeMixin:
                 )
             )
         targets.extend(copy.deepcopy(full_destinations))
+        targets.extend(copy.deepcopy(resolved_areas))
         unique_targets = []
         seen_targets = set()
         for target in targets:

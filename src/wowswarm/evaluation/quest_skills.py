@@ -1104,6 +1104,16 @@ class QuestSkills:
             result.get("reason") or result["result"],
         )
 
+    async def travel(self, ctx) -> SkillResult:
+        destination = str(ctx.inputs["destination"]).strip()
+        result = await ctx.action("travel_to", destination)
+        if result.get("result") == "arrived":
+            mode = result.get("mode")
+            suffix = f" via {mode}" if mode else ""
+            return SkillResult("done", f"arrived at {destination}{suffix}")
+        reason = result.get("reason") or result.get("result") or "travel_failed"
+        return SkillResult("needs_replan", f"could not travel to {destination}: {reason}")
+
     async def goto(self, ctx) -> SkillResult:
         target = ctx.inputs["target"]
         snapshot = ctx.snapshot(radius=RADIUS)

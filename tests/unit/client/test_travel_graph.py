@@ -616,6 +616,37 @@ def test_planner_distinguishes_unknown_partial_visited_and_actual_taxi_knowledge
     assert asyncio.run(player.travel_to("Westfall"))["result"] == "unknown_destination"
     assert client.position == Position(-8854.0, 541.0, 97.0)
 
+    class TerrainLookup:
+        @staticmethod
+        def coordinates_for_name(name, *, map_id=None):
+            if name.casefold() == "westfall" and map_id == 0:
+                return {
+                    "map_id": 0,
+                    "area_id": 40,
+                    "zone_id": 12,
+                    "name": "Westfall",
+                    "position": {"x": -9803.24, "y": 843.58, "z": 0.0},
+                }
+            return None
+
+    client.area_lookup = TerrainLookup()
+    client.road_book = SimpleNamespace(
+        route=lambda *_args: {"found": True, "distance": 1400.0},
+        nearby=lambda *_args: {"nearest": None},
+    )
+    located = player.plan_travel("Westfall")
+    assert located["result"] == "routes"
+    assert located["routes"][0]["mode"] == "road"
+    assert located["routes"][0]["target"]["name"] == "Westfall"
+    assert located["routes"][0]["target"]["coordinate_precision"] == "map_pin_xy"
+    assert located["routes"][0]["target"]["position"] == {
+        "x": -9803.24,
+        "y": 843.58,
+        "z": 0.0,
+    }
+    client.area_lookup = None
+    client.road_book = None
+
     client.travel_knowledge.observe_connection(
         "road:sign:westfall",
         mode="road",

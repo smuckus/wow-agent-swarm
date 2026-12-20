@@ -235,3 +235,65 @@ class AreaLookup:
             "area_id": area.id,
             "source": "terrain",
         }
+
+    def coordinates_for_name(self, name: str, *, map_id: int | None = None) -> dict | None:
+        """Return a representative terrain coordinate for a named area."""
+        wanted = " ".join(str(name or "").replace("_", " ").split()).casefold()
+        if not wanted or not self.areas:
+            return None
+        matches = [
+            area
+            for area in self.areas.values()
+            if area.name.strip().casefold() == wanted
+            and (map_id is None or area.map == int(map_id))
+        ]
+        for area in sorted(matches, key=lambda item: item.id):
+            zone = self.zone_of(area)
+            if zone is None:
+                continue
+            sampled = self.zone_map(area.map, zone.id)
+            if sampled is None:
+                continue
+            bounds = sampled["bounds"]
+            columns = int(sampled["columns"])
+            rows = int(sampled["rows"])
+            width = float(bounds["left"]) - float(bounds["right"])
+            height = float(bounds["top"]) - float(bounds["bottom"])
+            if columns <= 0 or rows <= 0 or width <= 0.0 or height <= 0.0:
+                continue
+            cell_width = width / columns
+            cell_height = height / rows
+            total_x = 0.0
+            total_y = 0.0
+            count = 0
+            offset = 0
+            runs = sampled["cells"]
+            for index in range(0, len(runs), 2):
+                value = int(runs[index])
+                run = int(runs[index + 1])
+                matched = False
+                if value > 0:
+                    entry = sampled["areas"][value - 1]
+                    matched = entry["id"] == area.id or (
+                        area.id == zone.id and entry["zone_id"] == zone.id
+                    )
+                if matched:
+                    for flat in range(offset, offset + run):
+                        row, column = divmod(flat, columns)
+                        total_x += float(bounds["top"]) - (row + 0.5) * cell_height
+                        total_y += float(bounds["left"]) - (column + 0.5) * cell_width
+                        count += 1
+                offset += run
+            if count:
+                return {
+                    "map_id": area.map,
+                    "area_id": area.id,
+                    "zone_id": zone.id,
+                    "name": area.name,
+                    "position": {
+                        "x": round(total_x / count, 2),
+                        "y": round(total_y / count, 2),
+                        "z": 0.0,
+                    },
+                }
+        return None

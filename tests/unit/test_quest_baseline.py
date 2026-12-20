@@ -1349,6 +1349,7 @@ def test_completed_known_quest_turn_in_precedes_other_objectives(tmp_path):
             "guid": "0x1",
             "map_id": 0,
             "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "location": {"zone": "Tirisfal Glades", "subzone": "Deathknell"},
             "level": 3,
             "xp": 0,
             "next_level_xp": 1000,
@@ -2020,6 +2021,118 @@ def test_item_quest_uses_inventory_and_bring_recipient_after_reconnect(tmp_path)
         "inputs": {"quest": 381, "target": "Executor Arren"},
         "quest": 381,
     }
+
+
+def test_completed_delivery_travels_to_named_area_before_finding_npc(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {}
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    quest = {
+        "title": "Vital Intelligence",
+        "objective_text": ("Deliver the Scarlet Crusade Documents to Executor Zygand in Brill."),
+        "details": "Take the road north out of Deathknell and follow the eastern fork.",
+        "objectives": [
+            {
+                "creature_id": 0,
+                "kill_count": 0,
+                "required_item_id": 2885,
+                "required_item_count": 1,
+            }
+        ],
+    }
+    base = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 1849.0, "y": 1580.0, "z": 94.7},
+            "location": {
+                "zone": "Tirisfal Glades",
+                "subzone": "Deathknell",
+            },
+            "level": 5,
+            "xp": 0,
+            "next_level_xp": 2800,
+            "money": 0,
+        },
+        "nearby": [],
+        "quest_log": {383: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "quests": {383: quest},
+        "creature_names": {},
+        "item_names": {2885: "Scarlet Crusade Documents"},
+        "gameobject_names": {},
+        "equipment": [],
+        "inventory": [
+            {
+                "guid": "0x100",
+                "entry": 2885,
+                "count": 1,
+                "name": "Scarlet Crusade Documents",
+            }
+        ],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    planned = baseline._supplement(base)
+    assert planned["next_objective"] == {
+        "skill": "travel",
+        "inputs": {"destination": "Brill"},
+        "quest": 383,
+    }
+
+    in_brill = {
+        **base,
+        "character": {
+            **base["character"],
+            "position": {"x": 2340.0, "y": 363.0, "z": 37.0},
+            "location": {"zone": "Tirisfal Glades", "subzone": "Brill"},
+        },
+    }
+    arrived = baseline._supplement(in_brill)
+    assert arrived["next_objective"] == {
+        "skill": "goto",
+        "inputs": {"target": "Executor Zygand"},
+        "quest": 383,
+    }
+
+    npc = {
+        "guid": "0x1515",
+        "type": "creature",
+        "name": "Executor Zygand",
+        "distance": 3.0,
+        "alive": True,
+        "position": {"x": 2342.0, "y": 363.0, "z": 37.0},
+    }
+    ready = baseline._supplement({**in_brill, "nearby": [npc]})
+    assert ready["next_objective"] == {
+        "skill": "turn_in",
+        "inputs": {"quest": 383, "target": "Executor Zygand"},
+        "quest": 383,
+    }
+
+
+def test_travel_skill_delegates_to_travel_to():
+    calls = []
+
+    class Context:
+        inputs = {"destination": "Brill"}
+
+        @staticmethod
+        async def action(name, *args):
+            calls.append((name, args))
+            return {"result": "arrived", "mode": "road"}
+
+    result = asyncio.run(QuestSkills({}).travel(Context()))
+    assert result.status == "done"
+    assert result.reason == "arrived at Brill via road"
+    assert calls == [("travel_to", ("Brill",))]
 
 
 def test_item_quest_can_source_loot_from_gameobject_containers(tmp_path):

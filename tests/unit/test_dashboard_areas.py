@@ -168,6 +168,24 @@ def test_zone_map_samples_frame_north_up_with_neighbors(tmp_path):
     assert AreaLookup(tmp_path).zone_map(0, 11) is None  # no frame for a subzone
 
 
+def test_coordinates_for_name_finds_sampled_area_centroid(tmp_path):
+    write_areas(tmp_path)
+    write_tile(tmp_path)
+    write_frames(tmp_path)
+    lookup = AreaLookup(tmp_path)
+
+    found = lookup.coordinates_for_name("test_village")
+    assert found is not None
+    assert found["map_id"] == 0
+    assert found["area_id"] == 11
+    assert found["zone_id"] == 10
+    assert found["name"] == "Test Village"
+    assert lookup.locate(0, found["position"])["subzone"] == "Test Village"
+    assert lookup.coordinates_for_name("Test Village", map_id=0) == found
+    assert lookup.coordinates_for_name("Test Village", map_id=1) is None
+    assert lookup.coordinates_for_name("Missing Area") is None
+
+
 def test_zone_map_needs_frame_and_terrain(tmp_path):
     write_areas(tmp_path)
     assert AreaLookup(tmp_path).zone_map(0, 10) is None  # no WorldMapArea.dbc
