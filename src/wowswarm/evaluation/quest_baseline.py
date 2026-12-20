@@ -2182,7 +2182,7 @@ class QuestBaseline:
                     feedback = f"Invalid skill or inputs: {exc}"
                     self._audit("invalid_action", reason=str(exc), response=reply.content)
                     continue
-                snapshot = self.player.snapshot()
+                snapshot = self.player.snapshot(radius=RADIUS)
                 self.tracker.observe(snapshot)
                 next_objective = self._supplement(snapshot).get("next_objective")
                 original_action = ref.name
