@@ -702,6 +702,96 @@ def test_player_recover_returns_server_delay_after_walking_to_corpse():
     asyncio.run(scenario())
 
 
+def test_player_escape_attackers_runs_away_from_an_attacker():
+    async def scenario():
+        state = {"alive": True, "in_combat": True, "x": 0.0, "y": 0.0}
+        calls = []
+        player = PlayerAPI.__new__(PlayerAPI)
+
+        def snapshot(**_options):
+            nearby = []
+            if state["in_combat"]:
+                nearby.append(
+                    {
+                        "guid": "0xF1",
+                        "type": "creature",
+                        "alive": True,
+                        "target": "0x1",
+                        "position": {"x": 10.0, "y": 0.0, "z": 0.0},
+                        "distance": abs(10.0 - state["x"]),
+                    }
+                )
+            return {
+                "character": {
+                    "guid": "0x1",
+                    "alive": state["alive"],
+                    "dead": not state["alive"],
+                    "ghost": False,
+                    "in_combat": state["in_combat"],
+                    "position": {"x": state["x"], "y": state["y"], "z": 0.0},
+                },
+                "nearby": nearby,
+            }
+
+        async def move_to(x, y, z, **kwargs):
+            calls.append((x, y, z, kwargs))
+            state["x"] = x
+            state["y"] = y
+            state["in_combat"] = False
+            return {"result": "arrived"}
+
+        player.snapshot = snapshot
+        player.move_to = move_to
+
+        result = await player.escape_attackers()
+
+        assert result == {"result": "escaped"}
+        assert len(calls) == 1
+        x, y, z, kwargs = calls[0]
+        assert abs(x + 45.0) < 0.01
+        assert abs(y) < 0.01
+        assert z == 0.0
+        assert kwargs == {"max_yards": 45.0}
+
+    asyncio.run(scenario())
+
+
+def test_player_escape_attackers_does_nothing_when_safe():
+    async def scenario():
+        player = PlayerAPI.__new__(PlayerAPI)
+
+        def snapshot(**_options):
+            return {
+                "character": {
+                    "guid": "0x1",
+                    "alive": True,
+                    "dead": False,
+                    "ghost": False,
+                    "in_combat": False,
+                    "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+                },
+                "nearby": [
+                    {
+                        "guid": "0xF1",
+                        "type": "creature",
+                        "alive": True,
+                        "target": "0x2",
+                        "position": {"x": 10.0, "y": 0.0, "z": 0.0},
+                    }
+                ],
+            }
+
+        async def move_to(*_args, **_kwargs):
+            raise AssertionError("no movement should occur out of combat")
+
+        player.snapshot = snapshot
+        player.move_to = move_to
+
+        assert await player.escape_attackers() == {"result": "safe"}
+
+    asyncio.run(scenario())
+
+
 def test_player_snapshot_exposes_the_corpse_marker_without_low_level_trigger_apis():
     client = HeadlessClient(ServerSettings(), "test", "test")
     client.map_id = 0

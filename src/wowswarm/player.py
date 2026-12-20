@@ -517,6 +517,96 @@ class PlayerAPI:
                     return recovered
         return {"result": "failed", "reason": "no_recovery_path"}
 
+    @staticmethod
+    def _attacking_units(snapshot: Mapping) -> list[Mapping]:
+        character = snapshot.get("character") or {}
+        own_guid = str(character.get("guid") or "").casefold()
+        if not own_guid:
+            return []
+        return [
+            unit
+            for unit in snapshot.get("nearby", ()) or ()
+            if isinstance(unit, Mapping)
+            and unit.get("alive", True)
+            and str(unit.get("target") or "").casefold() == own_guid
+        ]
+
+    @classmethod
+    def _retreat_points(
+        cls, character: Mapping, threats: list[Mapping], distance: float
+    ) -> list[tuple[float, float, float]]:
+        origin = cls._valid_position(character.get("position"))
+        if origin is None:
+            return []
+        x, y, z = origin
+        threat_positions = []
+        for unit in threats:
+            position = cls._valid_position(unit.get("position"))
+            if position is not None:
+                threat_positions.append((position[0], position[1]))
+        scored = []
+        for step in range(8):
+            angle = math.radians(step * 45)
+            px = x + distance * math.cos(angle)
+            py = y + distance * math.sin(angle)
+            clearance = (
+                min(math.hypot(px - tx, py - ty) for tx, ty in threat_positions)
+                if threat_positions
+                else 0.0
+            )
+            scored.append((-clearance, angle, px, py))
+        scored.sort(key=lambda row: (row[0], row[1]))
+        points = [(px, py, z) for _, _, px, py in scored]
+        for _, angle, _, _ in scored[:4]:
+            points.append(
+                (
+                    x + distance * 0.45 * math.cos(angle),
+                    y + distance * 0.45 * math.sin(angle),
+                    z,
+                )
+            )
+        return points
+
+    async def escape_attackers(self, *, distance: float = 45.0, path_segments: int = 3) -> dict:
+        """Run clear of immediate attackers after a resurrection or other recovery."""
+        if type(path_segments) is not int or path_segments < 1:
+            raise ValueError("path_segments must be a positive integer")
+        if (
+            not isinstance(distance, (int, float))
+            or isinstance(distance, bool)
+            or not math.isfinite(distance)
+            or distance <= 0
+        ):
+            raise ValueError("distance must be a positive finite number")
+        moved = False
+        for _ in range(path_segments):
+            snapshot = self.snapshot(radius=RECOVERY_OBSERVATION_RADIUS)
+            character = snapshot.get("character") or {}
+            if not character_alive(character):
+                return {"result": "dead"}
+            threats = self._attacking_units(snapshot)
+            if not threats and not character.get("in_combat"):
+                return {"result": "escaped" if moved else "safe"}
+            candidates = self._retreat_points(character, threats, float(distance))
+            if not candidates:
+                break
+            for destination in candidates[:12]:
+                result = await self.move_to(*destination, max_yards=float(distance))
+                if result.get("result") in {"arrived", "partial"}:
+                    moved = True
+                    break
+            else:
+                break
+        snapshot = self.snapshot(radius=RECOVERY_OBSERVATION_RADIUS)
+        character = snapshot.get("character") or {}
+        if not character_alive(character):
+            return {"result": "dead"}
+        if self._attacking_units(snapshot) or character.get("in_combat"):
+            if moved:
+                return {"result": "moved"}
+            return {"result": "failed", "reason": "remained_in_combat"}
+        return {"result": "escaped" if moved else "safe"}
+
     async def release_loot(self) -> dict:
         return await self._client.release_loot()
 
