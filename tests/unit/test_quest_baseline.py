@@ -187,6 +187,109 @@ def test_quest_summary_parses_bring_target_after_paragraph_markup():
     assert blocked is not None and "return NPC" in blocked
 
 
+def test_quest_summary_uses_kill_clauses_not_later_item_counts():
+    quest = {
+        "title": "Graverobbers",
+        "objective_text": (
+            "Kill Rot Hide Graverobbers and Rot Hide Mongrels.  "
+            "$B$BBring 8 Embalming Ichors to Magistrate Sevren in Brill."
+        ),
+        "objectives": [
+            {"creature_id": 1941, "kill_count": 8},
+            {"creature_id": 1675, "kill_count": 5},
+            {"creature_id": 0, "kill_count": 0, "required_item_id": 2834, "required_item_count": 8},
+        ],
+    }
+    snapshot = {
+        "character": {"position": {"x": 2300.0, "y": 250.0, "z": 39.0}},
+        "nearby": [],
+        "creature_names": {},
+        "item_names": {2834: "Embalming Ichor"},
+        "inventory": [],
+    }
+
+    summary = quest_summary(snapshot, quest)
+
+    assert [
+        target.get("name") or target.get("text_name") for target in summary["kill_targets"]
+    ] == ["Rot Hide Graverobber", "Rot Hide Mongrel"]
+    assert summary["item_targets"] == [
+        {"index": 2, "item_id": 2834, "count": 8, "name": "Embalming Ichor"}
+    ]
+
+
+def test_supplement_targets_graverobber_not_embalming_ichor(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {
+        "rot hide graverobber": {
+            "map_id": 0,
+            "type": "creature",
+            "position": {"x": 2448.92, "y": 478.1, "z": 44.56},
+        },
+        "rot hide mongrel": {
+            "map_id": 0,
+            "type": "creature",
+            "position": {"x": 2470.0, "y": 470.0, "z": 44.0},
+        },
+    }
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    baseline._objective_mismatches = 0
+    quest = {
+        "title": "Graverobbers",
+        "objective_text": (
+            "Kill Rot Hide Graverobbers and Rot Hide Mongrels.  "
+            "$B$BBring 8 Embalming Ichors to Magistrate Sevren in Brill."
+        ),
+        "objectives": [
+            {"creature_id": 1941, "kill_count": 8},
+            {"creature_id": 1675, "kill_count": 5},
+            {"creature_id": 0, "kill_count": 0, "required_item_id": 2834, "required_item_count": 8},
+        ],
+        "quest_level": 8,
+    }
+    snapshot = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 2300.0, "y": 250.0, "z": 39.0},
+            "level": 7,
+            "xp": 0,
+            "next_level_xp": 4500,
+            "money": 61,
+            "class": "priest",
+            "health": 137,
+            "max_health": 137,
+        },
+        "nearby": [],
+        "quest_log": {358: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "quests": {358: quest},
+        "creature_names": {},
+        "item_names": {2834: "Embalming Ichor"},
+        "gameobject_names": {},
+        "equipment": [],
+        "inventory": [],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    planned = baseline._supplement(snapshot)
+
+    assert planned["next_objective"] == {
+        "skill": "goto",
+        "inputs": {"target": "Rot Hide Graverobber"},
+        "quest": 358,
+        "remaining": 8,
+        "return_npc": ["Magistrate Sevren"],
+    }
+
+
 def test_trial_metrics_survive_a_process_restart(tmp_path):
     first = TrialTracker(tmp_path)
     assert first.begin() == 1
@@ -2924,6 +3027,19 @@ def test_objective_guard_rejects_unrelated_navigation_targets():
     assert redirected.inputs == {"target": "Ravaged Corpse"}
     assert redirected_reason == "the planned target is not part of the current derived objective"
 
+    item_target = PlannerDecision(
+        "skill",
+        SkillRef("goto", BUILTIN_SKILL_REVISION),
+        {"target": "Putrid Claw"},
+        "travel to the quest item",
+    )
+    item_overridden, item_reason = baseline._enforce_next_objective(
+        snapshot, item_target, objective
+    )
+    assert item_overridden.skill == SkillRef("goto", BUILTIN_SKILL_REVISION)
+    assert item_overridden.inputs == {"target": "Ravaged Corpse"}
+    assert item_reason == "the planned target is not part of the current derived objective"
+
     other_source = PlannerDecision(
         "skill",
         SkillRef("goto", BUILTIN_SKILL_REVISION),
@@ -2943,6 +3059,52 @@ def test_objective_guard_rejects_unrelated_navigation_targets():
         )
         baseline._objective_mismatches = 0
         assert baseline._enforce_next_objective(snapshot, choice, objective) == (choice, None)
+
+
+def test_goto_and_search_reject_quest_item_names():
+    async def scenario():
+        class Context:
+            def __init__(self, target):
+                self.inputs = {"target": target}
+
+            def snapshot(self, **_options):
+                return {
+                    "character": {
+                        "guid": "0x1",
+                        "map_id": 0,
+                        "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+                        "alive": True,
+                    },
+                    "quest_log": {358: {"complete": False, "counts": [0, 0, 0, 0]}},
+                    "quests": {
+                        358: {
+                            "title": "Graverobbers",
+                            "objective_text": "Collect 8 Embalming Ichors.",
+                            "objectives": [
+                                {
+                                    "creature_id": 0,
+                                    "kill_count": 0,
+                                    "required_item_id": 2834,
+                                    "required_item_count": 8,
+                                }
+                            ],
+                        }
+                    },
+                    "item_names": {2834: "Embalming Ichor"},
+                    "creature_names": {},
+                    "gameobject_names": {},
+                    "nearby": [],
+                }
+
+            async def action(self, *_args, **_kwargs):
+                raise AssertionError("item-name navigation must not touch the game")
+
+        for method in ("goto", "search"):
+            result = await getattr(QuestSkills({}), method)(Context("Embalming Ichor"))
+            assert result.status == "needs_replan"
+            assert "is an item" in result.reason
+
+    asyncio.run(scenario())
 
 
 def test_objective_guard_rejects_incomplete_return_npc_as_navigation_target():

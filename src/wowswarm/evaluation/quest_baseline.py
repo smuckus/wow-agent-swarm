@@ -2509,7 +2509,7 @@ class QuestBaseline:
             if not isinstance(state, Mapping) or not isinstance(observed, Mapping):
                 continue
             summary = quest_summary(snapshot, observed, known_names=known)
-            for group in ("kill_targets", "item_targets", "gameobject_targets"):
+            for group in ("kill_targets", "gameobject_targets"):
                 for row in summary.get(group) or ():
                     if not isinstance(row, Mapping):
                         continue

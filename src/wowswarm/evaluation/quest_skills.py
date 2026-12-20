@@ -421,10 +421,10 @@ _ITEM_PHRASE = re.compile(
     r"beside|within|between|when|once|if)\b|[.,;:]|$)"
 )
 
-_NAMED_KILL = re.compile(
-    r"\b(?i:kill|slay|destroy|defeat|eliminate|assassinate)\b\s+(?:the\s+)?"
-    r"([A-Z][A-Za-z' -]+?)"
-    r"(?=,|\s+(?i:at|in|near|outside|inside|and|then|to|from|for|who)\b|[.;:]|$)"
+_KILL_CLAUSE = re.compile(
+    r"\b(?:kill|slay|destroy|defeat|eliminate|assassinate)\b\s+(.+?)(?="
+    r"\.|;|\b(?:bring|collect|gather|return|report|then)\b|$)",
+    re.IGNORECASE,
 )
 
 
@@ -462,10 +462,35 @@ def _singular_phrase(phrase: str) -> str:
     return " ".join([*words[:-1], last[:-1]])
 
 
+def _kill_clauses(text: str) -> list[str]:
+    clauses = []
+    for match in _KILL_CLAUSE.finditer(text):
+        clause = re.sub(r"\s+", " ", match.group(1)).strip(" ,;:.")
+        clause = re.sub(r"\b(?:and|or)\s*$", "", clause, flags=re.IGNORECASE).strip(" ,;:.")
+        if clause:
+            clauses.append(clause)
+    return clauses
+
+
+def _split_kill_names(clause: str) -> list[str]:
+    names = []
+    for part in re.split(r"\s*(?:,|\band\b|\bor\b)\s*", clause, flags=re.IGNORECASE):
+        name = part.strip(" .,;:")
+        name = re.sub(r"^(?:the|a|an)\s+", "", name, flags=re.IGNORECASE)
+        if name and name[0].isupper():
+            names.append(name)
+    return names
+
+
 def _kill_target_phrases(text: str) -> list[tuple[int, str]]:
-    if not re.search(r"\b(?:kill|slay|destroy|defeat|eliminate)\b", text, re.IGNORECASE):
-        return []
-    return [(int(count), phrase.strip()) for count, phrase in _KILL_PHRASE.findall(text)]
+    phrases = []
+    for clause in _kill_clauses(text):
+        numeric = [(int(count), phrase.strip()) for count, phrase in _KILL_PHRASE.findall(clause)]
+        if numeric:
+            phrases.extend(numeric)
+        else:
+            phrases.extend((0, name) for name in _split_kill_names(clause))
+    return phrases
 
 
 def quest_kill_names(observed: Mapping) -> list[str]:
@@ -479,8 +504,8 @@ def quest_kill_names(observed: Mapping) -> list[str]:
     for part in parts:
         if not isinstance(part, str):
             continue
-        for match in _NAMED_KILL.finditer(part):
-            name = " ".join(match.group(1).split()).strip(" .,;:")
+        for _count, phrase in _kill_target_phrases(part):
+            name = _singular_phrase(phrase)
             key = name.casefold()
             if name and key not in seen:
                 seen.add(key)
@@ -947,7 +972,7 @@ def quest_summary(snapshot: dict, observed: Mapping, *, known_names: Mapping | N
             if not isinstance(target, dict) or target.get("name") or index >= len(phrases):
                 continue
             count, phrase = phrases[index]
-            if target.get("count") and count != target["count"]:
+            if target.get("count") and count and count != target["count"]:
                 continue
             match = next(
                 (
@@ -1570,6 +1595,31 @@ def return_npc_guard(
     )
 
 
+def _is_item_target_name(snapshot: Mapping, target: object) -> bool:
+    if not isinstance(target, str) or not target.strip():
+        return False
+    key = " ".join(target.split()).casefold()
+    if re.fullmatch(r"item \d+", key):
+        return True
+    for name in (snapshot.get("item_names") or {}).values():
+        if isinstance(name, str) and " ".join(name.split()).casefold() == key:
+            return True
+    quest_log = snapshot.get("quest_log") or {}
+    quests = snapshot.get("quests") or {}
+    for quest_id in quest_log:
+        observed = quests.get(quest_id)
+        if not isinstance(observed, Mapping):
+            continue
+        for row in quest_summary(snapshot, observed).get("item_targets") or ():
+            if not isinstance(row, Mapping):
+                continue
+            for field_name in ("name", "text_name"):
+                name = row.get(field_name)
+                if isinstance(name, str) and " ".join(name.split()).casefold() == key:
+                    return True
+    return False
+
+
 class QuestSkills:
     def __init__(self, sightings: dict) -> None:
         self.sightings = sightings
@@ -1768,7 +1818,14 @@ class QuestSkills:
         if visible(snapshot, target, alive=False):
             return await self.search(ctx)
         known = self.sightings.get(target.casefold())
-        if not known or known["map_id"] != snapshot["character"]["map_id"]:
+        valid_known = bool(known and known.get("map_id") == snapshot["character"]["map_id"])
+        if not valid_known and _is_item_target_name(snapshot, target):
+            return SkillResult(
+                "needs_replan",
+                f"{target} is an item, not a creature or location; "
+                "target a source creature or container instead",
+            )
+        if not valid_known:
             return await self.search(ctx)
         destination = coordinates(known["position"])
         character_position = (snapshot.get("character") or {}).get("position")
@@ -1839,6 +1896,12 @@ class QuestSkills:
         if unit := matching_visible(snapshot, target_text, alive=True, allow_contested=False):
             return await self._approach(ctx, unit)
         key = target_text.casefold()
+        if _is_item_target_name(snapshot, target_text) and key not in self.sightings:
+            return SkillResult(
+                "needs_replan",
+                f"{target_text} is an item, not a creature or location; "
+                "target a source creature or container instead",
+            )
         search = self._searches.get(key)
         if search is None:
             character = snapshot["character"]
