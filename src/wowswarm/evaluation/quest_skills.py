@@ -346,38 +346,125 @@ _OFFENSIVE_SPELL_HINTS = (
     "fireball",
     "flame shock",
     "frostbolt",
+    "heroic strike",
     "holy fire",
     "immolate",
     "insect swarm",
     "lightning bolt",
     "mind blast",
     "moonfire",
+    "rend",
     "searing pain",
     "shadow bolt",
     "shadow word",
+    "sinister strike",
     "smite",
     "soul fire",
     "starfire",
     "wrath",
 )
 
+_HEALING_SPELL_HINTS = (
+    "holy light",
+    "rejuvenation",
+    "regrowth",
+)
+
+
+def _spell_affordable(snapshot: dict, spell: Mapping) -> bool:
+    if not spell.get("ready"):
+        return False
+    power_type = str(spell.get("power_type") or "mana").casefold()
+    resource = (snapshot.get("character") or {}).get(power_type)
+    cost = int(spell.get("power_cost") or 0)
+    if not isinstance(resource, (int, float)) or isinstance(resource, bool):
+        return True
+    return resource >= cost
+
 
 def offensive_spell(snapshot: dict) -> int | None:
     """Return a ready, affordable damaging spell copied from the spellbook."""
-    mana = (snapshot.get("character") or {}).get("mana")
     for spell in snapshot.get("spellbook", ()):
-        if not isinstance(spell, Mapping) or not spell.get("ready"):
+        if not isinstance(spell, Mapping) or not _spell_affordable(snapshot, spell):
             continue
         name = str(spell.get("name") or "").casefold()
         if not any(hint in name for hint in _OFFENSIVE_SPELL_HINTS):
-            continue
-        cost = int(spell.get("power_cost") or 0)
-        if isinstance(mana, int) and mana < cost:
             continue
         spell_id = spell.get("id")
         if isinstance(spell_id, int) and spell_id > 0:
             return spell_id
     return None
+
+
+def healing_spell(snapshot: dict) -> int | None:
+    """Return a ready, affordable direct healing spell copied from the spellbook."""
+    for spell in snapshot.get("spellbook", ()):
+        if not isinstance(spell, Mapping) or not _spell_affordable(snapshot, spell):
+            continue
+        name = str(spell.get("name") or "").casefold()
+        words = set(name.split())
+        if not ({"heal", "healing"} & words or any(hint in name for hint in _HEALING_SPELL_HINTS)):
+            continue
+        spell_id = spell.get("id")
+        if isinstance(spell_id, int) and spell_id > 0:
+            return spell_id
+    return None
+
+
+COMBAT_ESCAPE_YARDS = 45.0
+
+
+def active_attackers(snapshot: dict) -> list[dict]:
+    """Return living units currently targeting this character."""
+    own_guid = str((snapshot.get("character") or {}).get("guid") or "").casefold()
+    if not own_guid:
+        return []
+    found = {}
+    for unit in snapshot.get("nearby", ()):
+        if not isinstance(unit, Mapping) or unit.get("alive", True) is False:
+            continue
+        if str(unit.get("target") or "").casefold() != own_guid:
+            continue
+        key = str(unit.get("guid") or unit.get("name") or len(found))
+        found.setdefault(key, dict(unit))
+    return list(found.values())
+
+
+def retreat_destination(
+    snapshot: dict, threats: list[dict], target: Mapping | None = None
+) -> tuple[float, float, float] | None:
+    """Choose a nearby point with the widest clearance from active threats."""
+    position = (snapshot.get("character") or {}).get("position")
+    if not isinstance(position, Mapping):
+        return None
+    try:
+        x, y, z = (
+            float(position["x"]),
+            float(position["y"]),
+            float(position.get("z") or 0.0),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+    threat_positions = []
+    for unit in [*threats, *([target] if isinstance(target, Mapping) else [])]:
+        other = unit.get("position") if isinstance(unit, Mapping) else None
+        if not isinstance(other, Mapping):
+            continue
+        try:
+            threat_positions.append((float(other["x"]), float(other["y"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+    if not threat_positions:
+        return None
+    best = None
+    for step in range(8):
+        angle = math.radians(step * 45)
+        px = x + COMBAT_ESCAPE_YARDS * math.cos(angle)
+        py = y + COMBAT_ESCAPE_YARDS * math.sin(angle)
+        clearance = min(math.hypot(px - tx, py - ty) for tx, ty in threat_positions)
+        if best is None or clearance > best[0]:
+            best = (clearance, (px, py, z))
+    return best[1] if best is not None else None
 
 
 _SERVICE_FLAGS = (
@@ -1299,6 +1386,39 @@ class QuestSkills:
     async def read(self, ctx) -> SkillResult:
         return action_result(await ctx.action("quest_info", ctx.inputs["quest"]), "read")
 
+    async def _disengage(self, ctx, snapshot: dict, target_name: str) -> SkillResult:
+        for _ in range(2):
+            character = snapshot.get("character") or {}
+            if not character.get("alive"):
+                break
+            threats = active_attackers(snapshot)
+            if not character.get("in_combat") and not threats:
+                break
+            target = next(
+                (
+                    unit
+                    for unit in snapshot.get("nearby", ())
+                    if isinstance(unit, Mapping)
+                    and str(unit.get("name") or "").casefold() == target_name.casefold()
+                ),
+                None,
+            )
+            destination = retreat_destination(snapshot, threats, target)
+            if destination is None:
+                break
+            moved = await ctx.action("move_to", *destination, max_yards=COMBAT_ESCAPE_YARDS)
+            snapshot = ctx.snapshot(radius=RADIUS)
+            if moved.get("result") not in {"arrived", "partial"}:
+                break
+        if (snapshot.get("character") or {}).get("alive"):
+            await ctx.action("stop_attack")
+        character = snapshot.get("character") or {}
+        return SkillResult(
+            "needs_replan",
+            f"retreated from {target_name} at "
+            f"{int(character.get('health') or 0)}/{int(character.get('max_health') or 0)} health",
+        )
+
     async def fight(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
         target = matching_visible(snapshot, ctx.inputs["target"], alive=True, allow_contested=False)
@@ -1317,11 +1437,21 @@ class QuestSkills:
                 )
             return SkillResult("needs_replan", "living fight target is not visible")
         guid = int(target["guid"], 16)
-        spell = ctx.inputs.get("spell")
-        if spell is not None and not any(
-            entry["id"] == spell for entry in ctx.snapshot()["spellbook"]
+        requested_spell = ctx.inputs.get("spell")
+        if requested_spell is not None and not any(
+            entry.get("id") == requested_spell for entry in ctx.snapshot()["spellbook"]
         ):
             return SkillResult("needs_replan", "requested spell is not in the spellbook")
+        character = snapshot.get("character") or {}
+        health = int(character.get("health") or 0)
+        max_health = int(character.get("max_health") or 0)
+        if max_health > 0 and health < max_health * 0.35:
+            if character.get("in_combat"):
+                return await self._disengage(ctx, snapshot, ctx.inputs["target"])
+            return SkillResult(
+                "needs_replan",
+                f"health is {health}/{max_health}; rest before starting another fight",
+            )
         moved = await self._approach(ctx, target, distance=3)
         if moved.status != "done":
             return moved
@@ -1331,21 +1461,49 @@ class QuestSkills:
             return action_result(attack, "started")
         async with asyncio.timeout(90):
             while True:
-                snapshot = ctx.snapshot()
+                snapshot = ctx.snapshot(radius=RADIUS)
                 unit = visible(snapshot, target["guid"])
-                if not snapshot["character"]["alive"]:
+                character = snapshot.get("character") or {}
+                if not character.get("alive"):
                     return SkillResult("needs_replan", "character died in combat")
                 if unit is None:
                     return SkillResult("needs_replan", "fight target left observation range")
                 if not unit["alive"]:
                     return SkillResult("done", f"defeated {target.get('name', target['guid'])}")
+                health = int(character.get("health") or 0)
+                max_health = int(character.get("max_health") or 0)
+                health_ratio = health / max_health if max_health > 0 else 1.0
+                target_health = int(unit.get("health") or 0)
+                target_max_health = int(unit.get("max_health") or 0)
+                target_ratio = target_health / target_max_health if target_max_health > 0 else 1.0
+                attackers = active_attackers(snapshot)
+                if (
+                    (len(attackers) >= 3 and health_ratio <= 0.75)
+                    or (len(attackers) >= 2 and health_ratio <= 0.60)
+                    or (health_ratio <= 0.35 and target_ratio > 0.15)
+                ):
+                    return await self._disengage(
+                        ctx, snapshot, str(target.get("name") or ctx.inputs["target"])
+                    )
                 if unit["distance"] > 4:
                     moved = await self._approach(ctx, unit, distance=3)
                     if moved.status != "done":
                         return moved
                 await ctx.action("face", guid)
+                if len(attackers) <= 1 and health_ratio <= 0.60:
+                    heal = healing_spell(snapshot)
+                    if heal is not None:
+                        healed = await ctx.action("cast", heal)
+                        if healed.get("result") in {"started", "launched", "sent"}:
+                            await asyncio.sleep(0.3)
+                            continue
+                spell = (
+                    requested_spell if requested_spell is not None else offensive_spell(snapshot)
+                )
                 if spell is not None and any(
-                    entry["id"] == spell and entry["ready"] for entry in snapshot["spellbook"]
+                    entry.get("id") == spell and _spell_affordable(snapshot, entry)
+                    for entry in snapshot.get("spellbook", ())
+                    if isinstance(entry, Mapping)
                 ):
                     await ctx.action("cast", spell, guid)
                 await asyncio.sleep(0.3)
@@ -1554,7 +1712,7 @@ class QuestSkills:
         return action_result(result, "started")
 
     async def rest(self, ctx) -> SkillResult:
-        deadline = time.monotonic() + 35.0
+        deadline = time.monotonic() + 60.0
         while time.monotonic() < deadline:
             snapshot = ctx.snapshot(radius=RADIUS)
             character = snapshot.get("character") or {}
@@ -1579,14 +1737,10 @@ class QuestSkills:
             )
             if not food_active:
                 item = healing_consumable(snapshot)
-                if item is None:
-                    return SkillResult(
-                        "needs_replan",
-                        f"health is {health}/{max_health} and no healing consumable is carried",
-                    )
-                used = await ctx.action("use_item", int(item["guid"], 16))
-                if used.get("result") not in {"started", "launched"}:
-                    return action_result(used, "started")
+                if item is not None:
+                    used = await ctx.action("use_item", int(item["guid"], 16))
+                    if used.get("result") not in {"started", "launched"}:
+                        return action_result(used, "started")
             await asyncio.sleep(0.5)
         snapshot = ctx.snapshot(radius=RADIUS)
         character = snapshot.get("character") or {}

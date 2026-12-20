@@ -15,6 +15,7 @@ from wowswarm.evaluation.quest_baseline import (
 )
 from wowswarm.evaluation.quest_skills import (
     QuestSkills,
+    healing_spell,
     lootable_visible,
     matching_visible,
     offensive_spell,
@@ -820,6 +821,231 @@ def test_fight_refuses_a_claimed_mob_without_an_uncontested_copy():
         assert result.status == "needs_replan"
         assert "already claimed by another player" in result.reason
         assert actions == []
+
+    asyncio.run(scenario())
+
+
+def test_fight_auto_casts_a_ready_damage_spell_without_planner_input():
+    async def scenario():
+        actions = []
+        attacked = False
+        target_died = False
+
+        class Context:
+            inputs = {"target": "Mindless Zombie"}
+
+            def snapshot(self, **_options):
+                return {
+                    "character": {
+                        "guid": "0x1",
+                        "alive": True,
+                        "health": 100,
+                        "max_health": 100,
+                        "mana": 100,
+                        "in_combat": attacked,
+                        "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+                    },
+                    "spellbook": [
+                        {
+                            "id": 133,
+                            "name": "Fireball",
+                            "power_type": "mana",
+                            "power_cost": 25,
+                            "ready": True,
+                        }
+                    ],
+                    "nearby": [
+                        {
+                            "guid": "0x10",
+                            "name": "Mindless Zombie",
+                            "type": "creature",
+                            "distance": 2.0,
+                            "alive": not target_died,
+                            "health": 0 if target_died else 50,
+                            "max_health": 100,
+                            "position": {"x": 2.0, "y": 0.0, "z": 0.0},
+                        }
+                    ],
+                }
+
+            async def action(self, name, *args, **_kwargs):
+                nonlocal attacked, target_died
+                actions.append((name, args))
+                if name == "face":
+                    return {"result": "sent"}
+                if name == "attack":
+                    attacked = True
+                    return {"result": "started"}
+                if name == "cast":
+                    target_died = True
+                    return {"result": "launched"}
+                raise AssertionError(name)
+
+        result = await QuestSkills({}).fight(Context())
+        assert result.status == "done"
+        assert actions == [
+            ("face", (0x10,)),
+            ("attack", (0x10,)),
+            ("face", (0x10,)),
+            ("cast", (133, 0x10)),
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_fight_heals_when_hurt_by_one_attacker():
+    async def scenario():
+        actions = []
+        attacked = False
+        healed = False
+        target_died = False
+
+        class Context:
+            inputs = {"target": "Mindless Zombie"}
+
+            def snapshot(self, **_options):
+                return {
+                    "character": {
+                        "guid": "0x1",
+                        "alive": True,
+                        "health": 90 if healed else (50 if attacked else 100),
+                        "max_health": 100,
+                        "mana": 100,
+                        "in_combat": attacked,
+                        "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+                    },
+                    "spellbook": [
+                        {
+                            "id": 2050,
+                            "name": "Lesser Heal",
+                            "power_type": "mana",
+                            "power_cost": 30,
+                            "ready": True,
+                        },
+                        {
+                            "id": 585,
+                            "name": "Smite",
+                            "power_type": "mana",
+                            "power_cost": 20,
+                            "ready": True,
+                        },
+                    ],
+                    "nearby": [
+                        {
+                            "guid": "0x10",
+                            "name": "Mindless Zombie",
+                            "type": "creature",
+                            "distance": 2.0,
+                            "alive": not target_died,
+                            "health": 0 if target_died else 60,
+                            "max_health": 100,
+                            "target": "0x1" if attacked else None,
+                            "position": {"x": 2.0, "y": 0.0, "z": 0.0},
+                        }
+                    ],
+                }
+
+            async def action(self, name, *args, **_kwargs):
+                nonlocal attacked, healed, target_died
+                actions.append((name, args))
+                if name == "face":
+                    return {"result": "sent"}
+                if name == "attack":
+                    attacked = True
+                    return {"result": "started"}
+                if name == "cast" and args == (2050,):
+                    healed = True
+                    return {"result": "launched"}
+                if name == "cast" and args == (585, 0x10):
+                    target_died = True
+                    return {"result": "launched"}
+                raise AssertionError((name, args))
+
+        result = await QuestSkills({}).fight(Context())
+        assert result.status == "done"
+        assert ("cast", (2050,)) in actions
+        assert ("cast", (585, 0x10)) in actions
+
+    asyncio.run(scenario())
+
+
+def test_fight_retreats_when_outnumbered_and_low_health():
+    async def scenario():
+        actions = []
+        attacked = False
+        retreated = False
+
+        class Context:
+            inputs = {"target": "Mindless Zombie"}
+
+            def snapshot(self, **_options):
+                if retreated:
+                    character = {
+                        "guid": "0x1",
+                        "alive": True,
+                        "health": 55,
+                        "max_health": 100,
+                        "in_combat": False,
+                        "position": {"x": 45.0, "y": 0.0, "z": 0.0},
+                    }
+                    nearby = []
+                else:
+                    character = {
+                        "guid": "0x1",
+                        "alive": True,
+                        "health": 55 if attacked else 100,
+                        "max_health": 100,
+                        "in_combat": attacked,
+                        "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+                    }
+                    nearby = [
+                        {
+                            "guid": "0x10",
+                            "name": "Mindless Zombie",
+                            "type": "creature",
+                            "distance": 2.0,
+                            "alive": True,
+                            "health": 80,
+                            "max_health": 100,
+                            "target": "0x1" if attacked else None,
+                            "position": {"x": 2.0, "y": 0.0, "z": 0.0},
+                        },
+                        {
+                            "guid": "0x11",
+                            "name": "Mindless Zombie",
+                            "type": "creature",
+                            "distance": 3.0,
+                            "alive": True,
+                            "health": 100,
+                            "max_health": 100,
+                            "target": "0x1" if attacked else None,
+                            "position": {"x": 3.0, "y": 0.0, "z": 0.0},
+                        },
+                    ]
+                return {"character": character, "spellbook": [], "nearby": nearby}
+
+            async def action(self, name, *args, **kwargs):
+                nonlocal attacked, retreated
+                actions.append((name, args, kwargs))
+                if name == "face":
+                    return {"result": "sent"}
+                if name == "attack":
+                    attacked = True
+                    return {"result": "started"}
+                if name == "move_to":
+                    retreated = True
+                    return {"result": "partial"}
+                if name == "stop_attack":
+                    return {"result": "stopped"}
+                raise AssertionError(name)
+
+        result = await QuestSkills({}).fight(Context())
+        assert result.status == "needs_replan"
+        assert "retreated from Mindless Zombie" in result.reason
+        assert [action[0] for action in actions] == ["face", "attack", "move_to", "stop_attack"]
+        move = actions[2]
+        assert move[2]["max_yards"] == 45.0
+        assert move[1][0] < 0.0
 
     asyncio.run(scenario())
 
@@ -2962,6 +3188,40 @@ def test_offensive_spell_uses_only_ready_affordable_spellbook_entries():
     assert offensive_spell(snapshot) is None
 
 
+def test_offensive_and_healing_spells_use_class_resource_types():
+    snapshot = {
+        "character": {"mana": 80, "rage": 0.0, "energy": 40},
+        "spellbook": [
+            {
+                "id": 78,
+                "name": "Heroic Strike",
+                "power_type": "rage",
+                "power_cost": 15,
+                "ready": True,
+            },
+            {
+                "id": 2050,
+                "name": "Lesser Heal",
+                "power_type": "mana",
+                "power_cost": 30,
+                "ready": True,
+            },
+            {
+                "id": 1752,
+                "name": "Sinister Strike",
+                "power_type": "energy",
+                "power_cost": 40,
+                "ready": True,
+            },
+        ],
+    }
+    assert offensive_spell(snapshot) == 1752
+    assert healing_spell(snapshot) == 2050
+    snapshot["character"]["energy"] = 20
+    snapshot["character"]["rage"] = 15.0
+    assert offensive_spell(snapshot) == 78
+
+
 def test_return_npc_guard_blocks_incomplete_item_quest_npc():
     async def scenario():
         class Context:
@@ -3514,6 +3774,39 @@ def test_rest_uses_carried_food_and_waits_for_health():
     asyncio.run(scenario())
 
 
+def test_rest_waits_for_natural_regeneration_without_a_consumable():
+    async def scenario():
+        actions = []
+        readings = iter((40, 85))
+
+        class Context:
+            inputs = {}
+
+            def snapshot(self, **_options):
+                return {
+                    "character": {
+                        "alive": True,
+                        "ghost": False,
+                        "health": next(readings, 85),
+                        "max_health": 100,
+                        "in_combat": False,
+                        "auras": [],
+                    },
+                    "inventory": [],
+                }
+
+            async def action(self, name, *args, **_kwargs):
+                actions.append((name, args))
+                raise AssertionError("natural regeneration should not use an item")
+
+        result = await QuestSkills({}).rest(Context())
+        assert result.status == "done"
+        assert "recovered to 85/100 health" in result.reason
+        assert actions == []
+
+    asyncio.run(scenario())
+
+
 def test_low_health_rest_objective_overrides_combat(tmp_path):
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline.sightings = {}
@@ -3558,6 +3851,10 @@ def test_low_health_rest_objective_overrides_combat(tmp_path):
 
     planned = baseline._supplement(snapshot)
     assert planned["next_objective"] == {"skill": "rest", "inputs": {}}
+    assert baseline._supplement({**snapshot, "inventory": []})["next_objective"] == {
+        "skill": "rest",
+        "inputs": {},
+    }
     plan = PlannerDecision(
         "skill",
         SkillRef("fight", BUILTIN_SKILL_REVISION),

@@ -48,7 +48,6 @@ from .quest_skills import (
     QuestSkills,
     direction_from_text,
     format_objective_targets,
-    healing_consumable,
     likely_source_creatures,
     likely_source_gameobjects,
     lootable_visible,
@@ -399,6 +398,7 @@ GAME_ACTIONS = (
     "choose_reward",
     "face",
     "attack",
+    "stop_attack",
     "cast",
     "loot",
     "loot_item",
@@ -1367,12 +1367,7 @@ class QuestBaseline:
         defer_hard_quests = bool(available_questgivers) or easy_active_quest
         health = int(character.get("health") or 0)
         max_health = int(character.get("max_health") or 0)
-        if (
-            not character.get("in_combat")
-            and max_health > 0
-            and health < max_health * 0.55
-            and healing_consumable(snapshot) is not None
-        ):
+        if not character.get("in_combat") and max_health > 0 and health < max_health * 0.60:
             next_objective = {"skill": "rest", "inputs": {}}
         ready_spell = offensive_spell(snapshot)
         now = time.monotonic()
