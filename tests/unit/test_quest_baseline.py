@@ -1506,6 +1506,67 @@ def test_repeated_off_mesh_scouts_return_to_the_known_quest_hub(tmp_path):
     }
 
 
+def test_missing_return_npc_sighting_uses_a_dense_known_hub(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {
+        "anna": {"position": {"x": 0.0, "y": 0.0, "z": 0.0}, "map_id": 0},
+        "bob": {"position": {"x": 1.0, "y": 0.0, "z": 0.0}, "map_id": 0},
+        "cara": {"position": {"x": 0.0, "y": 1.0, "z": 0.0}, "map_id": 0},
+        "dan": {"position": {"x": 1.0, "y": 1.0, "z": 0.0}, "map_id": 0},
+        "eve": {"position": {"x": 2.0, "y": 0.0, "z": 0.0}, "map_id": 0},
+    }
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    quest = {
+        "title": "Marla's Last Wish",
+        "objective_text": (
+            "Bring Samuel Fipps' Remains to Marla's Grave, then return to Novice Elreth."
+        ),
+        "details": "Samuel Fipps roams at a ruined camp northeast of Deathknell.",
+        "objectives": [
+            {
+                "creature_id": 0x8002B7AA,
+                "kill_count": 1,
+                "required_item_id": 0,
+                "required_item_count": 0,
+            }
+        ],
+    }
+    planned = baseline._supplement(
+        {
+            "character": {
+                "guid": "0x1",
+                "map_id": 0,
+                "position": {"x": 500.0, "y": 500.0, "z": 0.0},
+                "level": 3,
+                "xp": 0,
+                "next_level_xp": 1000,
+                "money": 0,
+            },
+            "nearby": [],
+            "quest_log": {6395: {"complete": False, "counts": [0, 0, 0, 0]}},
+            "quests": {6395: quest},
+            "creature_names": {},
+            "item_names": {},
+            "gameobject_names": {178090: "Marla's Grave"},
+            "equipment": [],
+            "inventory": [],
+            "spellbook": [],
+            "dialog": None,
+        }
+    )
+    assert planned["next_objective"] == {
+        "skill": "goto",
+        "inputs": {"target": "bob", "waypoint": True},
+        "quest": 6395,
+    }
+
+
 def test_objective_guard_overrides_stale_or_repeated_plans():
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline._objective_mismatches = 0

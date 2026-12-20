@@ -911,6 +911,66 @@ class QuestBaseline:
         }
         return isinstance(target, str) and target.casefold() in names
 
+    def _sighting_distance(self, snapshot: dict, name: str | None) -> float | None:
+        if not isinstance(name, str):
+            return None
+        sighting = self.sightings.get(name.casefold())
+        if not isinstance(sighting, Mapping):
+            return None
+        character = snapshot.get("character") or {}
+        if sighting.get("map_id") != character.get("map_id"):
+            return None
+        sighting_position = sighting.get("position")
+        character_position = character.get("position")
+        if not isinstance(sighting_position, Mapping) or not isinstance(
+            character_position, Mapping
+        ):
+            return None
+        try:
+            return math.dist(
+                (
+                    float(character_position["x"]),
+                    float(character_position["y"]),
+                    float(character_position["z"]),
+                ),
+                (
+                    float(sighting_position["x"]),
+                    float(sighting_position["y"]),
+                    float(sighting_position["z"]),
+                ),
+            )
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def _fallback_hub_sighting(self, snapshot: dict) -> str | None:
+        map_id = (snapshot.get("character") or {}).get("map_id")
+        points = []
+        for name, sighting in self.sightings.items():
+            if not isinstance(sighting, Mapping) or sighting.get("map_id") != map_id:
+                continue
+            position = sighting.get("position")
+            if not isinstance(position, Mapping):
+                continue
+            try:
+                points.append((str(name), (float(position["x"]), float(position["y"]))))
+            except (KeyError, TypeError, ValueError):
+                continue
+        if len(points) < 4:
+            return None
+        best = None
+        for name, coords in points:
+            neighbors = sum(
+                1
+                for other_name, other_coords in points
+                if other_name != name and math.dist(coords, other_coords) <= 80.0
+            )
+            rank = (-neighbors, len(name), name)
+            if best is None or rank < best[0]:
+                best = (rank, name, neighbors)
+        if best is None or best[2] < 3:
+            return None
+        return best[1]
+
     def _scout_objective(
         self,
         snapshot: dict,
@@ -923,7 +983,7 @@ class QuestBaseline:
         recovery = getattr(self, "_scout_recovery", None)
         if recovery is None:
             self._scout_recovery = recovery = {}
-        known_hub = next(
+        direct_hub = next(
             (
                 name
                 for name in targets.get("speak_with") or []
@@ -933,13 +993,17 @@ class QuestBaseline:
         )
         extra = {"item": item} if item else {}
         recovering = recovery.get(quest)
-        if recovering and (known_hub is None or recovering.casefold() != known_hub.casefold()):
+        if recovering and self._sighting_distance(snapshot, recovering) is None:
             recovery.pop(quest, None)
             recovering = None
         if recovering is not None:
             visible = matching_visible(snapshot, recovering, alive=True)
-            if visible is not None and float(visible.get("distance", float("inf"))) <= 20:
+            distance = self._sighting_distance(snapshot, recovering)
+            if (visible is not None and float(visible.get("distance", float("inf"))) <= 20) or (
+                distance is not None and distance <= 20
+            ):
                 recovery.pop(quest, None)
+                recovering = None
             else:
                 return {
                     "skill": "goto",
@@ -948,27 +1012,13 @@ class QuestBaseline:
                     **extra,
                 }
 
+        known_hub = direct_hub or recovering
         hub_distance = None
         if known_hub:
-            sighting = self.sightings.get(known_hub.casefold())
-            hub_position = sighting.get("position") if isinstance(sighting, Mapping) else None
-            character_position = (snapshot.get("character") or {}).get("position")
-            if isinstance(hub_position, Mapping) and isinstance(character_position, Mapping):
-                try:
-                    hub_distance = math.dist(
-                        (
-                            float(character_position["x"]),
-                            float(character_position["y"]),
-                            float(character_position["z"]),
-                        ),
-                        (
-                            float(hub_position["x"]),
-                            float(hub_position["y"]),
-                            float(hub_position["z"]),
-                        ),
-                    )
-                except (KeyError, TypeError, ValueError):
-                    hub_distance = None
+            hub_distance = self._sighting_distance(snapshot, known_hub)
+        if known_hub is None:
+            known_hub = self._fallback_hub_sighting(snapshot)
+            hub_distance = self._sighting_distance(snapshot, known_hub)
         if known_hub and hub_distance is not None and hub_distance > 3 * RADIUS:
             recovery[quest] = known_hub
             return {
