@@ -132,8 +132,6 @@ async def accept_quest_by_title(player: PlayerAPI, npc: int, title: str) -> int:
 
 async def finish_quest(player: PlayerAPI, npc: int, quest: int) -> dict:
     turn_in = await player.complete_quest(npc, quest)
-    if turn_in.get("kind") == "request_items":
-        turn_in = await player.request_reward(npc, quest)
     assert turn_in.get("kind") == "offer_reward", turn_in
     reward = await player.choose_reward(npc, quest)
     assert reward["result"] == "rewarded" and reward["quest_id"] == quest, reward

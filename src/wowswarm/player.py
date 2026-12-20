@@ -54,7 +54,6 @@ class PlayerAPI:
             "tracked_resources": client.tracked_resources(),
             "tracked_nodes": client.tracked_nodes(radius),
             "recipes": client.recipes(),
-            "area_triggers": client.nearby_area_triggers(20.0),
             "last_area_trigger_message": deepcopy(client.last_area_trigger_message),
             "transports": client.cached_transports(),
             "transport": transport,
@@ -67,6 +66,7 @@ class PlayerAPI:
             "equipment": client.equipment,
             "buyback": client.buyback,
             "home": deepcopy(client.home),
+            "corpse": client.corpse_summary(),
             "talent_points": client.talent_points(),
             "auction": deepcopy(client.auction_house),
             "flight": deepcopy(client.flight),
@@ -210,9 +210,6 @@ class PlayerAPI:
     async def release_spirit(self) -> dict:
         return await self._client.release_spirit()
 
-    async def corpse_query(self) -> dict:
-        return await self._client.corpse_query()
-
     async def reclaim_corpse(self) -> dict:
         return await self._client.reclaim_corpse()
 
@@ -266,12 +263,6 @@ class PlayerAPI:
 
     async def fish(self, *, timeout: float = 60.0) -> dict:
         return await self._client.fish(timeout=timeout)
-
-    def nearby_area_triggers(self, radius: float = 20.0) -> list[dict]:
-        return self._client.nearby_area_triggers(radius=radius)
-
-    async def enter_area_trigger(self, trigger_id: int) -> dict:
-        return await self._client.enter_area_trigger(trigger_id)
 
     async def transports(self) -> list[dict]:
         return await self._client.observe_transports()
@@ -361,9 +352,6 @@ class PlayerAPI:
 
     async def abandon_quest(self, quest: int) -> dict:
         return await self._client.abandon_quest(quest)
-
-    async def request_reward(self, guid: int, quest: int) -> dict:
-        return await self._client.request_reward(guid, quest)
 
     async def choose_reward(self, guid: int, quest: int, choice: int = 0) -> dict:
         return await self._client.choose_reward(guid, quest, choice)
@@ -546,8 +534,8 @@ class PlayerAPI:
     async def offer_trade_money(self, copper: int) -> dict:
         return await self._client.offer_trade_money(copper)
 
-    async def accept_trade(self, revision: int) -> dict:
-        return await self._client.accept_trade(revision)
+    async def accept_trade(self) -> dict:
+        return await self._client.accept_trade()
 
     async def withdraw_trade_acceptance(self) -> dict:
         return await self._client.withdraw_trade_acceptance()

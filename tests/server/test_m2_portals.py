@@ -194,7 +194,7 @@ def test_stockades_portal_requirement_and_round_trip(
         high_player = PlayerAPI(high)
         assert high_player.snapshot()["character"]["map_id"] == 0
         assert not any(
-            row["trigger"] == ENTRANCE_TRIGGER for row in high_player.nearby_area_triggers(radius=5)
+            row["trigger"] == ENTRANCE_TRIGGER for row in high.nearby_area_triggers(radius=5)
         )
 
         samples: list[dict] = []
@@ -291,7 +291,7 @@ def test_stockades_portal_requirement_and_round_trip(
             before=saveall,
         )
 
-        inside_triggers = high_player.nearby_area_triggers(radius=10)
+        inside_triggers = high.nearby_area_triggers(radius=10)
         assert any(row["trigger"] == EXIT_TRIGGER for row in inside_triggers), inside_triggers
         moved = await monitored(walk_into_trigger(high_player, exit_trigger, destination_map=0))
         assert moved["result"] == "traversed", moved
@@ -349,9 +349,9 @@ def test_stockades_portal_requirement_and_round_trip(
             before_login=lambda name: prepare(name, 10, entrance),
         )
         low_player = PlayerAPI(low)
-        low_near = low_player.nearby_area_triggers(radius=5)
+        low_near = low.nearby_area_triggers(radius=5)
         assert any(row["trigger"] == ENTRANCE_TRIGGER and row["inside"] for row in low_near)
-        denied = await low_player.enter_area_trigger(ENTRANCE_TRIGGER)
+        denied = await low.enter_area_trigger(ENTRANCE_TRIGGER)
         assert denied["result"] == "denied", denied
         assert denied["reason"] == "requirement_not_met"
         assert denied["from_map"] == 0

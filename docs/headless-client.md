@@ -242,8 +242,6 @@ client.quest_log  # this character's active quests
 
 # After satisfying the objectives and approaching the turn-in NPC:
 screen = await client.complete_quest(npc_guid, quest_id)
-if screen.get("kind") == "request_items":
-    screen = await client.request_reward(npc_guid, quest_id)
 if screen.get("kind") == "offer_reward":
     await client.choose_reward(npc_guid, quest_id, choice=0)
 
@@ -261,6 +259,10 @@ The result includes both the server status and a normal-client marker name such
 as `yellow_exclamation`, `gray_question_mark` or `yellow_question_mark`. Once a
 status has been received, `client.nearby()` includes `quest_status` and
 `quest_marker` on that object until the client's observations are reset.
+When a completed quest first returns the required-items screen,
+`complete_quest()` advances that protocol step automatically to the reward
+offer. An incomplete quest remains on the `request_items` screen with
+`completable == "not_completable"`.
 
 `quest_info` only queries IDs already received in a menu or in the character's
 quest log. Its data comes from the same query a real client makes, including
@@ -481,6 +483,13 @@ are removed at teardown.
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 \
   tests/server/test_m2_combat_recovery.py
 ```
+
+When the character becomes a ghost, the client automatically sends
+`MSG_CORPSE_QUERY` and caches the server's corpse marker.
+`PlayerAPI.snapshot()["corpse"]` includes its map and position plus
+`distance_yards` when it is on the current map. `release_spirit()`,
+`reclaim_corpse()` and `spirit_heal()` remain explicit agent choices; querying
+the corpse location is not an agent API step.
 
 ### Phase 1 vendor baseline
 
@@ -963,10 +972,9 @@ with planning after the live connection is verified.
 ### Phase 1 portal and instance-entrance baseline
 
 In 1.12.1, instance entrances and most world portals are area-trigger volumes
-from the local client `AreaTrigger.dbc`. `PlayerAPI.nearby_area_triggers(radius)`
-returns only triggers within that local radius on the character's current map,
-including their circle or oriented-box geometry and whether the character is
-inside. It does not expose destinations or requirements from server tables.
+from the local client `AreaTrigger.dbc`. Those volumes contain only geometry;
+destinations and requirements come from server responses rather than preloaded
+tables.
 
 Normal movement checks those client-known volumes. Crossing from outside to
 inside sends `CMSG_AREATRIGGER` automatically and journals
@@ -977,15 +985,12 @@ knowing a trigger ID or coordinates. The server decides whether an entry
 completes a quest, teleports the character, returns a requirement message or has
 no visible effect.
 
-`PlayerAPI.enter_area_trigger(trigger_id)` requires the character to be inside
-the client-known volume, sends `CMSG_AREATRIGGER`, and waits for either
-`SMSG_AREA_TRIGGER_MESSAGE` or a map transition (`SMSG_NEW_WORLD` or
-`MSG_MOVE_TELEPORT_ACK`). A server denial returns the displayed requirement
-message and is journaled as `area_trigger_denied`; a successful traversal is
-journaled as `portal_traversed` with source and destination maps and positions.
-The client waits for the character to reappear in the new map before reporting
-the traversal. `snapshot()` exposes nearby triggers and the last requirement
-message.
+The low-level `HeadlessClient` retains `nearby_area_triggers()` and
+`enter_area_trigger()` for protocol tests and diagnostics. They are not part of
+`PlayerAPI`, so scripts do not need trigger geometry or IDs. A server denial
+journals `area_trigger_denied`; a successful automatic traversal journals
+`portal_traversed` with source and destination maps and positions. `snapshot()`
+exposes the last server requirement message.
 
 The live baseline starts an under-level character inside the Stormwind
 Stockades entrance trigger (a box volume) and verifies the server denies entry
@@ -1117,8 +1122,7 @@ observed durability and the observed change in money.
 `PlayerAPI.inspect(guid)` requests inspection of a nearby player and exposes
 the server-visible equipment slots. Trade starts with `request_trade(guid)`
 and opens on the recipient with `open_trade()`. The `trade` snapshot shows
-both sides' offers and acceptance state. Use its current revision when calling
-`accept_trade(revision)`. Changes to the offer require a fresh revision and
-acceptance. Offers report that the command was sent. Only the server's
-`trade_completed` event confirms settlement. Slot 6 is the game's
-non-transfer slot.
+both sides' offers and acceptance state. `accept_trade()` validates against the
+client's current revision internally; changing an offer clears prior acceptance.
+Offers report that the command was sent. Only the server's `trade_completed`
+event confirms settlement. Slot 6 is the game's non-transfer slot.

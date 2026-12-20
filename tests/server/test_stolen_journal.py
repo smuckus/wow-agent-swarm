@@ -244,8 +244,6 @@ async def recover_journal(player: PlayerAPI) -> dict:
     grelin = await visible_creature(player, "Grelin Whitebeard")
     guid = int(grelin["guid"], 16)
     turn_in = await player.complete_quest(guid, QUEST)
-    if turn_in.get("kind") == "request_items":
-        turn_in = await player.request_reward(guid, QUEST)
     assert turn_in.get("kind") == "offer_reward", turn_in
     reward = await player.choose_reward(guid, QUEST)
     assert reward["result"] == "rewarded", reward

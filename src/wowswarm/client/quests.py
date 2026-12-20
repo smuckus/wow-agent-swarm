@@ -517,13 +517,25 @@ class QuestMixin:
             return {"result": "accepted", "quest_id": quest}
 
     async def complete_quest(self, guid: int, quest: int) -> dict:
-        """Ask the NPC about turn-in; returns required items or a reward offer."""
+        """Start turn-in and advance past a completed required-items screen."""
         async with self._actions:
             if quest not in self.quest_log:
                 return self._failure("complete_quest", "not_in_log")
-            return await self._dialog_action(
+            turn_in = await self._dialog_action(
                 "complete_quest",
                 packets.CMSG_QUESTGIVER_COMPLETE_QUEST,
+                guid,
+                packets.quest_at(guid, quest),
+                quest,
+            )
+            if (
+                turn_in.get("kind") != "request_items"
+                or turn_in.get("completable") != "completeable"
+            ):
+                return turn_in
+            return await self._dialog_action(
+                "complete_quest",
+                packets.CMSG_QUESTGIVER_REQUEST_REWARD,
                 guid,
                 packets.quest_at(guid, quest),
                 quest,
