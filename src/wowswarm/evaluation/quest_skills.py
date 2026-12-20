@@ -44,12 +44,17 @@ def action_result(result: dict, expected: str) -> SkillResult:
 def _creature_names(snapshot: dict) -> dict[int, str]:
     names: dict[int, str] = {}
     for unit in snapshot.get("nearby", ()):
-        if not isinstance(unit, Mapping):
+        if not isinstance(unit, Mapping) or unit.get("type") != "creature":
             continue
         entry = unit.get("entry")
         name = unit.get("name")
         if isinstance(entry, int) and entry > 0 and isinstance(name, str) and name.strip():
             names.setdefault(entry, name.strip()[:48])
+    gameobjects = {
+        name.casefold()
+        for name in _gameobject_names(snapshot).values()
+        if isinstance(name, str) and name.strip()
+    }
     raw = snapshot.get("creature_names")
     if isinstance(raw, Mapping):
         for entry, name in raw.items():
@@ -57,7 +62,12 @@ def _creature_names(snapshot: dict) -> dict[int, str]:
                 creature_id = int(entry)
             except (TypeError, ValueError):
                 continue
-            if creature_id > 0 and isinstance(name, str) and name.strip():
+            if (
+                creature_id > 0
+                and isinstance(name, str)
+                and name.strip()
+                and name.strip().casefold() not in gameobjects
+            ):
                 names.setdefault(creature_id, name.strip()[:48])
     return names
 
@@ -718,7 +728,11 @@ def likely_source_creatures(
     raw = snapshot.get("creature_names")
     if isinstance(raw, Mapping):
         for name in raw.values():
-            if isinstance(name, str) and name.strip():
+            if (
+                isinstance(name, str)
+                and name.strip()
+                and name.strip().casefold() not in gameobject_names
+            ):
                 candidates.setdefault(name.casefold(), name.strip()[:48])
     if isinstance(known_names, Mapping):
         for name in known_names:

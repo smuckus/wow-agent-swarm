@@ -70,6 +70,8 @@ class PlayerAPI:
                 if isinstance(entry, int) and entry > 0 and isinstance(name, str) and name:
                     creature_names[entry] = name[:48]
         for unit in nearby:
+            if unit.get("type") != "creature":
+                continue
             entry = unit.get("entry")
             name = unit.get("name")
             if isinstance(entry, int) and entry > 0 and isinstance(name, str) and name:

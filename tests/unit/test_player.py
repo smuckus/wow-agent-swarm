@@ -114,6 +114,32 @@ def test_player_snapshot_resolves_observed_objective_creature_names():
     assert client.quests[783]["objectives"][2]["creature_id"] == 0x8002B7AA
 
 
+def test_player_snapshot_keeps_gameobjects_out_of_creature_names():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.guid = 1
+    client.map_id = 0
+    client.position = Position(0, 0, 0)
+    client.objects.objects[2] = WorldObject(
+        2,
+        "creature",
+        {F.OBJECT_ENTRY: 1525},
+        Position(2, 0, 0),
+        name="Rotting Dead",
+    )
+    client.objects.objects[3] = WorldObject(
+        3,
+        "gameobject",
+        {F.OBJECT_ENTRY: 175566},
+        Position(3, 0, 0),
+        name="Gloom Weed",
+    )
+
+    snapshot = PlayerAPI(client).snapshot(radius=10)
+
+    assert snapshot["creature_names"] == {1525: "Rotting Dead"}
+    assert snapshot["gameobject_names"] == {175566: "Gloom Weed"}
+
+
 def test_player_recover_releases_spirit_walks_to_corpse_and_reclaims():
     async def scenario():
         state = {"alive": False, "ghost": False, "corpse_distance": 50.0}

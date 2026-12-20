@@ -3837,7 +3837,9 @@ def test_item_named_like_gameobject_is_looted_instead_of_treated_as_creature(tmp
         "nearby": [],
         "quest_log": {5481: {"complete": False, "counts": [0, 0, 0, 0]}},
         "quests": {5481: quest},
-        "creature_names": {},
+        # Nearby gameobjects can share an item name; never let that leak into
+        # creature candidates and turn a container objective into a fight.
+        "creature_names": {175566: "Gloom Weed"},
         "item_names": {12737: "Gloom Weed"},
         "gameobject_names": {175566: "Gloom Weed"},
         "equipment": [],

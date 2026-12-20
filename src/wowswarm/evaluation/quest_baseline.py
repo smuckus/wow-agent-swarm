@@ -1761,6 +1761,7 @@ class QuestBaseline:
                                 )
                             )
                             is not None
+                            and match.get("type") == "creature"
                         ),
                         None,
                     )
