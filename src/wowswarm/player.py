@@ -21,6 +21,10 @@ from wowswarm.client.spells import describe_spells
 from wowswarm.roads import DEFAULT_ROAD_VIEW_RADIUS
 
 RECOVERY_OBSERVATION_RADIUS = 130.0
+# Spirit Healer resurrection damages equipment and can impose resurrection
+# sickness. Walk to the corpse for normal graveyard runs and reserve the healer
+# for genuinely distant or unavailable corpses.
+CORPSE_PRIORITY_RADIUS = 500.0
 
 
 def character_alive(character: Mapping | None) -> bool:
@@ -450,7 +454,7 @@ class PlayerAPI:
                     safe_target,
                 )
                 prefer_safe_point = corpse_distance >= 80.0 and (
-                    ghost_corpse_distance is None or ghost_corpse_distance > 80.0
+                    ghost_corpse_distance is None or ghost_corpse_distance > CORPSE_PRIORITY_RADIUS
                 )
             except (KeyError, TypeError, ValueError):
                 pass
