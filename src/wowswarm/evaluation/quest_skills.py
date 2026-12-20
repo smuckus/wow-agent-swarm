@@ -117,7 +117,7 @@ def _main_hand_broken(snapshot: Mapping) -> bool:
 
 
 def _repair_funding_candidates(snapshot: Mapping) -> list[dict]:
-    """Provably spare items this character can vendor to pay for a weapon repair."""
+    """Spare or broken items this character can vendor to pay for a weapon repair."""
     if not _main_hand_broken(snapshot):
         return []
     character = snapshot.get("character") or {}
@@ -148,6 +148,44 @@ def _repair_funding_candidates(snapshot: Mapping) -> list[dict]:
             item_id = objective.get("required_item_id")
             if isinstance(item_id, int) and item_id > 0:
                 protected_entries.add(item_id)
+
+    def broken_armor_candidate(item: Mapping, *, priority: int, equipped: bool) -> dict | None:
+        guid = str(item.get("guid") or "").casefold()
+        entry = item.get("entry")
+        if not guid or not isinstance(entry, int) or entry in protected_entries:
+            return None
+        category = str(item.get("category") or "").strip().casefold()
+        subtype = str(item.get("subtype") or "").strip().casefold()
+        if category != "armor" or subtype == "quest":
+            return None
+        slot_name = str(item.get("slot_name") or "").strip().casefold()
+        if equipped and slot_name in {"", "main_hand", "off_hand"}:
+            return None
+        maximum = int(item.get("max_durability") or 0)
+        durability = int(item.get("durability") or 0)
+        broken = bool(item.get("broken")) or (maximum > 0 and durability <= 0)
+        if maximum <= 0 or not broken:
+            return None
+        vendor_copper = vendor_sell_proceeds(item)
+        if vendor_copper <= 0:
+            return None
+        name = str(item.get("name") or "").strip() or f"item {entry}"
+        return {
+            "priority": priority,
+            "guid": guid,
+            "entry": entry,
+            "name": name,
+            "stack_count": 1 if equipped else max(1, int(item.get("count") or 1)),
+            "vendor_copper": vendor_copper,
+            "item_level": int(item.get("item_level") or 0),
+            "liquidation_rank": (100 - REPAIR_SLOT_PRIORITY.get(slot_name, 20) if equipped else 0),
+            "requires_unequip": equipped,
+            "reason": (
+                "broken equipped armor provides no armor and can fund the weapon repair"
+                if equipped
+                else "broken spare armor provides no armor and can fund the weapon repair"
+            ),
+        }
 
     candidates = []
     for item in snapshot.get("inventory", ()) or ():
@@ -190,6 +228,11 @@ def _repair_funding_candidates(snapshot: Mapping) -> list[dict]:
                 }
             )
             continue
+        if category == "armor":
+            candidate = broken_armor_candidate(item, priority=3, equipped=False)
+            if candidate is not None:
+                candidates.append(candidate)
+            continue
         if category != "weapon":
             continue
         broken = bool(item.get("broken")) or (
@@ -222,14 +265,34 @@ def _repair_funding_candidates(snapshot: Mapping) -> list[dict]:
                     "reason": f"weapon skill {required_skill} is not trained",
                 }
             )
-    candidates.sort(
-        key=lambda row: (row["priority"], row["vendor_copper"], row["entry"], row["guid"])
-    )
+    for item in equipment:
+        candidate = broken_armor_candidate(item, priority=4, equipped=True)
+        if candidate is not None:
+            candidates.append(candidate)
+
+    def candidate_order(row: Mapping) -> tuple:
+        if int(row["priority"]) >= 3:
+            return (
+                int(row["priority"]),
+                int(row.get("item_level") or 0),
+                int(row.get("liquidation_rank") or 0),
+                int(row["vendor_copper"]),
+                int(row["entry"]),
+                str(row["guid"]),
+            )
+        return (
+            int(row["priority"]),
+            int(row["vendor_copper"]),
+            int(row["entry"]),
+            str(row["guid"]),
+        )
+
+    candidates.sort(key=candidate_order)
     return candidates
 
 
 def repair_funding_plan(snapshot: Mapping) -> list[dict] | None:
-    """Return the spare items needed to fund a broken main-hand repair, if possible."""
+    """Return the items needed to fund a broken main-hand repair, if possible."""
     if not _main_hand_broken(snapshot):
         return None
     cost = repair_cost_floor(snapshot)
@@ -2253,6 +2316,11 @@ class QuestSkills:
         funding = repair_funding_plan(snapshot) if vendor.get("is_vendor") else None
         if funding:
             for candidate in funding:
+                if candidate.get("requires_unequip"):
+                    unequipped = await ctx.action("unequip_item", int(candidate["guid"], 16))
+                    if unequipped.get("result") != "unequipped":
+                        last_failure = unequipped
+                        break
                 result = await ctx.action(
                     "sell_item",
                     int(candidate["guid"], 16),
@@ -2263,8 +2331,10 @@ class QuestSkills:
                     break
                 funding_sold += int(result.get("count") or candidate["count"])
                 funding_copper += int(result.get("money_received") or 0)
+                if candidate.get("requires_unequip"):
+                    remaining -= 1
         funding_note = (
-            f"sold {funding_sold} spare items for {funding_copper} copper; " if funding_sold else ""
+            f"sold {funding_sold} items for {funding_copper} copper; " if funding_sold else ""
         )
         for item in sorted(damaged, key=repair_priority):
             result = await ctx.action("repair_item", int(item["guid"], 16), vendor_guid)

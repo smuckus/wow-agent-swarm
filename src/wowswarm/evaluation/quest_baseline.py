@@ -563,6 +563,7 @@ GAME_ACTIONS = (
     "loot_money",
     "release_loot",
     "equip_item",
+    "unequip_item",
     "use_item",
     "list_trainer",
     "train_spell",
@@ -1609,7 +1610,7 @@ class QuestBaseline:
             return None
         funding = repair_funding_plan(snapshot)
         funding_note = (
-            "; selling spare items to cover the shortfall"
+            "; selling items to cover the shortfall"
             if isinstance(funding, list) and funding
             else ""
         )

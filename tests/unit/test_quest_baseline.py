@@ -7,6 +7,7 @@ import pytest
 from wowswarm.client import packets
 from wowswarm.evaluation.quest_baseline import (
     BUILTIN_SKILL_REVISION,
+    GAME_ACTIONS,
     AuditedBackend,
     PlannerDecision,
     QuestBaseline,
@@ -570,6 +571,126 @@ def repair_funding_snapshot(money=8):
     }
 
 
+def repair_last_resort_snapshot(money=12):
+    snapshot = repair_funding_snapshot(money)
+    snapshot["equipment"] = [
+        snapshot["equipment"][0],
+        {
+            "slot_name": "legs",
+            "guid": "0x300",
+            "entry": 139,
+            "name": "Brawler's Pants",
+            "category": "Armor",
+            "subtype": "Cloth Armor",
+            "item_level": 1,
+            "quality": "poor",
+            "count": 1,
+            "sell_price": 1,
+            "max_durability": 25,
+            "durability": 0,
+            "broken": True,
+        },
+        {
+            "slot_name": "wrist",
+            "guid": "0x301",
+            "entry": 6060,
+            "name": "Flax Bracers",
+            "category": "Armor",
+            "subtype": "Cloth Armor",
+            "item_level": 5,
+            "quality": "normal",
+            "count": 1,
+            "sell_price": 4,
+            "max_durability": 14,
+            "durability": 0,
+            "broken": True,
+        },
+        {
+            "slot_name": "waist",
+            "guid": "0x302",
+            "entry": 11848,
+            "name": "Flax Belt",
+            "category": "Armor",
+            "subtype": "Cloth Armor",
+            "item_level": 5,
+            "quality": "normal",
+            "count": 1,
+            "sell_price": 5,
+            "max_durability": 14,
+            "durability": 0,
+            "broken": True,
+        },
+        {
+            "slot_name": "chest",
+            "guid": "0x303",
+            "entry": 3270,
+            "name": "Flax Vest",
+            "category": "Armor",
+            "subtype": "Cloth Armor",
+            "item_level": 5,
+            "quality": "normal",
+            "count": 1,
+            "sell_price": 10,
+            "max_durability": 40,
+            "durability": 0,
+            "broken": True,
+        },
+        {
+            "slot_name": "off_hand",
+            "guid": "0x304",
+            "entry": 2362,
+            "name": "Worn Wooden Shield",
+            "category": "Armor",
+            "subtype": "Shield",
+            "item_level": 1,
+            "quality": "poor",
+            "count": 1,
+            "sell_price": 1,
+            "max_durability": 20,
+            "durability": 0,
+            "broken": True,
+        },
+    ]
+    snapshot["inventory"] = [
+        snapshot["inventory"][0],
+        {
+            "guid": "0x305",
+            "entry": 3274,
+            "name": "Flax Boots",
+            "category": "Armor",
+            "subtype": "Cloth Armor",
+            "item_level": 5,
+            "quality": "normal",
+            "count": 1,
+            "sell_price": 7,
+            "max_durability": 20,
+            "durability": 0,
+            "broken": True,
+        },
+    ]
+    return snapshot
+
+
+def test_repair_funding_plan_liquidates_broken_armor_as_last_resort():
+    snapshot = repair_last_resort_snapshot()
+
+    plan = repair_funding_plan(snapshot)
+
+    assert plan is not None
+    assert [
+        (row["name"], row["count"], row["vendor_copper"], row["requires_unequip"]) for row in plan
+    ] == [
+        ("Flax Boots", 1, 1, False),
+        ("Brawler's Pants", 1, 1, True),
+        ("Flax Bracers", 1, 1, True),
+        ("Flax Belt", 1, 1, True),
+    ]
+    assert sum(row["count"] * row["vendor_copper"] for row in plan) == 4
+    assert not any(
+        row["name"] in {"Forsaken Dagger", "Worn Wooden Shield", "Flax Vest"} for row in plan
+    )
+
+
 def test_repair_funding_plan_liquidates_only_safe_spares(tmp_path):
     snapshot = repair_funding_snapshot()
     assert repair_cost_floor(snapshot) == 16
@@ -582,7 +703,7 @@ def test_repair_funding_plan_liquidates_only_safe_spares(tmp_path):
         ("Executor Staff", 1),
     ]
     assert sum(row["count"] * row["vendor_copper"] for row in plan) == 8
-    assert not any(row["name"] in {"Putrid Claw", "Hearthstone"} for row in plan)
+    assert not any(row["name"] in {"Putrid Claw", "Hearthstone", "Flax Boots"} for row in plan)
     assert repair_funding_plan(repair_funding_snapshot(money=4)) is None
 
     affordable = {**snapshot, "character": {**snapshot["character"], "money": 16}}
@@ -604,7 +725,7 @@ def test_repair_funding_plan_liquidates_only_safe_spares(tmp_path):
         "inputs": {"target": "Eliza Callen"},
         "reason": (
             "equipment is damaged; repair it with Eliza Callen; "
-            "selling spare items to cover the shortfall"
+            "selling items to cover the shortfall"
         ),
     }
 
@@ -640,12 +761,72 @@ def test_repair_skill_sells_safe_spares_before_repairing_weapon():
 
         result = await QuestSkills({}).repair(Context())
         assert result.status == "done"
-        assert "sold 7 spare items for 8 copper; repaired 1 items for 16 copper" in result.reason
+        assert "sold 7 items for 8 copper; repaired 1 items for 16 copper" in result.reason
         assert actions == [
             ("sell_item", (0x201, 0x20, 5)),
             ("sell_item", (0x200, 0x20, 1)),
             ("sell_item", (0x202, 0x20, 1)),
             ("repair_item", (0x100, 0x20)),
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_repair_skill_unequips_broken_armor_before_selling_it():
+    assert "unequip_item" in GAME_ACTIONS
+
+    async def scenario():
+        actions = []
+        snapshot = repair_last_resort_snapshot()
+
+        class Context:
+            inputs = {"target": "Eliza Callen"}
+
+            def snapshot(self, **_options):
+                return snapshot
+
+            async def action(self, name, *args, **_kwargs):
+                actions.append((name, args))
+                if name == "unequip_item":
+                    item_guid = args[0]
+                    item = next(
+                        row for row in snapshot["equipment"] if int(row["guid"], 16) == item_guid
+                    )
+                    snapshot["equipment"].remove(item)
+                    snapshot["inventory"].append({**item, "count": 1})
+                    return {"result": "unequipped"}
+                if name == "sell_item":
+                    item_guid, _vendor_guid, count = args
+                    item = next(
+                        row for row in snapshot["inventory"] if int(row["guid"], 16) == item_guid
+                    )
+                    received = vendor_sell_proceeds(item) * count
+                    snapshot["character"]["money"] += received
+                    return {"result": "sold", "count": count, "money_received": received}
+                if name == "repair_item":
+                    if snapshot["character"]["money"] < 16:
+                        return {"result": "failed", "reason": "no_repair_update"}
+                    snapshot["character"]["money"] -= 16
+                    return {"result": "repaired", "money_spent": 16}
+                raise AssertionError(name)
+
+        result = await QuestSkills({}).repair(Context())
+
+        assert result.status == "done"
+        assert (
+            "sold 4 items for 4 copper; partially repaired equipment: "
+            "1 items repaired, 2 still damaged"
+        ) in result.reason
+        assert actions == [
+            ("sell_item", (0x305, 0x20, 1)),
+            ("unequip_item", (0x300,)),
+            ("sell_item", (0x300, 0x20, 1)),
+            ("unequip_item", (0x301,)),
+            ("sell_item", (0x301, 0x20, 1)),
+            ("unequip_item", (0x302,)),
+            ("sell_item", (0x302, 0x20, 1)),
+            ("repair_item", (0x100, 0x20)),
+            ("repair_item", (0x304, 0x20)),
         ]
 
     asyncio.run(scenario())
