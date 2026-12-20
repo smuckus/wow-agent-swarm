@@ -124,7 +124,7 @@ Action rules:
   direction when a new objective is unseen."""
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "5"
+BUILTIN_SKILL_REVISION = "6"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -162,7 +162,8 @@ SKILL_SPECS = {
         "description": (
             "Approach a visible living or previously observed named NPC or creature. If it "
             "has not been observed or only a corpse is in view, perform a bounded area search "
-            "for a living one. Refuses a return-only NPC while its quest still needs objectives."
+            "for a living one, and chase moving targets until within 4 yards. Refuses a "
+            "return-only NPC while its quest still needs objectives."
         ),
         "input_schema": {
             "target": {

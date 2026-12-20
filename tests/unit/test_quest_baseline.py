@@ -251,7 +251,8 @@ def test_search_sweeps_bounded_waypoints_and_finds_an_unseen_target():
         assert first.status == "progress"
         assert len(moves) == 3
         second = await skill.search(context)
-        assert second == SkillResult("done", "found Shadow Priest Sarvis")
+        assert second.status == "done"
+        assert "found Shadow Priest Sarvis; within 4 yards" in second.reason
         assert len(moves) == 5
 
     asyncio.run(scenario())
@@ -343,16 +344,20 @@ def test_goto_skips_a_corpse_and_searches_for_a_living_copy():
             inputs = {"target": "Mindless Zombie"}
 
             def __init__(self, nearby):
-                self.nearby = nearby
+                self.nearby = [dict(unit) for unit in nearby]
+                self.position = {"x": 0.0, "y": 0.0, "z": 0.0}
 
             def snapshot(self, **_options):
+                for unit in self.nearby:
+                    unit["distance"] = abs(unit["position"]["x"] - self.position["x"])
                 return {
-                    "character": {"position": {"x": 0.0, "y": 0.0, "z": 0.0}, "map_id": 0},
+                    "character": {"position": self.position, "map_id": 0},
                     "nearby": self.nearby,
                 }
 
             async def action(self, name, *args):
                 moves.append((name, *args))
+                self.position = {"x": args[0], "y": args[1], "z": args[2]}
                 return {"result": "arrived"}
 
         skill = QuestSkills({})
@@ -399,6 +404,54 @@ def test_goto_searches_after_reaching_a_stale_sighting():
         assert result.status == "progress"
         assert "mindless zombie" not in sightings
         assert len(moves) == 4
+
+    asyncio.run(scenario())
+
+
+def test_goto_chases_a_moving_target_after_reaching_a_sighting():
+    async def scenario():
+        moves = []
+
+        class Context:
+            inputs = {"target": "Mindless Zombie"}
+
+            def __init__(self):
+                self.position = {"x": 0.0, "y": 0.0, "z": 0.0}
+                self.nearby = []
+
+            def snapshot(self, **_options):
+                for unit in self.nearby:
+                    unit["distance"] = abs(unit["position"]["x"] - self.position["x"])
+                return {
+                    "character": {"position": self.position, "map_id": 0},
+                    "nearby": self.nearby,
+                }
+
+            async def action(self, name, *args, **_kwargs):
+                moves.append((name, *args))
+                self.position = {"x": args[0], "y": args[1], "z": args[2]}
+                if len(moves) == 1:
+                    self.nearby = [
+                        {
+                            "guid": "0x10",
+                            "name": "Mindless Zombie",
+                            "type": "creature",
+                            "distance": 15.0,
+                            "alive": True,
+                            "position": {"x": 25.0, "y": 0.0, "z": 0.0},
+                        }
+                    ]
+                return {"result": "arrived"}
+
+        sightings = {
+            "mindless zombie": {
+                "position": {"x": 10.0, "y": 0.0, "z": 0.0},
+                "map_id": 0,
+            }
+        }
+        result = await QuestSkills(sightings).goto(Context())
+        assert result.status == "done"
+        assert [call[1] for call in moves] == [10.0, 25.0]
 
     asyncio.run(scenario())
 
@@ -637,7 +690,7 @@ def test_return_npc_guard_blocks_incomplete_kill_quest_but_allows_speak_quest():
             "guid": "0x10",
             "name": "Shadow Priest Sarvis",
             "type": "creature",
-            "distance": 10.0,
+            "distance": 2.0,
             "position": {"x": 1.0, "y": 2.0, "z": 3.0},
         }
 
@@ -700,7 +753,7 @@ def test_return_npc_guard_blocks_incomplete_kill_quest_but_allows_speak_quest():
         )
         result = await skill.talk(speak_context)
         assert result.status == "done"
-        assert actions == [("move_to", 1.0, 2.0, 3.0), ("talk_to", 16)]
+        assert actions == [("talk_to", 16)]
 
     asyncio.run(scenario())
 

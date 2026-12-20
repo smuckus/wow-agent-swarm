@@ -255,9 +255,47 @@ class QuestSkills:
 
     @staticmethod
     async def _approach(ctx, unit: dict, distance: float = 4) -> SkillResult:
-        if unit["distance"] <= distance:
-            return SkillResult("done")
-        return action_result(await ctx.action("move_to", *coordinates(unit["position"])), "arrived")
+        target_guid = unit.get("guid")
+        target_name = unit.get("name")
+        allow_dead = unit.get("alive") is False
+        for _ in range(3):
+            if unit.get("distance", float("inf")) <= distance:
+                label = unit.get("name") or target_name or target_guid or "target"
+                return SkillResult(
+                    "done",
+                    f"within {distance:g} yards of {label}; "
+                    f"choose an interaction or objective skill",
+                )
+            position = unit.get("position")
+            if not isinstance(position, Mapping):
+                return SkillResult("needs_replan", "target has no observed position")
+            result = await ctx.action("move_to", *coordinates(position))
+            if result["result"] not in {"arrived", "partial"}:
+                return action_result(result, "arrived")
+            snapshot = ctx.snapshot(radius=RADIUS)
+            updated = visible(
+                snapshot,
+                target_guid if isinstance(target_guid, str) and target_guid else str(target_name),
+                alive=None if allow_dead else True,
+            )
+            if updated is None:
+                return SkillResult("needs_replan", "target left observation range")
+            if not allow_dead and updated.get("alive") is False:
+                return SkillResult(
+                    "needs_replan", f"{updated.get('name', target_name or 'target')} is dead"
+                )
+            unit = updated
+        if unit.get("distance", float("inf")) <= distance:
+            label = unit.get("name") or target_name or target_guid or "target"
+            return SkillResult(
+                "done",
+                f"within {distance:g} yards of {label}; choose an interaction or objective skill",
+            )
+        return SkillResult(
+            "needs_replan",
+            f"target is still {float(unit.get('distance', 0.0)):.1f} yards away; "
+            f"use goto/search again",
+        )
 
     async def scout(self, ctx) -> SkillResult:
         current = ctx.snapshot()["character"]
@@ -293,10 +331,11 @@ class QuestSkills:
         if moved["result"] not in {"arrived", "partial"}:
             return SkillResult("needs_replan", moved.get("reason") or moved["result"])
         arrived = ctx.snapshot(radius=RADIUS)
-        if visible(arrived, target, alive=True) is None:
+        unit = visible(arrived, target, alive=True)
+        if unit is None:
             self.sightings.pop(target.casefold(), None)
             return await self.search(ctx)
-        return SkillResult("done", moved.get("reason") or moved["result"])
+        return await self._approach(ctx, unit)
 
     async def search(self, ctx) -> SkillResult:
         target_text = ctx.inputs["target"]
@@ -332,7 +371,13 @@ class QuestSkills:
                 self._searches.pop(key, None)
                 moved = await self._approach(ctx, unit)
                 return (
-                    moved if moved.status != "done" else SkillResult("done", f"found {target_text}")
+                    moved
+                    if moved.status != "done"
+                    else SkillResult(
+                        "done",
+                        f"found {target_text}; within 4 yards; "
+                        f"choose an interaction or objective skill",
+                    )
                 )
             if result.get("result") not in {"arrived", "partial"}:
                 continue
