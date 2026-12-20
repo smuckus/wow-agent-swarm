@@ -1,7 +1,7 @@
 import asyncio
 
 from wowswarm.inference import InferenceUnavailable, ModelReply
-from wowswarm.runtime import PlannerWakeups, WakeupCause
+from wowswarm.runtime import AgentTelemetry, PlannerWakeups, WakeupCause
 
 
 def test_planner_coalesces_a_burst_before_and_during_a_call():
@@ -85,5 +85,44 @@ def test_inference_outage_retries_with_pending_evidence():
             "observation:mail_arrived",
         ]
         assert any(record["kind"] == "planner_unavailable" for record in planner.trace)
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=3))
+
+
+def test_planner_attaches_runtime_inference_telemetry():
+    async def scenario():
+        delivered = asyncio.Event()
+
+        class Backend:
+            async def complete(self, _messages):
+                return ModelReply(
+                    "use the revised plan",
+                    model="qwen-test",
+                    usage={"prompt_tokens": 30, "completion_tokens": 4},
+                )
+
+        async def on_reply(_wakeup, _reply):
+            delivered.set()
+
+        telemetry = AgentTelemetry()
+        planner = PlannerWakeups(
+            Backend(),
+            lambda _: [{"role": "user", "content": "plan"}],
+            on_reply,
+            coalesce_for=0,
+            min_interval=0,
+            telemetry=telemetry,
+        )
+        async with planner:
+            planner.request(WakeupCause("step_blocked"))
+            await delivered.wait()
+
+        calls = telemetry.llm()["recent"]
+        assert len(calls) == 1
+        assert calls[0]["kind"] == "planner"
+        assert calls[0]["model"] == "qwen-test"
+        assert calls[0]["text"] == "use the revised plan"
+        assert calls[0]["prompt_tokens"] == 30
+        assert calls[0]["completion_tokens"] == 4
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=3))

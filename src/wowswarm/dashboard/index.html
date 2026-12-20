@@ -19,6 +19,13 @@
     <div class="connection"><span id="connection" role="status">Connecting…</span><small id="count">0 reporting</small></div>
   </header>
   <main>
+    <aside id="characters-panel" aria-label="Reporting characters">
+      <div class="characters-heading row">
+        <h2>Characters</h2>
+        <span id="characters-total" class="badge">0</span>
+      </div>
+      <nav id="character-list" class="character-list" aria-label="Characters"></nav>
+    </aside>
     <section id="viewport" aria-label="Azeroth map" tabindex="0">
       <div id="stage" aria-hidden="true"></div>
       <div id="pins" aria-label="Character pins"></div>
@@ -41,13 +48,32 @@
       <button id="close-detail" class="close" aria-label="Close character details">×</button>
       <section id="detail" aria-label="Character observation"></section>
       <nav id="inspector-tabs" class="inspector-tabs" role="tablist" aria-label="Character sections">
-        <button id="tab-button-character" class="inspector-tab" type="button" role="tab" aria-selected="true" aria-controls="tab-character" data-tab="character">Character</button>
+        <button id="tab-button-agent" class="inspector-tab" type="button" role="tab" aria-selected="true" aria-controls="tab-agent" data-tab="agent">Agent</button>
+        <button id="tab-button-character" class="inspector-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-character" data-tab="character">Character</button>
         <button id="tab-button-bags" class="inspector-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-bags" data-tab="bags">Bags</button>
         <button id="tab-button-location" class="inspector-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-location" data-tab="location">Location</button>
         <button id="tab-button-quests" class="inspector-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-quests" data-tab="quests">Quests</button>
       </nav>
       <div class="inspector-tab-panels">
-        <section id="tab-character" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-character"></section>
+        <section id="tab-agent" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-agent">
+          <div class="agent-page">
+            <section class="agent-stream" aria-labelledby="agent-journal-heading">
+              <div class="row">
+                <h3 id="agent-journal-heading">Journal</h3>
+                <span id="agent-journal-count" class="badge">0</span>
+              </div>
+              <div id="agent-journal" class="agent-feed" role="log" aria-label="Agent journal"></div>
+            </section>
+            <section class="agent-stream" aria-labelledby="agent-llm-heading">
+              <div class="row">
+                <h3 id="agent-llm-heading">LLM feed</h3>
+                <span id="agent-llm-state" class="badge">idle</span>
+              </div>
+              <div id="agent-llm" class="agent-feed" role="log" aria-label="Streaming LLM feed"></div>
+            </section>
+          </div>
+        </section>
+        <section id="tab-character" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-character" hidden></section>
         <section id="tab-bags" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-bags" hidden>
           <article id="inventory-panel" aria-label="Bags" hidden></article>
         </section>
