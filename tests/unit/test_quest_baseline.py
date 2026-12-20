@@ -1,4 +1,5 @@
 import asyncio
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -10,7 +11,12 @@ from wowswarm.evaluation.quest_baseline import (
     TrialTracker,
     decision,
 )
-from wowswarm.evaluation.quest_skills import QuestSkills, matching_visible, quest_summary
+from wowswarm.evaluation.quest_skills import (
+    QuestSkills,
+    lootable_visible,
+    matching_visible,
+    quest_summary,
+)
 from wowswarm.inference import ModelReply
 from wowswarm.runtime import AgentTelemetry, SkillRef, SkillResult
 
@@ -1189,6 +1195,12 @@ def test_item_quest_guides_source_creatures_loot_and_turn_in(tmp_path):
         "item": "Scavenger Paws",
     }
 
+    baseline.ignored_corpses = {("0x10", 3265): time.monotonic()}
+    skipping = baseline._supplement({**base, "nearby": [corpse]})
+    assert skipping["next_objective"]["skill"] == "goto"
+    assert skipping["next_objective"]["inputs"] == {"target": "Young Scavenger"}
+    baseline.ignored_corpses = {}
+
     baseline.sightings = {}
     exploring = baseline._supplement(base)
     assert exploring["next_objective"] == {
@@ -1269,6 +1281,89 @@ def test_return_npc_guard_blocks_incomplete_item_quest_npc():
         assert "Scavenger Paws x6" in result.reason
 
     asyncio.run(scenario())
+
+
+def test_loot_skips_a_checked_corpse_for_the_same_item():
+    async def scenario():
+        actions = []
+
+        class Context:
+            inputs = {"target": "Young Scavenger", "item": 3265}
+
+            def snapshot(self, **_options):
+                return {
+                    "nearby": [
+                        {
+                            "guid": "0x10",
+                            "name": "Young Scavenger",
+                            "type": "creature",
+                            "distance": 1.0,
+                            "alive": False,
+                            "lootable": True,
+                        },
+                        {
+                            "guid": "0x11",
+                            "name": "Young Scavenger",
+                            "type": "creature",
+                            "distance": 2.0,
+                            "alive": False,
+                            "lootable": True,
+                        },
+                    ]
+                }
+
+            async def action(self, name, *args):
+                actions.append((name, *args))
+                if name == "loot":
+                    return {"result": "opened", "items": [{"slot": 0, "item": 3265}]}
+                if name == "loot_item":
+                    return {"result": "stored"}
+                if name == "release_loot":
+                    return {"result": "released"}
+                raise AssertionError(name)
+
+        skill = QuestSkills({})
+        skill.ignored_corpses[("0x10", 3265)] = time.monotonic()
+        result = await skill.loot(Context())
+        assert result.status == "done"
+        assert actions == [("loot", 17), ("loot_item", 0), ("release_loot",)]
+        assert ("0x11", 3265) in skill.ignored_corpses
+
+        actions.clear()
+        second = await skill.loot(Context())
+        assert second.status == "needs_replan"
+        assert "no unchecked Young Scavenger corpse" in second.reason
+        assert actions == []
+
+    asyncio.run(scenario())
+
+
+def test_lootable_visible_filters_ignored_corpse_for_item():
+    snapshot = {
+        "nearby": [
+            {
+                "guid": "0x10",
+                "name": "Young Scavenger",
+                "distance": 1.0,
+                "alive": False,
+                "lootable": True,
+            },
+            {
+                "guid": "0x11",
+                "name": "Young Scavenger",
+                "distance": 2.0,
+                "alive": False,
+                "lootable": True,
+            },
+        ]
+    }
+    found = lootable_visible(
+        snapshot,
+        "Young Scavenger",
+        ignored={("0x10", 3265)},
+        item_id=3265,
+    )
+    assert found["guid"] == "0x11"
 
 
 def test_audited_streaming_backend_feeds_runtime_llm_telemetry():

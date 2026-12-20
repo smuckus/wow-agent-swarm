@@ -3,6 +3,7 @@
 import asyncio
 import math
 import re
+import time
 from collections.abc import Mapping
 
 from wowswarm.client.quests import (
@@ -389,7 +390,13 @@ def likely_source_creatures(
     return [display for _rank, display in ranked]
 
 
-def lootable_visible(snapshot: dict, name: str) -> dict | None:
+def lootable_visible(
+    snapshot: dict,
+    name: str,
+    *,
+    ignored: set[tuple[str, int]] | None = None,
+    item_id: int | None = None,
+) -> dict | None:
     candidates = set(_singular_candidates(name))
     matches = [
         unit
@@ -398,6 +405,9 @@ def lootable_visible(snapshot: dict, name: str) -> dict | None:
         and unit.get("alive", True) is False
         and unit.get("lootable")
         and str(unit.get("name", "")).casefold() in candidates
+        and not (
+            ignored and item_id is not None and (str(unit.get("guid", "")), item_id) in ignored
+        )
     ]
     if not matches:
         return None
@@ -561,6 +571,7 @@ class QuestSkills:
     def __init__(self, sightings: dict) -> None:
         self.sightings = sightings
         self._searches: dict[str, dict] = {}
+        self.ignored_corpses: dict[tuple[str, int], float] = {}
 
     @staticmethod
     async def _approach(ctx, unit: dict, distance: float = 4) -> SkillResult:
@@ -772,21 +783,45 @@ class QuestSkills:
                 await asyncio.sleep(0.3)
 
     async def loot(self, ctx) -> SkillResult:
-        corpse = visible(ctx.snapshot(radius=RADIUS), ctx.inputs["target"], alive=False)
-        if corpse is None or corpse.get("alive", True):
-            return SkillResult("needs_replan", "loot target is not an observed corpse")
+        snapshot = ctx.snapshot(radius=RADIUS)
+        target = ctx.inputs["target"]
+        item = ctx.inputs["item"]
+        corpse = next(
+            (
+                unit
+                for unit in snapshot.get("nearby", ())
+                if isinstance(unit, Mapping)
+                and target.casefold()
+                in (str(unit.get("name", "")).casefold(), str(unit.get("guid", "")).casefold())
+                and unit.get("alive", True) is False
+                and unit.get("lootable", True)
+                and (str(unit.get("guid", "")), item) not in self.ignored_corpses
+            ),
+            None,
+        )
+        if corpse is None:
+            return SkillResult(
+                "needs_replan",
+                f"no unchecked {target} corpse is visible; use goto/search for another "
+                f"source creature",
+            )
         moved = await self._approach(ctx, corpse)
         if moved.status != "done":
             return moved
+        corpse_guid = str(corpse.get("guid", ""))
         result = await ctx.action("loot", int(corpse["guid"], 16))
         if result["result"] != "opened":
             return action_result(result, "opened")
         try:
-            item = ctx.inputs["item"]
             slot = next((row["slot"] for row in result["items"] if row["item"] == item), None)
             if slot is None:
+                if corpse_guid:
+                    self.ignored_corpses[(corpse_guid, item)] = time.monotonic()
                 return SkillResult("needs_replan", f"item {item} is not in the loot window")
-            return action_result(await ctx.action("loot_item", slot), "stored")
+            stored = await ctx.action("loot_item", slot)
+            if stored.get("result") == "stored" and corpse_guid:
+                self.ignored_corpses[(corpse_guid, item)] = time.monotonic()
+            return action_result(stored, "stored")
         finally:
             await ctx.action("release_loot")
 

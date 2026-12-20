@@ -621,6 +621,7 @@ class QuestBaseline:
         self.recent = self._recent_actions()
         self.described_skill: dict | None = None
         quest_skills = QuestSkills(self.sightings)
+        self.ignored_corpses = quest_skills.ignored_corpses
         implementations = {
             action: self._bind(action, getattr(quest_skills, action)) for action in SKILL_SPECS
         }
@@ -867,6 +868,12 @@ class QuestBaseline:
 
         active_quests = [quest_view(quest, state) for quest, state in snapshot["quest_log"].items()]
         next_objective = None
+        now = time.monotonic()
+        ignored_corpses = getattr(self, "ignored_corpses", {})
+        for key, checked_at in list(ignored_corpses.items()):
+            if now - checked_at >= 300:
+                ignored_corpses.pop(key, None)
+        ignored_corpse_keys = set(ignored_corpses)
         # Incomplete gather/kill objectives take priority over returning to an NPC.
         for quest, state in snapshot["quest_log"].items():
             observed = snapshot["quests"].get(quest)
@@ -913,7 +920,15 @@ class QuestBaseline:
                         (
                             found
                             for source in sources
-                            if (found := lootable_visible(snapshot, source)) is not None
+                            if (
+                                found := lootable_visible(
+                                    snapshot,
+                                    source,
+                                    ignored=ignored_corpse_keys,
+                                    item_id=item["item_id"],
+                                )
+                            )
+                            is not None
                         ),
                         None,
                     )
