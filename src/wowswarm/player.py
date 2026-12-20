@@ -341,6 +341,17 @@ class PlayerAPI:
         except (KeyError, TypeError, ValueError):
             return None
 
+    @staticmethod
+    def _unit_distance(unit: Mapping, character: Mapping) -> float | None:
+        distance = unit.get("distance")
+        if isinstance(distance, (int, float)) and not isinstance(distance, bool):
+            return float(distance)
+        origin = PlayerAPI._valid_position(character.get("position"))
+        target = PlayerAPI._valid_position(unit.get("position"))
+        if origin is None or target is None:
+            return None
+        return math.dist(origin, target)
+
     async def _recover_at_safe_point(self, safe_position: Mapping, *, path_segments: int) -> dict:
         target = self._valid_position(safe_position)
         if target is None:
@@ -351,7 +362,16 @@ class PlayerAPI:
             if character_alive(character):
                 return {"result": "alive"}
             if healer := self._spirit_healer(snapshot):
-                return await self.spirit_heal(int(healer["guid"], 16))
+                distance = self._unit_distance(healer, character)
+                if distance is None or distance <= 4.0:
+                    return await self.spirit_heal(int(healer["guid"], 16))
+                healer_position = self._valid_position(healer.get("position"))
+                if healer_position is None:
+                    return await self.spirit_heal(int(healer["guid"], 16))
+                moved = await self.move_to(*healer_position, max_yards=150.0)
+                if moved.get("result") not in {"arrived", "partial"}:
+                    break
+                continue
             moved = await self.move_to(*target, max_yards=150.0)
             if moved.get("result") not in {"arrived", "partial"}:
                 break
@@ -359,14 +379,17 @@ class PlayerAPI:
         character = snapshot.get("character") or {}
         if character_alive(character):
             return {"result": "alive"}
-        if healer := self._spirit_healer(snapshot):
+        if (healer := self._spirit_healer(snapshot)) and (
+            self._unit_distance(healer, character) is None
+            or self._unit_distance(healer, character) <= 5.0
+        ):
             return await self.spirit_heal(int(healer["guid"], 16))
         return {"result": "failed", "reason": "no_spirit_healer"}
 
     async def recover(
         self,
         *,
-        path_segments: int = 4,
+        path_segments: int = 8,
         safe_position: Mapping | None = None,
     ) -> dict:
         """Release spirit, reclaim the corpse, or fall back to a visible spirit healer."""
@@ -434,8 +457,19 @@ class PlayerAPI:
         character = snapshot.get("character") or {}
         if character_alive(character):
             return {"result": "alive"}
+        corpse = snapshot.get("corpse")
+        if (
+            isinstance(corpse, dict)
+            and corpse.get("result") == "found"
+            and corpse.get("map") == character.get("map_id")
+            and float(corpse.get("distance_yards", float("inf"))) <= 15.0
+        ):
+            reclaimed = await self.reclaim_corpse()
+            if reclaimed.get("result") == "resurrected":
+                return reclaimed
         healer = self._spirit_healer(snapshot)
-        if healer is not None:
+        healer_distance = self._unit_distance(healer, character) if healer is not None else None
+        if healer is not None and (healer_distance is None or healer_distance <= 5.0):
             healed = await self.spirit_heal(int(healer["guid"], 16))
             if healed.get("result") == "resurrected":
                 return healed

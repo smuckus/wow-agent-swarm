@@ -261,18 +261,19 @@ def test_player_recover_treats_a_ghost_with_health_as_dead():
 
 def test_player_recover_uses_safe_spirit_healer_for_a_far_corpse():
     async def scenario():
-        state = {"alive": False, "ghost": True, "at_safe": False}
+        state = {"alive": False, "ghost": True, "x": 500.0}
         calls = []
         player = PlayerAPI.__new__(PlayerAPI)
 
         def snapshot():
+            distance = abs(30.0 - state["x"])
             return {
                 "character": {
                     "alive": state["alive"],
                     "dead": not state["alive"],
                     "ghost": state["ghost"],
                     "map_id": 0,
-                    "position": {"x": 0.0 if state["at_safe"] else 500.0, "y": 0.0, "z": 0.0},
+                    "position": {"x": state["x"], "y": 0.0, "z": 0.0},
                 },
                 "corpse": {
                     "result": "found",
@@ -282,12 +283,23 @@ def test_player_recover_uses_safe_spirit_healer_for_a_far_corpse():
                     "z": 0.0,
                     "distance_yards": 0.0,
                 },
-                "nearby": ([{"guid": "0x20", "npc_flags": 0x20}] if state["at_safe"] else []),
+                "nearby": (
+                    [
+                        {
+                            "guid": "0x20",
+                            "npc_flags": 0x20,
+                            "position": {"x": 30.0, "y": 0.0, "z": 0.0},
+                            "distance": distance,
+                        }
+                    ]
+                    if distance <= 50.0
+                    else []
+                ),
             }
 
         async def move_to(x, y, z, **_kwargs):
             calls.append(("move_to", x, y, z))
-            state["at_safe"] = True
+            state["x"] = x
             return {"result": "arrived"}
 
         async def spirit_heal(guid):
@@ -305,7 +317,61 @@ def test_player_recover_uses_safe_spirit_healer_for_a_far_corpse():
 
         result = await player.recover(safe_position={"x": 0.0, "y": 0.0, "z": 0.0})
         assert result == {"result": "resurrected", "source": "spirit_healer"}
-        assert calls == [("move_to", 0.0, 0.0, 0.0), ("spirit_heal", 32)]
+        assert calls == [
+            ("move_to", 0.0, 0.0, 0.0),
+            ("move_to", 30.0, 0.0, 0.0),
+            ("spirit_heal", 32),
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_player_recover_reclaims_corpse_after_the_last_allowed_leg():
+    async def scenario():
+        state = {"alive": False, "ghost": True, "x": 0.0}
+        calls = []
+        player = PlayerAPI.__new__(PlayerAPI)
+
+        def snapshot():
+            return {
+                "character": {
+                    "alive": state["alive"],
+                    "ghost": state["ghost"],
+                    "map_id": 0,
+                    "position": {"x": state["x"], "y": 0.0, "z": 0.0},
+                },
+                "corpse": {
+                    "result": "found",
+                    "map": 0,
+                    "x": 100.0,
+                    "y": 0.0,
+                    "z": 0.0,
+                    "distance_yards": 100.0 - state["x"],
+                },
+                "nearby": [],
+            }
+
+        async def move_to(x, y, z, **_kwargs):
+            calls.append(("move_to", x, y, z))
+            state["x"] = x
+            return {"result": "arrived"}
+
+        async def reclaim_corpse():
+            calls.append("reclaim_corpse")
+            state.update(alive=True, ghost=False)
+            return {"result": "resurrected", "source": "corpse"}
+
+        async def spirit_heal(_guid):
+            raise AssertionError("the corpse is reachable")
+
+        player.snapshot = snapshot
+        player.move_to = move_to
+        player.reclaim_corpse = reclaim_corpse
+        player.spirit_heal = spirit_heal
+
+        result = await player.recover(path_segments=1)
+        assert result == {"result": "resurrected", "source": "corpse"}
+        assert calls == [("move_to", 100.0, 0.0, 0.0), "reclaim_corpse"]
 
     asyncio.run(scenario())
 
