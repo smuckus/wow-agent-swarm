@@ -16,15 +16,17 @@ def coordinates(position: dict) -> tuple[float, float, float]:
     return position["x"], position["y"], position["z"]
 
 
-def visible(snapshot: dict, name: str) -> dict | None:
-    return next(
-        (
-            unit
-            for unit in snapshot["nearby"]
-            if name.casefold() in (unit.get("name", "").casefold(), unit["guid"].casefold())
-        ),
-        None,
-    )
+def visible(snapshot: dict, name: str, *, alive: bool | None = None) -> dict | None:
+    matches = [
+        unit
+        for unit in snapshot["nearby"]
+        if name.casefold()
+        in (str(unit.get("name", "")).casefold(), str(unit.get("guid", "")).casefold())
+        and (alive is None or bool(unit.get("alive", True)) is alive)
+    ]
+    if not matches:
+        return None
+    return min(matches, key=lambda unit: unit.get("distance", float("inf")))
 
 
 def action_result(result: dict, expected: str) -> SkillResult:
@@ -209,7 +211,7 @@ def return_npc_guard(
     """Block travel to a return-only NPC while its quest still needs objectives."""
     if not isinstance(target, str) or not target.strip():
         return None
-    visible_npc = visible(snapshot, target)
+    visible_npc = visible(snapshot, target, alive=True)
     if visible_npc and visible_npc.get("quest_status") in {
         "available",
         "chat",
@@ -275,17 +277,23 @@ class QuestSkills:
         snapshot = ctx.snapshot(radius=RADIUS)
         if blocked := return_npc_guard(snapshot, target, known_names=self.sightings):
             return SkillResult("needs_replan", blocked)
-        if unit := visible(snapshot, target):
+        if unit := visible(snapshot, target, alive=True):
             if unit["distance"] <= 4:
                 return SkillResult(
                     "needs_replan",
                     f"already within 4 yards of {target}; choose an interaction or objective skill",
                 )
             return await self._approach(ctx, unit)
+        if visible(snapshot, target, alive=False):
+            return await self.search(ctx)
         known = self.sightings.get(target.casefold())
         if not known or known["map_id"] != snapshot["character"]["map_id"]:
             return await self.search(ctx)
         moved = await ctx.action("move_to", *coordinates(known["position"]), max_yards=150.0)
+        if moved["result"] in {"arrived", "partial"}:
+            arrived = ctx.snapshot(radius=RADIUS)
+            if visible(arrived, target, alive=True) is None:
+                self.sightings.pop(target.casefold(), None)
         return SkillResult(
             "done" if moved["result"] in {"arrived", "partial"} else "needs_replan",
             moved.get("reason") or moved["result"],
@@ -296,7 +304,7 @@ class QuestSkills:
         snapshot = ctx.snapshot(radius=RADIUS)
         if blocked := return_npc_guard(snapshot, target_text, known_names=self.sightings):
             return SkillResult("needs_replan", blocked)
-        if unit := visible(snapshot, target_text):
+        if unit := visible(snapshot, target_text, alive=True):
             return await self._approach(ctx, unit)
         key = target_text.casefold()
         search = self._searches.get(key)
@@ -321,7 +329,7 @@ class QuestSkills:
                 center[2],
             )
             snapshot = ctx.snapshot(radius=RADIUS)
-            if unit := visible(snapshot, target_text):
+            if unit := visible(snapshot, target_text, alive=True):
                 self._searches.pop(key, None)
                 moved = await self._approach(ctx, unit)
                 return (
@@ -334,7 +342,7 @@ class QuestSkills:
             self._searches.pop(key, None)
             return SkillResult(
                 "needs_replan",
-                f"{target_text} was not seen after searching around the area",
+                f"{target_text} was not seen alive after searching around the area",
             )
         return SkillResult(
             "progress",
@@ -345,7 +353,7 @@ class QuestSkills:
         snapshot = ctx.snapshot(radius=RADIUS)
         if blocked := return_npc_guard(snapshot, ctx.inputs["target"], known_names=self.sightings):
             return SkillResult("needs_replan", blocked)
-        unit = visible(snapshot, ctx.inputs["target"])
+        unit = visible(snapshot, ctx.inputs["target"], alive=True)
         if unit is None:
             return SkillResult("needs_replan", "talk target is not visible; travel there first")
         moved = await self._approach(ctx, unit)
@@ -366,8 +374,15 @@ class QuestSkills:
         return action_result(await ctx.action("quest_info", ctx.inputs["quest"]), "read")
 
     async def fight(self, ctx) -> SkillResult:
-        target = visible(ctx.snapshot(radius=RADIUS), ctx.inputs["target"])
-        if target is None or not target["alive"]:
+        snapshot = ctx.snapshot(radius=RADIUS)
+        target = visible(snapshot, ctx.inputs["target"], alive=True)
+        if target is None:
+            if visible(snapshot, ctx.inputs["target"], alive=False):
+                return SkillResult(
+                    "needs_replan",
+                    f"the {ctx.inputs['target']} in view is dead; "
+                    f"use goto or search to find a living one",
+                )
             return SkillResult("needs_replan", "living fight target is not visible")
         guid = int(target["guid"], 16)
         spell = ctx.inputs.get("spell")
@@ -404,8 +419,8 @@ class QuestSkills:
                 await asyncio.sleep(0.3)
 
     async def loot(self, ctx) -> SkillResult:
-        corpse = visible(ctx.snapshot(radius=RADIUS), ctx.inputs["target"])
-        if corpse is None or corpse["alive"]:
+        corpse = visible(ctx.snapshot(radius=RADIUS), ctx.inputs["target"], alive=False)
+        if corpse is None or corpse.get("alive", True):
             return SkillResult("needs_replan", "loot target is not an observed corpse")
         moved = await self._approach(ctx, corpse)
         if moved.status != "done":
@@ -458,7 +473,7 @@ class QuestSkills:
 
     async def train(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
-        unit = visible(snapshot, ctx.inputs["target"])
+        unit = visible(snapshot, ctx.inputs["target"], alive=True)
         if unit is None:
             return SkillResult("needs_replan", "trainer is not visible; travel there first")
         moved = await self._approach(ctx, unit)
@@ -502,7 +517,7 @@ class QuestSkills:
             snapshot, quest=quest, known_names=self.sightings
         ):
             return SkillResult("needs_replan", blocked)
-        unit = visible(snapshot, ctx.inputs["target"])
+        unit = visible(snapshot, ctx.inputs["target"], alive=True)
         if unit is None:
             return SkillResult("needs_replan", "reward giver is not visible; travel there first")
         moved = await self._approach(ctx, unit)

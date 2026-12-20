@@ -122,7 +122,7 @@ Action rules:
   direction when a new objective is unseen."""
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "4"
+BUILTIN_SKILL_REVISION = "5"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -158,9 +158,9 @@ SKILL_SPECS = {
     },
     "goto": {
         "description": (
-            "Approach a visible or previously observed named NPC or creature. If it has "
-            "not been observed, perform a bounded area search for it. Refuses a return-only "
-            "NPC while its quest still needs objectives."
+            "Approach a visible living or previously observed named NPC or creature. If it "
+            "has not been observed or only a corpse is in view, perform a bounded area search "
+            "for a living one. Refuses a return-only NPC while its quest still needs objectives."
         ),
         "input_schema": {
             "target": {
@@ -175,7 +175,7 @@ SKILL_SPECS = {
     "search": {
         "description": (
             "Search the area around the current position in bounded waypoints for an "
-            "unseen named NPC or creature."
+            "unseen alive named NPC or creature. Corpses are ignored."
         ),
         "input_schema": {
             "target": {
@@ -211,7 +211,7 @@ SKILL_SPECS = {
     },
     "fight": {
         "description": (
-            "Approach and fight a visible enemy until defeated or interrupted. "
+            "Approach and fight a visible living enemy until defeated or interrupted. "
             "Prefer named objective targets for active kill quests and optionally cast "
             "the given observed spell when ready."
         ),

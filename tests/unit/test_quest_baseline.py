@@ -319,6 +319,179 @@ def test_goto_falls_back_to_bounded_search_for_an_unseen_target():
     asyncio.run(scenario())
 
 
+def test_goto_skips_a_corpse_and_searches_for_a_living_copy():
+    async def scenario():
+        moves = []
+        dead = {
+            "guid": "0x10",
+            "name": "Mindless Zombie",
+            "type": "creature",
+            "distance": 0.5,
+            "alive": False,
+            "position": {"x": 0.5, "y": 0.0, "z": 0.0},
+        }
+        living = {
+            "guid": "0x11",
+            "name": "Mindless Zombie",
+            "type": "creature",
+            "distance": 10.0,
+            "alive": True,
+            "position": {"x": 10.0, "y": 0.0, "z": 0.0},
+        }
+
+        class Context:
+            inputs = {"target": "Mindless Zombie"}
+
+            def __init__(self, nearby):
+                self.nearby = nearby
+
+            def snapshot(self, **_options):
+                return {
+                    "character": {"position": {"x": 0.0, "y": 0.0, "z": 0.0}, "map_id": 0},
+                    "nearby": self.nearby,
+                }
+
+            async def action(self, name, *args):
+                moves.append((name, *args))
+                return {"result": "arrived"}
+
+        skill = QuestSkills({})
+        result = await skill.goto(Context([dead, living]))
+        assert result.status == "done"
+        assert moves == [("move_to", 10.0, 0.0, 0.0)]
+
+        moves.clear()
+        result = await skill.goto(Context([dead]))
+        assert result.status == "progress"
+        assert len(moves) == 3
+
+    asyncio.run(scenario())
+
+
+def test_search_ignores_corpses_until_the_target_is_found_alive():
+    async def scenario():
+        moves = []
+
+        class Context:
+            inputs = {"target": "Mindless Zombie"}
+
+            def snapshot(self, **_options):
+                return {
+                    "character": {"position": {"x": 0.0, "y": 0.0, "z": 0.0}, "map_id": 0},
+                    "nearby": [
+                        {
+                            "guid": "0x10",
+                            "name": "Mindless Zombie",
+                            "type": "creature",
+                            "distance": 0.0,
+                            "alive": False,
+                            "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+                        }
+                    ],
+                }
+
+            async def action(self, name, *args):
+                moves.append((name, *args))
+                return {"result": "arrived"}
+
+        skill = QuestSkills({})
+        context = Context()
+        for _ in range(3):
+            result = await skill.search(context)
+            assert result.status == "progress"
+        result = await skill.search(context)
+        assert result.status == "needs_replan"
+        assert "not seen alive" in result.reason
+        assert len(moves) == 12
+
+    asyncio.run(scenario())
+
+
+def test_fight_prefers_the_living_target_over_a_nearer_corpse():
+    async def scenario():
+        actions = []
+        attacked = False
+
+        class Context:
+            inputs = {"target": "Mindless Zombie"}
+
+            def snapshot(self, **_options):
+                living_alive = not attacked
+                return {
+                    "character": {"alive": True},
+                    "spellbook": [],
+                    "nearby": [
+                        {
+                            "guid": "0x10",
+                            "name": "Mindless Zombie",
+                            "type": "creature",
+                            "distance": 0.5,
+                            "alive": False,
+                            "position": {"x": 0.5, "y": 0.0, "z": 0.0},
+                        },
+                        {
+                            "guid": "0x11",
+                            "name": "Mindless Zombie",
+                            "type": "creature",
+                            "distance": 3.0,
+                            "alive": living_alive,
+                            "position": {"x": 3.0, "y": 0.0, "z": 0.0},
+                        },
+                    ],
+                }
+
+            async def action(self, name, *args):
+                nonlocal attacked
+                actions.append((name, *args))
+                if name == "attack":
+                    attacked = True
+                    return {"result": "started"}
+                if name == "face":
+                    return {"result": "faced"}
+                raise AssertionError(name)
+
+        result = await QuestSkills({}).fight(Context())
+        assert result.status == "done"
+        assert actions == [("face", 17), ("attack", 17)]
+
+    asyncio.run(scenario())
+
+
+def test_fight_explains_when_only_a_corpse_is_visible():
+    async def scenario():
+        actions = []
+
+        class Context:
+            inputs = {"target": "Mindless Zombie"}
+
+            def snapshot(self, **_options):
+                return {
+                    "character": {"alive": True},
+                    "spellbook": [],
+                    "nearby": [
+                        {
+                            "guid": "0x10",
+                            "name": "Mindless Zombie",
+                            "type": "creature",
+                            "distance": 0.5,
+                            "alive": False,
+                            "position": {"x": 0.5, "y": 0.0, "z": 0.0},
+                        }
+                    ],
+                }
+
+            async def action(self, *args):
+                actions.append(args)
+                raise AssertionError("must not attack a corpse")
+
+        result = await QuestSkills({}).fight(Context())
+        assert result.status == "needs_replan"
+        assert "is dead" in result.reason
+        assert actions == []
+
+    asyncio.run(scenario())
+
+
 def test_quest_hint_distinguishes_incomplete_kill_objectives_from_turn_in():
     snapshot = {
         "quest_log": {364: {"complete": False, "counts": [0, 0, 0, 0]}},
