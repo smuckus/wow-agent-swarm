@@ -539,6 +539,27 @@ def likely_source_creatures(
     item_tokens = {token for token in item_tokens if token not in _ITEM_NOUNS} or item_tokens
     if not item_tokens:
         return []
+    gameobject_names = {
+        str(unit.get("name", "")).strip().casefold()
+        for unit in snapshot.get("nearby", ())
+        if isinstance(unit, Mapping)
+        and unit.get("type") == "gameobject"
+        and str(unit.get("name", "")).strip()
+    }
+    gameobject_names.update(
+        str(name).strip().casefold()
+        for name in _gameobject_names(snapshot).values()
+        if isinstance(name, str) and name.strip()
+    )
+    if isinstance(known_names, Mapping):
+        gameobject_names.update(
+            key.strip().casefold()
+            for key, entry in known_names.items()
+            if isinstance(key, str)
+            and key.strip()
+            and isinstance(entry, Mapping)
+            and entry.get("type") == "gameobject"
+        )
     candidates: dict[str, str] = {}
     for unit in snapshot.get("nearby", ()):
         if not isinstance(unit, Mapping) or unit.get("type") != "creature":
@@ -553,7 +574,11 @@ def likely_source_creatures(
                 candidates.setdefault(name.casefold(), name.strip()[:48])
     if isinstance(known_names, Mapping):
         for name in known_names:
-            if isinstance(name, str) and name.strip():
+            if (
+                isinstance(name, str)
+                and name.strip()
+                and name.strip().casefold() not in gameobject_names
+            ):
                 display = name if any(character.isupper() for character in name) else name.title()
                 candidates.setdefault(name.casefold(), display)
 
@@ -617,6 +642,29 @@ def likely_source_gameobjects(
     if not text_tokens:
         return []
     container_hint = bool(text_tokens & _CONTAINER_NOUNS)
+    creature_names = {
+        str(unit.get("name", "")).strip().casefold()
+        for unit in snapshot.get("nearby", ())
+        if isinstance(unit, Mapping)
+        and unit.get("type") == "creature"
+        and str(unit.get("name", "")).strip()
+    }
+    raw_creatures = snapshot.get("creature_names")
+    if isinstance(raw_creatures, Mapping):
+        creature_names.update(
+            str(name).strip().casefold()
+            for name in raw_creatures.values()
+            if isinstance(name, str) and name.strip()
+        )
+    if isinstance(known_names, Mapping):
+        creature_names.update(
+            key.strip().casefold()
+            for key, entry in known_names.items()
+            if isinstance(key, str)
+            and key.strip()
+            and isinstance(entry, Mapping)
+            and entry.get("type") == "creature"
+        )
 
     def eligible(display: str, *, is_chest: bool) -> bool:
         tokens = _phrase_tokens(display)
@@ -645,7 +693,11 @@ def likely_source_gameobjects(
             candidates.setdefault(name.casefold(), (name.strip()[:48], False))
     if isinstance(known_names, Mapping):
         for raw in known_names:
-            if not isinstance(raw, str) or not raw.strip():
+            if (
+                not isinstance(raw, str)
+                or not raw.strip()
+                or raw.strip().casefold() in creature_names
+            ):
                 continue
             display = raw if any(character.isupper() for character in raw) else raw.title()
             if eligible(display, is_chest=False):

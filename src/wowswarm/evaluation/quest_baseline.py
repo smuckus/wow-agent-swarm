@@ -1252,6 +1252,7 @@ class QuestBaseline:
                 self.sightings[name.casefold()] = {
                     "position": unit["position"],
                     "map_id": map_id,
+                    "type": "gameobject",
                 }
         for unit in snapshot["nearby"]:
             name = unit.get("name")
@@ -1274,6 +1275,7 @@ class QuestBaseline:
                 self.sightings[name.casefold()] = {
                     "position": unit["position"],
                     "map_id": map_id,
+                    "type": "creature",
                 }
             label = "dead" if not unit["alive"] else "alive"
             seen.append([name, unit["distance"], label])

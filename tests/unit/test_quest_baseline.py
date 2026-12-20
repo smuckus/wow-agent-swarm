@@ -2617,6 +2617,90 @@ def test_item_quest_can_source_loot_from_gameobject_containers(tmp_path):
     }
 
 
+def test_item_named_like_gameobject_is_looted_instead_of_treated_as_creature(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {
+        "gloom weed": {
+            "position": {"x": 20.0, "y": 0.0, "z": 0.0},
+            "map_id": 0,
+        }
+    }
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    quest = {
+        "quest_level": 6,
+        "title": "Gordo's Task",
+        "objective_text": (
+            "Collect 3 Gloom Weed and deliver them to Junior Apothecary Holland in the "
+            "Brill graveyard."
+        ),
+        "details": "Master want weeds. Us need gloom weed. Many weeds around here.",
+        "objectives": [
+            {
+                "creature_id": 0,
+                "kill_count": 0,
+                "required_item_id": 12737,
+                "required_item_count": 3,
+            }
+        ],
+    }
+    base = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "level": 5,
+            "xp": 2573,
+            "next_level_xp": 2800,
+            "money": 0,
+        },
+        "nearby": [],
+        "quest_log": {5481: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "quests": {5481: quest},
+        "creature_names": {},
+        "item_names": {12737: "Gloom Weed"},
+        "gameobject_names": {175566: "Gloom Weed"},
+        "equipment": [],
+        "inventory": [],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    remembered = baseline._supplement(base)
+    assert remembered["next_objective"] == {
+        "skill": "goto",
+        "inputs": {"target": "Gloom Weed"},
+        "quest": 5481,
+        "remaining": 3,
+        "item": "Gloom Weed",
+    }
+
+    weed = {
+        "guid": "0x00F11002ADE00000",
+        "name": "Gloom Weed",
+        "type": "gameobject",
+        "entry": 175566,
+        "gameobject_type": 3,
+        "distance": 2.0,
+        "position": {"x": 2.0, "y": 0.0, "z": 0.0},
+    }
+    planned = baseline._supplement({**base, "nearby": [weed]})
+    assert planned["next_objective"] == {
+        "skill": "loot",
+        "inputs": {"target": "Gloom Weed", "item": 12737},
+        "quest": 5481,
+        "remaining": 3,
+        "item": "Gloom Weed",
+    }
+    assert baseline.sightings["gloom weed"]["type"] == "gameobject"
+
+
 def test_named_kill_item_quest_targets_messenger_not_unrelated_containers(tmp_path):
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline.sightings = {
