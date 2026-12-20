@@ -48,8 +48,8 @@ read(quest): read an observed quest ID.
 accept(quest): accept an offered quest ID with the current NPC dialog open.
 goto(target): approach a named target at a visible or previously observed position.
 scout(heading,yards): move in N, NE, E, SE, S, SW, W, NW, 10–70 yards.
-fight(target,spell): fight a visible named enemy locally until dead. Spell is an
-optional observed spell ID. Select a damaging ability appropriate for the character.
+fight(target,spell): fight a visible named enemy. An optional observed damage spell
+ID selects the spell. Ready ranged damage spells can pull from spell range.
 loot(target,item): take an observed objective item ID from a visible corpse.
 turn_in(target,quest,choice): approach the quest giver and turn in a complete quest;
 the optional field is named "choice" and is a zero-based reward index when options

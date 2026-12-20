@@ -6,6 +6,8 @@ dialog. This lookup gives those IDs names and costs from the local client data.
 
 from __future__ import annotations
 
+import contextlib
+import math
 import os
 import struct
 from dataclasses import dataclass
@@ -34,6 +36,7 @@ class SpellInfo:
     global_category: int = 0
     global_recovery_ms: int = 0
     power_cost_percent: int = 0
+    range_id: int = 0
 
 
 POWER_TYPES = {
@@ -104,6 +107,7 @@ def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
             # 1.12.1 Spell.dbc offsets 0x7C and 0x80 (columns 31 and 32).
             power_type=POWER_TYPES.get(int(row[31]), ""),
             power_cost=int(row[32]),
+            range_id=int(row[36]),
             effects=effects,
             effect_misc=tuple(_signed32(int(value)) for value in row[106:109]),
             reagents=reagents,
@@ -164,12 +168,39 @@ def load_spell_catalog(data_dir: str | None = None) -> dict[int, SpellInfo]:
     return _catalog(data_dir)
 
 
+@lru_cache(maxsize=4)
+def _spell_ranges(path: Path, mtime_ns: int) -> dict[int, tuple[float, float]]:
+    del mtime_ns
+    try:
+        data = path.read_bytes()
+        magic, rows, fields, size, string_size = struct.unpack_from("<4s4I", data)
+        if magic != b"WDBC" or fields != 22 or size != fields * 4:
+            return {}
+        if 20 + rows * size + string_size != len(data):
+            return {}
+    except (OSError, struct.error):
+        return {}
+    ranges = {}
+    for offset in range(20, 20 + rows * size, size):
+        range_id, minimum, maximum = struct.unpack_from("<Iff", data, offset)
+        if math.isfinite(minimum) and math.isfinite(maximum) and 0 <= minimum <= maximum:
+            ranges[range_id] = minimum, maximum
+    return ranges
+
+
 def describe_spells(spell_ids: list[int], *, data_dir: str | None = None) -> list[dict]:
     """Return detached metadata for spell ids observed from the server."""
     catalog = _catalog(data_dir)
+    spell_path = _default_catalog_path(data_dir)
+    ranges = {}
+    if spell_path is not None:
+        range_path = spell_path.with_name("SpellRange.dbc")
+        with contextlib.suppress(OSError):
+            ranges = _spell_ranges(range_path, range_path.stat().st_mtime_ns)
     result = []
     for spell_id in sorted(set(spell_ids)):
         info = catalog.get(spell_id)
+        bounds = ranges.get(info.range_id) if info else None
         result.append(
             {
                 "id": spell_id,
@@ -180,6 +211,15 @@ def describe_spells(spell_ids: list[int], *, data_dir: str | None = None) -> lis
                 "power_type": info.power_type if info else "",
                 "power_cost": info.power_cost if info else 0,
                 "power_cost_percent": info.power_cost_percent if info else 0,
+                **(
+                    {
+                        "min_range_yards": bounds[0],
+                        "max_range_yards": bounds[1],
+                        "direct_damage": 2 in info.effects,  # SPELL_EFFECT_SCHOOL_DAMAGE
+                    }
+                    if bounds is not None and info is not None
+                    else {}
+                ),
             }
         )
     return result

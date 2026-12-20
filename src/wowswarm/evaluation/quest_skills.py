@@ -87,16 +87,105 @@ class QuestSkills:
     async def read(self, ctx) -> SkillResult:
         return action_result(await ctx.action("quest_info", ctx.inputs["quest"]), "read")
 
+    @staticmethod
+    async def _fight_at_range(ctx, guid: str, spell: dict) -> SkillResult | None:
+        """Keep casting from range until the target closes or the pull ends."""
+        low = spell["min_range_yards"]
+        high = spell["max_range_yards"]
+        standoff = max(low + 0.5, high - 4.0)
+        range_retry = False
+        moves = 0
+        try:
+            async with asyncio.timeout(45):
+                while True:
+                    snapshot = ctx.snapshot(radius=RADIUS)
+                    character = snapshot.get("character") or {}
+                    if not character.get("alive"):
+                        return SkillResult("needs_replan", "character died in combat")
+                    target = visible(snapshot, guid)
+                    if target is None:
+                        return SkillResult("needs_replan", "fight target left observation range")
+                    if not target.get("alive"):
+                        return SkillResult("done", f"defeated {target.get('name') or guid}")
+                    distance = target["distance"]
+                    if distance <= 4.0:
+                        return None
+                    if distance < low:
+                        return SkillResult(
+                            "needs_replan", "target is inside the spell's minimum range"
+                        )
+
+                    if distance > standoff + 0.5:
+                        if moves >= 3 or not (character.get("position") and target.get("position")):
+                            return SkillResult(
+                                "needs_replan", "could not reach observed spell range"
+                            )
+                        origin = coordinates(character["position"])
+                        destination = coordinates(target["position"])
+                        length = math.dist(origin, destination)
+                        if length <= standoff:
+                            return SkillResult(
+                                "needs_replan", "target distance changed during approach"
+                            )
+                        fraction = 1 - standoff / length
+                        point = tuple(
+                            start + (end - start) * fraction
+                            for start, end in zip(origin, destination, strict=True)
+                        )
+                        movement = await ctx.action("move_to", *point)
+                        if movement["result"] not in {"arrived", "partial"}:
+                            return action_result(movement, "arrived")
+                        moves += 1
+                        continue
+
+                    current_spell = next(
+                        (row for row in snapshot["spellbook"] if row["id"] == spell["id"]),
+                        None,
+                    )
+                    if current_spell is None:
+                        return SkillResult("needs_replan", "ranged spell is unavailable")
+                    if current_spell.get("ready"):
+                        await ctx.action("face", int(guid, 16))
+                        cast = await ctx.action("cast", spell["id"], int(guid, 16))
+                        if cast["result"] != "launched":
+                            if cast.get("reason") == "out_of_range" and not range_retry:
+                                range_retry = True
+                                standoff = max(low + 0.5, standoff - 4.0)
+                                continue
+                            return action_result(cast, "launched")
+                    await asyncio.sleep(0.3)
+        except TimeoutError:
+            return SkillResult("needs_replan", "ranged fight timed out")
+
     async def fight(self, ctx) -> SkillResult:
-        target = visible(ctx.snapshot(radius=RADIUS), ctx.inputs["target"])
-        if target is None or not target["alive"]:
+        snapshot = ctx.snapshot(radius=RADIUS)
+        target = visible(snapshot, ctx.inputs["target"])
+        if target is None or not target.get("alive"):
             return SkillResult("needs_replan", "living fight target is not visible")
         guid = int(target["guid"], 16)
         spell = ctx.inputs.get("spell")
-        if spell is not None and not any(
-            entry["id"] == spell for entry in ctx.snapshot()["spellbook"]
-        ):
+        spellbook = snapshot["spellbook"]
+        if spell is not None and not any(entry["id"] == spell for entry in spellbook):
             return SkillResult("needs_replan", "requested spell is not in the spellbook")
+        ranged = next(
+            (
+                entry
+                for entry in spellbook
+                if entry.get("ready")
+                and entry.get("max_range_yards", 0) > 8
+                and (entry["id"] == spell if spell is not None else entry.get("direct_damage"))
+                and target["distance"] >= entry["min_range_yards"]
+            ),
+            None,
+        )
+        if ranged is not None:
+            result = await self._fight_at_range(ctx, target["guid"], ranged)
+            if result is not None:
+                return result
+            target = visible(ctx.snapshot(radius=RADIUS), target["guid"])
+            if target is None or not target.get("alive"):
+                return SkillResult("needs_replan", "fight target disappeared before melee")
+            spell = ranged["id"]
         moved = await self._approach(ctx, target, distance=3)
         if moved.status != "done":
             return moved
