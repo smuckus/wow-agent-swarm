@@ -1590,6 +1590,31 @@ class QuestBaseline:
                         "quest": offering,
                         "offered": True,
                     }
+        if next_objective is None:
+            available_questgivers = [
+                unit
+                for unit in snapshot.get("nearby", ())
+                if isinstance(unit, Mapping)
+                and unit.get("type") == "creature"
+                and unit.get("is_questgiver")
+                and unit.get("quest_status") == "available"
+                and unit.get("alive", True)
+                and isinstance(unit.get("name"), str)
+                and unit["name"].strip()
+            ]
+            if available_questgivers:
+                target = min(
+                    available_questgivers,
+                    key=lambda unit: (
+                        float(unit.get("distance", float("inf"))),
+                        unit["name"].casefold(),
+                    ),
+                )
+                in_range = float(target.get("distance", float("inf"))) <= 4.0
+                next_objective = {
+                    "skill": "talk" if in_range else "goto",
+                    "inputs": {"target": target["name"]},
+                }
         offered_quest = None
         if (
             isinstance(dialog.get("quest_id"), int)

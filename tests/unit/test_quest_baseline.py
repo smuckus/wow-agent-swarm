@@ -2118,6 +2118,79 @@ def test_completed_delivery_travels_to_named_area_before_finding_npc(tmp_path):
     }
 
 
+def test_no_active_quest_targets_nearest_available_questgiver(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {}
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    trainer = {
+        "guid": "0x20",
+        "type": "creature",
+        "name": "Velma Warnam",
+        "distance": 1.0,
+        "alive": True,
+        "is_trainer": True,
+        "is_questgiver": False,
+        "quest_status": "none",
+        "position": {"x": 2240.0, "y": 308.0, "z": 36.0},
+    }
+    questgiver = {
+        "guid": "0x21",
+        "type": "creature",
+        "name": "Executor Zygand",
+        "distance": 20.0,
+        "alive": True,
+        "is_questgiver": True,
+        "quest_status": "available",
+        "position": {"x": 2260.0, "y": 308.0, "z": 36.0},
+    }
+    base = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 2240.0, "y": 308.0, "z": 36.0},
+            "location": {"zone": "Tirisfal Glades", "subzone": "Brill"},
+            "level": 5,
+            "xp": 0,
+            "next_level_xp": 2800,
+            "money": 0,
+        },
+        "nearby": [trainer, questgiver],
+        "quest_log": {},
+        "quests": {},
+        "creature_names": {},
+        "item_names": {},
+        "gameobject_names": {},
+        "equipment": [],
+        "inventory": [],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    planned = baseline._supplement(base)
+    assert planned["next_objective"] == {
+        "skill": "goto",
+        "inputs": {"target": "Executor Zygand"},
+    }
+
+    ready = baseline._supplement(
+        {
+            **base,
+            "nearby": [{**questgiver, "distance": 3.0}, trainer],
+        }
+    )
+    assert ready["next_objective"] == {
+        "skill": "talk",
+        "inputs": {"target": "Executor Zygand"},
+    }
+
+
 def test_travel_skill_delegates_to_travel_to():
     calls = []
 
