@@ -792,6 +792,140 @@ def test_player_escape_attackers_does_nothing_when_safe():
     asyncio.run(scenario())
 
 
+def test_player_escape_attackers_proactively_clears_nearby_mobs():
+    async def scenario():
+        state = {"x": 0.0, "y": 0.0}
+        calls = []
+        player = PlayerAPI.__new__(PlayerAPI)
+
+        def snapshot(**_options):
+            return {
+                "character": {
+                    "guid": "0x1",
+                    "alive": True,
+                    "dead": False,
+                    "ghost": False,
+                    "in_combat": False,
+                    "level": 6,
+                    "position": {"x": state["x"], "y": state["y"], "z": 0.0},
+                },
+                "nearby": [
+                    {
+                        "guid": "0xF1",
+                        "type": "creature",
+                        "alive": True,
+                        "level": 6,
+                        "npc_flags": 0,
+                        "target": None,
+                        "position": {"x": 10.0, "y": 0.0, "z": 0.0},
+                        "distance": abs(10.0 - state["x"]),
+                    },
+                    {
+                        "guid": "0xF2",
+                        "type": "creature",
+                        "alive": True,
+                        "level": 60,
+                        "npc_flags": 0,
+                        "target": None,
+                        "position": {"x": -5.0, "y": 0.0, "z": 0.0},
+                        "distance": abs(-5.0 - state["x"]),
+                    },
+                ],
+            }
+
+        async def move_to(x, y, z, **kwargs):
+            calls.append((x, y, z, kwargs))
+            state["x"] = x
+            state["y"] = y
+            return {"result": "arrived"}
+
+        player.snapshot = snapshot
+        player.move_to = move_to
+
+        result = await player.escape_attackers(proactive=True)
+
+        assert result == {"result": "escaped"}
+        assert len(calls) == 2
+        assert abs(calls[0][0] + 45.0) < 0.01
+        assert abs(calls[1][0] + 90.0) < 0.01
+        assert calls[0][3] == {"max_yards": 45.0}
+
+    asyncio.run(scenario())
+
+
+def test_player_recover_escapes_nearby_mobs_after_corpse_reclaim():
+    async def scenario():
+        state = {"alive": False, "ghost": True, "x": 0.0}
+        calls = []
+        player = PlayerAPI.__new__(PlayerAPI)
+
+        def snapshot(**_options):
+            return {
+                "character": {
+                    "guid": "0x1",
+                    "alive": state["alive"],
+                    "dead": not state["alive"],
+                    "ghost": state["ghost"],
+                    "in_combat": False,
+                    "level": 6,
+                    "map_id": 0,
+                    "position": {"x": state["x"], "y": 0.0, "z": 0.0},
+                },
+                "corpse": (
+                    {
+                        "result": "found",
+                        "map": 0,
+                        "x": 0.0,
+                        "y": 0.0,
+                        "z": 0.0,
+                        "distance_yards": abs(state["x"]),
+                    }
+                    if state["ghost"]
+                    else None
+                ),
+                "nearby": (
+                    [
+                        {
+                            "guid": "0xF1",
+                            "type": "creature",
+                            "alive": True,
+                            "level": 6,
+                            "npc_flags": 0,
+                            "target": None,
+                            "position": {"x": 10.0, "y": 0.0, "z": 0.0},
+                            "distance": abs(10.0 - state["x"]),
+                        }
+                    ]
+                    if state["alive"]
+                    else []
+                ),
+            }
+
+        async def reclaim_corpse():
+            calls.append("reclaim_corpse")
+            state.update(alive=True, ghost=False)
+            return {"result": "resurrected", "source": "corpse"}
+
+        async def move_to(x, y, z, **_kwargs):
+            calls.append(("move_to", round(x, 2), y, z))
+            state["x"] = x
+            return {"result": "arrived"}
+
+        player.snapshot = snapshot
+        player.reclaim_corpse = reclaim_corpse
+        player.move_to = move_to
+
+        result = await player.recover()
+
+        assert result == {"result": "resurrected", "source": "corpse"}
+        assert calls[0] == "reclaim_corpse"
+        assert len(calls) == 3
+        assert calls[1][1] == -45.0
+        assert calls[2][1] == -90.0
+
+    asyncio.run(scenario())
+
+
 def test_player_snapshot_exposes_the_corpse_marker_without_low_level_trigger_apis():
     client = HeadlessClient(ServerSettings(), "test", "test")
     client.map_id = 0

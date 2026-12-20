@@ -409,6 +409,13 @@ class PlayerAPI:
             return await self.spirit_heal(int(healer["guid"], 16))
         return {"result": "failed", "reason": "no_spirit_healer"}
 
+    async def _finish_corpse_reclaim(self, reclaimed: dict) -> dict:
+        if reclaimed.get("result") == "resurrected":
+            escaped = await self.escape_attackers(proactive=True)
+            if escaped.get("result") == "dead":
+                return {"result": "failed", "reason": "died_during_recovery_escape"}
+        return reclaimed
+
     async def recover(
         self,
         *,
@@ -441,7 +448,7 @@ class PlayerAPI:
         if ghost_corpse_distance is not None and ghost_corpse_distance <= 15.0:
             reclaimed = await self.reclaim_corpse()
             if reclaimed.get("result") in {"resurrected", "delayed"}:
-                return reclaimed
+                return await self._finish_corpse_reclaim(reclaimed)
             snapshot = self.snapshot(radius=RECOVERY_OBSERVATION_RADIUS)
             character = snapshot.get("character") or {}
             corpse = snapshot.get("corpse")
@@ -477,7 +484,7 @@ class PlayerAPI:
             if float(corpse.get("distance_yards", float("inf"))) <= 15.0:
                 reclaimed = await self.reclaim_corpse()
                 if reclaimed.get("result") in {"resurrected", "delayed"}:
-                    return reclaimed
+                    return await self._finish_corpse_reclaim(reclaimed)
                 break
             moved = await self.move_to(
                 float(corpse["x"]),
@@ -500,7 +507,7 @@ class PlayerAPI:
         ):
             reclaimed = await self.reclaim_corpse()
             if reclaimed.get("result") in {"resurrected", "delayed"}:
-                return reclaimed
+                return await self._finish_corpse_reclaim(reclaimed)
         healer = self._spirit_healer(snapshot)
         healer_distance = self._unit_distance(healer, character) if healer is not None else None
         if healer is not None:
@@ -530,6 +537,48 @@ class PlayerAPI:
             and unit.get("alive", True)
             and str(unit.get("target") or "").casefold() == own_guid
         ]
+
+    @staticmethod
+    def _nearby_threats(snapshot: Mapping, *, radius: float = 20.0) -> list[Mapping]:
+        character = snapshot.get("character") or {}
+        origin = PlayerAPI._valid_position(character.get("position"))
+        if origin is None:
+            return []
+        raw_character_level = character.get("level")
+        character_level = (
+            raw_character_level
+            if isinstance(raw_character_level, int) and not isinstance(raw_character_level, bool)
+            else 0
+        )
+        service_flags = (
+            "is_questgiver",
+            "is_vendor",
+            "is_trainer",
+            "is_flightmaster",
+            "is_innkeeper",
+            "is_auctioneer",
+            "can_repair",
+        )
+        threats = []
+        for unit in snapshot.get("nearby", ()) or ():
+            if not isinstance(unit, Mapping) or unit.get("type") != "creature":
+                continue
+            if not unit.get("alive", True):
+                continue
+            if any(unit.get(flag) for flag in service_flags):
+                continue
+            raw_level = unit.get("level")
+            level = (
+                raw_level if isinstance(raw_level, int) and not isinstance(raw_level, bool) else 0
+            )
+            if level <= 0:
+                continue
+            if character_level > 0 and not (character_level - 2 <= level <= character_level + 10):
+                continue
+            position = PlayerAPI._valid_position(unit.get("position"))
+            if position is not None and math.dist(origin, position) <= radius:
+                threats.append(unit)
+        return threats
 
     @classmethod
     def _retreat_points(
@@ -567,8 +616,10 @@ class PlayerAPI:
             )
         return points
 
-    async def escape_attackers(self, *, distance: float = 45.0, path_segments: int = 3) -> dict:
-        """Run clear of immediate attackers after a resurrection or other recovery."""
+    async def escape_attackers(
+        self, *, distance: float = 45.0, path_segments: int = 3, proactive: bool = False
+    ) -> dict:
+        """Run clear of attackers or nearby dangerous mobs after recovery."""
         if type(path_segments) is not int or path_segments < 1:
             raise ValueError("path_segments must be a positive integer")
         if (
@@ -579,12 +630,45 @@ class PlayerAPI:
         ):
             raise ValueError("distance must be a positive finite number")
         moved = False
+        tracked: dict[str, Mapping] = {}
         for _ in range(path_segments):
             snapshot = self.snapshot(radius=RECOVERY_OBSERVATION_RADIUS)
             character = snapshot.get("character") or {}
             if not character_alive(character):
                 return {"result": "dead"}
             threats = self._attacking_units(snapshot)
+            if character.get("in_combat") and not threats:
+                threats = self._nearby_threats(snapshot, radius=20.0)
+            if proactive and not threats:
+                if not tracked:
+                    tracked = {
+                        str(unit.get("guid")): unit
+                        for unit in self._nearby_threats(snapshot, radius=20.0)
+                        if unit.get("guid")
+                    }
+                if tracked:
+                    origin = self._valid_position(character.get("position"))
+                    nearby = {
+                        str(unit.get("guid")): unit
+                        for unit in snapshot.get("nearby", ()) or ()
+                        if isinstance(unit, Mapping) and unit.get("guid")
+                    }
+                    next_tracked = {}
+                    tracked_threats = []
+                    for guid, unit in tracked.items():
+                        current = nearby.get(guid, unit)
+                        if not current.get("alive", True):
+                            continue
+                        position = self._valid_position(current.get("position"))
+                        if (
+                            origin is None
+                            or position is None
+                            or math.dist(origin, position) <= 65.0
+                        ):
+                            next_tracked[guid] = current
+                            tracked_threats.append(current)
+                    tracked = next_tracked
+                    threats = tracked_threats
             if not threats and not character.get("in_combat"):
                 return {"result": "escaped" if moved else "safe"}
             candidates = self._retreat_points(character, threats, float(distance))
