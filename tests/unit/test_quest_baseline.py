@@ -227,6 +227,59 @@ def test_equip_and_train_use_observed_carried_items_and_affordable_offers():
     asyncio.run(scenario())
 
 
+def test_repair_uses_visible_vendor_and_restores_damaged_equipment():
+    async def scenario():
+        actions = []
+        snapshot = {
+            "character": {"position": {"x": 0.0, "y": 0.0, "z": 0.0}},
+            "equipment": [
+                {
+                    "slot_name": "main_hand",
+                    "guid": "0x100",
+                    "entry": 25,
+                    "max_durability": 20,
+                    "durability": 0,
+                    "broken": True,
+                }
+            ],
+            "nearby": [
+                {
+                    "guid": "0x20",
+                    "name": "Abe Winters",
+                    "type": "creature",
+                    "distance": 3.0,
+                    "alive": True,
+                    "can_repair": True,
+                    "position": {"x": 3.0, "y": 0.0, "z": 0.0},
+                }
+            ],
+        }
+
+        class Context:
+            inputs = {"target": "Abe Winters"}
+
+            def snapshot(self, **_options):
+                return snapshot
+
+            async def action(self, name, *args, **_kwargs):
+                actions.append((name, args))
+                if name == "repair_items":
+                    return {
+                        "result": "repaired",
+                        "repaired_count": 1,
+                        "remaining_count": 0,
+                        "money_spent": 15,
+                    }
+                raise AssertionError(name)
+
+        result = await QuestSkills({}).repair(Context())
+        assert result.status == "done"
+        assert "repaired 1 items for 15 copper with Abe Winters" in result.reason
+        assert actions == [("repair_items", (0x20,))]
+
+    asyncio.run(scenario())
+
+
 def test_search_sweeps_bounded_waypoints_and_finds_an_unseen_target():
     async def scenario():
         moves = []
@@ -2673,6 +2726,124 @@ def test_over_level_quest_travels_to_quest_hub_before_red_area(tmp_path):
     )
     assert at_hub["next_objective"]["skill"] == "travel"
     assert at_hub["next_objective"]["inputs"] == {"destination": "Solliden Farmstead"}
+
+
+def test_broken_equipment_routes_to_a_repair_vendor_before_questing(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {
+        "abe winters": {
+            "position": {"x": 2237.77, "y": 312.29, "z": 35.0},
+            "map_id": 0,
+            "type": "creature",
+            "can_repair": True,
+        }
+    }
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(
+        events=lambda _kinds: [],
+        plan_travel=lambda _destination: {"result": "routes"},
+    )
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    quest = {
+        "quest_level": 6,
+        "title": "A Putrid Task",
+        "objective_text": "Bring 7 Putrid Claws to Deathguard Dillinger in Brill.",
+        "details": (
+            "Scourge have infested the area west of Brill. Beat back the rotting dead "
+            "and ravaged corpses and bring back their putrid claws."
+        ),
+        "objectives": [
+            {
+                "creature_id": 0,
+                "kill_count": 0,
+                "required_item_id": 2855,
+                "required_item_count": 7,
+            }
+        ],
+    }
+    broken_weapon = {
+        "slot_name": "main_hand",
+        "guid": "0x100",
+        "entry": 25,
+        "max_durability": 20,
+        "durability": 0,
+        "broken": True,
+    }
+    base = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 2331.25, "y": 1405.25, "z": 33.0},
+            "location": {"zone": "Tirisfal Glades", "subzone": "Solliden Farmstead"},
+            "level": 5,
+            "xp": 2577,
+            "next_level_xp": 2800,
+            "money": 100,
+            "health": 122,
+            "max_health": 122,
+            "in_combat": False,
+        },
+        "nearby": [],
+        "quest_log": {404: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "quests": {404: quest},
+        "creature_names": {1525: "Rotting Dead", 1526: "Ravaged Corpse"},
+        "item_names": {2855: "Putrid Claw"},
+        "gameobject_names": {},
+        "equipment": [broken_weapon],
+        "inventory": [],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    away = baseline._supplement(base)
+    assert away["next_objective"] == {
+        "skill": "travel",
+        "inputs": {"destination": "Brill"},
+    }
+
+    brill_snapshot = {
+        **base,
+        "character": {
+            **base["character"],
+            "position": {"x": 2287.66, "y": 403.37, "z": 33.92},
+            "location": {"zone": "Tirisfal Glades", "subzone": "Brill"},
+        },
+    }
+    in_brill = baseline._supplement(brill_snapshot)
+    assert in_brill["next_objective"] == {
+        "skill": "goto",
+        "inputs": {"target": "Abe Winters"},
+    }
+
+    vendor = {
+        "guid": "0x20",
+        "name": "Abe Winters",
+        "type": "creature",
+        "distance": 3.0,
+        "alive": True,
+        "can_repair": True,
+        "position": {"x": 2237.77, "y": 312.29, "z": 35.0},
+    }
+    at_vendor = baseline._supplement({**brill_snapshot, "nearby": [vendor]})
+    assert at_vendor["next_objective"] == {
+        "skill": "repair",
+        "inputs": {"target": "Abe Winters"},
+    }
+
+    baseline.recent = [
+        {
+            "action": "repair",
+            "args": {},
+            "result": "partially repaired equipment: 2 items repaired, 4 still damaged",
+        }
+    ]
+    after_attempt = baseline._supplement({**brill_snapshot, "nearby": [vendor]})
+    assert after_attempt["next_objective"]["skill"] != "repair"
 
 
 def test_no_active_quest_targets_nearest_available_questgiver(tmp_path):

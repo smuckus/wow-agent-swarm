@@ -1688,6 +1688,61 @@ class QuestSkills:
             "equipped",
         )
 
+    async def repair(self, ctx) -> SkillResult:
+        snapshot = ctx.snapshot(radius=RADIUS)
+        damaged = [
+            item
+            for item in snapshot.get("equipment", ())
+            if isinstance(item, Mapping)
+            and int(item.get("max_durability") or 0) > 0
+            and int(item.get("durability") or 0) < int(item.get("max_durability") or 0)
+        ]
+        if not damaged:
+            return SkillResult("done", "equipment durability is already full")
+        target_name = ctx.inputs.get("target")
+        vendor = None
+        if isinstance(target_name, str) and target_name.strip():
+            vendor = visible(snapshot, target_name, alive=True)
+            if vendor is None or vendor.get("type") != "creature":
+                return SkillResult("needs_replan", f"repair vendor {target_name} is not visible")
+            if not vendor.get("can_repair"):
+                return SkillResult("needs_replan", f"{target_name} cannot repair equipment")
+        else:
+            vendors = [
+                unit
+                for unit in snapshot.get("nearby", ())
+                if isinstance(unit, Mapping)
+                and unit.get("type") == "creature"
+                and unit.get("alive", True)
+                and unit.get("can_repair")
+            ]
+            if not vendors:
+                return SkillResult(
+                    "needs_replan", "no repair-capable vendor is visible; travel to one first"
+                )
+            vendor = min(vendors, key=lambda unit: float(unit.get("distance", float("inf"))))
+        moved = await self._approach(ctx, vendor, distance=4)
+        if moved.status != "done":
+            return moved
+        result = await ctx.action("repair_items", int(vendor["guid"], 16))
+        name = str(vendor.get("name") or "repair vendor")
+        if result.get("result") == "repaired":
+            return SkillResult(
+                "done",
+                f"repaired {int(result.get('repaired_count') or 0)} items for "
+                f"{int(result.get('money_spent') or 0)} copper with {name}",
+            )
+        if result.get("result") == "partial":
+            return SkillResult(
+                "done",
+                f"partially repaired equipment: {int(result.get('repaired_count') or 0)} items "
+                f"repaired, {int(result.get('remaining_count') or 0)} still damaged "
+                f"(spent {int(result.get('money_spent') or 0)} copper)",
+            )
+        if result.get("result") in {"nothing_to_repair", "already_repaired"}:
+            return SkillResult("done", "equipment durability is already full")
+        return action_result(result, "repaired")
+
     async def use(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
         item = next(

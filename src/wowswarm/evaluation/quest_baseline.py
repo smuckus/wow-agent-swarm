@@ -346,6 +346,20 @@ SKILL_SPECS = {
         "expected_effects": ("health recovers to a safer level",),
         "tags": ("recovery", "health", "inventory"),
     },
+    "repair": {
+        "description": (
+            "Approach a visible repair-capable vendor and repair all damaged equipment."
+        ),
+        "input_schema": {
+            "target": {
+                "type": "string",
+                "required": False,
+                "description": "Optional visible repair vendor name.",
+            }
+        },
+        "expected_effects": ("damaged equipment durability is restored",),
+        "tags": ("gear", "vendor", "recovery"),
+    },
     "train": {
         "description": "Visit a visible trainer and buy the cheapest affordable available ability.",
         "input_schema": {
@@ -400,6 +414,7 @@ GAME_ACTIONS = (
     "attack",
     "stop_attack",
     "cast",
+    "repair_items",
     "loot",
     "loot_item",
     "loot_money",
@@ -996,11 +1011,16 @@ class QuestBaseline:
         except (KeyError, TypeError, ValueError):
             return None
 
-    def _fallback_hub_sighting(self, snapshot: dict) -> str | None:
+    def _fallback_hub_sighting(
+        self, snapshot: dict, *, exclude: set[str] | None = None
+    ) -> str | None:
         map_id = (snapshot.get("character") or {}).get("map_id")
+        excluded = {str(name).strip().casefold() for name in exclude or () if str(name).strip()}
         points = []
         for name, sighting in self.sightings.items():
             if not isinstance(sighting, Mapping) or sighting.get("map_id") != map_id:
+                continue
+            if str(name).strip().casefold() in excluded:
                 continue
             position = sighting.get("position")
             if not isinstance(position, Mapping):
@@ -1226,6 +1246,114 @@ class QuestBaseline:
                     }
         return None
 
+    @staticmethod
+    def _needs_equipment_repair(snapshot: Mapping) -> bool:
+        for item in snapshot.get("equipment", ()) or ():
+            if not isinstance(item, Mapping):
+                continue
+            max_durability = int(item.get("max_durability") or 0)
+            durability = int(item.get("durability") or 0)
+            if max_durability <= 0:
+                continue
+            if durability == 0:
+                return True
+            if (
+                item.get("slot_name") in {"main_hand", "off_hand"}
+                and durability * 4 <= max_durability
+            ):
+                return True
+        return False
+
+    def _repair_recently_incomplete(self) -> bool:
+        recent = tuple(getattr(self, "recent", ()) or ())[-3:]
+        for entry in reversed(recent):
+            if not isinstance(entry, Mapping) or entry.get("action") != "repair":
+                continue
+            result = str(entry.get("result") or "").casefold()
+            return any(
+                marker in result
+                for marker in (
+                    "no_repair_update",
+                    "partially repaired",
+                    "not enough",
+                    "still damaged",
+                )
+            )
+        return False
+
+    def _repair_objective(self, snapshot: Mapping) -> dict | None:
+        if self._repair_recently_incomplete() or not self._needs_equipment_repair(snapshot):
+            return None
+        nearby_vendors = [
+            unit
+            for unit in snapshot.get("nearby", ())
+            if isinstance(unit, Mapping)
+            and unit.get("type") == "creature"
+            and unit.get("alive", True)
+            and unit.get("can_repair")
+            and isinstance(unit.get("name"), str)
+            and unit["name"].strip()
+        ]
+        if nearby_vendors:
+            vendor = min(nearby_vendors, key=lambda unit: float(unit.get("distance", float("inf"))))
+            return {"skill": "repair", "inputs": {"target": vendor["name"]}}
+
+        character = snapshot.get("character") or {}
+        map_id = character.get("map_id")
+        known_vendors = []
+        sightings = getattr(self, "sightings", {}) or {}
+        for raw_name, sighting in sightings.items():
+            if (
+                not isinstance(raw_name, str)
+                or not raw_name.strip()
+                or not isinstance(sighting, Mapping)
+                or not sighting.get("can_repair")
+                or sighting.get("map_id") != map_id
+                or not isinstance(sighting.get("position"), Mapping)
+            ):
+                continue
+            display = raw_name if any(char.isupper() for char in raw_name) else raw_name.title()
+            distance = self._sighting_distance(snapshot, raw_name)
+            known_vendors.append(
+                (distance if distance is not None else float("inf"), display, raw_name)
+            )
+        known_vendors.sort(key=lambda row: (row[0], row[1].casefold()))
+        if known_vendors and known_vendors[0][0] <= 150.0:
+            return {"skill": "goto", "inputs": {"target": known_vendors[0][1]}}
+
+        current_locations = self._character_locations(snapshot)
+        quest_log = snapshot.get("quest_log") or {}
+        quests = snapshot.get("quests") or {}
+        return_names = set()
+        hub_locations = []
+        for quest, state in quest_log.items():
+            observed = quests.get(quest)
+            if not isinstance(state, Mapping) or not isinstance(observed, Mapping):
+                continue
+            targets = quest_summary(snapshot, observed, known_names=sightings)
+            for name in targets.get("speak_with") or []:
+                if isinstance(name, str) and name.strip():
+                    return_names.add(name.strip())
+            for raw in targets.get("speak_with_locations") or []:
+                hub = " ".join(str(raw).split()).strip(" .,:;")
+                if hub and hub.casefold() not in {place.casefold() for place in hub_locations}:
+                    hub_locations.append(hub)
+        for hub in hub_locations:
+            if hub.casefold() in current_locations:
+                continue
+            if self._travel_recently_failed(hub):
+                continue
+            if self._can_travel_to(hub):
+                return {"skill": "travel", "inputs": {"destination": hub}}
+        if known_vendors:
+            return {"skill": "goto", "inputs": {"target": known_vendors[0][1]}}
+        fallback = self._fallback_hub_sighting(snapshot, exclude=return_names)
+        if fallback is not None:
+            distance = self._sighting_distance(snapshot, fallback)
+            if distance is None or distance > 15.0:
+                return {"skill": "goto", "inputs": {"target": fallback, "waypoint": True}}
+        return None
+
     def _supplement(self, snapshot):
         seen, names = [], set()
         services, service_names = [], set()
@@ -1259,11 +1387,14 @@ class QuestBaseline:
                 continue
             names.add(name.casefold())
             if unit.get("position"):
-                self.sightings[name.casefold()] = {
+                sighting = {
                     "position": unit["position"],
                     "map_id": map_id,
                     "type": "creature",
                 }
+                if unit.get("can_repair"):
+                    sighting["can_repair"] = True
+                self.sightings[name.casefold()] = sighting
             label = "dead" if not unit["alive"] else "alive"
             seen.append([name, unit["distance"], label])
             roles = [
@@ -1393,6 +1524,8 @@ class QuestBaseline:
                 next_objective = min(
                     known_turn_ins, key=lambda objective: objective["skill"] != "turn_in"
                 )
+        if next_objective is None and not character.get("in_combat"):
+            next_objective = self._repair_objective(snapshot)
         if next_objective is None and not available_questgivers and not easy_active_quest:
             next_objective = self._under_level_hub_objective(snapshot)
         # If no completed quest can be handed in nearby, pursue local objectives first.
