@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import math
 import os
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Literal
 
 from wowswarm.client.client import ClientError, HeadlessClient
+from wowswarm.client.items import EQUIPMENT_SLOT_NAMES
 from wowswarm.client.quests import observed_quest_counts
 from wowswarm.config import ServerSettings
 from wowswarm.inference import (
@@ -174,6 +176,124 @@ REPAIR_QUALITY_FACTORS = {
     "rare": 1.25,
     "epic": 2.5,
     "legendary": 3.0,
+}
+EQUIPMENT_QUALITY_RANK = {
+    "poor": 0,
+    "normal": 1,
+    "uncommon": 2,
+    "rare": 3,
+    "epic": 4,
+    "legendary": 5,
+}
+EQUIPMENT_SLOTS_BY_TYPE = {
+    1: (0,),
+    2: (1,),
+    3: (2,),
+    5: (4,),
+    6: (5,),
+    7: (6,),
+    8: (7,),
+    9: (8,),
+    10: (9,),
+    11: (10, 11),
+    12: (12, 13),
+    13: (15,),
+    14: (16,),
+    15: (17,),
+    16: (14,),
+    17: (15,),
+    20: (4,),
+    21: (15,),
+    22: (16,),
+    23: (16,),
+    25: (17,),
+    26: (17,),
+}
+ARMOR_TYPE_RANK = {
+    "miscellaneous armor": 0,
+    "cloth armor": 1,
+    "leather armor": 2,
+    "mail armor": 3,
+    "plate armor": 4,
+    "shield": 4,
+}
+CLASS_ARMOR_TYPES = {
+    "mage": {"cloth armor", "miscellaneous armor"},
+    "priest": {"cloth armor", "miscellaneous armor"},
+    "warlock": {"cloth armor", "miscellaneous armor"},
+    "rogue": {"cloth armor", "leather armor", "miscellaneous armor"},
+    "druid": {"cloth armor", "leather armor", "miscellaneous armor"},
+    "hunter": {"cloth armor", "leather armor", "mail armor", "miscellaneous armor"},
+    "shaman": {"cloth armor", "leather armor", "mail armor", "miscellaneous armor"},
+    "warrior": {
+        "cloth armor",
+        "leather armor",
+        "mail armor",
+        "plate armor",
+        "shield",
+        "miscellaneous armor",
+    },
+    "paladin": {
+        "cloth armor",
+        "leather armor",
+        "mail armor",
+        "plate armor",
+        "shield",
+        "miscellaneous armor",
+    },
+}
+CLASS_WEAPON_TYPES = {
+    "mage": {"staff", "wand"},
+    "priest": {"one-handed mace", "staff", "wand"},
+    "warlock": {"staff", "wand"},
+    "rogue": {"dagger", "fist weapon", "one-handed mace", "one-handed sword"},
+    "druid": {"dagger", "fist weapon", "one-handed mace", "staff", "two-handed mace"},
+    "hunter": {
+        "bow",
+        "crossbow",
+        "dagger",
+        "fist weapon",
+        "gun",
+        "one-handed axe",
+        "one-handed sword",
+        "polearm",
+        "staff",
+        "thrown",
+        "two-handed axe",
+        "two-handed sword",
+    },
+    "shaman": {
+        "dagger",
+        "fist weapon",
+        "one-handed axe",
+        "one-handed mace",
+        "staff",
+        "two-handed axe",
+        "two-handed mace",
+    },
+    "warrior": {
+        "bow",
+        "crossbow",
+        "dagger",
+        "fist weapon",
+        "gun",
+        "one-handed axe",
+        "one-handed mace",
+        "one-handed sword",
+        "polearm",
+        "staff",
+        "thrown",
+        "two-handed axe",
+        "two-handed mace",
+        "two-handed sword",
+    },
+    "paladin": {
+        "one-handed mace",
+        "one-handed sword",
+        "polearm",
+        "two-handed mace",
+        "two-handed sword",
+    },
 }
 SKILL_SPECS = {
     "talk": {
@@ -1355,6 +1475,146 @@ class QuestBaseline:
             return current_money < retry_money
         return False
 
+    @staticmethod
+    def _equipment_score(item: Mapping, slot: int) -> tuple:
+        level = int(item.get("item_level") or 0)
+        quality = EQUIPMENT_QUALITY_RANK.get(str(item.get("quality") or "").casefold(), -1)
+        stats = 0
+        for pair in item.get("stat_bonuses") or ():
+            if isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                with contextlib.suppress(TypeError, ValueError):
+                    stats += int(pair[1] or 0)
+        if slot in {15, 16, 17}:
+            damage = 0.0
+            for row in item.get("damage") or ():
+                if isinstance(row, (list, tuple)) and len(row) >= 2:
+                    with contextlib.suppress(TypeError, ValueError):
+                        damage += (float(row[0]) + float(row[1])) / 2.0
+            return (level, quality, damage, stats)
+        subtype = str(item.get("subtype") or "").strip().casefold()
+        return (level, ARMOR_TYPE_RANK.get(subtype, 0), quality, stats)
+
+    @staticmethod
+    def _can_equip_item(character_class: str, item: Mapping) -> bool:
+        category = str(item.get("category") or "").strip()
+        subtype = str(item.get("subtype") or "").strip().casefold()
+        if category == "Armor":
+            return subtype in CLASS_ARMOR_TYPES.get(character_class, set())
+        if category == "Weapon":
+            return subtype in CLASS_WEAPON_TYPES.get(character_class, set())
+        return False
+
+    def _equip_recently_failed(self, entry: int) -> bool:
+        for record in reversed(tuple(getattr(self, "recent", ()) or ())):
+            if not isinstance(record, Mapping) or record.get("action") != "equip":
+                continue
+            args = record.get("args")
+            if not isinstance(args, Mapping) or args.get("item") != entry:
+                continue
+            return "equipped" not in str(record.get("result") or "").casefold()
+        return False
+
+    @staticmethod
+    def _equipment_priority(slot: int, item: Mapping) -> tuple:
+        order = {
+            15: 0,
+            16: 1,
+            17: 2,
+            4: 3,
+            6: 4,
+            7: 5,
+            5: 6,
+            8: 7,
+            9: 8,
+            14: 9,
+            0: 10,
+            1: 11,
+            2: 12,
+            10: 13,
+            11: 14,
+            12: 15,
+            13: 16,
+        }
+        return (
+            order.get(slot, 99),
+            -int(item.get("item_level") or 0),
+            -EQUIPMENT_QUALITY_RANK.get(str(item.get("quality") or "").casefold(), -1),
+            str(item.get("name") or "").casefold(),
+        )
+
+    def _equip_upgrade_objective(self, snapshot: Mapping) -> dict | None:
+        character = snapshot.get("character") or {}
+        if character.get("in_combat"):
+            return None
+        character_class = str(character.get("class") or "").strip().casefold()
+        if not character_class:
+            return None
+        character_level = int(character.get("level") or 0)
+        equipment = list(snapshot.get("equipment") or ())
+        equipped_guids = {
+            str(row.get("guid")).casefold()
+            for row in equipment
+            if isinstance(row, Mapping) and row.get("guid")
+        }
+        by_slot = {slot: row for slot, row in enumerate(equipment) if isinstance(row, Mapping)}
+        best = None
+        for item in snapshot.get("inventory", ()) or ():
+            if not isinstance(item, Mapping):
+                continue
+            guid = item.get("guid")
+            if not isinstance(guid, str) or guid.casefold() in equipped_guids:
+                continue
+            if not self._can_equip_item(character_class, item):
+                continue
+            if int(item.get("required_level") or 0) > character_level:
+                continue
+            try:
+                entry = int(item.get("entry") or 0)
+                inventory_type = int(item.get("inventory_type") or 0)
+            except (TypeError, ValueError):
+                continue
+            slots = EQUIPMENT_SLOTS_BY_TYPE.get(inventory_type)
+            if entry <= 0 or not slots or self._equip_recently_failed(entry):
+                continue
+            candidate_slot = None
+            current = None
+            for slot in slots:
+                row = by_slot.get(slot)
+                if row is None:
+                    candidate_slot = slot
+                    current = None
+                    break
+                candidate_score = self._equipment_score(item, slot)
+                row_score = self._equipment_score(row, slot)
+                if candidate_score > row_score and (
+                    candidate_slot is None
+                    or row_score < self._equipment_score(by_slot[candidate_slot], candidate_slot)
+                ):
+                    candidate_slot = slot
+                    current = row
+            if candidate_slot is None:
+                continue
+            if candidate_slot == 16:
+                main_hand = by_slot.get(15)
+                if main_hand is not None and int(main_hand.get("inventory_type") or 0) == 17:
+                    continue
+            priority = self._equipment_priority(candidate_slot, item)
+            if best is None or priority < best[0]:
+                best = (priority, item, candidate_slot, current)
+        if best is None:
+            return None
+        _, item, slot, current = best
+        name = str(item.get("name") or f"item {item.get('entry')}").strip()
+        slot_name = (
+            EQUIPMENT_SLOT_NAMES[slot] if 0 <= slot < len(EQUIPMENT_SLOT_NAMES) else f"slot {slot}"
+        )
+        if current is not None:
+            current_name = str(current.get("name") or f"item {current.get('entry')}").strip()
+            reason = f"equip {name} as an upgrade over {current_name} in the {slot_name} slot"
+        else:
+            reason = f"equip {name} in the empty {slot_name} slot"
+        return {"skill": "equip", "inputs": {"item": int(item["entry"])}, "reason": reason}
+
     def _repair_objective(self, snapshot: Mapping) -> dict | None:
         if self._repair_recently_incomplete(snapshot) or not self._needs_equipment_repair(snapshot):
             return None
@@ -1665,6 +1925,8 @@ class QuestBaseline:
                 next_objective = min(
                     known_turn_ins, key=lambda objective: objective["skill"] != "turn_in"
                 )
+        if next_objective is None and not character.get("in_combat"):
+            next_objective = self._equip_upgrade_objective(snapshot)
         if next_objective is None and not character.get("in_combat"):
             next_objective = self._repair_objective(snapshot)
         if next_objective is None and not available_questgivers and not easy_active_quest:
@@ -2272,6 +2534,12 @@ class QuestBaseline:
             return (
                 self._objective_decision(objective),
                 "health is low; resting before combat",
+            )
+        if objective.get("skill") in {"equip", "repair"}:
+            self._objective_mismatches = 0
+            return (
+                self._objective_decision(objective),
+                f"follow derived {objective['skill']} objective",
             )
         in_combat = bool((snapshot.get("character") or {}).get("in_combat"))
         if action == "fight" and in_combat:

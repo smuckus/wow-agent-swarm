@@ -3713,6 +3713,168 @@ def test_repair_objective_waits_for_affordable_copper_and_material_income(tmp_pa
     assert retried["next_objective"]["skill"] == "repair"
 
 
+def test_equip_upgrade_objective_uses_slot_type_and_class_restrictions(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {}
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    baseline._objective_mismatches = 0
+
+    def item(
+        guid,
+        entry,
+        name,
+        category,
+        subtype,
+        item_level,
+        *,
+        quality="normal",
+        inventory_type=0,
+        damage=(),
+    ):
+        return {
+            "guid": guid,
+            "entry": entry,
+            "name": name,
+            "category": category,
+            "subtype": subtype,
+            "item_level": item_level,
+            "quality": quality,
+            "required_level": 0,
+            "inventory_type": inventory_type,
+            "damage": damage,
+        }
+
+    robe = item(
+        "0xrobe",
+        6140,
+        "Apprentice's Robe",
+        "Armor",
+        "Cloth Armor",
+        1,
+        quality="poor",
+        inventory_type=20,
+    )
+    boots = item(
+        "0xboots",
+        55,
+        "Apprentice's Boots",
+        "Armor",
+        "Miscellaneous Armor",
+        1,
+        inventory_type=8,
+    )
+    staff = item(
+        "0xstaff",
+        35,
+        "Bent Staff",
+        "Weapon",
+        "Staff",
+        2,
+        inventory_type=17,
+        damage=((3.0, 5.0, 0),),
+    )
+    vest = item("0xvest", 3270, "Flax Vest", "Armor", "Cloth Armor", 5, inventory_type=5)
+    new_staff = item(
+        "0xnewstaff",
+        3277,
+        "Executor Staff",
+        "Weapon",
+        "Staff",
+        5,
+        inventory_type=17,
+        damage=((6.0, 9.0, 0),),
+    )
+    dagger = item(
+        "0xdagger",
+        3268,
+        "Forsaken Dagger",
+        "Weapon",
+        "Dagger",
+        5,
+        inventory_type=13,
+        damage=((2.0, 4.0, 0),),
+    )
+    new_boots = item("0xnewboots", 3274, "Flax Boots", "Armor", "Cloth Armor", 5, inventory_type=8)
+    water = item("0xwater", 159, "Refreshing Spring Water", "Consumable", "", 5)
+    equipment = [None] * 19
+    equipment[4] = robe
+    equipment[7] = boots
+    equipment[15] = staff
+    snapshot = {
+        "character": {
+            "guid": "0x1",
+            "name": "Maelis",
+            "class": "mage",
+            "map_id": 0,
+            "level": 6,
+            "xp": 292,
+            "next_level_xp": 3600,
+            "money": 6,
+            "health": 137,
+            "max_health": 137,
+            "in_combat": False,
+            "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "location": {"zone": "Tirisfal Glades", "subzone": "Brill"},
+        },
+        "nearby": [],
+        "quest_log": {},
+        "quests": {},
+        "creature_names": {},
+        "item_names": {},
+        "gameobject_names": {},
+        "equipment": equipment,
+        "inventory": [robe, boots, staff, vest, new_staff, dagger, new_boots, water],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    planned = baseline._supplement(snapshot)
+    assert planned["next_objective"] == {
+        "skill": "equip",
+        "inputs": {"item": 3277},
+        "reason": "equip Executor Staff as an upgrade over Bent Staff in the main_hand slot",
+    }
+    plan = PlannerDecision(
+        "skill",
+        SkillRef("goto", BUILTIN_SKILL_REVISION),
+        {"target": "Ravaged Corpse"},
+        "go questing first",
+    )
+    corrected, reason = baseline._enforce_next_objective(snapshot, plan, planned["next_objective"])
+    assert corrected.skill == SkillRef("equip", BUILTIN_SKILL_REVISION)
+    assert corrected.inputs == {"item": 3277}
+    assert reason == "follow derived equip objective"
+
+    baseline.recent = [{"action": "equip", "args": {"item": 3277}, "result": "cant_equip_item"}]
+    after_failure = baseline._supplement(snapshot)
+    assert after_failure["next_objective"] == {
+        "skill": "equip",
+        "inputs": {"item": 3270},
+        "reason": "equip Flax Vest as an upgrade over Apprentice's Robe in the chest slot",
+    }
+
+    upgraded = {**snapshot, "equipment": list(equipment)}
+    upgraded["equipment"][15] = new_staff
+    baseline.recent = []
+    next_upgrade = baseline._supplement(upgraded)
+    assert next_upgrade["next_objective"]["inputs"] == {"item": 3270}
+
+    priest = {
+        **snapshot,
+        "character": {**snapshot["character"], "class": "priest"},
+        "equipment": [None] * 19,
+        "inventory": [dagger, water],
+    }
+    assert baseline._supplement(priest).get("next_objective") is None
+
+
 def test_planner_omits_inactive_questgivers_and_historical_rewards(tmp_path):
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline.sightings = {}

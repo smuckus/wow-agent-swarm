@@ -272,6 +272,7 @@ def test_item_queries_add_names_quality_and_display_ids_to_the_inventory_view():
             name1="Tough Jerky",
             quality=wm.ItemQuality.NORMAL,
             sell_price=25,
+            inventory_type=5,
             class_and_sub_class=wm.ItemClassAndSubClass.CHEESE_OR_BREAD_OBSOLETE,
             display_id=9002,
             item_level=5,
@@ -283,6 +284,7 @@ def test_item_queries_add_names_quality_and_display_ids_to_the_inventory_view():
 
     assert jerky.name == "Tough Jerky"
     assert client._item_info[117]["sell_price"] == 25
+    assert client._item_metadata(117)["inventory_type"] == 5
     assert client._item_metadata(117)["item_spells"] == ((433, 0, -1, -1, 0, -1),)
     assert ("item", 117) not in client._pending_queries
     assert client.inventory_view["items"]["117"] == {
@@ -317,6 +319,30 @@ def test_item_queries_add_names_quality_and_display_ids_to_the_inventory_view():
     )
     assert client.inventory_view["items"]["159"]["category"] == "Bag"
     assert client.inventory_view["items"]["159"]["quality"] == "normal"
+
+
+def test_item_query_response_reads_inventory_type():
+    fields = [0] * 20
+    fields[0] = 9002
+    fields[1] = 1
+    fields[4] = 25
+    fields[5] = 5
+    fields[8] = 5
+    fields[9] = 1
+    body = (
+        struct.pack("<I", 117)
+        + struct.pack("<Q", 0)
+        + b"Tough Jerky\0\0\0\0"
+        + struct.pack("<20I", *fields)
+        + bytes(304)
+        + b"\0"
+        + bytes(56)
+    )
+
+    response = ItemQueryResponse.unpack(body)
+
+    assert response.inventory_type == 5
+    assert response.item_level == 5
 
 
 def test_use_item_resolves_the_observed_guid_and_waits_for_the_spell_launch():
