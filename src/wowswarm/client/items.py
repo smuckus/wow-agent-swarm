@@ -538,7 +538,7 @@ class ItemMixin:
         )
 
     async def use_item(self, item: int, target: int | None = None, spell_index: int = 0) -> dict:
-        """Use an observed inventory item, optionally on a visible unit.
+        """Use an observed inventory item, optionally on a visible unit or gameobject.
 
         Waits until the server starts/launches the item spell or gives a concrete
         inventory or spell failure. Item charges and stacks change through normal
@@ -558,19 +558,23 @@ class ItemMixin:
                     item=guid_text(item),
                     spell_index=spell_index,
                 )
-            if target is not None and not self._visible_unit(target):
-                return self._failure(
-                    "use_item",
-                    "not_visible",
-                    item=guid_text(item),
-                    target=guid_text(target),
-                )
+            target_flags = None
+            if target is not None:
+                observed = self.objects.get(target)
+                if observed is not None and observed.kind == "gameobject":
+                    target_flags = packets.TARGET_FLAG_GAMEOBJECT | packets.TARGET_FLAG_LOCKED
+                elif not self._visible_unit(target):
+                    return self._failure(
+                        "use_item", "not_visible", item=guid_text(item), target=guid_text(target)
+                    )
 
             bag_index, bag_slot = position
             p = await self._game_request(
                 "use_item",
                 packets.CMSG_USE_ITEM,
-                packets.use_item(bag_index, bag_slot, spell_index, target),
+                packets.use_item(
+                    bag_index, bag_slot, spell_index, target, target_flags=target_flags
+                ),
                 lambda p: (
                     (
                         p.name == "SMSG_INVENTORY_CHANGE_FAILURE"

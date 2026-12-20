@@ -328,8 +328,13 @@ class PlannerContext:
             "quests",
             [
                 _pick(
-                    {**quests.get(quest_id, {}), **log.get(quest_id, {}), "quest_id": quest_id},
-                    "quest_id title objectives complete failed counts",
+                    {
+                        **quests.get(quest_id, {}),
+                        **log.get(quest_id, {}),
+                        "quest_id": quest_id,
+                        "accepted": quest_id in log,
+                    },
+                    "quest_id accepted title objectives complete failed counts",
                 )
                 for quest_id in quest_ids[:6]
             ],

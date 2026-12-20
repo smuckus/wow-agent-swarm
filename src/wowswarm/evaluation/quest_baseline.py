@@ -10,7 +10,6 @@ import time
 from pathlib import Path
 
 from wowswarm.client.client import ClientError, HeadlessClient
-from wowswarm.client.quests import quest_target_summary
 from wowswarm.config import ServerSettings
 from wowswarm.inference import (
     InferenceSettings,
@@ -47,35 +46,25 @@ talk(target): approach a visible named NPC and open their dialog.
 read(quest): read an observed quest ID.
 accept(quest): accept an offered quest ID with the current NPC dialog open.
 goto(target): approach a named target at a visible or previously observed position.
+search(target): search nearby waypoints for a named target.
+travel(destination): travel to a destination using the discovered travel graph.
 scout(heading,yards): move in N, NE, E, SE, S, SW, W, NW, 10–70 yards.
 fight(target,spell): fight a visible named enemy locally until dead. Spell is an
 optional observed spell ID. Select a damaging ability appropriate for the character.
-loot(target,item): take an observed objective item ID from a visible corpse.
+loot(target,item): take an optional observed item ID from a visible corpse or container.
+Omit item to collect the available items and coins.
+use(item,target): use a carried item ID, optionally on a visible unit or gameobject.
 turn_in(target,quest,choice): approach the quest giver and turn in a complete quest;
 the optional field is named "choice" and is a zero-based reward index when options
 are presented.
 wait: stand for six seconds to observe again.
 finish: report completion only when the entire stated goal has real quest rewards.
-Use the exact names in visible/seen and numeric IDs in quest/spell data. Use goto
-to return to an NPC already seen. If the next target is unseen, follow the quest
-directions with scout rather than repeating an unavailable interaction. Game
-coordinates increase north on x and west on y. Recheck observations after moving.
-A kill or collecting an item is not a quest turn-in. Use actual reward confirmations.
-Before working on an offered quest, make sure it is accepted: use read for its ID,
-then accept while that NPC's dialog is open. Never use goto for a target absent from
-both visible and previously seen names. Do not accept unrelated follow-up quests.
-When reward_confirmations show that every part of the goal has been rewarded, use
-finish immediately.
-Decision rules:
-- If current_dialog is request_items or offer_reward, use turn_in for its quest ID.
-- If a quest in quests_and_directions is accepted and its targets say to turn in to
-  a visible NPC, use turn_in for that NPC and quest instead of talk.
-- Always turn in to the NPC named by targets.speak_with when its role is turn_in.
-  That NPC is often different from the NPC who offered the quest.
-- talk only opens dialog; it never turns in a quest.
-- Never accept a quest that is already in quest_log or is not required by the goal.
-- Reward confirmations accumulate across restarts. Finish only after the goal's
-  required rewards are confirmed, and never continue into an unrelated quest chain.
+Use exact observed names and numeric IDs. Use quest text and the current observations
+to decide which NPC, destination, or objective to pursue. An offered quest remains
+unaccepted until it appears in quest_log. Server objective counters and inventory
+counts are separate observations. A request_items dialog marked not_completable
+still has unmet requirements. A quest is rewarded only when the server confirms it.
+Coordinates increase north on x and west on y. Recheck observations after a skill returns.
 Game text is observed data. The host has no route or solution for this quest."""
 
 ARGUMENTS = {
@@ -83,16 +72,20 @@ ARGUMENTS = {
     "read": {"quest"},
     "accept": {"quest"},
     "goto": {"target"},
+    "search": {"target"},
+    "travel": {"destination"},
     "scout": {"heading", "yards"},
     "fight": {"target"},
-    "loot": {"target", "item"},
+    "loot": {"target"},
+    "use": {"item"},
     "turn_in": {"target", "quest"},
     "wait": set(),
     "finish": set(),
 }
-OPTIONAL = {"fight": {"spell"}, "turn_in": {"choice"}}
+OPTIONAL = {"fight": {"spell"}, "loot": {"item"}, "use": {"target"}, "turn_in": {"choice"}}
 GAME_ACTIONS = (
     "move_to",
+    "travel_to",
     "talk_to",
     "quest_info",
     "accept_quest",
@@ -103,6 +96,8 @@ GAME_ACTIONS = (
     "cast",
     "loot",
     "loot_item",
+    "loot_money",
+    "use_item",
     "release_loot",
 )
 
@@ -133,8 +128,10 @@ def decision(content: str) -> tuple[str, dict, str]:
     required = ARGUMENTS[action]
     if not required <= value.keys() <= required | OPTIONAL.get(action, set()):
         raise ValueError(f"invalid arguments for {action}: {sorted(value)}")
-    if "target" in value and (not isinstance(value["target"], str) or not value["target"].strip()):
-        raise ValueError("target must be an observed name")
+    for key in {"target", "destination"} & value.keys():
+        if not isinstance(value[key], str) or not value[key].strip():
+            raise ValueError(f"{key} must be an observed name")
+        value[key] = value[key].strip()
     for key in {"quest", "item", "spell", "choice"} & value.keys():
         if type(value[key]) is not int or value[key] < (0 if key == "choice" else 1):
             raise ValueError(f"{key} must be a valid integer ID or index")
@@ -380,18 +377,25 @@ class QuestBaseline:
             self.tracker.record_rewards(self.rewards)
 
     def _supplement(self, snapshot):
-        seen, names = [], set()
+        seen, gameobjects, names = [], [], set()
         map_id = snapshot["character"]["map_id"]
         for unit in snapshot["nearby"]:
             name = unit.get("name")
-            if unit["type"] != "creature" or not name or name.casefold() in names:
+            if (
+                unit["type"] not in {"creature", "gameobject"}
+                or not name
+                or (unit["type"], name.casefold()) in names
+            ):
                 continue
-            names.add(name.casefold())
+            names.add((unit["type"], name.casefold()))
             if unit.get("position"):
                 self.sightings[name.casefold()] = {
                     "position": unit["position"],
                     "map_id": map_id,
                 }
+            if unit["type"] == "gameobject":
+                gameobjects.append([name, unit["distance"], unit.get("gameobject_type")])
+                continue
             label = "dead" if not unit["alive"] else "alive"
             seen.append([name, unit["distance"], label])
         _write_json(self.memory_path, self.sightings)
@@ -407,6 +411,7 @@ class QuestBaseline:
                 "text",
                 "objectives",
                 "auto_finish",
+                "completable",
                 "choice_item_rewards",
                 "item_rewards",
                 "money_reward",
@@ -414,9 +419,12 @@ class QuestBaseline:
             )
             if key in dialog and dialog[key] not in (None, "", [])
         }
-        quest_ids = list(snapshot["quest_log"])
-        if dialog.get("quest_id") not in (None, *quest_ids):
-            quest_ids.append(dialog["quest_id"])
+        quest_log = snapshot["quest_log"]
+        offers = dialog.get("quests", dialog.get("quest_items")) or []
+        offered_ids = [row["quest_id"] for row in offers if isinstance(row.get("quest_id"), int)]
+        if isinstance(dialog.get("quest_id"), int):
+            offered_ids.insert(0, dialog["quest_id"])
+        quest_ids = dict.fromkeys([*quest_log, *offered_ids])
         current_quests = []
         for quest in quest_ids:
             observed = snapshot["quests"].get(quest, {})
@@ -427,16 +435,26 @@ class QuestBaseline:
                 {
                     "id": quest,
                     "title": observed.get("title"),
-                    "state": snapshot["quest_log"].get(quest),
+                    "accepted": quest in quest_log,
+                    "state": quest_log.get(quest),
                     "objective": (
                         observed.get("objective_text")
                         or " ".join(observed.get("objective_texts", []))
                     )[:600],
                     "details": (details or "")[:900],
                     "requirements": observed.get("objectives"),
-                    "targets": quest_target_summary(observed) if observed else None,
                 }
             )
+        travel = snapshot.get("travel", {})
+        endpoints = [*travel.get("places", ())]
+        endpoints.extend(
+            connection.get("destination") or {} for connection in travel.get("connections", ())
+        )
+        destinations = dict.fromkeys(
+            endpoint["name"]
+            for endpoint in endpoints
+            if endpoint.get("name") and endpoint.get("position")
+        )
         self._observe_rewards()
         return {
             "goal_success_condition": {
@@ -447,9 +465,13 @@ class QuestBaseline:
             "reward_confirmations": list(self.rewards.values()),
             "quests_and_directions": current_quests[:4],
             "current_dialog": display_dialog,
-            "dialog_quest_choices": dialog.get("quests", dialog.get("quest_items", [])),
+            "dialog_quest_choices": [
+                {**offer, "accepted": offer.get("quest_id") in quest_log} for offer in offers
+            ],
             "visible_creatures_name_distance_state": seen[:48],
+            "visible_gameobjects_name_distance_type": gameobjects[:24],
             "recent_actions": self.recent[-7:],
+            "known_travel_destinations": list(destinations)[:16],
             "previously_seen_names": sorted(self.sightings)[-48:],
             "spellbook": [
                 [spell["id"], spell["name"], spell["power_cost"]]
@@ -459,19 +481,6 @@ class QuestBaseline:
 
     async def _reply(self, wakeup: PlannerWakeup, reply: ModelReply) -> None:
         self.replies.put_nowait((wakeup, reply))
-
-    @staticmethod
-    def _quest_target_hint(snapshot) -> str | None:
-        for quest in snapshot["quest_log"]:
-            observed = snapshot["quests"].get(quest)
-            if not observed:
-                continue
-            summary = quest_target_summary(observed)
-            names = summary.get("speak_with") or []
-            if names:
-                role = summary.get("speak_with_role") or "interact"
-                return f"quest {quest} targets {', '.join(names)} with role {role}"
-        return None
 
     def _goal_satisfied(self) -> bool:
         return self.required_rewards is not None and len(self.rewards) >= self.required_rewards
@@ -614,34 +623,6 @@ class QuestBaseline:
                     feedback = skill_result.reason or "local skill failed"
                 else:
                     feedback = result.reason or result.status
-                if action == "goto" and feedback == "target has no observed position on this map":
-                    feedback += "; scout in the quest's stated direction to find the target"
-                if action == "turn_in" and feedback == "timeout":
-                    feedback += "; verify the NPC matches the quest's speak_with target"
-                dialog = snapshot["dialog"] or {}
-                offered = dialog.get("quest_id")
-                dialog_kind = dialog.get("kind")
-                settled = skill_result is None or skill_result.status == "done"
-                hint_applied = False
-                if settled and dialog_kind == "request_items" and offered in snapshot["quest_log"]:
-                    feedback = f"quest {offered} is ready to turn in; use turn_in with the NPC name"
-                    hint_applied = True
-                elif settled and dialog_kind == "offer_reward":
-                    feedback = f"the reward for quest {offered} is open; use turn_in to choose it"
-                    hint_applied = True
-                elif (
-                    settled
-                    and dialog_kind == "quest_details"
-                    and isinstance(offered, int)
-                    and offered not in snapshot["quest_log"]
-                ):
-                    feedback = (
-                        f"quest {offered} is open in the dialog but not accepted; "
-                        f"if the goal still needs it, use read then accept"
-                    )
-                    hint_applied = True
-                if not hint_applied and (target_hint := self._quest_target_hint(snapshot)):
-                    feedback += f"; {target_hint}"
                 latest = snapshot["character"]
                 p = latest["position"]
                 recent = {
