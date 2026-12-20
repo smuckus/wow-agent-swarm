@@ -17,6 +17,19 @@ from wowswarm.runtime import SkillResult
 
 RADIUS = 130.0
 HEADINGS = {"N": 0, "NE": -45, "E": -90, "SE": -135, "S": 180, "SW": 135, "W": 90, "NW": 45}
+REPAIR_SLOT_PRIORITY = {
+    "main_hand": 0,
+    "off_hand": 1,
+    "chest": 2,
+    "legs": 3,
+    "boots": 4,
+    "hands": 5,
+    "waist": 6,
+    "wrist": 7,
+    "shoulders": 8,
+    "head": 9,
+    "back": 10,
+}
 
 
 def coordinates(position: dict) -> tuple[float, float, float]:
@@ -393,8 +406,9 @@ def _spell_affordable(snapshot: dict, spell: Mapping) -> bool:
     return resource >= cost
 
 
-def offensive_spell(snapshot: dict) -> int | None:
+def offensive_spell(snapshot: dict, *, exclude: set[int] | None = None) -> int | None:
     """Return a ready, affordable damaging spell copied from the spellbook."""
+    excluded = exclude or set()
     for spell in snapshot.get("spellbook", ()):
         if not isinstance(spell, Mapping) or not _spell_affordable(snapshot, spell):
             continue
@@ -402,7 +416,7 @@ def offensive_spell(snapshot: dict) -> int | None:
         if not any(hint in name for hint in _OFFENSIVE_SPELL_HINTS):
             continue
         spell_id = spell.get("id")
-        if isinstance(spell_id, int) and spell_id > 0:
+        if isinstance(spell_id, int) and spell_id > 0 and spell_id not in excluded:
             return spell_id
     return None
 
@@ -1717,6 +1731,7 @@ class QuestSkills:
         attack = await ctx.action("attack", guid)
         if attack["result"] != "started":
             return action_result(attack, "started")
+        disabled_spells: set[int] = set()
         async with asyncio.timeout(90):
             while True:
                 snapshot = ctx.snapshot(radius=RADIUS)
@@ -1756,14 +1771,21 @@ class QuestSkills:
                             await asyncio.sleep(0.3)
                             continue
                 spell = (
-                    requested_spell if requested_spell is not None else offensive_spell(snapshot)
+                    requested_spell
+                    if requested_spell is not None and requested_spell not in disabled_spells
+                    else offensive_spell(snapshot, exclude=disabled_spells)
                 )
                 if spell is not None and any(
                     entry.get("id") == spell and _spell_affordable(snapshot, entry)
                     for entry in snapshot.get("spellbook", ())
                     if isinstance(entry, Mapping)
                 ):
-                    await ctx.action("cast", spell, guid)
+                    cast = await ctx.action("cast", spell, guid)
+                    reason = str(cast.get("reason") or cast.get("result") or "").casefold()
+                    if "equipped_item_class" in reason:
+                        disabled_spells.add(spell)
+                        if requested_spell == spell:
+                            requested_spell = None
                 await asyncio.sleep(0.3)
 
     async def loot(self, ctx) -> SkillResult:
@@ -1982,26 +2004,13 @@ class QuestSkills:
         moved = await self._approach(ctx, vendor, distance=4)
         if moved.status != "done":
             return moved
-        slot_priority = {
-            "main_hand": 0,
-            "off_hand": 1,
-            "chest": 2,
-            "legs": 3,
-            "feet": 4,
-            "hands": 5,
-            "waist": 6,
-            "wrist": 7,
-            "shoulders": 8,
-            "head": 9,
-            "back": 10,
-        }
 
         def repair_priority(item: Mapping) -> tuple[int, float, str]:
             slot = str(item.get("slot_name") or "")
             maximum = int(item.get("max_durability") or 0)
             current = int(item.get("durability") or 0)
             ratio = current / maximum if maximum > 0 else 1.0
-            return (slot_priority.get(slot, 20), ratio, slot)
+            return (REPAIR_SLOT_PRIORITY.get(slot, 20), ratio, slot)
 
         name = str(vendor.get("name") or "repair vendor")
         vendor_guid = int(vendor["guid"], 16)

@@ -2605,6 +2605,70 @@ def test_loot_skill_checks_combat_before_opening():
     asyncio.run(scenario())
 
 
+def test_fight_stops_retrying_spell_rejected_for_equipped_weapon():
+    async def scenario():
+        actions = []
+        state = {"snapshots": 0, "cast_failed": False}
+        target = {
+            "guid": "0x10",
+            "name": "Rotting Dead",
+            "type": "creature",
+            "alive": True,
+            "distance": 3.0,
+            "health": 50,
+            "max_health": 50,
+            "position": {"x": 1.0, "y": 0.0, "z": 0.0},
+        }
+
+        class Context:
+            inputs = {"target": "Rotting Dead", "spell": 78}
+
+            def snapshot(self, **_options):
+                state["snapshots"] += 1
+                if state["cast_failed"] and state["snapshots"] >= 4:
+                    target["alive"] = False
+                    target["health"] = 0
+                return {
+                    "character": {
+                        "guid": "0x1",
+                        "alive": True,
+                        "health": 100,
+                        "max_health": 100,
+                        "in_combat": True,
+                        "rage": 200,
+                        "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+                    },
+                    "nearby": [target],
+                    "spellbook": [
+                        {
+                            "id": 78,
+                            "name": "Heroic Strike",
+                            "power_type": "rage",
+                            "power_cost": 150,
+                            "ready": True,
+                        }
+                    ],
+                }
+
+            async def action(self, name, *_args, **_kwargs):
+                actions.append(name)
+                if name == "face":
+                    return {"result": "faced"}
+                if name == "attack":
+                    return {"result": "started"}
+                if name == "cast":
+                    state["cast_failed"] = True
+                    return {"result": "failed", "reason": "equipped_item_class_mainhand"}
+                return {"result": "ok"}
+
+        result = await QuestSkills({}).fight(Context())
+
+        assert result.status == "done"
+        assert actions.count("cast") == 1
+
+    asyncio.run(scenario())
+
+
 def test_in_combat_fight_retargets_a_gameobject_to_the_living_attacker():
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline._objective_mismatches = 0
@@ -3684,6 +3748,27 @@ def test_repair_objective_waits_for_affordable_copper_and_material_income(tmp_pa
         "reason": "equipment is damaged; repair it with Eliza Callen",
     }
 
+    baseline.recent = []
+    priority_snapshot = {
+        **snapshot,
+        "character": {**snapshot["character"], "money": 8},
+        "equipment": [
+            snapshot["equipment"][0],
+            {
+                "slot_name": "wrist",
+                "guid": "0x102",
+                "entry": 6060,
+                "max_durability": 10,
+                "durability": 9,
+                "item_level": 5,
+                "quality": "normal",
+            },
+        ],
+    }
+    waiting_on_weapon = baseline._supplement(priority_snapshot)
+    assert waiting_on_weapon["next_objective"]["skill"] != "repair"
+    assert baseline._repair_cost_floor(priority_snapshot) == 19
+
     cheap_damage = {
         **snapshot,
         "equipment": [
@@ -3803,6 +3888,29 @@ def test_equip_upgrade_objective_uses_slot_type_and_class_restrictions(tmp_path)
     )
     new_boots = item("0xnewboots", 3274, "Flax Boots", "Armor", "Cloth Armor", 5, inventory_type=8)
     water = item("0xwater", 159, "Refreshing Spring Water", "Consumable", "", 5)
+    broken_staff = item(
+        "0xbrokenstaff",
+        9999,
+        "Broken Archmage Staff",
+        "Weapon",
+        "Staff",
+        20,
+        quality="rare",
+        inventory_type=17,
+        damage=((50.0, 60.0, 0),),
+    )
+    broken_staff.update({"durability": 0, "max_durability": 50, "broken": True})
+    shortsword = item(
+        "0xshortsword",
+        25,
+        "Worn Shortsword",
+        "Weapon",
+        "One-handed Sword",
+        2,
+        inventory_type=21,
+        damage=((1.0, 3.0, 0),),
+    )
+    shortsword.update({"durability": 20, "max_durability": 20, "broken": False})
     equipment = [None] * 19
     equipment[4] = robe
     equipment[7] = boots
@@ -3830,7 +3938,17 @@ def test_equip_upgrade_objective_uses_slot_type_and_class_restrictions(tmp_path)
         "item_names": {},
         "gameobject_names": {},
         "equipment": equipment,
-        "inventory": [robe, boots, staff, vest, new_staff, dagger, new_boots, water],
+        "inventory": [
+            robe,
+            boots,
+            staff,
+            vest,
+            new_staff,
+            dagger,
+            new_boots,
+            water,
+            broken_staff,
+        ],
         "spellbook": [],
         "dialog": None,
     }
@@ -3873,6 +3991,25 @@ def test_equip_upgrade_objective_uses_slot_type_and_class_restrictions(tmp_path)
         "inventory": [dagger, water],
     }
     assert baseline._supplement(priest).get("next_objective") is None
+
+    broken_weapon = {
+        **new_staff,
+        "guid": "0xbrokenweapon",
+        "durability": 0,
+        "max_durability": 35,
+        "broken": True,
+    }
+    broken_equipment = [None] * 19
+    broken_equipment[15] = broken_weapon
+    rescued = baseline._supplement(
+        {
+            **snapshot,
+            "character": {**snapshot["character"], "class": "warrior"},
+            "equipment": broken_equipment,
+            "inventory": [broken_weapon, shortsword],
+        }
+    )
+    assert rescued["next_objective"]["inputs"] == {"item": 25}
 
 
 def test_planner_omits_inactive_questgivers_and_historical_rewards(tmp_path):

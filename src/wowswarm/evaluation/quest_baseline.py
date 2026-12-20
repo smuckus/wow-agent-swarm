@@ -47,6 +47,7 @@ from wowswarm.runtime import (
 from .quest_skills import (
     HEADINGS,
     RADIUS,
+    REPAIR_SLOT_PRIORITY,
     QuestSkills,
     active_attackers,
     direction_from_text,
@@ -1417,7 +1418,7 @@ class QuestBaseline:
 
     @staticmethod
     def _repair_cost_floor(snapshot: Mapping) -> int | None:
-        """Conservative copper estimate for the cheapest damaged item.
+        """Conservative copper estimate for the next item repair will attempt.
 
         The 1.12 durability-cost table always multiplies missing durability by at
         least ``max(1, item_level // 6)`` and by a quality factor of at least 0.6.
@@ -1437,8 +1438,14 @@ class QuestBaseline:
             if level <= 0 or factor is None:
                 continue
             multiplier = max(1, level // 6)
-            estimates.append(max(1, int((maximum - current) * factor * multiplier)))
-        return min(estimates) if estimates else None
+            slot = str(item.get("slot_name") or "")
+            ratio = current / maximum if maximum > 0 else 1.0
+            priority = (REPAIR_SLOT_PRIORITY.get(slot, 20), ratio, slot)
+            estimates.append((priority, max(1, int((maximum - current) * factor * multiplier))))
+        if not estimates:
+            return None
+        estimates.sort(key=lambda row: row[0])
+        return estimates[0][1]
 
     def _repair_recently_incomplete(self, snapshot: Mapping | None = None) -> bool:
         recent = tuple(getattr(self, "recent", ()) or ())
@@ -1477,6 +1484,11 @@ class QuestBaseline:
 
     @staticmethod
     def _equipment_score(item: Mapping, slot: int) -> tuple:
+        maximum = int(item.get("max_durability") or 0)
+        durability = int(item.get("durability") or 0)
+        broken = bool(item.get("broken")) or (maximum > 0 and durability <= 0)
+        usable = 0 if broken else 1
+        durability_ratio = durability / maximum if maximum > 0 else 1.0
         level = int(item.get("item_level") or 0)
         quality = EQUIPMENT_QUALITY_RANK.get(str(item.get("quality") or "").casefold(), -1)
         stats = 0
@@ -1490,9 +1502,9 @@ class QuestBaseline:
                 if isinstance(row, (list, tuple)) and len(row) >= 2:
                     with contextlib.suppress(TypeError, ValueError):
                         damage += (float(row[0]) + float(row[1])) / 2.0
-            return (level, quality, damage, stats)
+            return (usable, level, quality, damage, stats, durability_ratio)
         subtype = str(item.get("subtype") or "").strip().casefold()
-        return (level, ARMOR_TYPE_RANK.get(subtype, 0), quality, stats)
+        return (usable, level, ARMOR_TYPE_RANK.get(subtype, 0), quality, stats, durability_ratio)
 
     @staticmethod
     def _can_equip_item(character_class: str, item: Mapping) -> bool:
@@ -1567,6 +1579,10 @@ class QuestBaseline:
             if not self._can_equip_item(character_class, item):
                 continue
             if int(item.get("required_level") or 0) > character_level:
+                continue
+            maximum = int(item.get("max_durability") or 0)
+            durability = int(item.get("durability") or 0)
+            if item.get("broken") or (maximum > 0 and durability <= 0):
                 continue
             try:
                 entry = int(item.get("entry") or 0)
