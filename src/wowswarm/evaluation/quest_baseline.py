@@ -47,7 +47,6 @@ from wowswarm.runtime import (
 from .quest_skills import (
     HEADINGS,
     RADIUS,
-    REPAIR_SLOT_PRIORITY,
     QuestSkills,
     active_attackers,
     direction_from_text,
@@ -65,6 +64,8 @@ from .quest_skills import (
     quest_summary,
     quest_text,
     remaining_item_objectives,
+    repair_cost_floor,
+    repair_funding_plan,
     visible_gameobject,
     visible_gameobjects,
 )
@@ -165,20 +166,12 @@ Action rules:
   direction when a new objective is unseen."""
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "15"
+BUILTIN_SKILL_REVISION = "16"
 QUEST_AREA_TRAVEL_YARDS = 120.0
 RECENT_STEP_MEMORY = 32
 ACTIVE_QUESTGIVER_STATUSES = frozenset(
     {"available", "incomplete", "reward_rep", "reward_old", "reward2", "chat"}
 )
-REPAIR_QUALITY_FACTORS = {
-    "poor": 0.6,
-    "normal": 0.8,
-    "uncommon": 1.0,
-    "rare": 1.25,
-    "epic": 2.5,
-    "legendary": 3.0,
-}
 EQUIPMENT_QUALITY_RANK = {
     "poor": 0,
     "normal": 1,
@@ -490,7 +483,9 @@ SKILL_SPECS = {
     },
     "repair": {
         "description": (
-            "Approach a visible repair-capable vendor and repair all damaged equipment."
+            "Approach a visible repair-capable vendor and repair damaged equipment. "
+            "If the main-hand weapon is broken and unaffordable, sell provably spare "
+            "items to the vendor to fund its repair."
         ),
         "input_schema": {
             "target": {
@@ -499,7 +494,10 @@ SKILL_SPECS = {
                 "description": "Optional visible repair vendor name.",
             }
         },
-        "expected_effects": ("damaged equipment durability is restored",),
+        "expected_effects": (
+            "damaged equipment durability is restored",
+            "spare items may be sold to fund a broken weapon repair",
+        ),
         "tags": ("gear", "vendor", "recovery"),
     },
     "train": {
@@ -559,6 +557,7 @@ GAME_ACTIONS = (
     "cast",
     "repair_items",
     "repair_item",
+    "sell_item",
     "loot",
     "loot_item",
     "loot_money",
@@ -1419,34 +1418,7 @@ class QuestBaseline:
 
     @staticmethod
     def _repair_cost_floor(snapshot: Mapping) -> int | None:
-        """Conservative copper estimate for the next item repair will attempt.
-
-        The 1.12 durability-cost table always multiplies missing durability by at
-        least ``max(1, item_level // 6)`` and by a quality factor of at least 0.6.
-        Rounding down keeps this an affordability floor rather than a price quote.
-        """
-        estimates = []
-        for item in snapshot.get("equipment", ()) or ():
-            if not isinstance(item, Mapping):
-                continue
-            maximum = int(item.get("max_durability") or 0)
-            current = int(item.get("durability") or 0)
-            if maximum <= 0 or current >= maximum:
-                continue
-            level = int(item.get("item_level") or 0)
-            quality = str(item.get("quality") or "").strip().casefold()
-            factor = REPAIR_QUALITY_FACTORS.get(quality)
-            if level <= 0 or factor is None:
-                continue
-            multiplier = max(1, level // 6)
-            slot = str(item.get("slot_name") or "")
-            ratio = current / maximum if maximum > 0 else 1.0
-            priority = (REPAIR_SLOT_PRIORITY.get(slot, 20), ratio, slot)
-            estimates.append((priority, max(1, int((maximum - current) * factor * multiplier))))
-        if not estimates:
-            return None
-        estimates.sort(key=lambda row: row[0])
-        return estimates[0][1]
+        return repair_cost_floor(snapshot)
 
     def _repair_recently_incomplete(self, snapshot: Mapping | None = None) -> bool:
         recent = tuple(getattr(self, "recent", ()) or ())
@@ -1633,14 +1605,22 @@ class QuestBaseline:
         return {"skill": "equip", "inputs": {"item": int(item["entry"])}, "reason": reason}
 
     def _repair_objective(self, snapshot: Mapping) -> dict | None:
-        if self._repair_recently_incomplete(snapshot) or not self._needs_equipment_repair(snapshot):
+        if not self._needs_equipment_repair(snapshot):
+            return None
+        funding = repair_funding_plan(snapshot)
+        funding_note = (
+            "; selling spare items to cover the shortfall"
+            if isinstance(funding, list) and funding
+            else ""
+        )
+        if self._repair_recently_incomplete(snapshot) and not funding:
             return None
         money = (snapshot.get("character") or {}).get("money")
         if isinstance(money, (int, float)) and not isinstance(money, bool):
-            if money <= 0:
-                return None
             cost_floor = self._repair_cost_floor(snapshot)
-            if cost_floor is not None and money < cost_floor:
+            if cost_floor is not None and money < cost_floor and not funding:
+                return None
+            if money <= 0 and not funding:
                 return None
         nearby_vendors = [
             unit
@@ -1657,7 +1637,7 @@ class QuestBaseline:
             return {
                 "skill": "repair",
                 "inputs": {"target": vendor["name"]},
-                "reason": f"equipment is damaged; repair it with {vendor['name']}",
+                "reason": f"equipment is damaged; repair it with {vendor['name']}{funding_note}",
             }
 
         character = snapshot.get("character") or {}
@@ -1684,7 +1664,10 @@ class QuestBaseline:
             return {
                 "skill": "goto",
                 "inputs": {"target": known_vendors[0][1]},
-                "reason": f"equipment is damaged; travel to repair vendor {known_vendors[0][1]}",
+                "reason": (
+                    f"equipment is damaged; travel to repair vendor "
+                    f"{known_vendors[0][1]}{funding_note}"
+                ),
             }
 
         current_locations = self._character_locations(snapshot)

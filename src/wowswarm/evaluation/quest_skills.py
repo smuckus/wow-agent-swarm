@@ -30,6 +30,204 @@ REPAIR_SLOT_PRIORITY = {
     "head": 9,
     "back": 10,
 }
+REPAIR_QUALITY_FACTORS = {
+    "poor": 0.6,
+    "normal": 0.8,
+    "uncommon": 1.0,
+    "rare": 1.25,
+    "epic": 2.5,
+    "legendary": 3.0,
+}
+MANA_CLASSES = frozenset({"druid", "mage", "paladin", "priest", "shaman", "warlock"})
+WEAPON_SKILL_BY_SUBTYPE = {
+    "bow": "bows",
+    "crossbow": "crossbows",
+    "dagger": "daggers",
+    "fist weapon": "fist weapons",
+    "gun": "guns",
+    "one-handed axe": "one-handed axes",
+    "one-handed mace": "one-handed maces",
+    "one-handed sword": "one-handed swords",
+    "polearm": "polearms",
+    "staff": "staves",
+    "thrown": "thrown",
+    "two-handed axe": "two-handed axes",
+    "two-handed mace": "two-handed maces",
+    "two-handed sword": "two-handed swords",
+    "wand": "wands",
+}
+WEAPON_SKILL_NAMES = frozenset(WEAPON_SKILL_BY_SUBTYPE.values())
+DRINK_SPELL_ID = 430
+
+
+def repair_cost_floor(snapshot: Mapping) -> int | None:
+    """Conservative copper estimate for the first item repair prioritizes."""
+    estimates = []
+    for item in snapshot.get("equipment", ()) or ():
+        if not isinstance(item, Mapping):
+            continue
+        maximum = int(item.get("max_durability") or 0)
+        current = int(item.get("durability") or 0)
+        if maximum <= 0 or current >= maximum:
+            continue
+        level = int(item.get("item_level") or 0)
+        quality = str(item.get("quality") or "").strip().casefold()
+        factor = REPAIR_QUALITY_FACTORS.get(quality)
+        if level <= 0 or factor is None:
+            continue
+        multiplier = max(1, level // 6)
+        slot = str(item.get("slot_name") or "")
+        ratio = current / maximum
+        priority = (REPAIR_SLOT_PRIORITY.get(slot, 20), ratio, slot)
+        estimates.append((priority, max(1, int((maximum - current) * factor * multiplier))))
+    if not estimates:
+        return None
+    estimates.sort(key=lambda row: row[0])
+    return estimates[0][1]
+
+
+def _main_hand_broken(snapshot: Mapping) -> bool:
+    for item in snapshot.get("equipment", ()) or ():
+        if not isinstance(item, Mapping) or item.get("slot_name") != "main_hand":
+            continue
+        maximum = int(item.get("max_durability") or 0)
+        durability = int(item.get("durability") or 0)
+        return maximum > 0 and durability <= 0
+    return False
+
+
+def _repair_funding_candidates(snapshot: Mapping) -> list[dict]:
+    """Provably spare items this character can vendor to pay for a weapon repair."""
+    if not _main_hand_broken(snapshot):
+        return []
+    character = snapshot.get("character") or {}
+    character_class = str(character.get("class") or "").strip().casefold()
+    equipment = [row for row in snapshot.get("equipment", ()) or () if isinstance(row, Mapping)]
+    equipped_guids = {str(row.get("guid") or "").casefold() for row in equipment if row.get("guid")}
+    equipped_weapon_levels = [
+        int(row.get("item_level") or 0)
+        for row in equipment
+        if str(row.get("category") or "").strip().casefold() == "weapon"
+        and int(row.get("max_durability") or 0) > 0
+    ]
+    best_equipped_weapon_level = max(equipped_weapon_levels, default=0)
+    weapon_skills = {
+        str(spell.get("name") or "").strip().casefold()
+        for spell in snapshot.get("spellbook", ()) or ()
+        if isinstance(spell, Mapping)
+        and str(spell.get("name") or "").strip().casefold() in WEAPON_SKILL_NAMES
+    }
+    protected_entries = {6948}
+    for quest_id in snapshot.get("quest_log") or {}:
+        observed = (snapshot.get("quests") or {}).get(quest_id)
+        if not isinstance(observed, Mapping):
+            continue
+        for objective in observed.get("objectives") or ():
+            if not isinstance(objective, Mapping):
+                continue
+            item_id = objective.get("required_item_id")
+            if isinstance(item_id, int) and item_id > 0:
+                protected_entries.add(item_id)
+
+    candidates = []
+    for item in snapshot.get("inventory", ()) or ():
+        if not isinstance(item, Mapping):
+            continue
+        guid = str(item.get("guid") or "").casefold()
+        entry = item.get("entry")
+        if (
+            not guid
+            or guid in equipped_guids
+            or not isinstance(entry, int)
+            or entry in protected_entries
+        ):
+            continue
+        count = int(item.get("count") or 0)
+        sell_price = int(item.get("sell_price") or 0)
+        category = str(item.get("category") or "").strip().casefold()
+        subtype = str(item.get("subtype") or "").strip().casefold()
+        if count <= 0 or sell_price <= 0 or category.startswith("quest") or subtype == "quest":
+            continue
+        name = str(item.get("name") or "").strip() or f"item {entry}"
+        spells = item.get("item_spells") or ()
+        if (
+            character_class not in MANA_CLASSES
+            and category == "consumable"
+            and any(
+                isinstance(spell, (list, tuple)) and spell and spell[0] == DRINK_SPELL_ID
+                for spell in spells
+            )
+        ):
+            candidates.append(
+                {
+                    "priority": 0,
+                    "guid": guid,
+                    "entry": entry,
+                    "name": name,
+                    "stack_count": count,
+                    "sell_price": sell_price,
+                    "reason": "mana drink is unusable by this class",
+                }
+            )
+            continue
+        if category != "weapon":
+            continue
+        broken = bool(item.get("broken")) or (
+            int(item.get("max_durability") or 0) > 0 and int(item.get("durability") or 0) <= 0
+        )
+        item_level = int(item.get("item_level") or 0)
+        if broken and item_level > 0 and best_equipped_weapon_level > item_level:
+            candidates.append(
+                {
+                    "priority": 1,
+                    "guid": guid,
+                    "entry": entry,
+                    "name": name,
+                    "stack_count": count,
+                    "sell_price": sell_price,
+                    "reason": "broken spare weapon is worse than the equipped weapon",
+                }
+            )
+            continue
+        required_skill = WEAPON_SKILL_BY_SUBTYPE.get(subtype)
+        if weapon_skills and required_skill and required_skill not in weapon_skills and broken:
+            candidates.append(
+                {
+                    "priority": 2,
+                    "guid": guid,
+                    "entry": entry,
+                    "name": name,
+                    "stack_count": count,
+                    "sell_price": sell_price,
+                    "reason": f"weapon skill {required_skill} is not trained",
+                }
+            )
+    candidates.sort(key=lambda row: (row["priority"], row["sell_price"], row["entry"], row["guid"]))
+    return candidates
+
+
+def repair_funding_plan(snapshot: Mapping) -> list[dict] | None:
+    """Return the spare items needed to fund a broken main-hand repair, if possible."""
+    if not _main_hand_broken(snapshot):
+        return None
+    cost = repair_cost_floor(snapshot)
+    if cost is None:
+        return None
+    money = int((snapshot.get("character") or {}).get("money") or 0)
+    if money >= cost:
+        return []
+    shortfall = cost - money
+    plan = []
+    raised = 0
+    for candidate in _repair_funding_candidates(snapshot):
+        if raised >= shortfall:
+            break
+        price = int(candidate["sell_price"])
+        stack_count = int(candidate["stack_count"])
+        count = min(stack_count, max(1, math.ceil((shortfall - raised) / price)))
+        plan.append({**candidate, "count": count})
+        raised += count * price
+    return plan if raised >= shortfall else None
 
 
 def coordinates(position: dict) -> tuple[float, float, float]:
@@ -2022,6 +2220,24 @@ class QuestSkills:
         money_spent = 0
         remaining = len(damaged)
         last_failure = None
+        funding_sold = 0
+        funding_copper = 0
+        funding = repair_funding_plan(snapshot) if vendor.get("is_vendor") else None
+        if funding:
+            for candidate in funding:
+                result = await ctx.action(
+                    "sell_item",
+                    int(candidate["guid"], 16),
+                    vendor_guid,
+                    int(candidate["count"]),
+                )
+                if result.get("result") != "sold":
+                    break
+                funding_sold += int(result.get("count") or candidate["count"])
+                funding_copper += int(result.get("money_received") or 0)
+        funding_note = (
+            f"sold {funding_sold} spare items for {funding_copper} copper; " if funding_sold else ""
+        )
         for item in sorted(damaged, key=repair_priority):
             result = await ctx.action("repair_item", int(item["guid"], 16), vendor_guid)
             if result.get("result") in {"repaired", "already_repaired", "nothing_to_repair"}:
@@ -2035,7 +2251,8 @@ class QuestSkills:
         if remaining <= 0:
             return SkillResult(
                 "done",
-                f"repaired {repaired_count} items for {money_spent} copper with {name}",
+                f"{funding_note}repaired {repaired_count} items for {money_spent} copper "
+                f"with {name}",
             )
         if repaired_count > 0:
             reason = (
@@ -2045,12 +2262,15 @@ class QuestSkills:
             )
             return SkillResult(
                 "done",
-                f"partially repaired equipment: {repaired_count} items repaired, "
+                f"{funding_note}partially repaired equipment: {repaired_count} items repaired, "
                 f"{remaining} still damaged (spent {money_spent} copper; {reason})",
             )
-        return action_result(
+        failed = action_result(
             last_failure or {"result": "failed", "reason": "no_repair_update"}, "repaired"
         )
+        if funding_note:
+            return SkillResult(failed.status, f"{funding_note}{failed.reason}")
+        return failed
 
     async def use(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)

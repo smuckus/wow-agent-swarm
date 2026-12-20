@@ -400,6 +400,11 @@ class ItemMixin:
             "item_level": int(info.get("item_level", 0)),
             "required_level": int(info.get("required_level", 0)),
             **(
+                {"sell_price": int(info.get("sell_price", 0))}
+                if player_details and info.get("sell_price")
+                else {}
+            ),
+            **(
                 {"inventory_type": int(info.get("inventory_type", 0))}
                 if player_details and info.get("inventory_type")
                 else {}

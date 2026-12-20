@@ -20,6 +20,8 @@ from wowswarm.evaluation.quest_skills import (
     matching_visible,
     offensive_spell,
     quest_summary,
+    repair_cost_floor,
+    repair_funding_plan,
     return_npc_guard,
 )
 from wowswarm.inference import ModelReply
@@ -430,6 +432,216 @@ def test_repair_prioritizes_weapons_and_stops_when_copper_runs_out():
         assert actions == [
             ("repair_item", (0x100, 0x20)),
             ("repair_item", (0x101, 0x20)),
+        ]
+
+    asyncio.run(scenario())
+
+
+def repair_funding_snapshot(money=4):
+    return {
+        "character": {
+            "class": "warrior",
+            "money": money,
+            "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+        },
+        "equipment": [
+            {
+                "slot_name": "main_hand",
+                "guid": "0x100",
+                "entry": 3268,
+                "name": "Forsaken Dagger",
+                "category": "Weapon",
+                "subtype": "Dagger",
+                "item_level": 5,
+                "quality": "normal",
+                "max_durability": 20,
+                "durability": 0,
+                "broken": True,
+            }
+        ],
+        "inventory": [
+            {
+                "guid": "0x100",
+                "entry": 3268,
+                "name": "Forsaken Dagger",
+                "category": "Weapon",
+                "subtype": "Dagger",
+                "item_level": 5,
+                "quality": "normal",
+                "count": 1,
+                "sell_price": 25,
+                "max_durability": 20,
+                "durability": 0,
+                "broken": True,
+            },
+            {
+                "guid": "0x200",
+                "entry": 25,
+                "name": "Worn Shortsword",
+                "category": "Weapon",
+                "subtype": "One-handed Sword",
+                "item_level": 2,
+                "quality": "normal",
+                "count": 1,
+                "sell_price": 7,
+                "max_durability": 20,
+                "durability": 0,
+                "broken": True,
+            },
+            {
+                "guid": "0x201",
+                "entry": 159,
+                "name": "Refreshing Spring Water",
+                "category": "Consumable",
+                "subtype": "",
+                "item_level": 5,
+                "quality": "normal",
+                "count": 5,
+                "sell_price": 1,
+                "item_spells": ((430, 0, -1, -1, 0, -1),),
+            },
+            {
+                "guid": "0x202",
+                "entry": 3277,
+                "name": "Executor Staff",
+                "category": "Weapon",
+                "subtype": "Staff",
+                "item_level": 5,
+                "quality": "normal",
+                "count": 1,
+                "sell_price": 30,
+                "max_durability": 35,
+                "durability": 0,
+                "broken": True,
+            },
+            {
+                "guid": "0x203",
+                "entry": 3274,
+                "name": "Flax Boots",
+                "category": "Armor",
+                "subtype": "Cloth Armor",
+                "item_level": 5,
+                "count": 1,
+                "sell_price": 7,
+            },
+            {
+                "guid": "0x204",
+                "entry": 2855,
+                "name": "Putrid Claw",
+                "category": "Quest item",
+                "subtype": "Quest",
+                "count": 1,
+                "sell_price": 5,
+            },
+            {
+                "guid": "0x205",
+                "entry": 6948,
+                "name": "Hearthstone",
+                "category": "Miscellaneous",
+                "subtype": "Junk",
+                "count": 1,
+                "sell_price": 5,
+            },
+        ],
+        "quest_log": {404: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "quests": {
+            404: {
+                "title": "A Putrid Task",
+                "objectives": [{"required_item_id": 2855, "required_item_count": 7}],
+            }
+        },
+        "spellbook": [
+            {"id": 1180, "name": "Daggers"},
+            {"id": 201, "name": "One-Handed Swords"},
+        ],
+        "nearby": [
+            {
+                "guid": "0x20",
+                "name": "Eliza Callen",
+                "type": "creature",
+                "distance": 3.0,
+                "alive": True,
+                "can_repair": True,
+                "is_vendor": True,
+                "position": {"x": 3.0, "y": 0.0, "z": 0.0},
+            }
+        ],
+    }
+
+
+def test_repair_funding_plan_liquidates_only_safe_spares(tmp_path):
+    snapshot = repair_funding_snapshot()
+    assert repair_cost_floor(snapshot) == 16
+
+    plan = repair_funding_plan(snapshot)
+    assert plan is not None
+    assert [(row["name"], row["count"]) for row in plan] == [
+        ("Refreshing Spring Water", 5),
+        ("Worn Shortsword", 1),
+    ]
+    assert sum(row["count"] * row["sell_price"] for row in plan) >= 12
+    assert not any(row["name"] in {"Executor Staff", "Putrid Claw", "Hearthstone"} for row in plan)
+
+    affordable = {**snapshot, "character": {**snapshot["character"], "money": 16}}
+    assert repair_funding_plan(affordable) == []
+
+    unbroken = {
+        **snapshot,
+        "equipment": [{**snapshot["equipment"][0], "durability": 5, "broken": False}],
+    }
+    assert repair_funding_plan(unbroken) is None
+
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.recent = []
+    baseline.sightings = {}
+    baseline.memory_path = tmp_path / "sightings.json"
+    objective = baseline._repair_objective(snapshot)
+    assert objective == {
+        "skill": "repair",
+        "inputs": {"target": "Eliza Callen"},
+        "reason": (
+            "equipment is damaged; repair it with Eliza Callen; "
+            "selling spare items to cover the shortfall"
+        ),
+    }
+
+
+def test_repair_skill_sells_safe_spares_before_repairing_weapon():
+    async def scenario():
+        actions = []
+        snapshot = repair_funding_snapshot()
+
+        class Context:
+            inputs = {"target": "Eliza Callen"}
+
+            def snapshot(self, **_options):
+                return snapshot
+
+            async def action(self, name, *args, **_kwargs):
+                actions.append((name, args))
+                if name == "sell_item":
+                    item_guid, _vendor_guid, count = args
+                    item = next(
+                        row for row in snapshot["inventory"] if int(row["guid"], 16) == item_guid
+                    )
+                    received = item["sell_price"] * count
+                    snapshot["character"]["money"] += received
+                    item["count"] -= count
+                    return {"result": "sold", "count": count, "money_received": received}
+                if name == "repair_item":
+                    if snapshot["character"]["money"] < 16:
+                        return {"result": "failed", "reason": "no_repair_update"}
+                    snapshot["character"]["money"] -= 16
+                    return {"result": "repaired", "money_spent": 16}
+                raise AssertionError(name)
+
+        result = await QuestSkills({}).repair(Context())
+        assert result.status == "done"
+        assert "sold 6 spare items for 12 copper; repaired 1 items for 16 copper" in result.reason
+        assert actions == [
+            ("sell_item", (0x201, 0x20, 5)),
+            ("sell_item", (0x200, 0x20, 1)),
+            ("repair_item", (0x100, 0x20)),
         ]
 
     asyncio.run(scenario())

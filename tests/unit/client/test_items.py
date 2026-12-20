@@ -284,6 +284,7 @@ def test_item_queries_add_names_quality_and_display_ids_to_the_inventory_view():
 
     assert jerky.name == "Tough Jerky"
     assert client._item_info[117]["sell_price"] == 25
+    assert client._item_metadata(117)["sell_price"] == 25
     assert client._item_metadata(117)["inventory_type"] == 5
     assert client._item_metadata(117)["item_spells"] == ((433, 0, -1, -1, 0, -1),)
     assert ("item", 117) not in client._pending_queries
