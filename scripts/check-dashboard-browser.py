@@ -387,6 +387,11 @@ def run_browser(base, bridge_requests):
             expect(tooltip).to_be_visible()
             expect(tooltip).to_contain_text("Worn Shortsword")
             expect(tooltip).to_contain_text("Weapon · One-handed sword")
+            detail_heading = page.locator("#detail .character-name").element_handle()
+            gear_slot = gear.element_handle()
+            page.wait_for_function("(heading) => !heading.isConnected", arg=detail_heading)
+            assert gear_slot.evaluate("slot => slot.isConnected")
+            expect(tooltip).to_be_visible()
             page.mouse.move(4, 4)
             expect(tooltip).to_be_hidden()
 

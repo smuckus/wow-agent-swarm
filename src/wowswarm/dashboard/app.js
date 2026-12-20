@@ -4,7 +4,7 @@ import { ZoneMap } from "/zonemap.js";
 const $ = id => document.getElementById(id);
 const show = value => value === null || value === undefined ? "—" : String(value);
 let characters = [], selected = null, grouped = [], pendingDetail = false;
-let inventorySignature = null, tooltipAnchor = null;
+let inventorySignature = null, gearSignature = null, tooltipAnchor = null;
 let characterListSignature = null;
 let viewerStatus = { configured: false, reachable: false };
 let viewerPending = null, viewerError = null;
@@ -211,6 +211,7 @@ function select(character) {
   selected = character.guid;
   viewerError = null;
   inventorySignature = null;
+  gearSignature = null;
   hideItemTooltip();
   $("inspector").hidden = false;
   $("detail").replaceChildren(node("h2", character.name), node("p", "Loading observations…", "hint"));
@@ -239,6 +240,7 @@ function select(character) {
 function deselect() {
   selected = null;
   inventorySignature = null;
+  gearSignature = null;
   hideItemTooltip();
   $("inspector").hidden = true;
   $("detail").replaceChildren();
@@ -536,6 +538,17 @@ function renderCharacterPane(character) {
     { length: EQUIPMENT_LABELS.length },
     (_, index) => inventory?.equipment?.[index] || null,
   );
+  const metrics = characterMetrics(character);
+  const signature = JSON.stringify([
+    character.guid, character.level, character.class, character.race, Boolean(inventory),
+    equipment.map(item => item && [item, items[String(item.entry)]]),
+  ]);
+  if (gearSignature === signature) {
+    panel.firstElementChild.replaceWith(metrics);
+    return;
+  }
+  gearSignature = signature;
+  if (tooltipAnchor && panel.contains(tooltipAnchor)) hideItemTooltip();
   const equipped = equipment.filter(Boolean).length;
   const sheet = node("article", undefined, "character-sheet");
   const heading = node("div", undefined, "row character-sheet-heading");
@@ -571,7 +584,7 @@ function renderCharacterPane(character) {
       "hint",
     ),
   );
-  panel.replaceChildren(characterMetrics(character), sheet);
+  panel.replaceChildren(metrics, sheet);
 }
 
 function setTab(name, { interactive = true } = {}) {
