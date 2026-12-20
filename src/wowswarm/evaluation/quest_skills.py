@@ -65,7 +65,7 @@ class QuestSkills:
             return await self._approach(ctx, unit)
         known = self.sightings.get(target.casefold())
         if not known or known["map_id"] != snapshot["character"]["map_id"]:
-            return SkillResult("needs_replan", "target has no observed position on this map")
+            return await self.search(ctx)
         moved = await ctx.action("move_to", *coordinates(known["position"]), max_yards=150.0)
         return SkillResult(
             "done" if moved["result"] in {"arrived", "partial"} else "needs_replan",

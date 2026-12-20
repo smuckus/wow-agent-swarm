@@ -73,8 +73,9 @@ quest solution.
 The context includes available_skills: compact cards from the runtime skill catalog.
 Each card gives the exact name, revision, description, input schema, expected effects
 and outcome metrics. Choose the smallest suitable skill and copy its exact name and
-revision. Use describe_skill at most once for a skill, then act. Return ONE JSON
-object per turn:
+revision. The cards usually contain everything needed; use describe_skill only when
+a card is clearly truncated, never more than once for the same skill. Return ONE
+JSON object per turn:
 - Run a skill: {"skill":{"name":"...","revision":"..."},"inputs":{...},"reason":"..."}
 - Inspect full skill metadata first:
   {"action":"describe_skill","skill":{"name":"...","revision":"..."},"reason":"..."}
@@ -99,7 +100,11 @@ Action rules:
 - Never accept a quest already in quest_log.
 - An NPC who offers no useful quest is not progress; scout toward unseen ground
   to find a new quest giver instead of revisiting the same town NPCs.
-- Never choose goto for a name absent from both visible and previously seen names.
+- Use goto for a visible or previously seen target; an unseen target can use either
+  search(target) or goto(target), which falls back to the bounded search.
+- If an unseen target is required, call goto(target) or search(target) once; goto
+  automatically performs the bounded area search. Do not repeat the same scouting
+  direction when the target is still unseen.
 - If a needed named target is unseen, prefer search(target) over repeating scout in
   the same direction.
 - Coordinates increase north on x and west on y; quest text is the main source of
@@ -140,7 +145,10 @@ SKILL_SPECS = {
         "tags": ("quest", "social"),
     },
     "goto": {
-        "description": "Approach a visible or previously observed named NPC or creature.",
+        "description": (
+            "Approach a visible or previously observed named NPC or creature. If it has "
+            "not been observed, perform a bounded area search for it."
+        ),
         "input_schema": {
             "target": {
                 "type": "string",

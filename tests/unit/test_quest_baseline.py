@@ -264,6 +264,35 @@ def test_goto_reports_already_there_without_claiming_another_move():
     asyncio.run(scenario())
 
 
+def test_goto_falls_back_to_bounded_search_for_an_unseen_target():
+    async def scenario():
+        moves = []
+
+        class Context:
+            inputs = {"target": "Shadow Priest Sarvis"}
+
+            def __init__(self):
+                self.position = {"x": 0.0, "y": 0.0, "z": 10.0}
+
+            def snapshot(self, **_options):
+                return {
+                    "character": {"position": self.position, "map_id": 0},
+                    "nearby": [],
+                }
+
+            async def action(self, name, *args):
+                assert name == "move_to"
+                moves.append(args)
+                self.position = {"x": args[0], "y": args[1], "z": args[2]}
+                return {"result": "arrived"}
+
+        result = await QuestSkills({}).goto(Context())
+        assert result.status == "progress"
+        assert len(moves) == 3
+
+    asyncio.run(scenario())
+
+
 def test_quest_hint_distinguishes_incomplete_kill_objectives_from_turn_in():
     snapshot = {
         "quest_log": {364: {"complete": False, "counts": [0, 0, 0, 0]}},
