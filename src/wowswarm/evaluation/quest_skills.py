@@ -489,7 +489,11 @@ def quest_summary(snapshot: dict, observed: Mapping, *, known_names: Mapping | N
 
 
 def likely_source_creatures(
-    snapshot: dict, item_name: str, *, known_names: Mapping | None = None
+    snapshot: dict,
+    item_name: str,
+    *,
+    observed: Mapping | None = None,
+    known_names: Mapping | None = None,
 ) -> list[str]:
     """Rank observed creature names that share a meaningful token with an item name."""
     item_tokens = _phrase_tokens(item_name)
@@ -552,7 +556,13 @@ def likely_source_creatures(
             )
         )
     ranked.sort(key=lambda entry: entry[0])
-    return [display for _rank, display in ranked]
+    results = [display for _rank, display in ranked]
+    if isinstance(observed, Mapping):
+        text = quest_text(observed).casefold()
+        mentioned = [display for display in results if display.casefold() in text]
+        if mentioned:
+            return mentioned
+    return results
 
 
 def likely_source_gameobjects(

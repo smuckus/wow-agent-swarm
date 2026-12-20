@@ -1276,7 +1276,10 @@ class QuestBaseline:
                     snapshot, state, observed, known_names=self.sightings
                 ):
                     sources = likely_source_creatures(
-                        snapshot, item["name"], known_names=self.sightings
+                        snapshot,
+                        item["name"],
+                        observed=observed,
+                        known_names=self.sightings,
                     )
                     corpse = next(
                         (
@@ -1337,9 +1340,14 @@ class QuestBaseline:
                         break
 
                     if sources:
+                        available = [
+                            source
+                            for source in sources
+                            if not self._source_recently_exhausted(source)
+                        ]
                         next_objective = {
                             "skill": "goto",
-                            "inputs": {"target": sources[0]},
+                            "inputs": {"target": (available or sources)[0]},
                             "quest": quest,
                             "remaining": item["remaining"],
                             "item": item["name"],
@@ -1610,6 +1618,24 @@ class QuestBaseline:
         if offered_quest is not None:
             payload["offered_quest"] = offered_quest
         return payload
+
+    def _source_recently_exhausted(self, source: str) -> bool:
+        key = source.casefold()
+        for entry in reversed(getattr(self, "recent", ())):
+            if not isinstance(entry, Mapping):
+                continue
+            args = entry.get("args")
+            if not isinstance(args, Mapping):
+                continue
+            target = str(args.get("target") or "").casefold()
+            if target != key:
+                continue
+            action = entry.get("action")
+            if action in {"fight", "loot"}:
+                return False
+            if action == "search":
+                return "not seen alive after searching" in str(entry.get("result") or "").casefold()
+        return False
 
     async def _reply(self, wakeup: PlannerWakeup, reply: ModelReply) -> None:
         self.replies.put_nowait((wakeup, reply))

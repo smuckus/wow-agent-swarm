@@ -1818,7 +1818,7 @@ def test_item_quest_guides_source_creatures_loot_and_turn_in(tmp_path):
     assert ready["next_objective"]["inputs"] == {"quest": 376, "target": "Novice Elreth"}
 
 
-def test_item_phrase_from_guides_to_scarlet_casters_without_matching_grave(tmp_path):
+def test_item_source_hint_filters_and_rotates_scarlet_casters(tmp_path):
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline.sightings = {
         "scarlet convert": {
@@ -1826,11 +1826,11 @@ def test_item_phrase_from_guides_to_scarlet_casters_without_matching_grave(tmp_p
             "map_id": 0,
         },
         "scarlet initiate": {
-            "position": {"x": 20.0, "y": 0.0, "z": 0.0},
+            "position": {"x": 5.0, "y": 0.0, "z": 0.0},
             "map_id": 0,
         },
         "scarlet warrior": {
-            "position": {"x": 30.0, "y": 0.0, "z": 0.0},
+            "position": {"x": 1.0, "y": 0.0, "z": 0.0},
             "map_id": 0,
         },
         "marla's grave": {
@@ -1899,11 +1899,21 @@ def test_item_phrase_from_guides_to_scarlet_casters_without_matching_grave(tmp_p
     assert targets[0]["text_name"] == "Scarlet Armbands"
     assert planned["next_objective"] == {
         "skill": "goto",
-        "inputs": {"target": "Scarlet Convert"},
+        "inputs": {"target": "Scarlet Initiate"},
         "quest": 381,
         "remaining": 12,
         "item": "Scarlet Armbands",
     }
+
+    baseline.recent = [
+        {
+            "action": "search",
+            "args": {"target": "Scarlet Initiate"},
+            "result": "Scarlet Initiate was not seen alive after searching around the area",
+        }
+    ]
+    rotated = baseline._supplement(base)
+    assert rotated["next_objective"]["inputs"] == {"target": "Scarlet Convert"}
 
     baseline.sightings = {"marla's grave": baseline.sightings["marla's grave"]}
     scouting = baseline._supplement(base)
