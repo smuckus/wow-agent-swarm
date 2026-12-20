@@ -910,7 +910,7 @@ def test_quest_hint_distinguishes_incomplete_kill_objectives_from_turn_in():
 
     unlabelled = {**snapshot, "creature_names": {}}
     text_hint = QuestBaseline._quest_target_hint(unlabelled)
-    assert "Mindless Zombies x8" in text_hint and "Wretched Zombies x8" in text_hint
+    assert "Mindless Zombie x8" in text_hint and "Wretched Zombie x8" in text_hint
 
     reconnected = QuestBaseline._quest_target_hint(
         unlabelled, {"mindless zombie": {}, "wretched zombie": {}}
@@ -2115,6 +2115,108 @@ def test_completed_delivery_travels_to_named_area_before_finding_npc(tmp_path):
         "skill": "turn_in",
         "inputs": {"quest": 383, "target": "Executor Zygand"},
         "quest": 383,
+    }
+
+
+def test_kill_quest_travels_to_stated_area_before_walking_to_distant_spawn(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {}
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+
+    class Player:
+        @staticmethod
+        def events(_kinds):
+            return []
+
+        @staticmethod
+        def plan_travel(destination):
+            if destination == "Solliden Farmstead":
+                return {"result": "routes"}
+            return {"result": "unknown_destination"}
+
+    baseline.player = Player()
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    quest = {
+        "title": "At War With The Scarlet Crusade",
+        "objective_text": ("Executor Zygand of Brill wants you to kill 10 Scarlet Warriors."),
+        "details": (
+            "Prove to me you are capable of serving The Dark Lady by travelling west "
+            "to the tower past the Solliden Farmstead and slay 10 Scarlet Warriors."
+        ),
+        "objectives": [
+            {
+                "creature_id": 1535,
+                "kill_count": 10,
+                "required_item_id": 0,
+                "required_item_count": 0,
+            }
+        ],
+    }
+    base = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 2340.0, "y": 363.0, "z": 37.0},
+            "location": {"zone": "Tirisfal Glades", "subzone": "Brill"},
+            "level": 5,
+            "xp": 2522,
+            "next_level_xp": 2800,
+            "money": 98,
+            "health": 122,
+            "max_health": 122,
+            "in_combat": False,
+        },
+        "nearby": [],
+        "quest_log": {427: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "quests": {427: quest},
+        "creature_names": {},
+        "item_names": {},
+        "gameobject_names": {},
+        "equipment": [],
+        "inventory": [],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    planned = baseline._supplement(base)
+    expected = {
+        "skill": "travel",
+        "inputs": {"destination": "Solliden Farmstead"},
+        "quest": 427,
+        "remaining": 10,
+        "return_npc": ["Executor Zygand"],
+    }
+    assert planned["next_objective"] == expected
+
+    baseline.sightings = {
+        "scarlet warrior": {
+            "position": {"x": 2291.0, "y": 1661.0, "z": 48.8},
+            "map_id": 0,
+        }
+    }
+    assert baseline._supplement(base)["next_objective"] == expected
+
+    arrived = baseline._supplement(
+        {
+            **base,
+            "character": {
+                **base["character"],
+                "position": {"x": 2331.25, "y": 1405.25, "z": 0.0},
+                "location": {"zone": "Tirisfal Glades", "subzone": "Solliden Farmstead"},
+            },
+        }
+    )
+    assert arrived["next_objective"] == {
+        "skill": "goto",
+        "inputs": {"target": "Scarlet Warrior"},
+        "quest": 427,
+        "remaining": 10,
+        "return_npc": ["Executor Zygand"],
     }
 
 

@@ -63,7 +63,12 @@ _BRING_RECIPIENT = re.compile(
 )
 
 _NPC_NEEDS_YOU = re.compile(
-    r"^\s*([A-Z][A-Za-z'\" .-]+?)\s+(?:(?:needs|wants|asks)\s+you\b|requires\b)"
+    r"^\s*([A-Z][A-Za-z'\" .-]+?)"
+    r"(?:\s+(?i:of|in|at|near|outside(?:\s+of)?)\s+"
+    r"(?i:the\s+)?"
+    r"(?:(?i:town|city|village|outpost|camp|settlement)\s+(?i:of)\s+)?"
+    r"([A-Z][A-Za-z'\" .-]+?))?"
+    r"\s+(?:(?i:needs|wants|asks)\s+you\b|(?i:requires)\b)"
 )
 
 _RETURN_TO = re.compile(r"\breturn to\s+([A-Z][A-Za-z'\" .-]+?)" + _SPEAK_TAIL)
@@ -71,6 +76,13 @@ _RETURN_TO = re.compile(r"\breturn to\s+([A-Z][A-Za-z'\" .-]+?)" + _SPEAK_TAIL)
 _RETURN_WITH_OBJECT = re.compile(r"\breturn\b[^.,;:]*?\bto\s+([A-Z][A-Za-z'\" .-]+?)" + _SPEAK_TAIL)
 
 _QUEST_LOCATION = re.compile(r"\b(?:to|at|near)\s+([A-Z][A-Za-z'\" .-]+?)" + _LOCATION_TAIL)
+
+_TO_THE_LOCATION = re.compile(r"\bto\s+(?i:the)\s+([A-Z][A-Za-z'\" .-]+?)" + _LOCATION_TAIL)
+
+_TRAVEL_LOCATION = re.compile(
+    r"\b(?:past|through|towards?|across|beyond|around|into|via)\s+"
+    r"(?:(?i:the)\s+)?([A-Z][A-Za-z'\" .-]+?)" + _LOCATION_TAIL
+)
 
 _IN_LOCATION = re.compile(r"\b(?i:in|at|near)\s+([A-Z][A-Za-z'\" .-]+?)" + _LOCATION_TAIL)
 
@@ -85,12 +97,15 @@ def quest_target_summary(
 ) -> dict:
     """Extract actionable targets only from quest data this client received."""
     text = str(info.get("objective_text", ""))
+    details = str(info.get("details", "") or "")
     names = creature_names or {}
     item_labels = item_names or {}
     object_labels = gameobject_names or {}
     objective_lines = [
         str(line).strip() for line in info.get("objective_texts", []) if str(line).strip()
     ]
+    text_parts = [part for part in [text, *objective_lines] if part]
+    location_parts = [part for part in [text, details, *objective_lines] if part]
     objectives = info.get("objectives", [])
     kill_targets = []
     item_targets = []
@@ -136,21 +151,25 @@ def quest_target_summary(
             item_targets.append(target)
     speak_with = []
     return_targets = []
+    npc_locations = []
     location_targets = []
-    for part in [text, *objective_lines]:
-        if part:
-            speak_with.extend(match.strip() for match in _SPEAK_WITH.findall(part))
-            match = _BRING_RECIPIENT.match(part)
-            if match:
-                speak_with.append(match.group(1).strip())
-            match = _NPC_NEEDS_YOU.match(part)
-            if match:
-                speak_with.append(match.group(1).strip())
-            return_targets.extend(match.strip() for match in _RETURN_TO.findall(part))
-            return_targets.extend(match.strip() for match in _RETURN_WITH_OBJECT.findall(part))
-            speak_with.extend(match.strip() for match in _RETURN_WITH_OBJECT.findall(part))
-            location_targets.extend(match.strip() for match in _IN_LOCATION.findall(part))
-            for name in _QUEST_LOCATION.findall(part):
+    for part in text_parts:
+        speak_with.extend(match.strip() for match in _SPEAK_WITH.findall(part))
+        match = _BRING_RECIPIENT.match(part)
+        if match:
+            speak_with.append(match.group(1).strip())
+        match = _NPC_NEEDS_YOU.match(part)
+        if match:
+            speak_with.append(match.group(1).strip())
+            if match.group(2):
+                npc_locations.append(match.group(2).strip())
+        return_targets.extend(match.strip() for match in _RETURN_TO.findall(part))
+        return_targets.extend(match.strip() for match in _RETURN_WITH_OBJECT.findall(part))
+        speak_with.extend(match.strip() for match in _RETURN_WITH_OBJECT.findall(part))
+    for part in location_parts:
+        location_targets.extend(match.strip() for match in _IN_LOCATION.findall(part))
+        for pattern in (_QUEST_LOCATION, _TO_THE_LOCATION, _TRAVEL_LOCATION):
+            for name in pattern.findall(part):
                 cleaned = name.strip()
                 if cleaned and not _NESTED_LOCATION.search(cleaned):
                     location_targets.append(cleaned)
@@ -176,15 +195,14 @@ def quest_target_summary(
                 if not target.get("name"):
                     target["text_name"] = location_targets[0]
     speak_with = list(dict.fromkeys(speak_with))
-    speak_with_locations = []
+    speak_with_locations = list(dict.fromkeys(npc_locations))
     for name in speak_with:
         pattern = re.compile(
             rf"\b(?i:{re.escape(name)})\s+(?i:in|at|near)\s+"
             r"([A-Z][A-Za-z'\" .-]+?)" + _LOCATION_TAIL
         )
-        for part in [text, *objective_lines]:
-            if part:
-                speak_with_locations.extend(match.strip() for match in pattern.findall(part))
+        for part in text_parts:
+            speak_with_locations.extend(match.strip() for match in pattern.findall(part))
     speak_with_locations = list(dict.fromkeys(speak_with_locations))
     lowered_text = text.strip().casefold()
     if not speak_with:

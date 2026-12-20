@@ -190,6 +190,30 @@ def test_delivery_target_and_named_location_are_distinguished():
     assert returned["speak_with_locations"] == []
 
 
+def test_npc_needs_you_strips_location_and_reads_quest_travel_area():
+    summary = quest_target_summary(
+        {
+            "objective_text": ("Executor Zygand of Brill wants you to kill 10 Scarlet Warriors."),
+            "details": (
+                "Prove to me you are capable of serving The Dark Lady by travelling west "
+                "to the tower past the Solliden Farmstead and slay 10 Scarlet Warriors."
+            ),
+            "objectives": [
+                {
+                    "creature_id": 1535,
+                    "kill_count": 10,
+                    "required_item_id": 0,
+                    "required_item_count": 0,
+                }
+            ],
+        }
+    )
+    assert summary["speak_with"] == ["Executor Zygand"]
+    assert summary["speak_with_locations"] == ["Brill"]
+    assert summary["speak_with_role"] == "turn_in"
+    assert summary["location_targets"] == ["Solliden Farmstead"]
+
+
 def test_questgiver_status_marks_available_yellow_exclamation_on_nearby_objects():
     client = HeadlessClient(ServerSettings(), "test", "test")
     client.position = Position(0, 0, 0)

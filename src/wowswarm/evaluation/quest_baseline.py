@@ -155,6 +155,7 @@ Action rules:
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
 BUILTIN_SKILL_REVISION = "15"
+QUEST_AREA_TRAVEL_YARDS = 120.0
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -1107,6 +1108,77 @@ class QuestBaseline:
             **extra,
         }
 
+    @staticmethod
+    def _character_locations(snapshot: Mapping) -> set[str]:
+        location = (snapshot.get("character") or {}).get("location")
+        if not isinstance(location, Mapping):
+            return set()
+        return {
+            " ".join(str(location.get(key) or "").split()).casefold()
+            for key in ("zone", "subzone")
+            if str(location.get(key) or "").strip()
+        }
+
+    def _travel_recently_failed(self, destination: str) -> bool:
+        key = destination.casefold()
+        recent = tuple(getattr(self, "recent", ()) or ())[-3:]
+        for entry in reversed(recent):
+            if not isinstance(entry, Mapping) or entry.get("action") != "travel":
+                continue
+            args = entry.get("args")
+            if not isinstance(args, Mapping):
+                continue
+            if str(args.get("destination") or "").strip().casefold() != key:
+                continue
+            result = str(entry.get("result") or "").casefold()
+            return any(
+                marker in result
+                for marker in ("could not travel", "unknown_destination", "travel_failed", "failed")
+            )
+        return False
+
+    def _can_travel_to(self, destination: str) -> bool:
+        planner = getattr(getattr(self, "player", None), "plan_travel", None)
+        if not callable(planner):
+            return True
+        try:
+            plan = planner(destination)
+        except Exception:
+            return True
+        if not isinstance(plan, Mapping) or plan.get("result") is None:
+            return True
+        return plan.get("result") == "routes"
+
+    def _quest_travel_destination(self, snapshot: dict, name: str, targets: Mapping) -> str | None:
+        speak_locations = {
+            " ".join(str(place).split()).casefold()
+            for place in targets.get("speak_with_locations") or []
+            if str(place).strip()
+        }
+        destinations = []
+        for raw in targets.get("location_targets") or []:
+            destination = " ".join(str(raw).split()).strip(" .,:;")
+            if not destination or destination.casefold() in speak_locations:
+                continue
+            if destination.casefold() not in {item.casefold() for item in destinations}:
+                destinations.append(destination)
+        if not destinations:
+            return None
+
+        distance = self._sighting_distance(snapshot, name)
+        if distance is not None and distance <= QUEST_AREA_TRAVEL_YARDS:
+            return None
+
+        current_locations = self._character_locations(snapshot)
+        for destination in destinations:
+            if destination.casefold() in current_locations:
+                continue
+            if self._travel_recently_failed(destination):
+                continue
+            if self._can_travel_to(destination):
+                return destination
+        return None
+
     def _supplement(self, snapshot):
         seen, names = [], set()
         services, service_names = [], set()
@@ -1292,16 +1364,30 @@ class QuestBaseline:
                             visible_unit is not None
                             and float(visible_unit.get("distance", float("inf"))) <= 4
                         )
-                        inputs = {"target": name}
-                        if in_range and ready_spell is not None:
-                            inputs["spell"] = ready_spell
-                        next_objective = {
-                            "skill": "fight" if in_range else "goto",
-                            "inputs": inputs,
-                            "quest": quest,
-                            "remaining": count - have,
-                            "return_npc": targets.get("speak_with") or [],
-                        }
+                        destination = (
+                            None
+                            if visible_unit is not None
+                            else self._quest_travel_destination(snapshot, name, targets)
+                        )
+                        if destination is not None:
+                            next_objective = {
+                                "skill": "travel",
+                                "inputs": {"destination": destination},
+                                "quest": quest,
+                                "remaining": count - have,
+                                "return_npc": targets.get("speak_with") or [],
+                            }
+                        else:
+                            inputs = {"target": name}
+                            if in_range and ready_spell is not None:
+                                inputs["spell"] = ready_spell
+                            next_objective = {
+                                "skill": "fight" if in_range else "goto",
+                                "inputs": inputs,
+                                "quest": quest,
+                                "remaining": count - have,
+                                "return_npc": targets.get("speak_with") or [],
+                            }
                         break
                 if next_objective is not None:
                     break

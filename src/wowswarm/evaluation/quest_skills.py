@@ -136,6 +136,19 @@ def _singular_candidates(phrase: str) -> list[str]:
     return candidates
 
 
+def _singular_phrase(phrase: str) -> str:
+    """Normalize a simple plural objective phrase while preserving display casing."""
+    normalized = " ".join(str(phrase).split()).strip(" .,;:")
+    words = normalized.split()
+    if not words:
+        return normalized
+    last = words[-1]
+    folded = last.casefold()
+    if len(last) <= 1 or not folded.endswith("s") or folded.endswith(("ss", "us", "is")):
+        return normalized
+    return " ".join([*words[:-1], last[:-1]])
+
+
 def _kill_target_phrases(text: str) -> list[tuple[int, str]]:
     if not re.search(r"\b(?:kill|slay|destroy|defeat|eliminate)\b", text, re.IGNORECASE):
         return []
@@ -486,7 +499,7 @@ def quest_summary(snapshot: dict, observed: Mapping, *, known_names: Mapping | N
             if match:
                 target["name"] = match
             else:
-                target["text_name"] = phrase
+                target["text_name"] = _singular_phrase(phrase)
     item_targets = summary.get("item_targets") or []
     if item_targets:
         known_items = {
