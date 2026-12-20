@@ -221,7 +221,8 @@ The container runs without root privileges, filesystem writes, or writable data 
 
 ```bash
 uv run python -m wowswarm.dashboard
-uv run pytest tests/unit/test_runtime_telemetry.py tests/unit/test_dashboard.py +  tests/unit/client/test_telemetry.py tests/unit/client/test_items.py -n 0
+uv run pytest tests/unit/test_runtime_telemetry.py tests/unit/test_dashboard.py \
+  tests/unit/client/test_telemetry.py -n 0
 ```
 
 These tests use synthetic client state and ephemeral HTTP ports. They never log

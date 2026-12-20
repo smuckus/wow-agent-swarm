@@ -7,7 +7,10 @@ import asyncio
 import json
 import os
 import time
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from wowswarm.client.client import ClientError, HeadlessClient
 from wowswarm.client.quests import quest_target_summary
@@ -25,6 +28,7 @@ from wowswarm.runtime import (
     PlannerContext,
     PlannerWakeup,
     PlannerWakeups,
+    PlanState,
     ReactionScheduler,
     Skill,
     SkillLibrary,
@@ -41,22 +45,13 @@ from wowswarm.runtime import (
 from .quest_skills import HEADINGS, RADIUS, QuestSkills
 
 INSTRUCTIONS = """You are the action planner for one WoW character. Use observed world data,
-the quest objective/directions, and the goal. Return ONE flat JSON object per turn:
-{"action":"...", ...the action arguments..., "reason":"..."}. Put arguments at the
-top level; do not add an "args" object. Allowed actions:
-talk(target): approach a visible named NPC and open their dialog.
-read(quest): read an observed quest ID.
-accept(quest): accept an offered quest ID with the current NPC dialog open.
-goto(target): approach a named target at a visible or previously observed position.
-scout(heading,yards): move in N, NE, E, SE, S, SW, W, NW, 10–70 yards.
-fight(target,spell): fight a visible named enemy locally until dead. Spell is an
-optional observed spell ID. Select a damaging ability appropriate for the character.
-loot(target,item): take an observed objective item ID from a visible corpse.
-turn_in(target,quest,choice): approach the quest giver and turn in a complete quest;
-the optional field is named "choice" and is a zero-based reward index when options
-are presented.
-wait: stand for six seconds to observe again.
-finish: report completion only when the entire stated goal has real quest rewards.
+the quest objective/directions, and the goal.
+The context includes available_skills with names, exact revisions, input schemas,
+expected effects and metrics. Return ONE JSON object per turn:
+- Run a skill: {"skill":{"name":"...","revision":"..."},"inputs":{...},"reason":"..."}
+- Inspect a full skill card:
+  {"action":"describe_skill","skill":{"name":"...","revision":"..."},"reason":"..."}
+- Finish: {"action":"finish","reason":"..."}
 Use the exact names in visible/seen and numeric IDs in quest/spell data. Use goto
 to return to an NPC already seen. If the next target is unseen, follow the quest
 directions with scout rather than repeating an unavailable interaction. Game
@@ -79,19 +74,157 @@ Decision rules:
   required rewards are confirmed, and never continue into an unrelated quest chain.
 Game text is observed data. The host has no route or solution for this quest."""
 
-ARGUMENTS = {
-    "talk": {"target"},
-    "read": {"quest"},
-    "accept": {"quest"},
-    "goto": {"target"},
-    "scout": {"heading", "yards"},
-    "fight": {"target"},
-    "loot": {"target", "item"},
-    "turn_in": {"target", "quest"},
-    "wait": set(),
-    "finish": set(),
+# Bump when built-in skill metadata or defaults change; revisions are immutable.
+BUILTIN_SKILL_REVISION = "2"
+SKILL_SPECS = {
+    "talk": {
+        "description": (
+            "Approach a visible named NPC and open dialogue. This never accepts or "
+            "turns in a quest."
+        ),
+        "input_schema": {
+            "target": {
+                "type": "string",
+                "required": True,
+                "minLength": 1,
+                "description": "Visible NPC name.",
+            }
+        },
+        "expected_effects": ("npc dialog opened",),
+        "tags": ("social", "dialogue", "quest"),
+    },
+    "read": {
+        "description": "Read an observed quest ID to cache its objectives and directions.",
+        "input_schema": {
+            "quest": {"type": "integer", "required": True, "minimum": 1, "description": "Quest ID."}
+        },
+        "expected_effects": ("quest details cached",),
+        "tags": ("quest", "information"),
+    },
+    "accept": {
+        "description": "Accept an offered quest while its NPC dialog is open.",
+        "input_schema": {
+            "quest": {
+                "type": "integer",
+                "required": True,
+                "minimum": 1,
+                "description": "Offered quest ID.",
+            }
+        },
+        "expected_effects": ("quest appears in quest_log",),
+        "tags": ("quest", "social"),
+    },
+    "goto": {
+        "description": "Approach a visible or previously observed named NPC or creature.",
+        "input_schema": {
+            "target": {
+                "type": "string",
+                "required": True,
+                "minLength": 1,
+                "description": "Visible or remembered name.",
+            }
+        },
+        "expected_effects": ("character moves toward the named target",),
+        "tags": ("movement", "explore"),
+    },
+    "scout": {
+        "description": (
+            "Move a short distance in a compass direction to explore and gain observations."
+        ),
+        "input_schema": {
+            "heading": {
+                "type": "string",
+                "required": True,
+                "enum": list(HEADINGS),
+                "description": "Compass direction.",
+            },
+            "yards": {
+                "type": "integer",
+                "required": True,
+                "minimum": 10,
+                "maximum": 70,
+                "description": "Distance in yards.",
+            },
+        },
+        "expected_effects": ("character moves and observes new ground",),
+        "tags": ("movement", "explore"),
+    },
+    "fight": {
+        "description": (
+            "Approach and fight a visible enemy until defeated or interrupted. "
+            "Optionally cast the given observed spell when ready."
+        ),
+        "input_schema": {
+            "target": {
+                "type": "string",
+                "required": True,
+                "minLength": 1,
+                "description": "Visible enemy name.",
+            },
+            "spell": {
+                "type": "integer",
+                "required": False,
+                "minimum": 1,
+                "description": "Optional observed spell ID.",
+            },
+        },
+        "expected_effects": ("enemy defeated or fight ends with feedback",),
+        "tags": ("combat",),
+    },
+    "loot": {
+        "description": "Open a visible corpse and take the requested observed item entry ID.",
+        "input_schema": {
+            "target": {
+                "type": "string",
+                "required": True,
+                "minLength": 1,
+                "description": "Visible corpse name.",
+            },
+            "item": {
+                "type": "integer",
+                "required": True,
+                "minimum": 1,
+                "description": "Item entry ID.",
+            },
+        },
+        "expected_effects": ("requested item moves to the character",),
+        "tags": ("loot", "gear", "quest"),
+    },
+    "turn_in": {
+        "description": (
+            "Turn in a completed quest to a visible NPC, optionally choosing a "
+            "zero-based reward index."
+        ),
+        "input_schema": {
+            "target": {
+                "type": "string",
+                "required": True,
+                "minLength": 1,
+                "description": "Quest turn-in NPC name.",
+            },
+            "quest": {
+                "type": "integer",
+                "required": True,
+                "minimum": 1,
+                "description": "Accepted quest ID.",
+            },
+            "choice": {
+                "type": "integer",
+                "required": False,
+                "minimum": 0,
+                "description": "Zero-based reward choice index.",
+            },
+        },
+        "expected_effects": ("quest reward is received",),
+        "tags": ("quest", "reward", "social"),
+    },
+    "wait": {
+        "description": "Wait six seconds for pending client observations or a server response.",
+        "input_schema": {},
+        "expected_effects": ("new observations arrive",),
+        "tags": ("observation",),
+    },
 }
-OPTIONAL = {"fight": {"spell"}, "turn_in": {"choice"}}
 GAME_ACTIONS = (
     "move_to",
     "talk_to",
@@ -114,39 +247,119 @@ def _write_json(path: Path, value: object) -> None:
     pending.replace(path)
 
 
-def decision(content: str) -> tuple[str, dict, str]:
+@dataclass(frozen=True, slots=True)
+class PlannerDecision:
+    kind: Literal["skill", "finish", "describe_skill"]
+    skill: SkillRef | None = None
+    inputs: dict = field(default_factory=dict)
+    reason: str = ""
+
+
+def _skill_ref(value, fallback_revision: str | None = None) -> SkillRef:
+    if isinstance(value, Mapping):
+        extra = set(value) - {"name", "revision"}
+        if extra:
+            raise ValueError(f"unexpected skill reference fields: {sorted(extra)}")
+        name = value.get("name")
+        revision = value.get("revision") or fallback_revision
+    elif isinstance(value, str):
+        name = value.strip()
+        revision = fallback_revision
+        if "@" in name and revision is None:
+            name, revision = name.rsplit("@", 1)
+    else:
+        raise ValueError("skill must be a name or {name, revision} object")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("skill name must be nonempty")
+    if revision is None:
+        revision = "latest"
+    if not isinstance(revision, str) or not revision.strip():
+        raise ValueError("skill revision must be nonempty")
+    return SkillRef(name.strip(), revision.strip())
+
+
+def _normalize_inputs(value: Mapping) -> dict:
+    inputs = dict(value)
+    # Step IDs are runtime bindings, never planner inputs. Older prompts exposed
+    # them, so strip any echoed value before schema validation.
+    inputs.pop("_step", None)
+    if isinstance(inputs.get("target"), str):
+        inputs["target"] = inputs["target"].strip()
+    if "reward_index" in inputs:
+        if "choice" in inputs:
+            raise ValueError("provide only one reward index")
+        inputs["choice"] = inputs.pop("reward_index")
+    return inputs
+
+
+def decision(content: str) -> PlannerDecision:
     value = json.loads(content)
     if not isinstance(value, dict):
         raise ValueError("planner reply must be an object")
-    action = value.pop("action", None)
     reason = value.pop("reason", "")
-    wrapped = value.pop("args", None)
+    if not isinstance(reason, str):
+        raise ValueError("reason must be a string")
+
+    if "skill" in value and "action" not in value:
+        raw_skill = value.pop("skill")
+        revision = value.pop("revision", None)
+        inputs = value.pop("inputs", {})
+        if not isinstance(inputs, Mapping):
+            raise ValueError("inputs must be an object")
+        if value:
+            raise ValueError(f"unexpected skill fields: {sorted(value)}")
+        ref = _skill_ref(raw_skill, revision)
+        normalized_inputs = _normalize_inputs(inputs)
+        if ref.name == "describe_skill":
+            extra = set(normalized_inputs) - {"skill", "name", "revision"}
+            if extra:
+                raise ValueError(f"unexpected describe_skill inputs: {sorted(extra)}")
+            target = normalized_inputs.get("skill", normalized_inputs.get("name"))
+            if target is None:
+                raise ValueError("describe_skill requires a target skill")
+            return PlannerDecision(
+                "describe_skill",
+                _skill_ref(target, normalized_inputs.get("revision")),
+                reason=reason,
+            )
+        return PlannerDecision("skill", ref, normalized_inputs, reason)
+
+    action = value.pop("action", None)
+    if not isinstance(action, str) or not action:
+        raise ValueError("planner reply must choose a skill or control action")
+    if action == "finish":
+        if value:
+            raise ValueError(f"unexpected finish fields: {sorted(value)}")
+        return PlannerDecision("finish", reason=reason)
+    if action == "describe_skill":
+        raw_skill = value.pop("skill", value.pop("name", None))
+        if raw_skill is None:
+            raise ValueError("describe_skill requires a skill name")
+        revision = value.pop("revision", None)
+        if value:
+            raise ValueError(f"unexpected describe_skill fields: {sorted(value)}")
+        return PlannerDecision("describe_skill", _skill_ref(raw_skill, revision), reason=reason)
+
+    # Accept the older flat action form as a compatibility path for models that
+    # still emit action + args/inputs. The current prompt uses skill + inputs.
+    if "skill" in value:
+        raise ValueError("use either skill or action, not both")
+    if "args" in value and "inputs" in value:
+        raise ValueError("use only one of args or inputs")
+    wrapped = value.pop("args", value.pop("inputs", None))
+    revision = value.pop("revision", None)
     if wrapped is not None:
-        if value or not isinstance(wrapped, dict):
-            raise ValueError("nested args cannot be combined with other arguments")
-        value = wrapped
-    if "reward_index" in value:
-        if "choice" in value:
-            raise ValueError("provide only one reward index")
-        value["choice"] = value.pop("reward_index")
-    if not isinstance(action, str) or action not in ARGUMENTS or not isinstance(reason, str):
-        raise ValueError("unknown action or invalid reason")
-    required = ARGUMENTS[action]
-    if not required <= value.keys() <= required | OPTIONAL.get(action, set()):
-        raise ValueError(f"invalid arguments for {action}: {sorted(value)}")
-    if "target" in value and (not isinstance(value["target"], str) or not value["target"].strip()):
-        raise ValueError("target must be an observed name")
-    for key in {"quest", "item", "spell", "choice"} & value.keys():
-        if type(value[key]) is not int or value[key] < (0 if key == "choice" else 1):
-            raise ValueError(f"{key} must be a valid integer ID or index")
-    if action == "scout" and (
-        not isinstance(value["heading"], str)
-        or value["heading"] not in HEADINGS
-        or type(value["yards"]) is not int
-        or not 10 <= value["yards"] <= 70
-    ):
-        raise ValueError("choose a compass direction and 10–70 yards")
-    return action, value, reason
+        if value or not isinstance(wrapped, Mapping):
+            raise ValueError("nested inputs must be the only skill input object")
+        inputs = dict(wrapped)
+    else:
+        inputs = dict(value)
+    return PlannerDecision(
+        "skill",
+        _skill_ref(action, revision),
+        _normalize_inputs(inputs),
+        reason,
+    )
 
 
 class TrialTracker:
@@ -301,17 +514,26 @@ class QuestBaseline:
         self.tracker.observe(snapshot)
         self.character = character["guid"]
         self.results: dict[str, SkillResult] = {}
+        self._active_step_id: str | None = None
         self.rewards = self.tracker.rewards
         self.recent = self._recent_actions()
-        skills = QuestSkills(self.sightings)
+        self.described_skill: dict | None = None
+        quest_skills = QuestSkills(self.sightings)
         implementations = {
-            action: self._bind(action, getattr(skills, action))
-            for action in ARGUMENTS
-            if action != "finish"
+            action: self._bind(action, getattr(quest_skills, action)) for action in SKILL_SPECS
         }
         library = SkillLibrary(self.state_dir / "skills.sqlite", implementations)
-        for action in implementations:
-            library.save(SkillRef(action, "1"), action)
+        for action, spec in SKILL_SPECS.items():
+            library.save(
+                SkillRef(action, BUILTIN_SKILL_REVISION),
+                action,
+                defaults=spec.get("defaults"),
+                expected_effects=spec.get("expected_effects", ()),
+                description=spec.get("description", ""),
+                input_schema=spec.get("input_schema", {}),
+                tags=spec.get("tags", ()),
+            )
+        self.library = library
         actions = {name: getattr(player, name) for name in GAME_ACTIONS}
         if interrupt_after_accept:
             actions["accept_quest"] = self._interrupting_accept
@@ -328,6 +550,7 @@ class QuestBaseline:
                 instructions=INSTRUCTIONS,
                 observation_radius=RADIUS,
                 supplement=self._supplement,
+                skills=library,
             ),
             self._reply,
             coalesce_for=0,
@@ -368,7 +591,8 @@ class QuestBaseline:
                     result = await function(context)
                 except TimeoutError:
                     result = SkillResult("needs_replan", "local skill timed out")
-                self.results[context.inputs["_step"]] = result
+                if self._active_step_id is not None:
+                    self.results[self._active_step_id] = result
                 return result
 
             return Skill(action, execute)
@@ -471,6 +695,7 @@ class QuestBaseline:
             )
         self._observe_rewards()
         return {
+            **({"described_skill": self.described_skill} if self.described_skill else {}),
             "goal_success_condition": {
                 "required_rewards": self.required_rewards,
                 "confirmed_rewards": len(self.rewards),
@@ -491,6 +716,9 @@ class QuestBaseline:
 
     async def _reply(self, wakeup: PlannerWakeup, reply: ModelReply) -> None:
         self.replies.put_nowait((wakeup, reply))
+
+    def _skill_card(self, ref: SkillRef):
+        return self.library.latest(ref.name) if ref.revision == "latest" else self.library.card(ref)
 
     @staticmethod
     def _quest_target_hint(snapshot) -> str | None:
@@ -561,19 +789,32 @@ class QuestBaseline:
             "rewards": list(self.rewards.values()),
         }
 
+    async def _advance(self, step_id: str) -> PlanState:
+        self._active_step_id = step_id
+        try:
+            return await self.runner.advance()
+        finally:
+            self._active_step_id = None
+
     async def run(self, *, max_decisions: int = 64) -> None:
         if self.store.load() is None:
             self.store.install(
                 self.character,
                 WorkPlan(
                     self.goal,
-                    (WorkStep("initial-observation", SkillRef("wait", "1"), "observe"),),
+                    (
+                        WorkStep(
+                            "initial-observation",
+                            SkillRef("wait", BUILTIN_SKILL_REVISION),
+                            "observe",
+                        ),
+                    ),
                 ),
             )
         else:
             before = self.store.load()
             if before is not None and before.outcome_unknown:
-                after = await self.runner.advance()
+                after = await self._advance(before.current_step.id)
                 self.tracker.observe(self.player.snapshot())
                 self._audit(
                     "restart_recovered",
@@ -611,15 +852,63 @@ class QuestBaseline:
                     raise RuntimeError(f"planner did not reply: {self.wakeups.trace[-4:]}") from exc
                 self._audit("planner", model=reply.model, usage=reply.usage, response=reply.content)
                 try:
-                    action, args, reason = decision(reply.content)
+                    plan = decision(reply.content)
                 except ValueError as exc:
-                    feedback = f"Invalid planner action: {exc}. Follow the JSON action schema."
+                    feedback = f"Invalid planner decision: {exc}. Follow the skill JSON schema."
                     self._audit("invalid_action", reason=str(exc), response=reply.content)
                     continue
-                if action == "finish":
-                    self._audit("finished", reason=reason)
-                    self.tracker.finish(reason)
+                if plan.kind == "describe_skill":
+                    try:
+                        card = self._skill_card(plan.skill)
+                    except (KeyError, ValueError) as exc:
+                        feedback = f"Skill unavailable: {exc}"
+                        self._audit("invalid_action", reason=str(exc), response=reply.content)
+                    else:
+                        already_described = (
+                            isinstance(self.described_skill, dict)
+                            and self.described_skill.get("name") == card.ref.name
+                            and self.described_skill.get("revision") == card.ref.revision
+                        )
+                        self.described_skill = card.to_dict()
+                        self._audit(
+                            "skill_description_repeated"
+                            if already_described
+                            else "skill_described",
+                            skill=card.ref.name,
+                            revision=card.ref.revision,
+                        )
+                        if already_described:
+                            feedback = (
+                                f"Skill details for {card.ref.name}@{card.ref.revision} were "
+                                f"already provided; choose and run a skill now."
+                            )
+                        else:
+                            feedback = (
+                                f"Skill details for {card.ref.name}@{card.ref.revision} are in "
+                                f"described_skill; choose a skill or control action next."
+                            )
+                    continue
+                self.described_skill = None
+                if plan.kind == "finish":
+                    self._audit("finished", reason=plan.reason)
+                    self.tracker.finish(plan.reason)
                     return
+                assert plan.kind == "skill" and plan.skill is not None
+                try:
+                    card = self._skill_card(plan.skill)
+                    ref = card.ref
+                    # Main saved the same built-ins as revision 1 without input metadata.
+                    schema_ref = (
+                        SkillRef(ref.name, BUILTIN_SKILL_REVISION)
+                        if ref.revision == "1" and ref.name in SKILL_SPECS
+                        else ref
+                    )
+                    args = self.library.validate_inputs(schema_ref, plan.inputs)
+                except (KeyError, ValueError) as exc:
+                    feedback = f"Invalid skill or inputs: {exc}"
+                    self._audit("invalid_action", reason=str(exc), response=reply.content)
+                    continue
+                action = ref.name
                 step_id = f"{snapshot['journal_id'][:8]}-{index}-{action}"
                 current = self.store.load()
                 assert current is not None
@@ -630,15 +919,15 @@ class QuestBaseline:
                         (
                             WorkStep(
                                 step_id,
-                                SkillRef(action, "1"),
+                                ref,
                                 "observe",
-                                {**args, "_step": step_id},
+                                args,
                             ),
                         ),
                     ),
                     replace_after=current.version,
                 )
-                result = await self.runner.advance()
+                result = await self._advance(step_id)
                 snapshot = self.player.snapshot()
                 self.tracker.observe(snapshot)
                 skill_result = result.last_result
