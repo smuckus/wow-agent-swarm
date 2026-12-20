@@ -1826,6 +1826,12 @@ class QuestBaseline:
                 self._objective_decision(objective),
                 "health is low; resting before combat",
             )
+        if objective.get("skill") == "travel" and action != "travel":
+            self._objective_mismatches = 0
+            return (
+                self._objective_decision(objective),
+                "use area travel to reach the derived quest destination",
+            )
 
         objective_inputs = objective.get("inputs")
         objective_inputs = objective_inputs if isinstance(objective_inputs, Mapping) else {}

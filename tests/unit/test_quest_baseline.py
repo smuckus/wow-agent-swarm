@@ -1704,6 +1704,39 @@ def test_objective_guard_overrides_stale_or_repeated_plans():
     assert accept_reason == "the offered quest is already read"
 
 
+def test_travel_objective_overrides_local_goto_without_waiting_for_a_second_mismatch():
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline._objective_mismatches = 0
+    objective = {
+        "skill": "travel",
+        "inputs": {"destination": "Solliden Farmstead"},
+        "quest": 427,
+    }
+    local_search = PlannerDecision(
+        "skill",
+        SkillRef("goto", BUILTIN_SKILL_REVISION),
+        {"target": "Solliden Farmstead"},
+        "walk toward the area",
+    )
+    overridden, reason = baseline._enforce_next_objective(
+        {"character": {"in_combat": False}}, local_search, objective
+    )
+    assert overridden.skill == SkillRef("travel", BUILTIN_SKILL_REVISION)
+    assert overridden.inputs == {"destination": "Solliden Farmstead"}
+    assert reason == "use area travel to reach the derived quest destination"
+
+    fight = PlannerDecision(
+        "skill",
+        SkillRef("fight", BUILTIN_SKILL_REVISION),
+        {"target": "Ravaged Corpse"},
+        "defend against an attacker",
+    )
+    allowed, allowed_reason = baseline._enforce_next_objective(
+        {"character": {"in_combat": True}}, fight, objective
+    )
+    assert allowed is fight and allowed_reason is None
+
+
 def test_item_quest_guides_source_creatures_loot_and_turn_in(tmp_path):
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline.sightings = {
