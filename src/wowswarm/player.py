@@ -20,6 +20,8 @@ from wowswarm.client.objects import F
 from wowswarm.client.spells import describe_spells
 from wowswarm.roads import DEFAULT_ROAD_VIEW_RADIUS
 
+RECOVERY_OBSERVATION_RADIUS = 130.0
+
 
 def character_alive(character: Mapping | None) -> bool:
     """Whether a snapshot describes a living, non-ghost character."""
@@ -359,7 +361,7 @@ class PlayerAPI:
         if target is None:
             return {"result": "failed", "reason": "invalid_safe_position"}
         for _ in range(max(1, path_segments)):
-            snapshot = self.snapshot()
+            snapshot = self.snapshot(radius=RECOVERY_OBSERVATION_RADIUS)
             character = snapshot.get("character") or {}
             if character_alive(character):
                 return {"result": "alive"}
@@ -377,7 +379,7 @@ class PlayerAPI:
             moved = await self.move_to(*target, max_yards=150.0)
             if moved.get("result") not in {"arrived", "partial"}:
                 break
-        snapshot = self.snapshot()
+        snapshot = self.snapshot(radius=RECOVERY_OBSERVATION_RADIUS)
         character = snapshot.get("character") or {}
         if character_alive(character):
             return {"result": "alive"}
@@ -397,7 +399,7 @@ class PlayerAPI:
         """Release spirit, reclaim the corpse, or fall back to a visible spirit healer."""
         if type(path_segments) is not int or path_segments < 0:
             raise ValueError("path_segments must be a non-negative integer")
-        snapshot = self.snapshot()
+        snapshot = self.snapshot(radius=RECOVERY_OBSERVATION_RADIUS)
         character = snapshot.get("character") or {}
         if character_alive(character):
             return {"result": "alive"}
@@ -408,7 +410,7 @@ class PlayerAPI:
             deadline = time.monotonic() + 2.0
             while time.monotonic() < deadline:
                 await asyncio.sleep(0.05)
-                snapshot = self.snapshot()
+                snapshot = self.snapshot(radius=RECOVERY_OBSERVATION_RADIUS)
                 character = snapshot.get("character") or {}
                 if character_alive(character):
                     return {"result": "alive"}
@@ -433,7 +435,7 @@ class PlayerAPI:
             if recovered.get("result") in {"alive", "resurrected"}:
                 return recovered
         for _ in range(path_segments):
-            snapshot = self.snapshot()
+            snapshot = self.snapshot(radius=RECOVERY_OBSERVATION_RADIUS)
             character = snapshot.get("character") or {}
             if character_alive(character):
                 return {"result": "alive"}
@@ -455,7 +457,7 @@ class PlayerAPI:
             )
             if moved.get("result") not in {"arrived", "partial"}:
                 break
-        snapshot = self.snapshot()
+        snapshot = self.snapshot(radius=RECOVERY_OBSERVATION_RADIUS)
         character = snapshot.get("character") or {}
         if character_alive(character):
             return {"result": "alive"}

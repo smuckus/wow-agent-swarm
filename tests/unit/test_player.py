@@ -146,7 +146,7 @@ def test_player_recover_releases_spirit_walks_to_corpse_and_reclaims():
         calls = []
         player = PlayerAPI.__new__(PlayerAPI)
 
-        def snapshot():
+        def snapshot(**_options):
             corpse = None
             if state["ghost"]:
                 corpse = {
@@ -205,7 +205,7 @@ def test_player_recover_uses_spirit_healer_when_corpse_is_unavailable():
         calls = []
         player = PlayerAPI.__new__(PlayerAPI)
 
-        def snapshot():
+        def snapshot(**_options):
             return {
                 "character": {
                     "alive": state["alive"],
@@ -250,7 +250,7 @@ def test_player_recover_treats_a_ghost_with_health_as_dead():
         calls = []
         player = PlayerAPI.__new__(PlayerAPI)
 
-        def snapshot():
+        def snapshot(**_options):
             return {
                 "character": {
                     "alive": state["alive"],
@@ -291,7 +291,7 @@ def test_player_recover_uses_safe_spirit_healer_for_a_far_corpse():
         calls = []
         player = PlayerAPI.__new__(PlayerAPI)
 
-        def snapshot():
+        def snapshot(**_options):
             distance = abs(30.0 - state["x"])
             return {
                 "character": {
@@ -352,13 +352,71 @@ def test_player_recover_uses_safe_spirit_healer_for_a_far_corpse():
     asyncio.run(scenario())
 
 
+def test_player_recover_finds_local_spirit_healer_beyond_default_radius():
+    async def scenario():
+        state = {"alive": False, "ghost": True, "x": 0.0}
+        calls = []
+        player = PlayerAPI.__new__(PlayerAPI)
+
+        def snapshot(*, radius=50.0):
+            nearby = []
+            if radius >= 100:
+                nearby.append(
+                    {
+                        "guid": "0x20",
+                        "npc_flags": 0x20,
+                        "position": {"x": 50.5, "y": 0.0, "z": 0.0},
+                        "distance": abs(50.5 - state["x"]),
+                    }
+                )
+            return {
+                "character": {
+                    "alive": state["alive"],
+                    "dead": not state["alive"],
+                    "ghost": state["ghost"],
+                    "map_id": 0,
+                    "position": {"x": state["x"], "y": 0.0, "z": 0.0},
+                },
+                "corpse": {
+                    "result": "found",
+                    "map": 0,
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0,
+                    "distance_yards": abs(state["x"]),
+                },
+                "nearby": nearby,
+            }
+
+        async def move_to(x, y, z, **_kwargs):
+            calls.append(("move_to", x, y, z))
+            state["x"] = x
+            return {"result": "arrived"}
+
+        async def spirit_heal(guid):
+            calls.append(("spirit_heal", guid))
+            state.update(alive=True, ghost=False)
+            return {"result": "resurrected", "source": "spirit_healer"}
+
+        player.snapshot = snapshot
+        player.move_to = move_to
+        player.reclaim_corpse = lambda: None
+        player.spirit_heal = spirit_heal
+
+        result = await player.recover(safe_position={"x": 2000.0, "y": 0.0, "z": 0.0})
+        assert result == {"result": "resurrected", "source": "spirit_healer"}
+        assert calls == [("move_to", 50.5, 0.0, 0.0), ("spirit_heal", 32)]
+
+    asyncio.run(scenario())
+
+
 def test_player_recover_reclaims_corpse_after_the_last_allowed_leg():
     async def scenario():
         state = {"alive": False, "ghost": True, "x": 0.0}
         calls = []
         player = PlayerAPI.__new__(PlayerAPI)
 
-        def snapshot():
+        def snapshot(**_options):
             return {
                 "character": {
                     "alive": state["alive"],
