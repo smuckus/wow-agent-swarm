@@ -1063,6 +1063,41 @@ class QuestBaseline:
                         "the quest is not complete yet; pursue its objective and progress "
                         "before calling turn_in again"
                     )
+                if action == "read" and feedback == "unknown_quest":
+                    questgivers = [
+                        unit["name"]
+                        for unit in snapshot["nearby"]
+                        if unit.get("is_questgiver")
+                        and unit.get("name")
+                        and unit.get("quest_marker")
+                        in {
+                            "yellow_exclamation",
+                            "gray_question_mark",
+                            "blue_question_mark",
+                            "yellow_question_mark",
+                            "chat_bubble",
+                        }
+                    ]
+                    if questgivers:
+                        feedback = (
+                            f"quest {args.get('quest')} is not cached; talk to visible "
+                            f"questgiver {questgivers[0]} first, then read and accept"
+                        )
+                    else:
+                        feedback = (
+                            f"quest {args.get('quest')} is not cached; talk to its questgiver "
+                            f"before reading or accepting it"
+                        )
+                if action == "accept" and feedback == "unknown_quest":
+                    feedback = (
+                        f"quest {args.get('quest')} is not cached; talk to its questgiver, "
+                        f"read it, then accept it"
+                    )
+                if action == "turn_in" and feedback == "not_in_log":
+                    feedback = (
+                        f"quest {args.get('quest')} is not active; check quest_log or talk "
+                        f"to its questgiver"
+                    )
                 dialog = snapshot["dialog"] or {}
                 offered = dialog.get("quest_id")
                 dialog_kind = dialog.get("kind")
