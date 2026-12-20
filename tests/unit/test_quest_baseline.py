@@ -973,6 +973,65 @@ def test_supplement_separates_offered_and_accepted_quests(tmp_path):
     )
     assert far["next_objective"]["skill"] == "goto"
 
+    offered_details = baseline._supplement(
+        {
+            **base,
+            "quests": {376: {"title": "A New Plague"}},
+            "dialog": {
+                "kind": "quest_details",
+                "guid": 16,
+                "quest_id": 376,
+                "title": "A New Plague",
+            },
+        }
+    )
+    assert offered_details["next_objective"] == {
+        "skill": "read",
+        "inputs": {"quest": 376},
+        "quest": 376,
+        "offered": True,
+    }
+
+    read_details = baseline._supplement(
+        {
+            **base,
+            "quests": {
+                376: {
+                    "title": "A New Plague",
+                    "objective_text": "Kill 8 Wretched Zombies.",
+                }
+            },
+            "dialog": {
+                "kind": "quest_details",
+                "guid": 16,
+                "quest_id": 376,
+                "title": "A New Plague",
+            },
+        }
+    )
+    assert read_details["next_objective"]["skill"] == "accept"
+
+    gossip = baseline._supplement(
+        {
+            **base,
+            "quests": {
+                3095: {"title": "First Choice"},
+                3901: {"title": "Second Choice"},
+            },
+            "dialog": {
+                "kind": "gossip",
+                "guid": 16,
+                "quests": [{"quest_id": 3095}, {"quest_id": 3901}],
+            },
+        }
+    )
+    assert gossip["next_objective"] == {
+        "skill": "read",
+        "inputs": {"quest": 3095},
+        "quest": 3095,
+        "offered": True,
+    }
+
 
 def test_audited_streaming_backend_feeds_runtime_llm_telemetry():
     async def scenario():

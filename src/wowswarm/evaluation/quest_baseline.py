@@ -899,6 +899,41 @@ class QuestBaseline:
                         "quest": quest,
                     }
                     break
+        if next_objective is None:
+            dialog_kind = dialog.get("kind")
+            offered_id = dialog.get("quest_id")
+            if (
+                dialog_kind in {"gossip", "quest_list", "quest_details"}
+                and isinstance(offered_id, int)
+                and offered_id not in snapshot["quest_log"]
+            ):
+                observed = snapshot["quests"].get(offered_id)
+                has_details = isinstance(observed, Mapping) and bool(
+                    observed.get("objectives")
+                    or observed.get("objective_text")
+                    or observed.get("details")
+                )
+                next_objective = {
+                    "skill": "accept" if has_details else "read",
+                    "inputs": {"quest": offered_id},
+                    "quest": offered_id,
+                    "offered": True,
+                }
+            elif dialog_kind in {"gossip", "quest_list"}:
+                choices = [
+                    row["quest_id"]
+                    for row in dialog.get("quests", dialog.get("quest_items", []))[:8]
+                    if isinstance(row, Mapping)
+                    and isinstance(row.get("quest_id"), int)
+                    and row["quest_id"] not in snapshot["quest_log"]
+                ]
+                if choices:
+                    next_objective = {
+                        "skill": "read",
+                        "inputs": {"quest": choices[0]},
+                        "quest": choices[0],
+                        "offered": True,
+                    }
         offered_quest = None
         if (
             isinstance(dialog.get("quest_id"), int)
