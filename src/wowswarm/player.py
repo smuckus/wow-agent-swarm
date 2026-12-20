@@ -68,6 +68,21 @@ class PlayerAPI:
                 name = info.get("name") if isinstance(info, dict) else None
                 if isinstance(entry, int) and entry > 0 and isinstance(name, str) and name:
                     item_names[entry] = name[:48]
+        gameobject_names: dict[int, str] = {}
+        raw_objects = getattr(client, "_gameobject_names", {})
+        if isinstance(raw_objects, dict):
+            for entry, name in raw_objects.items():
+                if len(gameobject_names) >= 512:
+                    break
+                if isinstance(entry, int) and entry > 0 and isinstance(name, str) and name:
+                    gameobject_names[entry] = name[:48]
+        for unit in nearby:
+            if unit.get("type") != "gameobject":
+                continue
+            entry = unit.get("entry")
+            name = unit.get("name")
+            if isinstance(entry, int) and entry > 0 and isinstance(name, str) and name:
+                gameobject_names.setdefault(entry, name[:48])
         quests = deepcopy(client.quests)
         for observed in quests.values():
             if not isinstance(observed, dict):
@@ -76,11 +91,24 @@ class PlayerAPI:
             if not isinstance(objectives, list):
                 continue
             for objective in objectives:
-                if not isinstance(objective, dict) or objective.get("label"):
+                if not isinstance(objective, dict):
                     continue
                 creature_id = objective.get("creature_id")
-                if isinstance(creature_id, int) and creature_id in creature_names:
+                creature_id = creature_id if isinstance(creature_id, int) else 0
+                gameobject_id = objective.get("gameobject_id")
+                gameobject_id = gameobject_id if isinstance(gameobject_id, int) else 0
+                if not gameobject_id and creature_id & 0x80000000:
+                    gameobject_id = creature_id & 0x7FFFFFFF
+                    creature_id = 0
+                    objective["creature_id"] = 0
+                    objective["gameobject_id"] = gameobject_id
+                if objective.get("label"):
+                    continue
+                if creature_id in creature_names:
                     objective["label"] = creature_names[creature_id]
+                    continue
+                if gameobject_id in gameobject_names:
+                    objective["label"] = gameobject_names[gameobject_id]
                     continue
                 item_id = objective.get("required_item_id")
                 if isinstance(item_id, int) and item_id in item_names:
@@ -91,6 +119,7 @@ class PlayerAPI:
             "nearby": nearby,
             "creature_names": creature_names,
             "item_names": item_names,
+            "gameobject_names": gameobject_names,
             "dialog": deepcopy(client.dialog),
             "readable": deepcopy(client.readable),
             "page_texts": deepcopy(client.page_texts),

@@ -50,10 +50,15 @@ from .quest_skills import (
     likely_source_creatures,
     lootable_visible,
     matching_visible,
+    named_lootable_corpse,
+    named_quest_creature,
     objective_requirements_satisfied,
     offensive_spell,
+    quest_inventory_item,
     quest_summary,
+    quest_text,
     remaining_item_objectives,
+    visible_gameobject,
 )
 
 INSTRUCTIONS = """You are the real-time decision planner for one WoW Classic character.
@@ -120,6 +125,9 @@ Action rules:
 - For item objectives, compare the item names and quest details with visible or previously
   seen creature names, travel to likely source creatures, fight them, and loot their corpses
   for the required item IDs. If a corpse lacks the item, find another source creature.
+- For gameobject objectives, use quest details to defeat any named creature, loot its corpse
+  (loot without item to inspect and take everything), travel to the named gameobject, and use
+  the carried quest item nearby.
 - If task_observations.next_objective is present, immediately use its skill and exact
   target name; it is derived from the current accepted quest state and counts.
 - Never accept a quest already in quest_log.
@@ -136,7 +144,7 @@ Action rules:
   direction when a new objective is unseen."""
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "9"
+BUILTIN_SKILL_REVISION = "10"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -245,14 +253,17 @@ SKILL_SPECS = {
         "tags": ("combat",),
     },
     "loot": {
-        "description": "Open a visible corpse and take the requested observed item entry ID.",
+        "description": (
+            "Open a visible corpse and take the requested observed item entry ID, or omit item "
+            "to take all items and coin from the corpse."
+        ),
         "input_schema": {
             "target": {"type": "string", "required": True, "description": "Visible corpse name."},
             "item": {
                 "type": "integer",
-                "required": True,
+                "required": False,
                 "minimum": 1,
-                "description": "Item entry ID.",
+                "description": "Optional observed item entry ID.",
             },
         },
         "expected_effects": ("requested item moves to the character",),
@@ -338,6 +349,7 @@ GAME_ACTIONS = (
     "cast",
     "loot",
     "loot_item",
+    "loot_money",
     "release_loot",
     "equip_item",
     "use_item",
@@ -1019,13 +1031,88 @@ class QuestBaseline:
                 if next_objective is not None:
                     break
 
+            gameobject_targets = targets.get("gameobject_targets") or []
+            if gameobject_targets:
+                quest_item = quest_inventory_item(snapshot, observed)
+                if quest_item is None:
+                    corpse = named_lootable_corpse(snapshot, observed, ignored=ignored_corpse_keys)
+                    if corpse is not None:
+                        next_objective = {
+                            "skill": "loot",
+                            "inputs": {"target": corpse.get("name", "")},
+                            "quest": quest,
+                        }
+                        break
+                    creature = named_quest_creature(
+                        snapshot,
+                        observed,
+                        known_names=self.sightings,
+                        exclude={str(name) for name in targets.get("speak_with") or []},
+                    )
+                    if creature is not None:
+                        creature_name, unit = creature
+                        in_range = (
+                            unit is not None and float(unit.get("distance", float("inf"))) <= 4
+                        )
+                        inputs = {"target": creature_name}
+                        if in_range and ready_spell is not None:
+                            inputs["spell"] = ready_spell
+                        next_objective = {
+                            "skill": "fight" if in_range else "goto",
+                            "inputs": inputs,
+                            "quest": quest,
+                        }
+                        break
+                    heading = direction_from_text(quest_text(observed))
+                    if heading:
+                        next_objective = {
+                            "skill": "scout",
+                            "inputs": {"heading": heading, "yards": 30},
+                            "quest": quest,
+                        }
+                        break
+                else:
+                    target = gameobject_targets[0]
+                    go_id = target.get("gameobject_id")
+                    go_name = target.get("name") or target.get("text_name")
+                    if isinstance(go_name, str) and go_name:
+                        go_unit = visible_gameobject(
+                            snapshot,
+                            go_name,
+                            gameobject_id=go_id if isinstance(go_id, int) else None,
+                        )
+                        if (
+                            go_unit is not None
+                            and float(go_unit.get("distance", float("inf"))) <= 5
+                        ):
+                            next_objective = {
+                                "skill": "use",
+                                "inputs": {"item": int(quest_item["entry"])},
+                                "quest": quest,
+                                "target": go_name,
+                            }
+                        else:
+                            next_objective = {
+                                "skill": "goto",
+                                "inputs": {"target": go_name},
+                                "quest": quest,
+                                "gameobject_id": go_id,
+                            }
+                        break
+            if next_objective is not None:
+                break
+
         if next_objective is None:
             for quest, state in snapshot["quest_log"].items():
                 observed = snapshot["quests"].get(quest)
                 if not isinstance(observed, Mapping) or not isinstance(state, Mapping):
                     continue
                 targets = quest_summary(snapshot, observed, known_names=self.sightings)
-                has_requirements = bool(targets.get("kill_targets") or targets.get("item_targets"))
+                has_requirements = bool(
+                    targets.get("kill_targets")
+                    or targets.get("item_targets")
+                    or targets.get("gameobject_targets")
+                )
                 if has_requirements and not objective_requirements_satisfied(
                     snapshot, state, observed
                 ):
@@ -1170,8 +1257,9 @@ class QuestBaseline:
             parts = []
             kill_targets = summary.get("kill_targets") or []
             item_targets = summary.get("item_targets") or []
+            gameobject_targets = summary.get("gameobject_targets") or []
             names = [str(name) for name in summary.get("speak_with") or [] if str(name).strip()]
-            if kill_targets or item_targets:
+            if kill_targets or item_targets or gameobject_targets:
                 if objective_requirements_satisfied(snapshot, state, observed):
                     return (
                         f"quest {quest} objectives are COMPLETE; turn in to "

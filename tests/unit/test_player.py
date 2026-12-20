@@ -90,20 +90,27 @@ def test_player_snapshot_resolves_observed_objective_creature_names():
     client.position = Position(0, 0, 0)
     client._creature_names[6] = "Kobold Vermin"
     client._item_info[3265] = {"name": "Scavenger Paw"}
+    client._gameobject_names[178090] = "Marla's Grave"
     client.quests[783] = {
         "title": "A Threat Within",
         "objectives": [
             {"creature_id": 6, "kill_count": 5},
             {"required_item_id": 3265, "required_item_count": 6},
+            {"creature_id": 0x8002B7AA, "kill_count": 1},
         ],
     }
     snapshot = PlayerAPI(client).snapshot()
     assert snapshot["creature_names"][6] == "Kobold Vermin"
     assert snapshot["item_names"][3265] == "Scavenger Paw"
+    assert snapshot["gameobject_names"][178090] == "Marla's Grave"
     assert snapshot["quests"][783]["objectives"][0]["label"] == "Kobold Vermin"
     assert snapshot["quests"][783]["objectives"][1]["label"] == "Scavenger Paw"
+    assert snapshot["quests"][783]["objectives"][2]["creature_id"] == 0
+    assert snapshot["quests"][783]["objectives"][2]["gameobject_id"] == 178090
+    assert snapshot["quests"][783]["objectives"][2]["label"] == "Marla's Grave"
     assert "label" not in client.quests[783]["objectives"][0]
     assert "label" not in client.quests[783]["objectives"][1]
+    assert client.quests[783]["objectives"][2]["creature_id"] == 0x8002B7AA
 
 
 def test_player_snapshot_exposes_the_corpse_marker_without_low_level_trigger_apis():

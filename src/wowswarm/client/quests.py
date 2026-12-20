@@ -54,6 +54,10 @@ _NPC_NEEDS_YOU = re.compile(
     r"^\s*([A-Z][A-Za-z'\" .-]+?)\s+(?:(?:needs|wants|asks)\s+you\b|requires\b)"
 )
 
+_RETURN_TO = re.compile(r"\breturn to\s+([A-Z][A-Za-z'\" .-]+?)(?=[.,;:]|$)")
+
+_QUEST_LOCATION = re.compile(r"\b(?:to|at|near)\s+([A-Z][A-Za-z'\" .-]+?)(?=,|\bthen\b|[.;:]|$)")
+
 _DELIVERY_OBJECTIVE = re.compile(r"^\s*(?:take|deliver|bring)\b", re.IGNORECASE)
 
 
@@ -67,22 +71,29 @@ def quest_target_summary(
     info: dict,
     creature_names: Mapping[int, str] | None = None,
     item_names: Mapping[int, str] | None = None,
+    gameobject_names: Mapping[int, str] | None = None,
 ) -> dict:
     """Extract actionable targets only from quest data this client received."""
     text = str(info.get("objective_text", ""))
     names = creature_names or {}
     item_labels = item_names or {}
+    object_labels = gameobject_names or {}
     objective_lines = [
         str(line).strip() for line in info.get("objective_texts", []) if str(line).strip()
     ]
     objectives = info.get("objectives", [])
     kill_targets = []
     item_targets = []
+    gameobject_targets = []
     for index, objective in enumerate(objectives):
         if not isinstance(objective, dict):
             continue
-        if objective.get("creature_id"):
-            creature_id = int(objective["creature_id"])
+        creature_id = int(objective.get("creature_id") or 0)
+        gameobject_id = int(objective.get("gameobject_id") or 0)
+        if not gameobject_id and creature_id & 0x80000000:
+            gameobject_id = creature_id & 0x7FFFFFFF
+            creature_id = 0
+        if creature_id:
             target = {
                 "index": index,
                 "creature_id": creature_id,
@@ -92,6 +103,16 @@ def quest_target_summary(
             if isinstance(label, str) and label.strip():
                 target["name"] = label.strip()[:48]
             kill_targets.append(target)
+        elif gameobject_id:
+            target = {
+                "index": index,
+                "gameobject_id": gameobject_id,
+                "count": int(objective.get("kill_count") or 0),
+            }
+            label = objective.get("label") or object_labels.get(gameobject_id)
+            if isinstance(label, str) and label.strip():
+                target["name"] = label.strip()[:48]
+            gameobject_targets.append(target)
         if objective.get("required_item_id"):
             item_id = int(objective["required_item_id"])
             target = {
@@ -104,17 +125,42 @@ def quest_target_summary(
                 target["name"] = label.strip()[:48]
             item_targets.append(target)
     speak_with = []
+    return_targets = []
+    location_targets = []
     for part in [text, *objective_lines]:
         if part:
             speak_with.extend(match.strip() for match in _SPEAK_WITH.findall(part))
             match = _NPC_NEEDS_YOU.match(part)
             if match:
                 speak_with.append(match.group(1).strip())
+            return_targets.extend(match.strip() for match in _RETURN_TO.findall(part))
+            location_targets.extend(match.strip() for match in _QUEST_LOCATION.findall(part))
+    return_targets = list(dict.fromkeys(return_targets))
+    location_targets = [
+        name
+        for name in dict.fromkeys(location_targets)
+        if name.casefold() not in {target.casefold() for target in return_targets}
+    ]
+    if gameobject_targets:
+        if return_targets:
+            speak_with = return_targets
+        else:
+            object_names = {
+                str(target.get("name", "")).casefold()
+                for target in gameobject_targets
+                if target.get("name")
+            }
+            object_names.update(name.casefold() for name in location_targets)
+            speak_with = [name for name in speak_with if name.casefold() not in object_names]
+        if location_targets:
+            for target in gameobject_targets:
+                if not target.get("name"):
+                    target["text_name"] = location_targets[0]
     speak_with = list(dict.fromkeys(speak_with))
     lowered_text = text.strip().casefold()
     if not speak_with:
         speak_with_role = ""
-    elif kill_targets:
+    elif kill_targets or gameobject_targets:
         speak_with_role = "turn_in"
     elif item_targets:
         deliver_now = lowered_text.startswith(("deliver ", "take "))
@@ -146,6 +192,8 @@ def quest_target_summary(
         "kill_targets": kill_targets,
         "required_item_ids": list(dict.fromkeys(item["item_id"] for item in item_targets)),
         "item_targets": item_targets,
+        "gameobject_ids": list(dict.fromkeys(item["gameobject_id"] for item in gameobject_targets)),
+        "gameobject_targets": gameobject_targets,
     }
 
 

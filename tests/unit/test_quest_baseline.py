@@ -1498,6 +1498,272 @@ def test_lootable_visible_filters_ignored_corpse_for_item():
     assert found["guid"] == "0x11"
 
 
+def test_loot_without_item_takes_all_items_and_coin():
+    async def scenario():
+        actions = []
+
+        class Context:
+            inputs = {"target": "Samuel Fipps"}
+
+            def snapshot(self, **_options):
+                return {
+                    "nearby": [
+                        {
+                            "guid": "0x10",
+                            "name": "Samuel Fipps",
+                            "type": "creature",
+                            "distance": 2.0,
+                            "alive": False,
+                            "lootable": True,
+                            "position": {"x": 2.0, "y": 0.0, "z": 0.0},
+                        }
+                    ]
+                }
+
+            async def action(self, name, *args):
+                actions.append((name, *args))
+                if name == "loot":
+                    return {
+                        "result": "opened",
+                        "gold": 5,
+                        "items": [
+                            {"slot": 0, "item": 16333, "count": 1},
+                            {"slot": 1, "item": 159, "count": 2},
+                        ],
+                    }
+                if name == "loot_item":
+                    return {"result": "stored"}
+                if name == "loot_money":
+                    return {"result": "collected"}
+                if name == "release_loot":
+                    return {"result": "closed"}
+                raise AssertionError(name)
+
+        skill = QuestSkills({})
+        result = await skill.loot(Context())
+        assert result.status == "done"
+        assert "item 16333 x1" in result.reason
+        assert "item 159 x2" in result.reason
+        assert "5 copper" in result.reason
+        assert actions == [
+            ("loot", 16),
+            ("loot_item", 0),
+            ("loot_item", 1),
+            ("loot_money",),
+            ("release_loot",),
+        ]
+        actions.clear()
+        second = await skill.loot(Context())
+        assert second.status == "needs_replan"
+        assert "no unchecked Samuel Fipps corpse" in second.reason
+        assert actions == []
+
+    asyncio.run(scenario())
+
+
+def test_gameobject_quest_guides_named_creature_loot_grave_and_turn_in(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {
+        "samuel fipps": {"position": {"x": 30.0, "y": 30.0, "z": 0.0}, "map_id": 0}
+    }
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    quest = {
+        "title": "Marla's Last Wish",
+        "objective_text": (
+            "Bring Samuel Fipps' Remains to Marla's Grave, then return to Novice Elreth."
+        ),
+        "details": (
+            "Samuel Fipps roams at a ruined camp northeast of Deathknell. Defeat him and "
+            "bury him at Marla's grave."
+        ),
+        "objective_texts": ["Samuel's Remains Buried", "", "", ""],
+        "objectives": [
+            {
+                "creature_id": 0x8002B7AA,
+                "kill_count": 1,
+                "required_item_id": 0,
+                "required_item_count": 0,
+            },
+            {
+                "creature_id": 0,
+                "kill_count": 0,
+                "required_item_id": 0,
+                "required_item_count": 0,
+            },
+            {
+                "creature_id": 0,
+                "kill_count": 0,
+                "required_item_id": 0,
+                "required_item_count": 0,
+            },
+            {
+                "creature_id": 0,
+                "kill_count": 0,
+                "required_item_id": 0,
+                "required_item_count": 0,
+            },
+        ],
+    }
+    base = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "level": 3,
+            "xp": 0,
+            "next_level_xp": 1000,
+            "money": 0,
+        },
+        "nearby": [],
+        "quest_log": {6395: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "quests": {6395: quest},
+        "creature_names": {},
+        "item_names": {},
+        "gameobject_names": {178090: "Marla's Grave"},
+        "equipment": [],
+        "inventory": [],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    planned = baseline._supplement(base)
+    active = planned["quests_and_directions"][0]
+    assert active["targets"]["kill_targets"] == []
+    assert active["targets"]["gameobject_targets"] == [
+        {"index": 0, "gameobject_id": 178090, "count": 1, "name": "Marla's Grave"}
+    ]
+    assert active["targets"]["speak_with"] == ["Novice Elreth"]
+    assert active["targets"]["speak_with_role"] == "turn_in"
+    assert planned["next_objective"]["skill"] == "goto"
+    assert planned["next_objective"]["inputs"] == {"target": "Samuel Fipps"}
+    hint = QuestBaseline._quest_target_hint(base)
+    assert "INCOMPLETE" in hint and "Marla's Grave x1" in hint
+    assert "creature 2147661738" not in hint
+
+    living = {
+        "guid": "0x10",
+        "name": "Samuel Fipps",
+        "type": "creature",
+        "distance": 3.0,
+        "alive": True,
+        "position": {"x": 3.0, "y": 0.0, "z": 0.0},
+    }
+    fighting = baseline._supplement({**base, "nearby": [living]})
+    assert fighting["next_objective"]["skill"] == "fight"
+    assert fighting["next_objective"]["inputs"] == {"target": "Samuel Fipps"}
+
+    corpse = {**living, "alive": False, "lootable": True}
+    looting = baseline._supplement({**base, "nearby": [corpse]})
+    assert looting["next_objective"] == {
+        "skill": "loot",
+        "inputs": {"target": "Samuel Fipps"},
+        "quest": 6395,
+    }
+
+    inventory = [
+        {
+            "guid": "0x100",
+            "entry": 16333,
+            "count": 1,
+            "name": "Samuel's Remains",
+            "category": "Quest item",
+        }
+    ]
+    travelling = baseline._supplement({**base, "inventory": inventory})
+    assert travelling["next_objective"]["skill"] == "goto"
+    assert travelling["next_objective"]["inputs"] == {"target": "Marla's Grave"}
+
+    grave = {
+        "guid": "0x800000000002B7AA",
+        "name": "Marla's Grave",
+        "type": "gameobject",
+        "entry": 178090,
+        "distance": 3.0,
+        "position": {"x": 3.0, "y": 0.0, "z": 0.0},
+    }
+    burying = baseline._supplement({**base, "nearby": [grave], "inventory": inventory})
+    assert burying["next_objective"]["skill"] == "use"
+    assert burying["next_objective"]["inputs"] == {"item": 16333}
+
+    npc = {
+        "guid": "0x20",
+        "name": "Novice Elreth",
+        "type": "creature",
+        "distance": 2.0,
+        "alive": True,
+        "position": {"x": 1.0, "y": 1.0, "z": 0.0},
+    }
+    done = {
+        **base,
+        "quest_log": {6395: {"complete": True, "counts": [1, 0, 0, 0]}},
+        "nearby": [npc],
+        "inventory": inventory,
+    }
+    ready = baseline._supplement(done)
+    assert ready["next_objective"]["skill"] == "turn_in"
+    assert ready["next_objective"]["inputs"] == {"quest": 6395, "target": "Novice Elreth"}
+    assert "COMPLETE; turn in to Novice Elreth" in QuestBaseline._quest_target_hint(done)
+
+
+def test_return_npc_guard_blocks_incomplete_gameobject_quest():
+    async def scenario():
+        class Context:
+            inputs = {"target": "Novice Elreth"}
+
+            def snapshot(self, **_options):
+                return {
+                    "character": {"position": {"x": 0.0, "y": 0.0, "z": 0.0}, "map_id": 0},
+                    "quest_log": {6395: {"complete": False, "counts": [0, 0, 0, 0]}},
+                    "quests": {
+                        6395: {
+                            "title": "Marla's Last Wish",
+                            "objective_text": (
+                                "Bring Samuel Fipps' Remains to Marla's Grave, then return to "
+                                "Novice Elreth."
+                            ),
+                            "details": "Samuel Fipps roams northeast of Deathknell.",
+                            "objectives": [
+                                {
+                                    "creature_id": 0x8002B7AA,
+                                    "kill_count": 1,
+                                    "required_item_id": 0,
+                                    "required_item_count": 0,
+                                }
+                            ],
+                        }
+                    },
+                    "inventory": [],
+                    "nearby": [
+                        {
+                            "guid": "0x10",
+                            "name": "Novice Elreth",
+                            "type": "creature",
+                            "distance": 2.0,
+                            "alive": True,
+                            "position": {"x": 1.0, "y": 1.0, "z": 0.0},
+                        }
+                    ],
+                    "dialog": None,
+                }
+
+            async def action(self, *args):
+                raise AssertionError("a refused return-NPC action must not touch the game")
+
+        result = await QuestSkills({}).goto(Context())
+        assert result.status == "needs_replan"
+        assert "return NPC for incomplete quest 6395" in result.reason
+        assert "Marla's Grave x1" in result.reason
+
+    asyncio.run(scenario())
+
+
 def test_audited_streaming_backend_feeds_runtime_llm_telemetry():
     async def scenario():
         records = []
