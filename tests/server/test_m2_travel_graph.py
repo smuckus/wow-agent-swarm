@@ -415,7 +415,10 @@ def test_discovered_travel_unknown_name_road_and_actual_taxi_scenarios(
                             snapshot = player.snapshot()["character"]
                             assert snapshot is not None
                             if shared["modes"].get(guid, "ground") not in {"flight", "teleport"}:
-                                assert distance(server, snapshot["position"]) < 60.0
+                                # A forced GM-speed character can legitimately move
+                                # while saveall and the follow-up query are in flight.
+                                tolerance = max(60.0, player._client.run_speed * 0.5)
+                                assert distance(server, snapshot["position"]) < tolerance
                             shared["server_samples"].append(
                                 {"at": time.monotonic(), "guid": guid, **server}
                             )
@@ -430,17 +433,20 @@ def test_discovered_travel_unknown_name_road_and_actual_taxi_scenarios(
             class_="warrior",
             before_login=lambda name: prepare(name, start=start_spot, money=0),
             travel_knowledge_path=road_path,
+            gm_speed=100,
         )
         road_player = PlayerAPI(road)
         name_only = await new_client(
             class_="warrior",
             before_login=lambda name: prepare(name, start=sign_approach_floor, money=0),
+            gm_speed=100,
         )
         name_player = PlayerAPI(name_only)
         taxi = await new_client(
             class_="warrior",
             before_login=lambda name: prepare(name, start=start_spot, money=TOTAL_FLIGHT_COST),
             travel_knowledge_path=taxi_path,
+            gm_speed=100,
         )
         taxi_player = PlayerAPI(taxi)
         for client, player in (
@@ -730,7 +736,7 @@ def test_discovered_travel_unknown_name_road_and_actual_taxi_scenarios(
             for client in (road, name_only, taxi):
                 assert not client.journal.query(["unparsed", "client_error"])
 
-            restored = await new_client(travel_knowledge_path=taxi_path)
+            restored = await new_client(travel_knowledge_path=taxi_path, gm_speed=100)
             restored_player = PlayerAPI(restored)
             restored_graph = restored_player.travel_graph()
             assert SENTINEL_HILL_NODE in restored_player.taxi_knowledge()["known_node_ids"]

@@ -273,7 +273,7 @@ def test_orgrimmar_to_undercity_by_zeppelin(world, query, saveall, zeppelin_setu
     prepare = zeppelin_setup["prepare"]
 
     async def scenario(new_client):
-        client = await new_client(race="orc", class_="warrior", before_login=prepare)
+        client = await new_client(race="orc", class_="warrior", before_login=prepare, gm_speed=100)
         player = PlayerAPI(client)
         before_learning = player.plan_travel("Undercity")
         assert before_learning["result"] != "routes" or not any(
@@ -690,7 +690,9 @@ def test_orgrimmar_to_undercity_by_zeppelin(world, query, saveall, zeppelin_setu
     assert summary["map_changes"]
 
 
-def test_menethil_to_auberdine_innkeepers_by_ship(world, query, saveall, transport_setup):
+def test_menethil_to_auberdine_innkeepers_by_ship(
+    world, query, eventually, saveall, transport_setup
+):
     schedule = transport_setup["schedule"]
     server_period = transport_setup["period_ms"]
     menethil_stop = transport_setup["menethil_stop"]
@@ -704,7 +706,7 @@ def test_menethil_to_auberdine_innkeepers_by_ship(world, query, saveall, transpo
     prepare = transport_setup["prepare"]
 
     async def scenario(new_client):
-        client = await new_client(class_="warrior", before_login=prepare)
+        client = await new_client(class_="warrior", before_login=prepare, gm_speed=100)
         player = PlayerAPI(client)
         before_learning = player.plan_travel("Auberdine")
         assert before_learning["result"] != "routes" or not any(
@@ -888,13 +890,18 @@ def test_menethil_to_auberdine_innkeepers_by_ship(world, query, saveall, transpo
         assert start_bound["result"] == "bound", start_bound
         assert start_bound["binder"] == start_npc["guid"]
         assert start_bound["map_id"] == MENETHIL_MAP
-        await asyncio.to_thread(saveall)
         home_rows = await asyncio.to_thread(
-            query,
+            eventually,
             "characters",
             "SELECT map, zone, position_x AS x, position_y AS y, position_z AS z "
             "FROM character_homebind WHERE guid = %s",
             client.guid,
+            check=lambda rows: (
+                len(rows) == 1
+                and rows[0]["map"] == MENETHIL_MAP
+                and distance(rows[0], start_innkeeper) < 15.0
+            ),
+            before=saveall,
         )
         assert len(home_rows) == 1 and home_rows[0]["map"] == MENETHIL_MAP
         assert distance(home_rows[0], start_innkeeper) < 15.0
@@ -1255,13 +1262,19 @@ def test_menethil_to_auberdine_innkeepers_by_ship(world, query, saveall, transpo
         assert destination_bound["binder"] == destination_npc["guid"]
         assert destination_bound["map_id"] == AUBERDINE_MAP
         assert destination_bound["area_id"] != start_area_id
-        await asyncio.to_thread(saveall)
         home_rows = await asyncio.to_thread(
-            query,
+            eventually,
             "characters",
             "SELECT map, zone, position_x AS x, position_y AS y, position_z AS z "
             "FROM character_homebind WHERE guid = %s",
             client.guid,
+            check=lambda rows: (
+                len(rows) == 1
+                and rows[0]["map"] == AUBERDINE_MAP
+                and rows[0]["zone"] != start_zone
+                and distance(rows[0], destination_innkeeper) < 15.0
+            ),
+            before=saveall,
         )
         assert len(home_rows) == 1 and home_rows[0]["map"] == AUBERDINE_MAP
         assert home_rows[0]["zone"] != start_zone

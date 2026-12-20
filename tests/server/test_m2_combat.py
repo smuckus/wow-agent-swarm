@@ -82,13 +82,18 @@ def test_warrior_kills_and_loots_a_starting_creature(world, query, gm, eventuall
             before=lambda: gm.execute("saveall"),
         )
         for item in items:
-            rows = query(
+            rows = await asyncio.to_thread(
+                eventually,
                 "characters",
                 "SELECT SUM(ii.count) AS count FROM character_inventory ci "
                 "JOIN item_instance ii ON ii.guid = ci.item_guid "
                 "JOIN characters c ON c.guid = ci.guid WHERE c.name = %s AND ii.item_id = %s",
                 client.character.name,
                 item["item"],
+                check=lambda rows, item=item: (
+                    bool(rows) and (rows[0]["count"] or 0) >= item["count"]
+                ),
+                before=lambda: gm.execute("saveall"),
             )
             assert rows[0]["count"] >= item["count"]
 

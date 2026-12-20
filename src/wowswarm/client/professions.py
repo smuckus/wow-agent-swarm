@@ -968,7 +968,7 @@ class ProfessionMixin:
                     None,
                 )
 
-            if not await self.wait_until(lambda: current_bobber() is not None, timeout=5.0):
+            if not await self.wait_until(lambda: current_bobber() is not None, timeout=15.0):
                 return self._failure("fish", "no_bobber", spell=spell_id)
             bobber = current_bobber()
             assert bobber is not None

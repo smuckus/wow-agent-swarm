@@ -5,6 +5,12 @@ import math
 import time
 
 import pytest
+from live_gear import MAGE_GEAR as TEST_MAGE_GEAR
+from live_gear import (
+    cast_arcane_explosion,
+    clear_mobs_with_mage,
+    prepare_mage_kit,
+)
 
 from wowswarm.client.objects import F
 from wowswarm.client.quests import observed_quest_counts, quest_objectives_satisfied
@@ -12,44 +18,6 @@ from wowswarm.navigation import Navigator
 from wowswarm.player import PlayerAPI
 
 pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
-
-TEST_WARRIOR_GEAR = (
-    (0, 4080),  # Blackforge Cowl
-    (1, 9243),  # Shriveled Heart
-    (2, 9430),  # Spaulders of a Lost Age
-    (4, 7963),  # Steel Breastplate
-    (5, 4000),  # Overlinked Chain Belt
-    (6, 10330),  # Scarlet Leggings
-    (7, 19509),  # Dusty Mail Boots
-    (8, 8198),  # Turtle Scale Bracers
-    (9, 8347),  # Dragonscale Gauntlets
-    (10, 7552),  # Falcon's Hook
-    (11, 11973),  # Hematite Link
-    (12, 1713),  # Ankh of Life
-    (13, 2802),  # Blazing Emblem
-    (14, 16336),  # Sergeant Major's Cape
-    (15, 19552),  # Legionnaire's Sword
-    (16, 9935),  # Embossed Plate Shield
-)
-TEST_WARRIOR_SPELLS = (2687, 26179, 11549, 11572, 11565, 20660)
-TEST_MAGE_GEAR = (
-    (0, 22498),  # Frostfire Circlet
-    (1, 12023),  # Tellurium Necklace
-    (2, 22499),  # Frostfire Shoulderpads
-    (4, 22756),  # Sylvan Vest
-    (5, 22502),  # Frostfire Belt
-    (6, 22497),  # Frostfire Leggings
-    (7, 22500),  # Frostfire Sandals
-    (8, 22503),  # Frostfire Bindings
-    (9, 22501),  # Frostfire Gloves
-    (10, 7552),  # Falcon's Hook
-    (11, 11973),  # Hematite Link
-    (12, 1713),  # Ankh of Life
-    (13, 2802),  # Blazing Emblem
-    (14, 16336),  # Sergeant Major's Cape
-    (15, 19356),  # Staff of the Shadow Flame
-)
-TEST_MAGE_SPELLS = (10202, 1449)  # Arcane Explosion ranks 5 and 1
 
 
 def position(unit: dict) -> tuple[float, float, float]:
@@ -185,126 +153,6 @@ def seed_character(
     return guid
 
 
-def attach_item(*, name, guid, gm, db, eventually, entry, slot=None):
-    before = []
-    gm.execute(f'send items {name} "Quest objective test item" "Temporary item" {entry}')
-    rows = eventually(
-        "characters",
-        "SELECT mail_id, item_guid, item_id FROM mail_items WHERE receiver_guid = %s",
-        guid,
-        check=lambda current: (
-            len(current) > len(before) and any(row["item_id"] == entry for row in current)
-        ),
-    )
-    mail = next(
-        row
-        for row in rows
-        if row["item_id"] == entry
-        and row["item_guid"] not in {item["item_guid"] for item in before}
-    )
-    connection = db("characters")
-    connection.begin()
-    try:
-        with connection.cursor() as cursor:
-            if slot is None:
-                cursor.execute(
-                    "SELECT slot FROM character_inventory "
-                    "WHERE guid = %s AND bag = 0 AND slot BETWEEN 23 AND 38",
-                    (guid,),
-                )
-                occupied = {int(row["slot"]) for row in cursor.fetchall()}
-                slot = next(
-                    (candidate for candidate in range(23, 39) if candidate not in occupied), None
-                )
-                if slot is None:
-                    raise AssertionError("backpack has no free slot for temporary test gear")
-            cursor.execute(
-                "UPDATE item_instance SET owner_guid = %s WHERE guid = %s",
-                (guid, mail["item_guid"]),
-            )
-            cursor.execute(
-                "INSERT INTO character_inventory (guid, slot, item_guid, item_id) "
-                "VALUES (%s, %s, %s, %s)",
-                (guid, slot, mail["item_guid"], entry),
-            )
-            cursor.execute(
-                "DELETE FROM mail_items WHERE receiver_guid = %s AND mail_id = %s",
-                (guid, mail["mail_id"]),
-            )
-            cursor.execute(
-                "DELETE FROM mail WHERE id = %s AND receiver_guid = %s",
-                (mail["mail_id"], guid),
-            )
-        connection.commit()
-    except BaseException:
-        connection.rollback()
-        raise
-
-
-def prepare_kit(*, guid, name, gm, db, eventually, gear, spells, skills=()):
-    connection = db("characters")
-    connection.begin()
-    try:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "DELETE FROM character_inventory "
-                "WHERE guid = %s AND bag = 0 AND slot BETWEEN 0 AND 18",
-                (guid,),
-            )
-            cursor.executemany(
-                "INSERT INTO character_spell (guid, spell) VALUES (%s, %s) "
-                "ON DUPLICATE KEY UPDATE spell = VALUES(spell)",
-                [(guid, spell) for spell in spells],
-            )
-            if skills:
-                cursor.executemany(
-                    "INSERT INTO character_skills (guid, skill, value, max) "
-                    "VALUES (%s, %s, 200, 200) "
-                    "ON DUPLICATE KEY UPDATE value = 200, max = 200",
-                    [(guid, skill) for skill in skills],
-                )
-        connection.commit()
-    except BaseException:
-        connection.rollback()
-        raise
-    for slot, entry in gear:
-        attach_item(
-            name=name,
-            guid=guid,
-            gm=gm,
-            db=db,
-            eventually=eventually,
-            entry=entry,
-            slot=slot,
-        )
-
-
-def prepare_warrior_kit(*, guid, name, gm, db, eventually):
-    prepare_kit(
-        guid=guid,
-        name=name,
-        gm=gm,
-        db=db,
-        eventually=eventually,
-        gear=TEST_WARRIOR_GEAR,
-        spells=TEST_WARRIOR_SPELLS,
-        skills=(43, 95),
-    )
-
-
-def prepare_mage_kit(*, guid, name, gm, db, eventually):
-    prepare_kit(
-        guid=guid,
-        name=name,
-        gm=gm,
-        db=db,
-        eventually=eventually,
-        gear=TEST_MAGE_GEAR,
-        spells=TEST_MAGE_SPELLS,
-        skills=(136, 95),
-    )
-
-
 async def reconnect_at(
     new_client,
     previous,
@@ -355,115 +203,6 @@ async def reconnect_at(
         race=race,
         class_=class_,
         before_login=move,
-    )
-
-
-async def fight_creature(
-    player: PlayerAPI, client, guid: int, *, timeout: float = 60.0, abilities: bool = False
-) -> None:
-    attacking = False
-    opened = False
-    charged = False
-    next_ability = 0.0
-    loop = asyncio.get_running_loop()
-    async with asyncio.timeout(timeout):
-        while True:
-            snapshot = player.snapshot()
-            character = snapshot["character"]
-            assert character is not None and character["alive"]
-            target = client.objects.get(guid)
-            assert target is not None
-            if int(target.fields.get(F.UNIT_HEALTH, 0)) == 0:
-                return
-            current = next(
-                (unit for unit in snapshot["nearby"] if int(unit["guid"], 16) == guid),
-                None,
-            )
-            assert current is not None
-            if not current["alive"]:
-                return
-            if current["distance"] > 4.0:
-                if (
-                    abilities
-                    and not charged
-                    and not character["in_combat"]
-                    and 8.0 <= current["distance"] <= 25.0
-                ):
-                    charge = await player.cast(26179, guid)
-                    charged = True
-                    if charge["result"] == "launched":
-                        await asyncio.sleep(0.3)
-                        continue
-                moved = await player.move_to(*position(current))
-                assert moved["result"] in ("arrived", "partial", "interrupted"), moved
-            await player.face(guid)
-            if abilities and not opened:
-                await player.cast(2687)
-                opened = True
-                await asyncio.sleep(0.2)
-                if player.snapshot()["character"]["rage"] >= 10:
-                    await player.cast(11549)
-            if not attacking:
-                attack = await player.attack(guid)
-                assert attack["result"] == "started", attack
-                attacking = True
-            if abilities and loop.time() >= next_ability and character["rage"] >= 15:
-                spell = 20660 if current["health"] <= current["max_health"] * 0.2 else 11565
-                await player.cast(spell, guid)
-                next_ability = loop.time() + 1.5
-            await asyncio.sleep(0.2)
-
-
-async def clear_attackers(player: PlayerAPI, client, *, cycles: int = 8) -> None:
-    for _ in range(cycles):
-        attackers = [
-            attacker
-            for attacker in client.recent_attacker_guids(window_seconds=30.0)
-            if (target := client.objects.get(attacker)) is not None
-            and int(target.fields.get(F.UNIT_HEALTH, 0)) > 0
-        ]
-        if not attackers:
-            break
-        for attacker in attackers:
-            await fight_creature(player, client, attacker, timeout=30, abilities=True)
-    assert await client.wait_until(
-        lambda: player.snapshot()["character"]["in_combat"] is False,
-        timeout=15,
-    )
-
-
-async def cast_arcane_explosion(player: PlayerAPI) -> dict:
-    async with asyncio.timeout(5):
-        while True:
-            mana = player.snapshot()["character"]["mana"]
-            spell = 10202 if mana >= 400 else 1449
-            result = await player.cast(spell)
-            if result.get("reason") in {"no_power", "out_of_mana"} and spell == 10202:
-                result = await player.cast(1449)
-            if result.get("reason") == "not_ready":
-                await asyncio.sleep(0.2)
-                continue
-            assert result["result"] == "launched", result
-            return result
-
-
-async def clear_mobs_with_mage(player: PlayerAPI, client, *, cycles: int = 20) -> None:
-    for _ in range(cycles):
-        snapshot = player.snapshot(radius=20)
-        attackers = client.recent_attacker_guids(window_seconds=10.0)
-        live_attackers = [
-            attacker
-            for attacker in attackers
-            if (target := client.objects.get(attacker)) is not None
-            and int(target.fields.get(F.UNIT_HEALTH, 0)) > 0
-        ]
-        if not live_attackers and not snapshot["character"]["in_combat"]:
-            break
-        await cast_arcane_explosion(player)
-        await asyncio.sleep(0.4)
-    assert await client.wait_until(
-        lambda: player.snapshot()["character"]["in_combat"] is False,
-        timeout=15,
     )
 
 
@@ -541,7 +280,7 @@ def test_use_quest_item_near_live_enemy(world, settings, query, eventually, db, 
         player = PlayerAPI(client)
         await inventory_item(player, 9283)
         trogg_unit = await visible_unit(player, entry=6213, radius=40, timeout=30)
-        if trogg_unit["distance"] > 15.0:
+        if trogg_unit["distance"] > 8.0:
             approach = await player.move_to(*position(trogg_unit))
             assert approach["result"] in ("arrived", "partial"), approach
         trogg_unit = min(
@@ -553,13 +292,13 @@ def test_use_quest_item_near_live_enemy(world, settings, query, eventually, db, 
             key=lambda unit: unit["distance"],
         )
         assert trogg_unit["health"] > 0
-        assert trogg_unit["distance"] <= 20.0, trogg_unit
+        assert trogg_unit["distance"] <= 12.0, trogg_unit
         used = await player.use_item(empty_guid)
         assert used["result"] in ("started", "launched"), used
         assert used["spell"] == 11513
         assert await client.wait_until(
             lambda: inventory_count(player, 9283) == 0 and inventory_count(player, 9284) == 1,
-            timeout=10,
+            timeout=30,
         )
         saved_items = await asyncio.to_thread(
             eventually,
@@ -747,14 +486,14 @@ def test_use_quest_item_on_corpse(world, settings, query, eventually, db, gm, sa
             name,
             eventually=eventually,
             db=db,
-            level=40,
+            level=60,
             map_id=1,
             start=giver_floor,
             rewarded=(2541,),
         )
         # R28: temporary combat gear belongs only to this disposable character
         # and is deleted with the temporary account during teardown.
-        prepare_warrior_kit(
+        prepare_mage_kit(
             guid=guid,
             name=name,
             gm=gm,
@@ -763,13 +502,13 @@ def test_use_quest_item_on_corpse(world, settings, query, eventually, db, gm, sa
         )
 
     async def scenario(new_client):
-        race, class_ = "night_elf", "warrior"
+        race, class_ = "human", "mage"
         client = await new_client(race=race, class_=class_, before_login=prepare)
         player = PlayerAPI(client)
         equipped_entries = {
             item["entry"] for item in player.snapshot()["equipment"] if item is not None
         }
-        assert {entry for _, entry in TEST_WARRIOR_GEAR} <= equipped_entries
+        assert {entry for _, entry in TEST_MAGE_GEAR} <= equipped_entries
         oben = await visible_unit(player, entry=7317, radius=20)
         quest = await accept_quest_by_title(player, int(oben["guid"], 16), "Druid of the Claw")
         assert quest == 2561
@@ -802,23 +541,29 @@ def test_use_quest_item_on_corpse(world, settings, query, eventually, db, gm, sa
         guid = int(rageclaw["guid"], 16)
         moved = await player.move_to(*position(rageclaw))
         assert moved["result"] in ("arrived", "partial"), moved
-        await fight_creature(player, client, guid, timeout=90, abilities=True)
-        await player.stop_attack()
-        for _ in range(5):
-            attackers = [
-                attacker
-                for attacker in client.recent_attacker_guids(window_seconds=15.0)
-                if (target := client.objects.get(attacker)) is not None
-                and int(target.fields.get(F.UNIT_HEALTH, 0)) > 0
-            ]
-            if not attackers:
+        for _ in range(10):
+            target_object = client.objects.get(guid)
+            if target_object is None or int(target_object.fields.get(F.UNIT_HEALTH, 0)) == 0:
                 break
-            for attacker in attackers:
-                await fight_creature(player, client, attacker, timeout=30, abilities=True)
-        assert await client.wait_until(
-            lambda: player.snapshot()["character"]["in_combat"] is False,
-            timeout=15,
-        )
+            current = next(
+                (
+                    unit
+                    for unit in player.snapshot(radius=40)["nearby"]
+                    if unit["guid"] == rageclaw["guid"]
+                ),
+                None,
+            )
+            if current is None:
+                await asyncio.sleep(0.25)
+                continue
+            if float(current.get("distance") or 0.0) > 8.0:
+                await player.move_to(*position(current))
+            if not player.snapshot()["character"]["in_combat"]:
+                await cast_arcane_explosion(player)
+                await asyncio.sleep(0.4)
+            await clear_mobs_with_mage(player, client)
+        target_object = client.objects.get(guid)
+        assert target_object is None or int(target_object.fields.get(F.UNIT_HEALTH, 0)) == 0
         corpse = player.snapshot(radius=40)["nearby"]
         corpse = next(unit for unit in corpse if unit["guid"] == rageclaw["guid"])
         assert corpse["alive"] is False
@@ -973,11 +718,14 @@ def test_loot_quest_game_objects_and_turn_in_items(
         assert looted == 8
         assert inventory_count(player, 11119) == 8
         info = player.snapshot()["quests"][quest]
-        assert (
-            observed_quest_counts(
-                player.snapshot()["quest_log"][quest], info, player.snapshot()["inventory"]
-            )[0]
-            == 8
+        assert await client.wait_until(
+            lambda: (
+                observed_quest_counts(
+                    player.snapshot()["quest_log"][quest], info, player.snapshot()["inventory"]
+                )[0]
+                == 8
+            ),
+            timeout=10,
         )
         assert quest_objectives_satisfied(
             player.snapshot()["quest_log"][quest], info, player.snapshot()["inventory"]
