@@ -412,6 +412,7 @@ def healing_spell(snapshot: dict) -> int | None:
 
 
 COMBAT_ESCAPE_YARDS = 45.0
+MOVEMENT_CHECK_YARDS = 15.0
 
 
 def active_attackers(snapshot: dict) -> list[dict]:
@@ -465,6 +466,22 @@ def retreat_destination(
         if best is None or clearance > best[0]:
             best = (clearance, (px, py, z))
     return best[1] if best is not None else None
+
+
+def movement_danger(snapshot: dict) -> bool:
+    """Whether movement should stop and disengage from active attackers."""
+    character = snapshot.get("character") or {}
+    if character.get("alive", True) is False:
+        return False
+    attackers = active_attackers(snapshot)
+    if not character.get("in_combat") and not attackers:
+        return False
+    health = int(character.get("health") or 0)
+    max_health = int(character.get("max_health") or 0)
+    ratio = health / max_health if max_health > 0 else 1.0
+    if ratio <= 0.45 or len(attackers) >= 3:
+        return True
+    return len(attackers) >= 2 and ratio <= 0.70
 
 
 _SERVICE_FLAGS = (
@@ -1210,8 +1227,41 @@ class QuestSkills:
                 return True
         return False
 
-    @staticmethod
-    async def _approach(ctx, unit: dict, distance: float = 4) -> SkillResult:
+    async def _move_checked(
+        self,
+        ctx,
+        destination: tuple[float, float, float],
+        *,
+        max_yards: float | None = None,
+        target_name: str = "target",
+    ) -> tuple[dict, SkillResult | None]:
+        budget = float(max_yards) if max_yards is not None else float(RADIUS)
+        moved = 0.0
+        last = {"result": "arrived"}
+        while moved < budget:
+            snapshot = ctx.snapshot(radius=RADIUS)
+            if movement_danger(snapshot):
+                return last, await self._disengage(ctx, snapshot, target_name)
+            step = min(MOVEMENT_CHECK_YARDS, max(1.0, budget - moved))
+            try:
+                result = await ctx.action("move_to", *destination, max_yards=step)
+            except TypeError:
+                result = await ctx.action("move_to", *destination)
+                return result, None
+            if not isinstance(result, Mapping):
+                return {"result": "failed", "reason": "invalid_move_result"}, None
+            last = dict(result)
+            if result.get("result") not in {"arrived", "partial"}:
+                return last, None
+            if result.get("result") == "arrived":
+                return last, None
+            moved += step
+            snapshot = ctx.snapshot(radius=RADIUS)
+            if movement_danger(snapshot):
+                return last, await self._disengage(ctx, snapshot, target_name)
+        return last, None
+
+    async def _approach(self, ctx, unit: dict, distance: float = 4) -> SkillResult:
         target_guid = unit.get("guid")
         target_name = unit.get("name")
         allow_dead = unit.get("alive") is False
@@ -1226,7 +1276,13 @@ class QuestSkills:
             position = unit.get("position")
             if not isinstance(position, Mapping):
                 return SkillResult("needs_replan", "target has no observed position")
-            result = await ctx.action("move_to", *coordinates(position))
+            result, retreat = await self._move_checked(
+                ctx,
+                coordinates(position),
+                target_name=str(target_name or target_guid or "target"),
+            )
+            if retreat is not None:
+                return retreat
             if result["result"] not in {"arrived", "partial"}:
                 return action_result(result, "arrived")
             snapshot = ctx.snapshot(radius=RADIUS)
@@ -1255,13 +1311,22 @@ class QuestSkills:
         )
 
     async def scout(self, ctx) -> SkillResult:
-        current = ctx.snapshot()["character"]
+        current = ctx.snapshot(radius=RADIUS)["character"]
         x, y, z = coordinates(current["position"])
         angle = math.radians(HEADINGS[ctx.inputs["heading"]])
         distance = ctx.inputs["yards"]
-        result = await ctx.action(
-            "move_to", x + distance * math.cos(angle), y + distance * math.sin(angle), z
+        result, retreat = await self._move_checked(
+            ctx,
+            (
+                x + distance * math.cos(angle),
+                y + distance * math.sin(angle),
+                z,
+            ),
+            max_yards=float(distance),
+            target_name="scouting route",
         )
+        if retreat is not None:
+            return retreat
         return SkillResult(
             "done" if result["result"] in {"arrived", "partial"} else "needs_replan",
             result.get("reason") or result["result"],
@@ -1302,7 +1367,14 @@ class QuestSkills:
         known = self.sightings.get(target.casefold())
         if not known or known["map_id"] != snapshot["character"]["map_id"]:
             return await self.search(ctx)
-        moved = await ctx.action("move_to", *coordinates(known["position"]), max_yards=150.0)
+        moved, retreat = await self._move_checked(
+            ctx,
+            coordinates(known["position"]),
+            max_yards=150.0,
+            target_name=target,
+        )
+        if retreat is not None:
+            return retreat
         if moved["result"] not in {"arrived", "partial"}:
             return SkillResult("needs_replan", moved.get("reason") or moved["result"])
         arrived = ctx.snapshot(radius=RADIUS)
@@ -1340,12 +1412,18 @@ class QuestSkills:
         end = min(search["index"] + 3, len(waypoints))
         for radius, angle in waypoints[search["index"] : end]:
             radians = math.radians(angle)
-            result = await ctx.action(
-                "move_to",
-                center[0] + radius * math.cos(radians),
-                center[1] + radius * math.sin(radians),
-                center[2],
+            result, retreat = await self._move_checked(
+                ctx,
+                (
+                    center[0] + radius * math.cos(radians),
+                    center[1] + radius * math.sin(radians),
+                    center[2],
+                ),
+                max_yards=float(radius),
+                target_name=target_text,
             )
+            if retreat is not None:
+                return retreat
             snapshot = ctx.snapshot(radius=RADIUS)
             if unit := matching_visible(snapshot, target_text, alive=True, allow_contested=False):
                 self._searches.pop(key, None)

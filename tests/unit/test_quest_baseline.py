@@ -500,7 +500,7 @@ def test_goto_keeps_remembered_target_during_step_limited_progress():
         assert "moving toward Shadow Priest Sarvis" in result.reason
         assert "250 yards remaining" in result.reason
         assert "shadow priest sarvis" in sightings
-        assert len(moves) == 1
+        assert moves and set(moves) == {(400.0, 0.0, 0.0)}
 
     asyncio.run(scenario())
 
@@ -1176,6 +1176,101 @@ def test_fight_retreats_when_outnumbered_and_low_health():
         move = actions[2]
         assert move[2]["max_yards"] == 45.0
         assert move[1][0] < 0.0
+
+    asyncio.run(scenario())
+
+
+def test_goto_retreats_when_multiple_mobs_attack_during_a_long_move():
+    async def scenario():
+        actions = []
+        attacked = False
+        retreated = False
+
+        class Context:
+            inputs = {"target": "Mindless Zombie"}
+
+            def snapshot(self, **_options):
+                if retreated:
+                    return {
+                        "character": {
+                            "guid": "0x1",
+                            "alive": True,
+                            "health": 90,
+                            "max_health": 140,
+                            "in_combat": False,
+                            "map_id": 0,
+                            "position": {"x": -45.0, "y": 0.0, "z": 0.0},
+                        },
+                        "nearby": [],
+                    }
+                if attacked:
+                    return {
+                        "character": {
+                            "guid": "0x1",
+                            "alive": True,
+                            "health": 90,
+                            "max_health": 140,
+                            "in_combat": True,
+                            "map_id": 0,
+                            "position": {"x": 15.0, "y": 0.0, "z": 0.0},
+                        },
+                        "nearby": [
+                            {
+                                "guid": "0x10",
+                                "name": "Mindless Zombie",
+                                "type": "creature",
+                                "alive": True,
+                                "target": "0x1",
+                                "position": {"x": 16.0, "y": 0.0, "z": 0.0},
+                            },
+                            {
+                                "guid": "0x11",
+                                "name": "Mindless Zombie",
+                                "type": "creature",
+                                "alive": True,
+                                "target": "0x1",
+                                "position": {"x": 17.0, "y": 0.0, "z": 0.0},
+                            },
+                        ],
+                    }
+                return {
+                    "character": {
+                        "guid": "0x1",
+                        "alive": True,
+                        "health": 140,
+                        "max_health": 140,
+                        "in_combat": False,
+                        "map_id": 0,
+                        "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+                    },
+                    "nearby": [],
+                }
+
+            async def action(self, name, *args, **kwargs):
+                nonlocal attacked, retreated
+                actions.append((name, args, kwargs))
+                if name == "move_to" and kwargs.get("max_yards") == 45.0:
+                    retreated = True
+                    return {"result": "partial"}
+                if name == "move_to":
+                    attacked = True
+                    return {"result": "partial", "remaining_yards": 85.0}
+                if name == "stop_attack":
+                    return {"result": "stopped"}
+                raise AssertionError(name)
+
+        sightings = {
+            "mindless zombie": {
+                "position": {"x": 100.0, "y": 0.0, "z": 0.0},
+                "map_id": 0,
+            }
+        }
+        result = await QuestSkills(sightings).goto(Context())
+        assert result.status == "needs_replan"
+        assert "retreated from Mindless Zombie" in result.reason
+        assert [action[0] for action in actions] == ["move_to", "move_to", "stop_attack"]
+        assert actions[0][2]["max_yards"] == 15.0
+        assert actions[1][2]["max_yards"] == 45.0
 
     asyncio.run(scenario())
 
