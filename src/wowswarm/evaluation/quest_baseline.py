@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 import time
 from collections.abc import Callable, Mapping
@@ -132,8 +133,8 @@ Action rules:
 - For gameobject objectives, use quest details to defeat any named creature, loot its corpse
   (loot without item to inspect and take everything), travel to the named gameobject, and use
   the carried quest item nearby.
-- If task_observations.next_objective is present, immediately use its skill and exact
-  target name; it is derived from the current accepted quest state and counts.
+- If task_observations.next_objective is present, immediately use its skill and copy
+  its exact inputs; it is derived from the current accepted quest state and counts.
 - Never accept a quest already in quest_log.
 - An NPC who offers no useful quest is not progress; scout toward unseen ground
   to find a new quest giver instead of revisiting the same town NPCs.
@@ -148,7 +149,7 @@ Action rules:
   direction when a new objective is unseen."""
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "11"
+BUILTIN_SKILL_REVISION = "12"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -195,7 +196,12 @@ SKILL_SPECS = {
                 "type": "string",
                 "required": True,
                 "description": "Visible or remembered name.",
-            }
+            },
+            "waypoint": {
+                "type": "boolean",
+                "required": False,
+                "description": "Travel to a return NPC only as a route waypoint.",
+            },
         },
         "expected_effects": ("character moves toward the named target",),
         "tags": ("movement", "explore"),
@@ -432,7 +438,11 @@ def _objective_matches(action: str, args: Mapping, objective: Mapping | None) ->
     expected_target = str(inputs.get("target") or "").casefold()
     if expected in {"goto", "search"}:
         if action in {"goto", "search"}:
-            return target == expected_target
+            if target != expected_target:
+                return False
+            return "waypoint" not in inputs or bool(args.get("waypoint")) == bool(
+                inputs.get("waypoint")
+            )
         return expected == "goto" and action == "fight" and target == expected_target
     if expected == "fight":
         return action in {"fight", "goto", "search"} and target == expected_target
@@ -678,6 +688,7 @@ class QuestBaseline:
         self.recent = self._recent_actions()
         self.described_skill: dict | None = None
         self._objective_mismatches = 0
+        self._scout_recovery: dict[int, str] = {}
         quest_skills = QuestSkills(self.sightings)
         self.ignored_corpses = quest_skills.ignored_corpses
         implementations = {
@@ -900,13 +911,106 @@ class QuestBaseline:
         }
         return isinstance(target, str) and target.casefold() in names
 
+    def _scout_objective(
+        self,
+        snapshot: dict,
+        targets: Mapping,
+        heading: str,
+        quest: int,
+        *,
+        item: str | None = None,
+    ) -> dict:
+        recovery = getattr(self, "_scout_recovery", None)
+        if recovery is None:
+            self._scout_recovery = recovery = {}
+        known_hub = next(
+            (
+                name
+                for name in targets.get("speak_with") or []
+                if isinstance(name, str) and name.casefold() in self.sightings
+            ),
+            None,
+        )
+        extra = {"item": item} if item else {}
+        recovering = recovery.get(quest)
+        if recovering and (known_hub is None or recovering.casefold() != known_hub.casefold()):
+            recovery.pop(quest, None)
+            recovering = None
+        if recovering is not None:
+            visible = matching_visible(snapshot, recovering, alive=True)
+            if visible is not None and float(visible.get("distance", float("inf"))) <= 20:
+                recovery.pop(quest, None)
+            else:
+                return {
+                    "skill": "goto",
+                    "inputs": {"target": recovering, "waypoint": True},
+                    "quest": quest,
+                    **extra,
+                }
+
+        hub_distance = None
+        if known_hub:
+            sighting = self.sightings.get(known_hub.casefold())
+            hub_position = sighting.get("position") if isinstance(sighting, Mapping) else None
+            character_position = (snapshot.get("character") or {}).get("position")
+            if isinstance(hub_position, Mapping) and isinstance(character_position, Mapping):
+                try:
+                    hub_distance = math.dist(
+                        (
+                            float(character_position["x"]),
+                            float(character_position["y"]),
+                            float(character_position["z"]),
+                        ),
+                        (
+                            float(hub_position["x"]),
+                            float(hub_position["y"]),
+                            float(hub_position["z"]),
+                        ),
+                    )
+                except (KeyError, TypeError, ValueError):
+                    hub_distance = None
+        if known_hub and hub_distance is not None and hub_distance > 3 * RADIUS:
+            recovery[quest] = known_hub
+            return {
+                "skill": "goto",
+                "inputs": {"target": known_hub, "waypoint": True},
+                "quest": quest,
+                **extra,
+            }
+
+        off_mesh = sum(
+            1
+            for entry in self.recent[-3:]
+            if entry.get("action") == "scout"
+            and any(
+                marker in str(entry.get("result") or "").casefold()
+                for marker in ("off the mesh", "no path", "no_path")
+            )
+        )
+        if off_mesh >= 2 and known_hub:
+            visible = matching_visible(snapshot, known_hub, alive=True)
+            if visible is None or float(visible.get("distance", float("inf"))) > 20:
+                recovery[quest] = known_hub
+                return {
+                    "skill": "goto",
+                    "inputs": {"target": known_hub, "waypoint": True},
+                    "quest": quest,
+                    **extra,
+                }
+        return {
+            "skill": "scout",
+            "inputs": {"heading": heading, "yards": 30},
+            "quest": quest,
+            **extra,
+        }
+
     def _supplement(self, snapshot):
         seen, names = [], set()
         services, service_names = [], set()
         questgivers, questgiver_names = [], set()
         map_id = snapshot["character"]["map_id"]
         for unit in snapshot["nearby"]:
-            if unit.get("type") != "gameobject":
+            if unit.get("type") != "gameobject" or unit.get("gameobject_type") == 5:
                 continue
             name = unit.get("name")
             if isinstance(name, str) and name.strip() and unit.get("position"):
@@ -1172,12 +1276,9 @@ class QuestBaseline:
                         )
                     )
                     if heading:
-                        next_objective = {
-                            "skill": "scout",
-                            "inputs": {"heading": heading, "yards": 30},
-                            "quest": quest,
-                            "item": item["name"],
-                        }
+                        next_objective = self._scout_objective(
+                            snapshot, targets, heading, quest, item=item["name"]
+                        )
                         break
                 if next_objective is not None:
                     break
@@ -1216,11 +1317,7 @@ class QuestBaseline:
                         break
                     heading = direction_from_text(quest_text(observed))
                     if heading:
-                        next_objective = {
-                            "skill": "scout",
-                            "inputs": {"heading": heading, "yards": 30},
-                            "quest": quest,
-                        }
+                        next_objective = self._scout_objective(snapshot, targets, heading, quest)
                         break
                 else:
                     target = gameobject_targets[0]
@@ -1266,7 +1363,10 @@ class QuestBaseline:
                                     ):
                                         next_objective = {
                                             "skill": "goto",
-                                            "inputs": {"target": return_npc},
+                                            "inputs": {
+                                                "target": return_npc,
+                                                "waypoint": True,
+                                            },
                                             "quest": quest,
                                             "target": go_name,
                                         }
@@ -1431,6 +1531,16 @@ class QuestBaseline:
 
         objective_inputs = objective.get("inputs")
         objective_inputs = objective_inputs if isinstance(objective_inputs, Mapping) else {}
+        if (
+            objective_inputs.get("waypoint")
+            and action in {"goto", "search"}
+            and not plan.inputs.get("waypoint")
+        ):
+            self._objective_mismatches = 0
+            return (
+                self._objective_decision(objective),
+                "the return NPC is a route waypoint",
+            )
         if self._is_completed_turn_in_priority(snapshot, objective):
             self._objective_mismatches = 0
             return (

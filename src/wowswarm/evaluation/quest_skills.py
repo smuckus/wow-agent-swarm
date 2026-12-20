@@ -772,6 +772,7 @@ def return_npc_guard(
     *,
     known_names: Mapping | None = None,
     allow_waypoint: bool = False,
+    explicit_waypoint: bool = False,
 ) -> str | None:
     """Block travel to a return-only NPC while its quest still needs objectives."""
     if not isinstance(target, str) or not target.strip():
@@ -805,6 +806,8 @@ def return_npc_guard(
             return None
         state = raw_state if isinstance(raw_state, Mapping) else {}
         if objective_requirements_satisfied(snapshot, state, observed):
+            return None
+        if explicit_waypoint and (gameobject_targets or item_targets):
             return None
         if (
             allow_waypoint
@@ -887,7 +890,11 @@ class QuestSkills:
         target = ctx.inputs["target"]
         snapshot = ctx.snapshot(radius=RADIUS)
         if blocked := return_npc_guard(
-            snapshot, target, known_names=self.sightings, allow_waypoint=True
+            snapshot,
+            target,
+            known_names=self.sightings,
+            allow_waypoint=True,
+            explicit_waypoint=bool(ctx.inputs.get("waypoint")),
         ):
             return SkillResult("needs_replan", blocked)
         if unit := matching_visible(snapshot, target, alive=True, allow_contested=False):
@@ -909,6 +916,10 @@ class QuestSkills:
             return SkillResult("needs_replan", moved.get("reason") or moved["result"])
         arrived = ctx.snapshot(radius=RADIUS)
         unit = matching_visible(arrived, target, alive=True, allow_contested=False)
+        if unit is None and moved["result"] == "partial" and moved.get("stopped") == "step_limit":
+            remaining = moved.get("remaining_yards")
+            suffix = f"; {remaining:g} yards remaining" if remaining is not None else ""
+            return SkillResult("progress", f"moving toward {target}{suffix}")
         if unit is None:
             self.sightings.pop(target.casefold(), None)
             return await self.search(ctx)

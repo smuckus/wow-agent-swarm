@@ -335,6 +335,45 @@ def test_goto_falls_back_to_bounded_search_for_an_unseen_target():
     asyncio.run(scenario())
 
 
+def test_goto_keeps_remembered_target_during_step_limited_progress():
+    async def scenario():
+        moves = []
+        sightings = {
+            "shadow priest sarvis": {
+                "position": {"x": 400.0, "y": 0.0, "z": 0.0},
+                "map_id": 0,
+            }
+        }
+
+        class Context:
+            inputs = {"target": "Shadow Priest Sarvis"}
+
+            def __init__(self):
+                self.position = {"x": 0.0, "y": 0.0, "z": 0.0}
+
+            def snapshot(self, **_options):
+                return {
+                    "character": {"position": self.position, "map_id": 0},
+                    "nearby": [],
+                }
+
+            async def action(self, name, *args, **_kwargs):
+                assert name == "move_to"
+                moves.append(args)
+                self.position = {"x": 150.0, "y": 0.0, "z": 0.0}
+                return {"result": "partial", "stopped": "step_limit", "remaining_yards": 250.0}
+
+        skill = QuestSkills(sightings)
+        result = await skill.goto(Context())
+        assert result.status == "progress"
+        assert "moving toward Shadow Priest Sarvis" in result.reason
+        assert "250 yards remaining" in result.reason
+        assert "shadow priest sarvis" in sightings
+        assert len(moves) == 1
+
+    asyncio.run(scenario())
+
+
 def test_goto_skips_a_corpse_and_searches_for_a_living_copy():
     async def scenario():
         moves = []
@@ -1314,6 +1353,159 @@ def test_completed_known_quest_turn_in_precedes_other_objectives(tmp_path):
     assert "quest 6395 is INCOMPLETE" in hint
 
 
+def test_generic_area_markers_are_not_remembered_as_destinations(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {}
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    snapshot = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "level": 3,
+            "xp": 0,
+            "next_level_xp": 1000,
+            "money": 0,
+        },
+        "nearby": [
+            {
+                "guid": "0x10",
+                "name": "Deathknell",
+                "type": "gameobject",
+                "entry": 1638,
+                "gameobject_type": 5,
+                "distance": 10.0,
+                "position": {"x": 10.0, "y": 0.0, "z": 0.0},
+            },
+            {
+                "guid": "0x11",
+                "name": "Marla's Grave",
+                "type": "gameobject",
+                "entry": 178090,
+                "gameobject_type": 10,
+                "distance": 12.0,
+                "position": {"x": 12.0, "y": 0.0, "z": 0.0},
+            },
+        ],
+        "quest_log": {},
+        "quests": {},
+        "equipment": [],
+        "inventory": [],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    baseline._supplement(snapshot)
+    assert "deathknell" not in baseline.sightings
+    assert "marla's grave" in baseline.sightings
+
+
+def test_repeated_off_mesh_scouts_return_to_the_known_quest_hub(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {
+        "novice elreth": {"position": {"x": 0.0, "y": 0.0, "z": 0.0}, "map_id": 0}
+    }
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    quest = {
+        "title": "Marla's Last Wish",
+        "objective_text": (
+            "Bring Samuel Fipps' Remains to Marla's Grave, then return to Novice Elreth."
+        ),
+        "details": "Samuel Fipps roams at a ruined camp northeast of Deathknell.",
+        "objectives": [
+            {
+                "creature_id": 0x8002B7AA,
+                "kill_count": 1,
+                "required_item_id": 0,
+                "required_item_count": 0,
+            }
+        ],
+    }
+    base = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 200.0, "y": 200.0, "z": 0.0},
+            "level": 3,
+            "xp": 0,
+            "next_level_xp": 1000,
+            "money": 0,
+        },
+        "nearby": [],
+        "quest_log": {6395: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "quests": {6395: quest},
+        "creature_names": {},
+        "item_names": {},
+        "gameobject_names": {178090: "Marla's Grave"},
+        "equipment": [],
+        "inventory": [],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    far = baseline._supplement(
+        {
+            **base,
+            "character": {
+                **base["character"],
+                "position": {"x": 500.0, "y": 500.0, "z": 0.0},
+            },
+        }
+    )
+    assert far["next_objective"] == {
+        "skill": "goto",
+        "inputs": {"target": "Novice Elreth", "waypoint": True},
+        "quest": 6395,
+    }
+
+    baseline._scout_recovery = {}
+    baseline.recent = [
+        {
+            "action": "scout",
+            "args": {"heading": "NE", "yards": 30},
+            "result": "end is off the mesh",
+        },
+        {
+            "action": "scout",
+            "args": {"heading": "NE", "yards": 30},
+            "result": "end is off the mesh",
+        },
+    ]
+    recovering = baseline._supplement(base)
+    assert recovering["next_objective"] == {
+        "skill": "goto",
+        "inputs": {"target": "Novice Elreth", "waypoint": True},
+        "quest": 6395,
+    }
+
+    elreth = {
+        "guid": "0x20",
+        "name": "Novice Elreth",
+        "type": "creature",
+        "distance": 2.0,
+        "alive": True,
+        "position": {"x": 201.0, "y": 200.0, "z": 0.0},
+    }
+    scouting = baseline._supplement({**base, "nearby": [elreth]})
+    assert scouting["next_objective"] == {
+        "skill": "scout",
+        "inputs": {"heading": "NE", "yards": 30},
+        "quest": 6395,
+    }
+
+
 def test_objective_guard_overrides_stale_or_repeated_plans():
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline._objective_mismatches = 0
@@ -1344,6 +1536,20 @@ def test_objective_guard_overrides_stale_or_repeated_plans():
     assert overridden.skill == SkillRef("turn_in", BUILTIN_SKILL_REVISION)
     assert overridden.inputs == objective["inputs"]
     assert reason == "an accepted quest is ready to turn in"
+
+    route = {
+        "skill": "goto",
+        "inputs": {"target": "Novice Elreth", "waypoint": True},
+        "quest": 6395,
+    }
+    bare_goto = PlannerDecision(
+        "skill", SkillRef("goto", BUILTIN_SKILL_REVISION), {"target": "Novice Elreth"}, "go"
+    )
+    routed, route_reason = baseline._enforce_next_objective(
+        {"character": {}, "quest_log": {}, "quests": {}}, bare_goto, route
+    )
+    assert routed.inputs == route["inputs"]
+    assert route_reason == "the return NPC is a route waypoint"
 
     incomplete = {
         "skill": "goto",
@@ -1867,7 +2073,10 @@ def test_gameobject_quest_guides_named_creature_loot_grave_and_turn_in(tmp_path)
     }
     steering = baseline._supplement({**base, "inventory": inventory})
     assert steering["next_objective"]["skill"] == "goto"
-    assert steering["next_objective"]["inputs"] == {"target": "Novice Elreth"}
+    assert steering["next_objective"]["inputs"] == {
+        "target": "Novice Elreth",
+        "waypoint": True,
+    }
     assert steering["next_objective"]["target"] == "Marla's Grave"
 
     npc = {
@@ -1993,6 +2202,12 @@ def test_return_npc_guard_blocks_incomplete_gameobject_quest():
 
         snapshot = Context().snapshot()
         assert return_npc_guard(snapshot, "Novice Elreth", allow_waypoint=True)
+        assert return_npc_guard(snapshot, "Novice Elreth", explicit_waypoint=True) is None
+        waypoint = Context()
+        waypoint.inputs = {"target": "Novice Elreth", "waypoint": True}
+        allowed_waypoint = await QuestSkills({}).goto(waypoint)
+        assert "already within 4 yards of Novice Elreth" in allowed_waypoint.reason
+        assert "return NPC for incomplete quest" not in allowed_waypoint.reason
         remains = {
             "guid": "0x100",
             "entry": 16333,
