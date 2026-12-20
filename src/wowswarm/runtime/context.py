@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from itertools import islice
 from typing import Any
 
+from wowswarm.client.quests import observed_quest_counts, quest_objectives_satisfied
 from wowswarm.player import PlayerAPI
 
 from .library import SkillCard, SkillLibrary, SkillRef
@@ -358,11 +359,17 @@ class PlannerContext:
             observed = quests.get(quest_id)
             observed = observed if isinstance(observed, Mapping) else {}
             state = state if isinstance(state, Mapping) else {}
+            state_view = dict(state)
+            inventory = snapshot.get("inventory") or []
+            if observed:
+                state_view["counts"] = observed_quest_counts(state_view, dict(observed), inventory)
+                if quest_objectives_satisfied(state_view, dict(observed), inventory):
+                    state_view["complete"] = True
             rows.append(
                 _pick(
                     {
                         **observed,
-                        **state,
+                        **state_view,
                         "quest_id": quest_id,
                         "accepted": True,
                     },

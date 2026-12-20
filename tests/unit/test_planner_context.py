@@ -329,7 +329,14 @@ def test_planner_context_only_exposes_accepted_or_currently_offered_quests(
         "nearby": [],
         "party": None,
         "equipment": [],
-        "inventory": [],
+        "inventory": [
+            {
+                "guid": "0x4000000000000001",
+                "entry": 2855,
+                "name": "Putrid Claw",
+                "count": 6,
+            }
+        ],
         "dialog": None,
         "quest_log": {
             404: {"slot": 0, "complete": False, "failed": False, "counts": [6, 0, 0, 0]},
@@ -339,7 +346,17 @@ def test_planner_context_only_exposes_accepted_or_currently_offered_quests(
             427: {"title": "At War With The Scarlet Crusade", "objectives": []},
             364: {"title": "Already Turned In", "objectives": []},
             790: {"title": "Offered Quest", "objectives": []},
-            404: {"title": "A Putrid Task", "objectives": []},
+            404: {
+                "title": "A Putrid Task",
+                "objectives": [
+                    {
+                        "creature_id": 0,
+                        "kill_count": 0,
+                        "required_item_id": 2855,
+                        "required_item_count": 7,
+                    }
+                ],
+            },
         },
     }
     player.snapshot = lambda: snapshot
@@ -387,14 +404,31 @@ def test_planner_context_keeps_task_directions_ahead_of_skill_cards(tmp_path):
         "nearby": [],
         "party": None,
         "equipment": [],
-        "inventory": [],
+        "inventory": [
+            {
+                "guid": "0x4000000000000001",
+                "entry": 2855,
+                "name": "Putrid Claw",
+                "count": 6,
+            }
+        ],
         "dialog": None,
         "quest_log": {
             404: {"slot": 0, "complete": False, "failed": False, "counts": [6, 0, 0, 0]},
             427: {"slot": 1, "complete": False, "failed": False, "counts": [0, 0, 0, 0]},
         },
         "quests": {
-            404: {"title": "A Putrid Task", "objectives": []},
+            404: {
+                "title": "A Putrid Task",
+                "objectives": [
+                    {
+                        "creature_id": 0,
+                        "kill_count": 0,
+                        "required_item_id": 2855,
+                        "required_item_count": 7,
+                    }
+                ],
+            },
             427: {"title": "At War With The Scarlet Crusade", "objectives": []},
         },
     }
@@ -459,6 +493,7 @@ def test_planner_context_keeps_task_directions_ahead_of_skill_cards(tmp_path):
     prompt = asyncio.run(builder(PlannerWakeup(1, 1, (WakeupCause("step_ready"),))))
     context = json.loads(prompt.messages[1]["content"])
     assert [quest["quest_id"] for quest in context["quest_log"]] == [404, 427]
+    assert context["quest_log"][0]["counts"] == [6, 0, 0, 0]
     assert [quest["id"] for quest in context["task_observations"]["quests_and_directions"]] == [
         404,
         427,
@@ -495,7 +530,14 @@ def test_compact_llm_input_preserves_all_active_quests(tmp_path):
         "nearby": [],
         "party": None,
         "equipment": [],
-        "inventory": [],
+        "inventory": [
+            {
+                "guid": "0x4000000000000001",
+                "entry": 2855,
+                "name": "Putrid Claw",
+                "count": 6,
+            }
+        ],
         "dialog": None,
         "quest_log": {
             404: {"slot": 0, "complete": False, "failed": False, "counts": [6, 0, 0, 0]},
@@ -571,6 +613,8 @@ def test_compact_llm_input_preserves_all_active_quests(tmp_path):
         )(PlannerWakeup(1, 1, (WakeupCause("step_ready"),)))
     )
     stream = InferenceStreamBackend(Backend())
+    context = json.loads(prompt.messages[1]["content"])
+    assert context["quest_log"][0]["counts"] == [6, 0, 0, 0]
     asyncio.run(stream.complete(prompt.messages, max_tokens=10))
     captured = stream.snapshot()["recent"][0]["input"]
     assert '"quest_id":404' in captured
