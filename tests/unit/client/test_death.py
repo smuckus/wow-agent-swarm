@@ -128,14 +128,19 @@ def test_corpse_query_returns_the_received_corpse_position():
     asyncio.run(scenario())
 
 
-def test_reclaim_corpse_sends_self_guid_and_waits_for_living_health():
+def test_reclaim_corpse_sends_self_guid_and_waits_for_ghost_flag_to_clear():
     async def scenario():
         client = dead_client()
         connection = Connection()
         client.conn = connection
+        player = client.objects.get(1)
+        player.fields[F.UNIT_HEALTH] = 1
+        player.fields[F.PLAYER_FLAGS] = PLAYER_FLAGS_GHOST
 
         async def wait_until(condition, timeout=10.0):
-            client.objects.get(1).fields[F.UNIT_HEALTH] = 20
+            assert condition() is False
+            player.fields[F.PLAYER_FLAGS] = 0
+            player.fields[F.UNIT_HEALTH] = 20
             return condition()
 
         client.wait_until = wait_until
@@ -150,10 +155,15 @@ def test_reclaim_corpse_honors_the_server_reclaim_delay():
     async def scenario():
         client = dead_client()
         client.conn = Connection()
+        player = client.objects.get(1)
+        player.fields[F.UNIT_HEALTH] = 1
+        player.fields[F.PLAYER_FLAGS] = PLAYER_FLAGS_GHOST
         client._on_SMSG_CORPSE_RECLAIM_DELAY(wm.SMSG_CORPSE_RECLAIM_DELAY(delay=40))
 
         async def wait_until(condition, timeout=10.0):
-            client.objects.get(1).fields[F.UNIT_HEALTH] = 20
+            assert condition() is False
+            player.fields[F.PLAYER_FLAGS] = 0
+            player.fields[F.UNIT_HEALTH] = 20
             return condition()
 
         client.wait_until = wait_until
@@ -166,15 +176,20 @@ def test_reclaim_corpse_honors_the_server_reclaim_delay():
     asyncio.run(scenario())
 
 
-def test_spirit_heal_requires_a_visible_healer_and_waits_for_resurrection():
+def test_spirit_heal_waits_for_the_ghost_flag_to_clear():
     async def scenario():
         client = dead_client()
         connection = Connection()
         client.conn = connection
+        player = client.objects.get(1)
+        player.fields[F.UNIT_HEALTH] = 1
+        player.fields[F.PLAYER_FLAGS] = PLAYER_FLAGS_GHOST
         client.objects.objects[2] = WorldObject(2, "creature", name="Spirit Healer")
 
         async def wait_until(condition, timeout=10.0):
-            client.objects.get(1).fields[F.UNIT_HEALTH] = 20
+            assert condition() is False
+            player.fields[F.PLAYER_FLAGS] = 0
+            player.fields[F.UNIT_HEALTH] = 20
             return condition()
 
         client.wait_until = wait_until

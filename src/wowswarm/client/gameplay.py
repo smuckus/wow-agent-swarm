@@ -201,7 +201,7 @@ class GameplayMixin:
             await self.conn.drain()
             self.journal.record("corpse_reclaim_requested")
             if await self.wait_until(
-                lambda: self.me is not None and self.me.fields.get(F.UNIT_HEALTH, 1) > 0,
+                lambda: self.me is not None and not self.dead,
                 timeout=5.0,
             ):
                 self.journal.record("resurrected", source="corpse")
@@ -221,7 +221,7 @@ class GameplayMixin:
             await self.conn.drain()
             self.journal.record("spirit_heal_requested", guid=guid)
             if await self.wait_until(
-                lambda: self.me is not None and self.me.fields.get(F.UNIT_HEALTH, 1) > 0,
+                lambda: self.me is not None and not self.dead,
                 timeout=15.0,
             ):
                 self.journal.record("resurrected", source="spirit_healer", guid=guid)
