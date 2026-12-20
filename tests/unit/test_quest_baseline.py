@@ -134,6 +134,7 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
                 {"action": "describe_skill", "skill": read},
                 {"skill": {**read, "revision": "missing"}, "inputs": {"quest": 790}},
                 {"skill": read, "inputs": {"quest": 0}},
+                {"skill": "equip", "inputs": {"item": 25, "slot": 19}},
                 {"skill": read, "inputs": {"quest": 790}},
                 {"action": "finish"},
             )
@@ -149,17 +150,27 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
             return sum(len(message["content"]) for message in messages) // 4
 
         baseline = QuestBaseline(player, Backend(), count_tokens, tmp_path, "Read a quest")
-        await baseline.run(max_decisions=5)
+        await baseline.run(max_decisions=6)
 
         assert quest_reads == [790]
-        card = next(card for card in contexts[0]["available_skills"] if card["name"] == "read")
-        assert card["revision"] == revision
+        cards = {card["name"]: card for card in contexts[0]["available_skills"]}
+        assert {
+            "search",
+            "travel",
+            "loot",
+            "use",
+            "fight",
+            "rest",
+            "equip",
+            "repair",
+        } <= cards.keys()
+        assert cards["read"]["revision"] == revision
         described = contexts[1]["task_observations"]["described_skill"]
         assert described["revision"] == revision
         assert described["inputs"]["quest"]["minimum"] == 1
         assert contexts[-1]["plan"]["step"] is None
         assert baseline.library.metrics(SkillRef("read", revision)).successes == 1
-        assert baseline.report()["invalid_actions"] == 2
+        assert baseline.report()["invalid_actions"] == 3
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))
 

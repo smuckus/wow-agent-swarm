@@ -46,7 +46,8 @@ from .quest_skills import HEADINGS, RADIUS, QuestSkills
 INSTRUCTIONS = """You are the action planner for one WoW character. Use observed world data,
 the quest objective/directions, and the goal.
 The context includes available_skills with names, exact revisions, input schemas,
-expected effects and metrics. Return ONE JSON object per turn:
+expected effects and metrics. Inspect a skill if only its reference is shown.
+Return ONE JSON object per turn:
 - Run a skill: {"skill":{"name":"...","revision":"..."},"inputs":{...},"reason":"..."}
 - Inspect a full skill card:
   {"action":"describe_skill","skill":{"name":"...","revision":"..."},"reason":"..."}
@@ -147,7 +148,8 @@ SKILL_SPECS = {
     },
     "fight": {
         "description": (
-            "Fight a visible enemy. Optionally specify a damage spell and a self-heal spell."
+            "Fight a visible enemy, pulling at spell range when possible. "
+            "Optionally specify a damage spell and a self-heal spell."
         ),
         "input_schema": {
             "target": {
@@ -162,7 +164,11 @@ SKILL_SPECS = {
                 "minimum": 1,
                 "description": "Optional observed spell ID.",
             },
-            "heal": {"type": "integer", "minimum": 1, "description": "Optional self-heal spell ID."},
+            "heal": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Optional self-heal spell ID.",
+            },
         },
         "expected_effects": ("enemy defeated or fight ends with feedback",),
         "tags": ("combat",),
@@ -189,7 +195,7 @@ SKILL_SPECS = {
         "tags": ("combat", "recovery"),
     },
     "equip": {
-        "description": "Equip a selected item by entry ID, optionally in a specific equipment slot.",
+        "description": "Equip a selected item by entry ID, optionally in a specified slot.",
         "input_schema": {
             "item": {"type": "integer", "required": True, "minimum": 1},
             "slot": {"type": "integer", "minimum": 0, "maximum": 18},
@@ -798,7 +804,13 @@ class QuestBaseline:
             "known_travel_destinations": list(destinations)[:16],
             "previously_seen_names": sorted(self.sightings)[-48:],
             "spellbook": [
-                [spell["id"], spell["name"], spell["power_cost"]]
+                [
+                    spell["id"],
+                    spell["name"],
+                    spell["power_cost"],
+                    spell.get("ready"),
+                    spell.get("max_range_yards"),
+                ]
                 for spell in snapshot["spellbook"][:14]
             ],
         }

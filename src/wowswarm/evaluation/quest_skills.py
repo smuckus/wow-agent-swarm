@@ -262,67 +262,145 @@ class QuestSkills:
                 break
         return SkillResult("needs_replan", "no observed retreat route cleared combat")
 
+    @staticmethod
+    async def _move_into_spell_range(ctx, character, target, standoff: float) -> SkillResult:
+        if not (character.get("position") and target.get("position")):
+            return SkillResult("needs_replan", "target has no observed position")
+        origin = coordinates(character["position"])
+        destination = coordinates(target["position"])
+        length = math.dist(origin, destination)
+        if length <= standoff:
+            return SkillResult("needs_replan", "target distance changed during approach")
+        fraction = 1 - standoff / length
+        point = tuple(
+            start + (end - start) * fraction for start, end in zip(origin, destination, strict=True)
+        )
+        result = await ctx.action("move_to", *point)
+        if result["result"] in {"arrived", "partial"}:
+            return SkillResult("done")
+        return action_result(result, "arrived")
+
     async def fight(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
         target = combat_target(snapshot, ctx.inputs["target"])
         if target is None:
             return SkillResult("needs_replan", "living fight target is not visible")
-        guid = int(target["guid"], 16)
+        target_guid = target["guid"]
+        guid = int(target_guid, 16)
         attack_spell = ctx.inputs.get("spell")
         heal_spell = ctx.inputs.get("heal")
-        known = {entry["id"] for entry in snapshot["spellbook"]}
+        spellbook = snapshot["spellbook"]
+        known = {entry["id"] for entry in spellbook}
         if any(spell is not None and spell not in known for spell in (attack_spell, heal_spell)):
             return SkillResult("needs_replan", "requested spell is not in the spellbook")
-        character = snapshot["character"]
-        if character.get("max_health") and character["health"] / character["max_health"] <= 0.35:
-            return SkillResult("needs_replan", "health is too low to start a fight")
-        moved = await self._approach(ctx, target, distance=3)
-        if moved.status != "done":
-            return moved
-        await ctx.action("face", guid)
-        attack = await ctx.action("attack", guid)
-        if attack["result"] != "started":
-            return action_result(attack, "started")
+        ranged = next(
+            (
+                entry
+                for entry in spellbook
+                if entry.get("ready")
+                and entry.get("max_range_yards", 0) > 8
+                and (
+                    entry["id"] == attack_spell
+                    if attack_spell is not None
+                    else entry.get("direct_damage")
+                )
+                and target["distance"] >= entry["min_range_yards"]
+            ),
+            None,
+        )
+        standoff = None
+        minimum = 0.0
+        if ranged is not None:
+            attack_spell = ranged["id"]
+            minimum = ranged["min_range_yards"]
+            standoff = max(minimum + 0.5, ranged["max_range_yards"] - 4.0)
+        range_retry = False
+        melee_started = False
+        approaches = 0
         try:
             async with asyncio.timeout(45):
                 while True:
                     snapshot = ctx.snapshot(radius=RADIUS)
-                    unit = visible(snapshot, target["guid"])
+                    unit = visible(snapshot, target_guid)
                     character = snapshot.get("character") or {}
                     if not character.get("alive"):
                         return SkillResult("needs_replan", "character died in combat")
                     if unit is None:
-                        await ctx.action("stop_attack")
+                        if melee_started:
+                            await ctx.action("stop_attack")
                         return SkillResult("needs_replan", "fight target left observation range")
-                    if not unit["alive"]:
-                        return SkillResult("done", f"defeated {target.get('name', target['guid'])}")
+                    if not unit.get("alive"):
+                        return SkillResult("done", f"defeated {target.get('name') or target_guid}")
+
                     maximum = character.get("max_health") or 0
                     health = character.get("health") or 0
                     ratio = health / maximum if maximum else 1.0
                     attackers = active_attackers(snapshot)
                     if ratio <= 0.35 or len(attackers) >= 2:
-                        retreat = await self.retreat(ctx)
-                        return SkillResult("needs_replan", f"fight abandoned: {retreat.reason}")
-                    if unit["distance"] > 4:
-                        moved = await self._approach(ctx, unit, distance=3)
+                        if character.get("in_combat") or attackers:
+                            retreat = await self.retreat(ctx)
+                            return SkillResult("needs_replan", f"fight abandoned: {retreat.reason}")
+                        return SkillResult("needs_replan", "health is too low to start a fight")
+
+                    distance = unit["distance"]
+                    if distance > 4 and (standoff is None or distance > standoff + 0.5):
+                        if approaches >= 3:
+                            return SkillResult("needs_replan", "could not reach combat range")
+                        if standoff is None:
+                            moved = await self._approach(ctx, unit, distance=3)
+                        else:
+                            moved = await self._move_into_spell_range(
+                                ctx, character, unit, standoff
+                            )
                         if moved.status != "done":
                             return moved
+                        approaches += 1
+                        continue
+                    if distance > 4 and distance < minimum:
+                        return SkillResult(
+                            "needs_replan", "target is inside the spell's minimum range"
+                        )
+                    approaches = 0
+
                     await ctx.action("face", guid)
-                    ready = {row["id"] for row in snapshot["spellbook"] if row.get("ready")}
-                    if heal_spell in ready and ratio <= 0.60:
+                    if distance <= 4 and not melee_started:
+                        attack = await ctx.action("attack", guid)
+                        if attack["result"] == "target_died":
+                            return SkillResult(
+                                "done", f"defeated {target.get('name') or target_guid}"
+                            )
+                        if attack["result"] != "started":
+                            return action_result(attack, "started")
+                        melee_started = True
+                        continue
+
+                    spells = {row["id"]: row for row in snapshot["spellbook"] if row.get("ready")}
+                    if heal_spell in spells and ratio <= 0.60:
                         cast = await ctx.action("cast", heal_spell)
                         if cast["result"] in {"started", "launched"}:
                             await asyncio.sleep(0.3)
                             continue
                         if "equipped_item" in (cast.get("reason") or ""):
                             heal_spell = None
-                    if attack_spell in ready:
+                    if attack_spell in spells and distance >= spells[attack_spell].get(
+                        "min_range_yards", 0
+                    ):
                         cast = await ctx.action("cast", attack_spell, guid)
-                        if "equipped_item" in (cast.get("reason") or ""):
+                        reason = cast.get("reason") or ""
+                        if "equipped_item" in reason:
                             attack_spell = None
+                            if standoff is not None and distance > 4:
+                                return action_result(cast, "launched")
+                        elif standoff is not None and distance > 4 and cast["result"] != "launched":
+                            if reason == "out_of_range" and not range_retry:
+                                range_retry = True
+                                standoff = max(minimum + 0.5, standoff - 4.0)
+                                continue
+                            return action_result(cast, "launched")
                     await asyncio.sleep(0.3)
         except TimeoutError:
-            await ctx.action("stop_attack")
+            if melee_started:
+                await ctx.action("stop_attack")
             return SkillResult("needs_replan", "fight timed out")
 
     async def rest(self, ctx) -> SkillResult:

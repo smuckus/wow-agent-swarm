@@ -166,6 +166,63 @@ def test_reclaim_corpse_honors_the_server_reclaim_delay():
     asyncio.run(scenario())
 
 
+def test_reclaim_reports_a_delay_received_in_response_without_retrying():
+    async def scenario():
+        client = dead_client()
+        connection = Connection()
+        client.conn = connection
+
+        async def wait_until(condition, timeout=10.0):
+            client._on_SMSG_CORPSE_RECLAIM_DELAY(wm.SMSG_CORPSE_RECLAIM_DELAY(delay=60_000))
+            assert condition()
+            return True
+
+        client.wait_until = wait_until
+        result = await client.reclaim_corpse()
+        assert result["result"] == "delayed"
+        assert 59.0 < result["retry_after"] <= 60.0
+        assert (await client.reclaim_corpse())["result"] == "delayed"
+        assert connection.sent == [(packets.CMSG_RECLAIM_CORPSE, struct.pack("<Q", 1))]
+        assert not client.journal.query(["resurrected"])
+
+    asyncio.run(scenario())
+
+
+def test_reclaim_does_not_send_if_the_server_extends_a_short_delay(monkeypatch):
+    async def scenario():
+        client = dead_client()
+        connection = Connection()
+        client.conn = connection
+        client._on_SMSG_CORPSE_RECLAIM_DELAY(wm.SMSG_CORPSE_RECLAIM_DELAY(delay=40))
+
+        async def extend_delay(_duration):
+            client._on_SMSG_CORPSE_RECLAIM_DELAY(wm.SMSG_CORPSE_RECLAIM_DELAY(delay=60_000))
+
+        monkeypatch.setattr(asyncio, "sleep", extend_delay)
+        assert (await client.reclaim_corpse())["result"] == "delayed"
+        assert not connection.sent
+
+    asyncio.run(scenario())
+
+
+def test_reclaim_does_not_treat_ghost_health_as_resurrection():
+    async def scenario():
+        client = dead_client()
+        client.conn = Connection()
+        client.me.fields.update({F.PLAYER_FLAGS: PLAYER_FLAGS_GHOST, F.UNIT_HEALTH: 20})
+
+        async def wait_until(condition, timeout=10.0):
+            assert not condition()
+            return False
+
+        client.wait_until = wait_until
+        result = await client.reclaim_corpse()
+        assert result["reason"] == "not_resurrected"
+        assert not client.journal.query(["resurrected"])
+
+    asyncio.run(scenario())
+
+
 def test_spirit_heal_requires_a_visible_healer_and_waits_for_resurrection():
     async def scenario():
         client = dead_client()

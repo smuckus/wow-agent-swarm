@@ -287,20 +287,19 @@ class PlannerContext:
         for cause in evidence:
             refs.update(_references(cause.get("event")))
 
+        # A linked fact carries more information than an event kind alone.
+        for cause in evidence[1:]:
+            if cause.get("event") is not None:
+                keep_cause(cause)
+                break
+
+        # Reserve the exact references so the planner can request full metadata
+        # even when observed quest state leaves little room for descriptions.
         if skill_cards:
             context["available_skills"] = []
             for card in skill_cards:
                 context["available_skills"].append(
-                    {
-                        "name": _brief(card.ref.name, text=64),
-                        "revision": _brief(card.ref.revision, text=32),
-                        "description": _brief(card.description, text=220),
-                        "inputs": _brief(card.inputs, text=100, depth=3),
-                        "expected_effects": _brief(card.expected_effects, text=100),
-                        "metrics": card.metrics.as_dict(),
-                        **({"defaults": _brief(card.defaults, text=100)} if card.defaults else {}),
-                        **({"tags": list(card.tags[:8])} if card.tags else {}),
-                    }
+                    {"name": card.ref.name, "revision": card.ref.revision}
                 )
                 if not keep():
                     context["available_skills"].pop()
@@ -326,14 +325,23 @@ class PlannerContext:
             if not context["task_observations"]:
                 del context["task_observations"]
 
-        # A linked fact carries more information than an event kind alone.
-        for cause in evidence[1:]:
-            if cause.get("event") is not None:
-                keep_cause(cause)
-                break
         rows = list(self._extra_observations(snapshot, refs))
         for group, items in rows[:-1]:
             keep_rows(group, items)
+        for index, reference in enumerate(context.get("available_skills", ())):
+            card = skill_cards[index]
+            context["available_skills"][index] = {
+                **reference,
+                "description": _brief(card.description, text=220),
+                "inputs": _brief(card.inputs, text=100, depth=3),
+                "expected_effects": _brief(card.expected_effects, text=100),
+                "metrics": card.metrics.as_dict(),
+                **({"defaults": _brief(card.defaults, text=100)} if card.defaults else {}),
+                **({"tags": list(card.tags[:8])} if card.tags else {}),
+            }
+            if not keep():
+                context["available_skills"][index] = reference
+
         for cause in evidence[1:]:
             if cause not in triggers["causes"]:
                 keep_cause(cause)
