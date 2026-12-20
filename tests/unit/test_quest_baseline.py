@@ -2253,6 +2253,103 @@ def test_kill_quest_travels_to_stated_area_before_walking_to_distant_spawn(tmp_p
     }
 
 
+def test_over_level_quest_waits_for_an_easier_quest_or_available_questgiver(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {}
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(
+        events=lambda _kinds: [],
+        plan_travel=lambda _destination: {"result": "routes"},
+    )
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    scarlet = {
+        "quest_level": 8,
+        "title": "At War With The Scarlet Crusade",
+        "objective_text": "Executor Zygand of Brill wants you to kill 10 Scarlet Warriors.",
+        "details": (
+            "Prove to me you are capable of serving The Dark Lady by travelling west "
+            "to the tower past the Solliden Farmstead and slay 10 Scarlet Warriors."
+        ),
+        "objectives": [{"creature_id": 1535, "kill_count": 10}],
+    }
+    putrid = {
+        "quest_level": 6,
+        "title": "A Putrid Task",
+        "objective_text": "Deathguard Dillinger wants you to kill 8 Rotting Dead.",
+        "objectives": [{"creature_id": 1525, "kill_count": 8}],
+    }
+    base = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 2340.0, "y": 363.0, "z": 37.0},
+            "location": {"zone": "Tirisfal Glades", "subzone": "Brill"},
+            "level": 5,
+            "xp": 2577,
+            "next_level_xp": 2800,
+            "money": 98,
+            "health": 122,
+            "max_health": 122,
+            "in_combat": False,
+        },
+        "nearby": [],
+        "quest_log": {
+            427: {"complete": False, "counts": [0, 0, 0, 0]},
+            404: {"complete": False, "counts": [0, 0, 0, 0]},
+        },
+        "quests": {427: scarlet, 404: putrid},
+        "creature_names": {1535: "Scarlet Warrior", 1525: "Rotting Dead"},
+        "item_names": {},
+        "gameobject_names": {},
+        "equipment": [],
+        "inventory": [],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    easier = baseline._supplement(base)
+    assert easier["next_objective"]["quest"] == 404
+    assert easier["next_objective"]["inputs"] == {"target": "Rotting Dead"}
+
+    only_hard = {
+        **base,
+        "quest_log": {427: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "quests": {427: scarlet},
+        "nearby": [
+            {
+                "guid": "0x20",
+                "type": "creature",
+                "name": "Deathguard Dillinger",
+                "distance": 20.0,
+                "alive": True,
+                "is_questgiver": True,
+                "quest_status": "available",
+                "position": {"x": 2320.0, "y": 363.0, "z": 37.0},
+            }
+        ],
+    }
+    redirected = baseline._supplement(only_hard)
+    assert redirected["next_objective"] == {
+        "skill": "goto",
+        "inputs": {"target": "Deathguard Dillinger"},
+    }
+
+    ready = baseline._supplement(
+        {
+            **only_hard,
+            "character": {**only_hard["character"], "level": 7, "xp": 100},
+            "nearby": [],
+        }
+    )
+    assert ready["next_objective"]["skill"] == "travel"
+    assert ready["next_objective"]["inputs"] == {"destination": "Solliden Farmstead"}
+
+
 def test_no_active_quest_targets_nearest_available_questgiver(tmp_path):
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline.sightings = {}

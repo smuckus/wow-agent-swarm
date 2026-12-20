@@ -1179,6 +1179,27 @@ class QuestBaseline:
                 return destination
         return None
 
+    @staticmethod
+    def _quest_level(observed: Mapping | None) -> int:
+        if not isinstance(observed, Mapping):
+            return 0
+        value = observed.get("quest_level")
+        return value if type(value) is int and value > 0 else 0
+
+    @staticmethod
+    def _available_questgivers(snapshot: Mapping) -> list[Mapping]:
+        return [
+            unit
+            for unit in snapshot.get("nearby", ())
+            if isinstance(unit, Mapping)
+            and unit.get("type") == "creature"
+            and unit.get("is_questgiver")
+            and unit.get("quest_status") == "available"
+            and unit.get("alive", True)
+            and isinstance(unit.get("name"), str)
+            and unit["name"].strip()
+        ]
+
     def _supplement(self, snapshot):
         seen, names = [], set()
         services, service_names = [], set()
@@ -1279,6 +1300,7 @@ class QuestBaseline:
             return {
                 "id": quest,
                 "accepted": state is not None,
+                "level": self._quest_level(observed) or None,
                 "title": observed.get("title"),
                 "state": state_view,
                 "objective": (
@@ -1304,6 +1326,17 @@ class QuestBaseline:
         active_quests = [quest_view(quest, state) for quest, state in snapshot["quest_log"].items()]
         next_objective = None
         character = snapshot["character"]
+        character_level = int(character.get("level") or 0)
+        available_questgivers = self._available_questgivers(snapshot)
+        easy_active_quest = any(
+            not self._quest_level(observed) or self._quest_level(observed) <= character_level + 1
+            for quest, state in snapshot["quest_log"].items()
+            for observed in (snapshot["quests"].get(quest),)
+            if isinstance(state, Mapping)
+            and isinstance(observed, Mapping)
+            and not objective_requirements_satisfied(snapshot, state, observed)
+        )
+        defer_hard_quests = bool(available_questgivers) or easy_active_quest
         health = int(character.get("health") or 0)
         max_health = int(character.get("max_health") or 0)
         if (
@@ -1343,6 +1376,12 @@ class QuestBaseline:
                 break
             observed = snapshot["quests"].get(quest)
             if not isinstance(observed, Mapping) or not isinstance(state, Mapping):
+                continue
+            if (
+                defer_hard_quests
+                and character_level > 0
+                and self._quest_level(observed) > character_level + 1
+            ):
                 continue
             targets = quest_summary(snapshot, observed, known_names=self.sightings)
             if objective_requirements_satisfied(snapshot, state, observed):
@@ -1676,31 +1715,19 @@ class QuestBaseline:
                         "quest": offering,
                         "offered": True,
                     }
-        if next_objective is None:
-            available_questgivers = [
-                unit
-                for unit in snapshot.get("nearby", ())
-                if isinstance(unit, Mapping)
-                and unit.get("type") == "creature"
-                and unit.get("is_questgiver")
-                and unit.get("quest_status") == "available"
-                and unit.get("alive", True)
-                and isinstance(unit.get("name"), str)
-                and unit["name"].strip()
-            ]
-            if available_questgivers:
-                target = min(
-                    available_questgivers,
-                    key=lambda unit: (
-                        float(unit.get("distance", float("inf"))),
-                        unit["name"].casefold(),
-                    ),
-                )
-                in_range = float(target.get("distance", float("inf"))) <= 4.0
-                next_objective = {
-                    "skill": "talk" if in_range else "goto",
-                    "inputs": {"target": target["name"]},
-                }
+        if next_objective is None and available_questgivers:
+            target = min(
+                available_questgivers,
+                key=lambda unit: (
+                    float(unit.get("distance", float("inf"))),
+                    unit["name"].casefold(),
+                ),
+            )
+            in_range = float(target.get("distance", float("inf"))) <= 4.0
+            next_objective = {
+                "skill": "talk" if in_range else "goto",
+                "inputs": {"target": target["name"]},
+            }
         offered_quest = None
         if (
             isinstance(dialog.get("quest_id"), int)
