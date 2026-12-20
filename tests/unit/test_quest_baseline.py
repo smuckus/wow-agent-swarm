@@ -5,6 +5,7 @@ import pytest
 from wowswarm.evaluation.quest_baseline import (
     AuditedBackend,
     PlannerDecision,
+    QuestBaseline,
     TrialTracker,
     decision,
 )
@@ -261,6 +262,30 @@ def test_goto_reports_already_there_without_claiming_another_move():
         assert actions == []
 
     asyncio.run(scenario())
+
+
+def test_quest_hint_distinguishes_incomplete_kill_objectives_from_turn_in():
+    snapshot = {
+        "quest_log": {364: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "quests": {
+            364: {
+                "title": "The Mindless Ones",
+                "objective_text": (
+                    "Shadow Priest Sarvis wants you to kill 8 Mindless Zombies "
+                    "and 8 Wretched Zombies."
+                ),
+                "objectives": [
+                    {"creature_id": 1501, "kill_count": 8},
+                    {"creature_id": 1502, "kill_count": 8},
+                ],
+            }
+        },
+    }
+    hint = QuestBaseline._quest_target_hint(snapshot)
+    assert "INCOMPLETE" in hint and "do not turn in yet" in hint
+    assert "counts=[0, 0, 0, 0]" in hint
+    assert "creature_id" in hint
+    assert "only after objectives complete" in hint
 
 
 def test_audited_streaming_backend_feeds_runtime_llm_telemetry():

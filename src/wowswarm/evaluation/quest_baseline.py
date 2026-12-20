@@ -92,7 +92,8 @@ Action rules:
 - If current_dialog is offer_reward, use turn_in to choose the reward. If it is
   request_items with completable=completeable, use turn_in; otherwise pursue the
   missing quest objectives instead of retrying.
-- If an accepted quest names a turn-in NPC, use that NPC from targets.speak_with.
+- If an accepted quest is complete and names a turn-in NPC, use that NPC from
+  targets.speak_with. A return NPC does not make an incomplete quest turn-in-ready.
 - A quest whose objective is to "speak with" an NPC is advanced by turn_in at that NPC.
 - Do not call turn_in until every kill count and required item count is complete.
 - Never accept a quest already in quest_log.
@@ -870,6 +871,7 @@ class QuestBaseline:
     @staticmethod
     def _quest_target_hint(snapshot) -> str | None:
         for quest in snapshot["quest_log"]:
+            state = snapshot["quest_log"].get(quest) or {}
             observed = snapshot["quests"].get(quest)
             if not observed:
                 continue
@@ -878,13 +880,30 @@ class QuestBaseline:
             kill_targets = summary.get("kill_targets") or []
             required_items = summary.get("required_item_ids") or []
             names = summary.get("speak_with") or []
-            if kill_targets:
-                parts.append(f"kill_targets={kill_targets}")
-            if required_items:
-                parts.append(f"required_items={required_items}")
+            if kill_targets or required_items:
+                if state.get("complete"):
+                    return (
+                        f"quest {quest} objectives are COMPLETE; turn in to "
+                        f"{names or 'the quest giver'}"
+                    )
+                if kill_targets:
+                    parts.append(f"kill_targets={kill_targets}")
+                if required_items:
+                    parts.append(f"required_items={required_items}")
+                counts = state.get("counts")
+                return (
+                    f"quest {quest} is INCOMPLETE (counts={counts}); do not turn in yet; "
+                    + ", ".join(parts)
+                    + (f"; return to {names} only after objectives complete" if names else "")
+                )
             if names:
                 role = summary.get("speak_with_role") or "interact"
-                parts.append(f"{role}={names}")
+                if role == "turn_in" and not state.get("complete"):
+                    parts.append(f"return_to={names} after objectives complete")
+                elif role == "objective":
+                    parts.append(f"speak_with={names}")
+                else:
+                    parts.append(f"{role}={names}")
             if parts:
                 return f"quest {quest} objective " + ", ".join(parts)
         return None
@@ -1253,7 +1272,10 @@ class QuestBaseline:
                             )
                     hint_applied = True
                 if not hint_applied and (target_hint := self._quest_target_hint(snapshot)):
-                    feedback += f"; {target_hint}"
+                    if "is INCOMPLETE" in target_hint and action in {"goto", "talk", "turn_in"}:
+                        feedback = f"{target_hint}; {feedback}"
+                    else:
+                        feedback += f"; {target_hint}"
                 repeated = 0
                 for previous in reversed(self.recent[-3:]):
                     if previous.get("action") == action and previous.get("args") == args:
