@@ -132,7 +132,7 @@ Action rules:
   direction when a new objective is unseen."""
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "8"
+BUILTIN_SKILL_REVISION = "9"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -170,8 +170,9 @@ SKILL_SPECS = {
         "description": (
             "Approach a visible living or previously observed named NPC or creature. If it "
             "has not been observed or only a corpse is in view, perform a bounded area search "
-            "for a living one, and chase moving targets until within 4 yards. Refuses a "
-            "return-only NPC while its quest still needs objectives."
+            "for a living one, and chase moving targets until within 4 yards. Skips creatures "
+            "already claimed by another player and refuses a return-only NPC while its quest "
+            "still needs objectives."
         ),
         "input_schema": {
             "target": {
@@ -186,7 +187,7 @@ SKILL_SPECS = {
     "search": {
         "description": (
             "Search the area around the current position in bounded waypoints for an "
-            "unseen alive named NPC or creature. Corpses are ignored."
+            "unseen alive named NPC or creature. Corpses and player-claimed creatures are ignored."
         ),
         "input_schema": {
             "target": {
@@ -892,7 +893,9 @@ class QuestBaseline:
                     have = int(counts[index]) if index < len(counts) else 0
                     name = target.get("name") or target.get("text_name")
                     if count > have and name:
-                        visible_unit = matching_visible(snapshot, name, alive=True)
+                        visible_unit = matching_visible(
+                            snapshot, name, alive=True, allow_contested=False
+                        )
                         in_range = (
                             visible_unit is not None
                             and float(visible_unit.get("distance", float("inf"))) <= 4
@@ -949,7 +952,12 @@ class QuestBaseline:
                         (
                             (source, match)
                             for source in sources
-                            if (match := matching_visible(snapshot, source, alive=True)) is not None
+                            if (
+                                match := matching_visible(
+                                    snapshot, source, alive=True, allow_contested=False
+                                )
+                            )
+                            is not None
                         ),
                         None,
                     )

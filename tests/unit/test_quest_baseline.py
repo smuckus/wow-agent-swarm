@@ -638,6 +638,101 @@ def test_matching_visible_avoids_a_mob_claimed_by_a_nearby_player():
         ],
     }
     assert matching_visible(snapshot, "Mindless Zombie")["guid"] == "0x12"
+    assert matching_visible(snapshot, "Mindless Zombie", allow_contested=False)["guid"] == "0x12"
+    only_claimed = {**snapshot, "nearby": snapshot["nearby"][:1] + snapshot["nearby"][2:]}
+    assert matching_visible(only_claimed, "Mindless Zombie", allow_contested=False) is None
+
+
+def test_search_skips_a_player_claimed_mob_and_sweeps():
+    async def scenario():
+        moves = []
+        claimed = {
+            "guid": "0x11",
+            "name": "Mindless Zombie",
+            "type": "creature",
+            "distance": 1.0,
+            "alive": True,
+            "position": {"x": 1.0, "y": 0.0, "z": 0.0},
+        }
+        player = {
+            "guid": "0x2",
+            "name": "Lyssa",
+            "type": "player",
+            "distance": 1.0,
+            "alive": True,
+            "target": "0x11",
+        }
+
+        class Context:
+            inputs = {"target": "Mindless Zombie"}
+
+            def __init__(self):
+                self.position = {"x": 0.0, "y": 0.0, "z": 0.0}
+
+            def snapshot(self, **_options):
+                return {
+                    "character": {
+                        "guid": "0x1",
+                        "position": self.position,
+                        "map_id": 0,
+                    },
+                    "nearby": [claimed, player],
+                }
+
+            async def action(self, name, *args):
+                moves.append((name, *args))
+                self.position = {"x": args[0], "y": args[1], "z": args[2]}
+                return {"result": "arrived"}
+
+        result = await QuestSkills({}).search(Context())
+        assert result.status == "progress"
+        assert len(moves) == 3
+
+    asyncio.run(scenario())
+
+
+def test_fight_refuses_a_claimed_mob_without_an_uncontested_copy():
+    async def scenario():
+        actions = []
+
+        class Context:
+            inputs = {"target": "Mindless Zombie"}
+
+            def snapshot(self, **_options):
+                return {
+                    "character": {"guid": "0x1", "alive": True},
+                    "spellbook": [],
+                    "nearby": [
+                        {
+                            "guid": "0x11",
+                            "name": "Mindless Zombie",
+                            "type": "creature",
+                            "distance": 1.0,
+                            "alive": True,
+                            "in_combat": False,
+                            "target": None,
+                        },
+                        {
+                            "guid": "0x2",
+                            "name": "Lyssa",
+                            "type": "player",
+                            "distance": 1.0,
+                            "alive": True,
+                            "target": "0x11",
+                        },
+                    ],
+                }
+
+            async def action(self, *args):
+                actions.append(args)
+                raise AssertionError("must not attack a claimed mob")
+
+        result = await QuestSkills({}).fight(Context())
+        assert result.status == "needs_replan"
+        assert "already claimed by another player" in result.reason
+        assert actions == []
+
+    asyncio.run(scenario())
 
 
 def test_matching_visible_spreads_parallel_choices_by_character_guid():

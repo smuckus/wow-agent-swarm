@@ -198,7 +198,20 @@ def direction_from_text(text: str) -> str | None:
     return None
 
 
-def matching_visible(snapshot: dict, name: str, *, alive: bool = True) -> dict | None:
+_SERVICE_FLAGS = (
+    "is_questgiver",
+    "is_vendor",
+    "is_flightmaster",
+    "is_trainer",
+    "is_innkeeper",
+    "is_auctioneer",
+    "can_repair",
+)
+
+
+def matching_visible(
+    snapshot: dict, name: str, *, alive: bool = True, allow_contested: bool = True
+) -> dict | None:
     """Find the best visible match, preferring mobs not fighting another unit."""
     key = name.casefold()
     nearby = [unit for unit in snapshot.get("nearby", ()) if isinstance(unit, Mapping)]
@@ -229,6 +242,8 @@ def matching_visible(snapshot: dict, name: str, *, alive: bool = True) -> dict |
     }
 
     def contested(unit: Mapping) -> bool:
+        if any(unit.get(flag) for flag in _SERVICE_FLAGS):
+            return False
         target = unit.get("target")
         if str(unit.get("guid", "")).casefold() in claimed:
             return True
@@ -238,8 +253,10 @@ def matching_visible(snapshot: dict, name: str, *, alive: bool = True) -> dict |
 
     ranked = sorted(matches, key=lambda unit: (contested(unit), unit.get("distance", float("inf"))))
     uncontested = [unit for unit in ranked if not contested(unit)]
-    if not own_guid or not uncontested:
-        return ranked[0]
+    if not uncontested:
+        return ranked[0] if allow_contested else None
+    if not own_guid:
+        return uncontested[0]
     nearest = float(uncontested[0].get("distance", float("inf")))
     choices = [
         unit for unit in uncontested if float(unit.get("distance", float("inf"))) <= nearest + 15
@@ -635,13 +652,15 @@ class QuestSkills:
         snapshot = ctx.snapshot(radius=RADIUS)
         if blocked := return_npc_guard(snapshot, target, known_names=self.sightings):
             return SkillResult("needs_replan", blocked)
-        if unit := matching_visible(snapshot, target, alive=True):
+        if unit := matching_visible(snapshot, target, alive=True, allow_contested=False):
             if unit["distance"] <= 4:
                 return SkillResult(
                     "needs_replan",
                     f"already within 4 yards of {target}; choose an interaction or objective skill",
                 )
             return await self._approach(ctx, unit)
+        if matching_visible(snapshot, target, alive=True):
+            return await self.search(ctx)
         if visible(snapshot, target, alive=False):
             return await self.search(ctx)
         known = self.sightings.get(target.casefold())
@@ -651,7 +670,7 @@ class QuestSkills:
         if moved["result"] not in {"arrived", "partial"}:
             return SkillResult("needs_replan", moved.get("reason") or moved["result"])
         arrived = ctx.snapshot(radius=RADIUS)
-        unit = matching_visible(arrived, target, alive=True)
+        unit = matching_visible(arrived, target, alive=True, allow_contested=False)
         if unit is None:
             self.sightings.pop(target.casefold(), None)
             return await self.search(ctx)
@@ -662,7 +681,7 @@ class QuestSkills:
         snapshot = ctx.snapshot(radius=RADIUS)
         if blocked := return_npc_guard(snapshot, target_text, known_names=self.sightings):
             return SkillResult("needs_replan", blocked)
-        if unit := matching_visible(snapshot, target_text, alive=True):
+        if unit := matching_visible(snapshot, target_text, alive=True, allow_contested=False):
             return await self._approach(ctx, unit)
         key = target_text.casefold()
         search = self._searches.get(key)
@@ -687,7 +706,7 @@ class QuestSkills:
                 center[2],
             )
             snapshot = ctx.snapshot(radius=RADIUS)
-            if unit := matching_visible(snapshot, target_text, alive=True):
+            if unit := matching_visible(snapshot, target_text, alive=True, allow_contested=False):
                 self._searches.pop(key, None)
                 moved = await self._approach(ctx, unit)
                 return (
@@ -739,8 +758,14 @@ class QuestSkills:
 
     async def fight(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
-        target = matching_visible(snapshot, ctx.inputs["target"], alive=True)
+        target = matching_visible(snapshot, ctx.inputs["target"], alive=True, allow_contested=False)
         if target is None:
+            if matching_visible(snapshot, ctx.inputs["target"], alive=True) is not None:
+                return SkillResult(
+                    "needs_replan",
+                    f"{ctx.inputs['target']} is already claimed by another player; "
+                    f"use search to find another",
+                )
             if visible(snapshot, ctx.inputs["target"], alive=False):
                 return SkillResult(
                     "needs_replan",
