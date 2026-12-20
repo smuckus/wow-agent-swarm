@@ -30,9 +30,11 @@ class PlayerAPI:
         client._sync_transport_position()
         me = client.me
         character = me.describe() if me is not None else None
+        location = client.current_location()
         if character is not None:
             character["position"] = client.position.rounded() if client.position else None
             character["map_id"] = client.map_id
+            character["location"] = location
             character["money"] = client.money
             character["auras"] = client.auras()
             character["sheet"] = me.character_sheet()
@@ -196,8 +198,8 @@ class PlayerAPI:
     async def cast(self, spell: int, guid: int | None = None) -> dict:
         return await self._client.cast(spell, guid)
 
-    async def loot(self, guid: int) -> dict:
-        return await self._client.loot(guid)
+    async def loot(self, guid: int, *, timeout: float = 10.0) -> dict:
+        return await self._client.loot(guid, timeout=timeout)
 
     async def loot_item(self, slot: int) -> dict:
         return await self._client.loot_item(slot)

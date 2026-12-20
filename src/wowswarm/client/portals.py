@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 import os
 import struct
+import time
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -94,6 +95,7 @@ class AreaTrigger:
 
 
 EMPTY_AREA_TRIGGER_CATALOG: dict[int, AreaTrigger] = {}
+AUTO_AREA_TRIGGER_RESPONSE_TIMEOUT_S = 2.0
 
 
 def read_area_trigger_catalog(path: Path) -> dict[int, AreaTrigger]:
@@ -167,12 +169,118 @@ def load_area_trigger_catalog(data_dir: str | None = None) -> dict[int, AreaTrig
 class PortalMixin:
     def _init_portals(self) -> None:
         self.last_area_trigger_message: dict | None = None
+        self._area_trigger_map_id: int | None = None
+        self._area_trigger_inside: set[int] = set()
+        self._pending_auto_area_triggers: list[dict] = []
 
     def _reset_portal_observations(self) -> None:
         self.last_area_trigger_message = None
+        self._area_trigger_map_id = None
+        self._area_trigger_inside = set()
+        self._pending_auto_area_triggers = []
 
     def _area_trigger_catalog(self) -> dict[int, AreaTrigger]:
         return load_area_trigger_catalog(self.settings.data_dir)
+
+    def _containing_area_triggers(self) -> set[int]:
+        if self.map_id is None or self.position is None:
+            return set()
+        return {
+            trigger.id
+            for trigger in self._area_trigger_catalog().values()
+            if trigger.contains(self.map_id, self.position.x, self.position.y, self.position.z)
+        }
+
+    def _sync_area_triggers(self, *, reset: bool = False) -> None:
+        """Report outside-to-inside AreaTrigger.dbc crossings like the game client."""
+        if self.map_id is None or self.position is None:
+            self._area_trigger_map_id = None
+            self._area_trigger_inside = set()
+            return
+        map_id = int(self.map_id)
+        current = self._containing_area_triggers()
+        if reset or self._area_trigger_map_id != map_id:
+            self._area_trigger_map_id = map_id
+            self._area_trigger_inside = current
+            return
+        entered = current - self._area_trigger_inside
+        self._area_trigger_inside = current
+        if not entered or self.conn is None or self.closed.is_set():
+            return
+        position = self.position.rounded()
+        sent_at = time.monotonic()
+        for trigger_id in sorted(entered):
+            self.conn.send(packets.CMSG_AREATRIGGER, packets.area_trigger(trigger_id))
+            self._pending_auto_area_triggers.append(
+                {
+                    "trigger": trigger_id,
+                    "from_map": map_id,
+                    "from_position": position,
+                    "sent_at": sent_at,
+                }
+            )
+            self.journal.record(
+                "area_trigger_entered",
+                trigger=trigger_id,
+                map_id=map_id,
+                position=position,
+            )
+
+    def _take_pending_auto_area_trigger(self) -> dict | None:
+        now = time.monotonic()
+        self._pending_auto_area_triggers = [
+            pending
+            for pending in self._pending_auto_area_triggers
+            if now - pending["sent_at"] <= AUTO_AREA_TRIGGER_RESPONSE_TIMEOUT_S
+        ]
+        return self._pending_auto_area_triggers.pop(0) if self._pending_auto_area_triggers else None
+
+    def _finish_auto_area_trigger(self, *, denied: bool = False, message: str = "") -> None:
+        if self._travel_active_action == "portal":
+            return
+        pending = self._take_pending_auto_area_trigger()
+        if pending is None:
+            return
+        trigger_id = pending["trigger"]
+        from_map = pending["from_map"]
+        from_position = pending["from_position"]
+        if denied:
+            result = {
+                "result": "denied",
+                "reason": "requirement_not_met",
+                "trigger": trigger_id,
+                "from_map": from_map,
+                "position": from_position,
+                "message": message,
+            }
+            self.journal.record(
+                "area_trigger_denied",
+                trigger=trigger_id,
+                from_map=from_map,
+                position=from_position,
+                message=message,
+            )
+            self._travel_on_portal_result(trigger_id, result=result, denied=True)
+            return
+        to_map = self.map_id
+        to_position = self.position.rounded() if self.position else None
+        result = {
+            "result": "traversed",
+            "trigger": trigger_id,
+            "from_map": from_map,
+            "from_position": from_position,
+            "to_map": to_map,
+            "position": to_position,
+        }
+        self.journal.record(
+            "portal_traversed",
+            trigger=trigger_id,
+            from_map=from_map,
+            to_map=to_map,
+            from_position=from_position,
+            position=to_position,
+        )
+        self._travel_on_portal_result(trigger_id, result=result)
 
     def nearby_area_triggers(self, radius: float = 20.0) -> list[dict]:
         """Return client-known area triggers whose volume is within ``radius``."""
@@ -219,6 +327,7 @@ class PortalMixin:
 
             from_map = self.map_id
             from_position = self.position.rounded()
+            self._pending_auto_area_triggers.clear()
             self.journal.record(
                 "area_trigger_used",
                 trigger=trigger_id,
@@ -310,3 +419,4 @@ class PortalMixin:
             "position": self.position.rounded() if self.position else None,
         }
         self.journal.record("area_trigger_message", **self.last_area_trigger_message)
+        self._finish_auto_area_trigger(denied=True, message=message)

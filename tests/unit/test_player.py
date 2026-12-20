@@ -1,4 +1,5 @@
 import struct
+from types import SimpleNamespace
 
 from wowswarm.client.client import HeadlessClient
 from wowswarm.client.items import PLAYER_INVENTORY_FIELD
@@ -56,6 +57,30 @@ def test_player_snapshot_and_events_are_detached_from_client_state():
     assert player.snapshot()["auction"]["house"] == "stormwind"
     assert player.snapshot()["flight"]["current_node"] == 2
     assert player.events(("dialog",))[0]["dialog"]["quests"] == [{"quest_id": 783}]
+
+
+def test_player_snapshot_resolves_the_current_subzone_on_every_read():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.guid = 1
+    client.map_id = 0
+    client.position = Position(-9807, 106, 7)
+    client.objects.objects[1] = WorldObject(1, "player", position=client.position)
+    client.area_lookup = SimpleNamespace(
+        locate=lambda map_id, position: {
+            "zone": "Elwynn Forest",
+            "zone_id": 12,
+            "subzone": "Fargodeep Mine" if position["x"] < -9800 else None,
+            "area_id": 57 if position["x"] < -9800 else 12,
+            "source": "terrain",
+        }
+    )
+    player = PlayerAPI(client)
+
+    assert player.snapshot()["character"]["location"]["subzone"] == "Fargodeep Mine"
+    client.position = Position(-9700, 106, 7)
+    assert player.snapshot()["character"]["location"]["subzone"] is None
+    client.position = Position(-9807, 106, 7)
+    assert player.snapshot()["character"]["location"]["subzone"] == "Fargodeep Mine"
 
 
 def test_player_api_exposes_local_speech_only():

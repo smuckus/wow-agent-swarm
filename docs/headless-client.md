@@ -309,6 +309,11 @@ client nor the player API queries server templates or page tables directly.
 objects, current dialog and readable page, known quests, and active quest log.
 The radius limits objects the client has already received. Convert the observed
 hex GUID with `int(unit["guid"], 16)` before passing it to an interaction method.
+`snapshot()["character"]["location"]` resolves the character's current zone and
+sub-zone from its live position and the local terrain area data on every read.
+It therefore remains accurate after leaving and re-entering a terrain-backed
+sub-zone such as Fargodeep Mine without relying on a first-entry exploration
+event.
 
 `events(kinds, since=..., until=...)` reads detached entries from the in-memory
 journal. Time filters are inclusive Unix timestamps in seconds. Movement and
@@ -963,6 +968,15 @@ returns only triggers within that local radius on the character's current map,
 including their circle or oriented-box geometry and whether the character is
 inside. It does not expose destinations or requirements from server tables.
 
+Normal movement checks those client-known volumes. Crossing from outside to
+inside sends `CMSG_AREATRIGGER` automatically and journals
+`area_trigger_entered`; repeated movement inside does not resend it, and leaving
+re-arms the trigger for a later entry. Exploration objectives, teleporters and
+scripted triggers therefore work through ordinary `move_to()` without the script
+knowing a trigger ID or coordinates. The server decides whether an entry
+completes a quest, teleports the character, returns a requirement message or has
+no visible effect.
+
 `PlayerAPI.enter_area_trigger(trigger_id)` requires the character to be inside
 the client-known volume, sends `CMSG_AREATRIGGER`, and waits for either
 `SMSG_AREA_TRIGGER_MESSAGE` or a map transition (`SMSG_NEW_WORLD` or
@@ -977,9 +991,9 @@ The live baseline starts an under-level character inside the Stormwind
 Stockades entrance trigger (a box volume) and verifies the server denies entry
 with its level-15 message while leaving the character on map 0. A qualified
 character walks 118 yards through Stormwind, discovers trigger 101 locally,
-enters the Stockades (map 34), verifies the saved database position, walks to
-the exit trigger, and returns to Stormwind (map 0). No money or items are
-changed.
+enters the Stockades automatically (map 34), verifies the saved database
+position, walks through the exit trigger, and returns to Stormwind (map 0). No
+money or items are changed.
 
 ```sh
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_portals.py

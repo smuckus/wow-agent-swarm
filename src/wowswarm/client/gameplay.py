@@ -56,6 +56,20 @@ class GameplayMixin:
         obj = self.objects.get(guid)
         return obj is not None and obj.is_unit
 
+    def _container_opening_spell(self, lock_id: int) -> int:
+        if lock_id <= 0:
+            return 3365
+        catalog_fn = getattr(self, "_profession_catalog", None)
+        catalog = catalog_fn() if callable(catalog_fn) else None
+        lock = catalog.locks.get(lock_id) if catalog is not None else None
+        if lock is not None:
+            for case in lock.cases:
+                if case.index == 13:
+                    return 6478
+                if case.index == 5:
+                    return 3365
+        return 3365
+
     def _failure(self, action: str, reason: str, **details) -> dict:
         self.journal.record("action_failed", action=action, reason=reason, **details)
         return {"result": "failed", "reason": reason, **details}
@@ -291,33 +305,82 @@ class GameplayMixin:
                 }
             return {"result": "launched", "spell": spell}
 
-    async def loot(self, guid: int) -> dict:
-        """Open a visible corpse's loot window. Taking items/money is explicit."""
+    async def loot(self, guid: int, *, timeout: float = 10.0) -> dict:
+        """Open a visible corpse or chest's loot window. Taking items/money is explicit."""
         async with self._actions:
             obj = self.objects.get(guid)
-            if obj is None or not obj.is_unit:
+            if obj is None:
                 return self._failure("loot", "not_visible")
-            if obj.fields.get(F.UNIT_HEALTH, 0) > 0:
-                return self._failure("loot", "target_alive", target=guid_text(guid))
+            if obj.kind == "gameobject":
+                if obj.gameobject_type != 3:
+                    return self._failure(
+                        "loot",
+                        "not_lootable",
+                        target=guid_text(guid),
+                        gameobject_type=obj.gameobject_type,
+                    )
+                info = await self._ensure_gameobject_info(obj.entry, guid)
+                if info is None:
+                    return self._failure(
+                        "loot",
+                        "unknown_gameobject",
+                        target=guid_text(guid),
+                    )
+                raw_data = info.get("raw_data") or []
+                lock_id = int(raw_data[0]) if raw_data else 0
+                opening_spell = self._container_opening_spell(lock_id)
+                opcode = packets.CMSG_CAST_SPELL
+                body = packets.cast_spell_gameobject(opening_spell, guid)
+            elif obj.is_unit:
+                if obj.fields.get(F.UNIT_HEALTH, 0) > 0:
+                    return self._failure("loot", "target_alive", target=guid_text(guid))
+                opcode = packets.CMSG_LOOT
+                body = packets.guid_body(guid)
+            else:
+                return self._failure("loot", "not_visible")
             p = await self._game_request(
                 "loot",
-                packets.CMSG_LOOT,
-                packets.guid_body(guid),
+                opcode,
+                body,
                 lambda p: (
                     p.name in ("SMSG_LOOT_RESPONSE", "SMSG_LOOT_RELEASE_RESPONSE")
                     and p.message.guid == guid
+                    or (
+                        p.name == "SMSG_CAST_RESULT"
+                        and p.message.spell == opening_spell
+                        and p.message.result != wm.SimpleSpellCastResult.SUCCESS
+                    )
+                    or (
+                        p.name == "SMSG_SPELL_FAILURE"
+                        and p.message.guid == self.guid
+                        and p.message.spell == opening_spell
+                    )
                 ),
+                timeout=timeout,
             )
             if p is None:
                 return self._failure("loot", "timeout")
+            if p.name == "SMSG_CAST_RESULT":
+                return self._failure(
+                    "loot",
+                    reason_name(p.message.reason or p.message.result),
+                    target=guid_text(guid),
+                )
+            if p.name == "SMSG_SPELL_FAILURE":
+                return self._failure(
+                    "loot",
+                    reason_name(p.message.result),
+                    target=guid_text(guid),
+                )
             if p.name == "SMSG_LOOT_RELEASE_RESPONSE":
                 return self._failure("loot", "server_released")
             if p.message.loot_error is not None:
                 return {"result": "failed", "reason": self._loot_reason(p.message.loot_error)}
+            window = self.loot_window or {"guid": guid, "gold": 0, "items": []}
             return {
                 "result": "opened",
-                **self.loot_window,
-                "items": [dict(i) for i in self.loot_window["items"]],
+                **window,
+                "items": [dict(i) for i in window["items"]],
             }
 
     async def loot_item(self, slot: int) -> dict:

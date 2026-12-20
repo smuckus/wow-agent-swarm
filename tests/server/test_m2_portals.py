@@ -149,11 +149,20 @@ def portal_setup(query, settings, eventually):
     }
 
 
-async def walk_to(player: PlayerAPI, point: dict, *, attempts: int = 8) -> dict:
-    """Walk to a point, continuing after server roots or interruptions."""
+async def walk_into_trigger(
+    player: PlayerAPI, point: dict, *, destination_map: int, attempts: int = 8
+) -> dict:
+    """Walk into an area trigger and wait for the server's map transition."""
     last = None
     for _ in range(attempts):
         last = await player.move_to(point["x"], point["y"], point["z"])
+
+        def reached_destination_map() -> bool:
+            character = player.snapshot()["character"]
+            return character is not None and character["map_id"] == destination_map
+
+        if await player._client.wait_until(reached_destination_map, timeout=2.0):
+            return {"result": "traversed", "position": last.get("position")}
         if last["result"] in {"arrived", "partial"}:
             return last
         if last["result"] == "interrupted" or last.get("reason") == "rooted":
@@ -246,24 +255,20 @@ def test_stockades_portal_requirement_and_round_trip(
                 raise failure
             return result
 
-        moved = await monitored(walk_to(high_player, entrance))
-        assert moved["result"] in {"arrived", "partial"}, moved
-        assert await high.wait_until(
-            lambda: any(
-                row["trigger"] == ENTRANCE_TRIGGER and row["inside"]
-                for row in high_player.nearby_area_triggers(radius=5)
-            ),
-            timeout=5.0,
+        moved = await monitored(
+            walk_into_trigger(high_player, entrance, destination_map=INSTANCE_MAP)
         )
-
-        async with high_player.observe_events(("teleported", "portal_traversed")) as transitions:
-            entered = await monitored(high_player.enter_area_trigger(ENTRANCE_TRIGGER))
-            async with asyncio.timeout(5):
-                async for event in transitions:
-                    if event.kind == "portal_traversed":
-                        assert event.data["to_map"] == INSTANCE_MAP
-                        assert event.data["trigger"] == ENTRANCE_TRIGGER
-                        break
+        assert moved["result"] == "traversed", moved
+        entered_event = high_player.events(("portal_traversed",))[-1]
+        assert entered_event["to_map"] == INSTANCE_MAP
+        assert entered_event["trigger"] == ENTRANCE_TRIGGER
+        entered = {
+            "result": "traversed",
+            "trigger": entered_event["trigger"],
+            "from_map": entered_event["from_map"],
+            "to_map": entered_event["to_map"],
+            "position": entered_event["position"],
+        }
         assert entered["result"] == "traversed", entered
         assert entered["trigger"] == ENTRANCE_TRIGGER
         assert entered["from_map"] == 0 and entered["to_map"] == INSTANCE_MAP
@@ -288,16 +293,18 @@ def test_stockades_portal_requirement_and_round_trip(
 
         inside_triggers = high_player.nearby_area_triggers(radius=10)
         assert any(row["trigger"] == EXIT_TRIGGER for row in inside_triggers), inside_triggers
-        moved = await monitored(walk_to(high_player, exit_trigger))
-        assert moved["result"] in {"arrived", "partial"}, moved
-        assert await high.wait_until(
-            lambda: any(
-                row["trigger"] == EXIT_TRIGGER and row["inside"]
-                for row in high_player.nearby_area_triggers(radius=2)
-            ),
-            timeout=5.0,
-        )
-        left = await monitored(high_player.enter_area_trigger(EXIT_TRIGGER))
+        moved = await monitored(walk_into_trigger(high_player, exit_trigger, destination_map=0))
+        assert moved["result"] == "traversed", moved
+        left_event = high_player.events(("portal_traversed",))[-1]
+        assert left_event["from_map"] == INSTANCE_MAP and left_event["to_map"] == 0
+        assert left_event["trigger"] == EXIT_TRIGGER
+        left = {
+            "result": "traversed",
+            "trigger": left_event["trigger"],
+            "from_map": left_event["from_map"],
+            "to_map": left_event["to_map"],
+            "position": left_event["position"],
+        }
         assert left["result"] == "traversed", left
         assert left["trigger"] == EXIT_TRIGGER
         assert left["from_map"] == INSTANCE_MAP and left["to_map"] == 0

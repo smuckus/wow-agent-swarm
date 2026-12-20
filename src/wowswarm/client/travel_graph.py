@@ -1184,6 +1184,13 @@ class TravelKnowledgeMixin:
             include_partial=include_partial,
         )
 
+    def current_location(self) -> dict | None:
+        """Resolve the current zone and subzone from local terrain area data."""
+        lookup = getattr(self, "area_lookup", None)
+        if lookup is None or self.map_id is None or self.position is None:
+            return None
+        return lookup.locate(self.map_id, self.position.rounded())
+
     def taxi_knowledge(self) -> dict:
         return copy.deepcopy(self.travel_knowledge.query()["taxi"])
 
