@@ -1598,14 +1598,27 @@ class QuestBaseline:
                 for item in remaining_item_objectives(
                     snapshot, state, observed, known_names=self.sightings
                 ):
-                    sources = likely_source_creatures(
-                        snapshot,
-                        item["name"],
-                        observed=observed,
-                        known_names=self.sightings,
-                    )
+                    return_names = {
+                        str(name).strip().casefold()
+                        for name in targets.get("speak_with") or []
+                        if str(name).strip()
+                    }
+                    sources = [
+                        source
+                        for source in likely_source_creatures(
+                            snapshot,
+                            item["name"],
+                            observed=observed,
+                            known_names=self.sightings,
+                        )
+                        if source.casefold() not in return_names
+                    ]
                     if not sources:
-                        sources = quest_kill_names(observed)
+                        sources = [
+                            source
+                            for source in quest_kill_names(observed)
+                            if source.casefold() not in return_names
+                        ]
                     corpse = next(
                         (
                             found

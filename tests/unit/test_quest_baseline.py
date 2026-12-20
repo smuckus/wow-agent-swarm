@@ -3195,6 +3195,11 @@ def test_item_sources_include_creatures_named_in_the_quest_details(tmp_path):
             "map_id": 0,
             "type": "creature",
         },
+        "deathguard dillinger": {
+            "position": {"x": 1.0, "y": 0.0, "z": 0.0},
+            "map_id": 0,
+            "type": "creature",
+        },
     }
     baseline.memory_path = tmp_path / "sightings.json"
     baseline.rewards = {}
