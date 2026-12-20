@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Literal
 
 from wowswarm.client.client import ClientError, HeadlessClient
+from wowswarm.client.quests import observed_quest_counts
 from wowswarm.config import ServerSettings
 from wowswarm.inference import (
     InferenceSettings,
@@ -842,11 +843,17 @@ class QuestBaseline:
             details = observed.get("details") or observed.get("text")
             if not details and observed.get("texts"):
                 details = " ".join(text for text in observed["texts"] if text)
+            state_view = state
+            if isinstance(state, Mapping) and observed:
+                state_view = dict(state)
+                state_view["counts"] = observed_quest_counts(
+                    dict(state), dict(observed), snapshot.get("inventory") or []
+                )
             return {
                 "id": quest,
                 "accepted": state is not None,
                 "title": observed.get("title"),
-                "state": state,
+                "state": state_view,
                 "objective": (
                     observed.get("objective_text") or " ".join(observed.get("objective_texts", []))
                 )[:600],
@@ -1161,7 +1168,9 @@ class QuestBaseline:
                         f"{', '.join(names) if names else 'the quest giver'}"
                     )
                 targets = format_objective_targets(summary)
-                counts = state.get("counts")
+                counts = observed_quest_counts(
+                    dict(state), dict(observed), snapshot.get("inventory") or []
+                )
                 text = (
                     f"quest {quest} is INCOMPLETE (counts={counts}); do not turn in yet; "
                     f"objective targets: {targets or 'the quest objectives'}"

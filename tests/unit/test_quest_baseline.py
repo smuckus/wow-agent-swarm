@@ -1305,6 +1305,12 @@ def test_item_quest_guides_source_creatures_loot_and_turn_in(tmp_path):
         "item": "Scavenger Paws",
     }
 
+    partial_inventory = [{"guid": "0x100", "entry": 3265, "count": 2, "name": "Scavenger Paw"}]
+    partial_snapshot = {**base, "inventory": partial_inventory}
+    partial_plan = baseline._supplement(partial_snapshot)
+    assert partial_plan["quests_and_directions"][0]["state"]["counts"] == [2, 0, 0, 0]
+    assert "counts=[2, 0, 0, 0]" in QuestBaseline._quest_target_hint(partial_snapshot)
+
     npc = {
         "guid": "0x20",
         "type": "creature",
