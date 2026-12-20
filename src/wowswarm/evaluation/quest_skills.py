@@ -6,6 +6,8 @@ import math
 from wowswarm.runtime import SkillResult
 
 RADIUS = 130.0
+RETREAT_YARDS = 45.0
+WEAPON_SLOTS = ("main_hand", "off_hand", "ranged")
 HEADINGS = {"N": 0, "NE": -45, "E": -90, "SE": -135, "S": 180, "SW": 135, "W": 90, "NW": 45}
 
 
@@ -13,12 +15,24 @@ def coordinates(position: dict) -> tuple[float, float, float]:
     return position["x"], position["y"], position["z"]
 
 
-def visible(snapshot: dict, name: str) -> dict | None:
-    return next(
+def matches(snapshot: dict, name: str) -> list[dict]:
+    key = name.casefold()
+    return sorted(
         (
             unit
             for unit in snapshot["nearby"]
-            if name.casefold() in (unit.get("name", "").casefold(), unit["guid"].casefold())
+            if key in ((unit.get("name") or "").casefold(), unit["guid"].casefold())
+        ),
+        key=lambda unit: unit.get("distance", float("inf")),
+    )
+
+
+def visible(snapshot: dict, name: str, *, alive: bool | None = None) -> dict | None:
+    return next(
+        (
+            unit
+            for unit in matches(snapshot, name)
+            if alive is None or unit.get("alive", True) == alive
         ),
         None,
     )
@@ -29,15 +43,78 @@ def action_result(result: dict, expected: str) -> SkillResult:
     return SkillResult("done" if result["result"] == expected else "needs_replan", reason)
 
 
+def combat_target(snapshot: dict, name: str) -> dict | None:
+    return min(
+        (
+            unit
+            for unit in snapshot["nearby"]
+            if unit.get("type") in {"creature", "player"}
+            and unit.get("alive")
+            and name.casefold() in ((unit.get("name") or "").casefold(), unit["guid"].casefold())
+        ),
+        key=lambda unit: unit["distance"],
+        default=None,
+    )
+
+
+def active_attackers(snapshot: dict) -> list[dict]:
+    character = snapshot.get("character") or {}
+    guid = character.get("guid")
+    if guid is None:
+        return []
+    return [
+        unit
+        for unit in snapshot["nearby"]
+        if unit.get("type") in {"creature", "player"}
+        and unit.get("alive")
+        and unit.get("target") == guid
+        and (character.get("in_combat") or unit.get("in_combat"))
+    ]
+
+
+def retreat_points(position: dict, attackers: list[dict]) -> list[tuple[float, float, float]]:
+    origins = [coordinates(unit["position"]) for unit in attackers if unit.get("position")]
+    if not origins:
+        return []
+    x, y, z = coordinates(position)
+    angles = list(map(math.radians, range(0, 360, 45)))
+
+    def project(angle: float, distance: float) -> tuple[float, float, float]:
+        return x + distance * math.cos(angle), y + distance * math.sin(angle), z
+
+    angles.sort(
+        key=lambda angle: (
+            -min(math.dist(project(angle, RETREAT_YARDS), origin) for origin in origins)
+        )
+    )
+    return [project(angle, distance) for angle in angles for distance in (RETREAT_YARDS, 20.0)]
+
+
 class QuestSkills:
     def __init__(self, sightings: dict) -> None:
         self.sightings = sightings
+        self._search_key: tuple[int, str] | None = None
+        self._search_center: tuple[float, float, float] | None = None
+        self._search_index = 0
 
     @staticmethod
     async def _approach(ctx, unit: dict, distance: float = 4) -> SkillResult:
+        guid = unit["guid"]
+        alive = unit.get("alive")
+        for _ in range(3):
+            if unit["distance"] <= distance:
+                return SkillResult("done")
+            if not unit.get("position"):
+                return SkillResult("needs_replan", "target has no observed position")
+            movement = await ctx.action("move_to", *coordinates(unit["position"]))
+            if movement["result"] not in {"arrived", "partial"}:
+                return action_result(movement, "arrived")
+            unit = visible(ctx.snapshot(radius=RADIUS), guid, alive=alive)
+            if unit is None:
+                return SkillResult("needs_replan", "target left observation range or changed state")
         if unit["distance"] <= distance:
             return SkillResult("done")
-        return action_result(await ctx.action("move_to", *coordinates(unit["position"])), "arrived")
+        return SkillResult("progress", f"target is still {unit['distance']:.1f} yards away")
 
     async def scout(self, ctx) -> SkillResult:
         current = ctx.snapshot()["character"]
@@ -55,19 +132,69 @@ class QuestSkills:
     async def goto(self, ctx) -> SkillResult:
         target = ctx.inputs["target"]
         snapshot = ctx.snapshot(radius=RADIUS)
-        if unit := visible(snapshot, target):
+        if unit := visible(snapshot, target, alive=True):
             return await self._approach(ctx, unit)
-        known = self.sightings.get(target.casefold())
+        key = target.casefold()
+        known = self.sightings.get(key)
         if not known or known["map_id"] != snapshot["character"]["map_id"]:
             return SkillResult("needs_replan", "target has no observed position on this map")
         moved = await ctx.action("move_to", *coordinates(known["position"]), max_yards=150.0)
+        if moved["result"] == "partial":
+            return SkillResult("progress", moved.get("reason") or f"moving toward {target}")
+        if moved["result"] != "arrived":
+            return action_result(moved, "arrived")
+        if unit := visible(ctx.snapshot(radius=RADIUS), target, alive=True):
+            return await self._approach(ctx, unit)
+        self.sightings.pop(key, None)
         return SkillResult(
-            "done" if moved["result"] in {"arrived", "partial"} else "needs_replan",
-            moved.get("reason") or moved["result"],
+            "needs_replan", f"{target} was not visible at its last observed position"
         )
 
+    async def search(self, ctx) -> SkillResult:
+        target = ctx.inputs["target"]
+        snapshot = ctx.snapshot(radius=RADIUS)
+        if unit := visible(snapshot, target, alive=True):
+            self._search_key = None
+            return await self._approach(ctx, unit)
+        character = snapshot["character"]
+        if not character or not character["position"]:
+            return SkillResult("needs_replan", "search origin is unavailable")
+        key = (character["map_id"], target.casefold())
+        if key != self._search_key:
+            self._search_key = key
+            self._search_center = coordinates(character["position"])
+            self._search_index = 0
+        assert self._search_center is not None
+        x, y, z = self._search_center
+        waypoints = tuple((radius, angle) for radius in (40, 90) for angle in (0, -90, 180, 90))
+        end = min(self._search_index + 3, len(waypoints))
+        while self._search_index < end:
+            radius, angle = waypoints[self._search_index]
+            radians = math.radians(angle)
+            await ctx.action(
+                "move_to", x + radius * math.cos(radians), y + radius * math.sin(radians), z
+            )
+            self._search_index += 1
+            snapshot = ctx.snapshot(radius=RADIUS)
+            if (snapshot["character"] or {}).get("map_id") != key[0]:
+                self._search_key = None
+                return SkillResult("needs_replan", "map changed during search")
+            if unit := visible(snapshot, target, alive=True):
+                self._search_key = None
+                return await self._approach(ctx, unit)
+        if end == len(waypoints):
+            self._search_key = None
+            return SkillResult(
+                "needs_replan", f"{target} was not seen after searching {end} waypoints"
+            )
+        return SkillResult("progress", f"searched {end}/{len(waypoints)} waypoints for {target}")
+
+    async def travel(self, ctx) -> SkillResult:
+        result = await ctx.action("travel_to", ctx.inputs["destination"])
+        return action_result(result, "arrived")
+
     async def talk(self, ctx) -> SkillResult:
-        unit = visible(ctx.snapshot(radius=RADIUS), ctx.inputs["target"])
+        unit = visible(ctx.snapshot(radius=RADIUS), ctx.inputs["target"], alive=True)
         if unit is None:
             return SkillResult("needs_replan", "talk target is not visible; travel there first")
         moved = await self._approach(ctx, unit)
@@ -87,67 +214,374 @@ class QuestSkills:
     async def read(self, ctx) -> SkillResult:
         return action_result(await ctx.action("quest_info", ctx.inputs["quest"]), "read")
 
-    async def fight(self, ctx) -> SkillResult:
-        target = visible(ctx.snapshot(radius=RADIUS), ctx.inputs["target"])
-        if target is None or not target["alive"]:
-            return SkillResult("needs_replan", "living fight target is not visible")
-        guid = int(target["guid"], 16)
-        spell = ctx.inputs.get("spell")
-        if spell is not None and not any(
-            entry["id"] == spell for entry in ctx.snapshot()["spellbook"]
+    async def cast(self, ctx) -> SkillResult:
+        snapshot = ctx.snapshot(radius=RADIUS)
+        spell = ctx.inputs["spell"]
+        if not any(row["id"] == spell and row.get("ready") for row in snapshot["spellbook"]):
+            return SkillResult("needs_replan", "requested spell is not ready")
+        guid = None
+        if name := ctx.inputs.get("target"):
+            target = combat_target(snapshot, name)
+            if target is None:
+                return SkillResult("needs_replan", "living spell target is not visible")
+            guid = int(target["guid"], 16)
+        result = await ctx.action("cast", spell, guid)
+        if result["result"] in {"started", "launched"}:
+            return SkillResult("done", result["result"])
+        return action_result(result, "launched")
+
+    async def retreat(self, ctx) -> SkillResult:
+        snapshot = ctx.snapshot(radius=RADIUS)
+        if not (snapshot.get("character") or {}).get("in_combat") and not active_attackers(
+            snapshot
         ):
+            return SkillResult("done", "out of combat")
+        await ctx.action("stop_attack")
+        for _ in range(4):
+            character = snapshot.get("character") or {}
+            if not character.get("alive"):
+                return SkillResult("needs_replan", "character died while retreating")
+            attackers = active_attackers(snapshot)
+            if not character.get("in_combat") and not attackers:
+                return SkillResult("done", "out of combat")
+            before = character.get("position")
+            if not before:
+                break
+            for point in retreat_points(before, attackers)[:8]:
+                await ctx.action("move_to", *point, max_yards=RETREAT_YARDS)
+                snapshot = ctx.snapshot(radius=RADIUS)
+                character = snapshot.get("character") or {}
+                if not character.get("alive"):
+                    return SkillResult("needs_replan", "character died while retreating")
+                if not character.get("in_combat") and not active_attackers(snapshot):
+                    return SkillResult("done", "out of combat")
+                after = character.get("position")
+                if after and math.dist(coordinates(before), coordinates(after)) >= 1:
+                    break
+            else:
+                break
+        return SkillResult("needs_replan", "no observed retreat route cleared combat")
+
+    @staticmethod
+    async def _move_into_spell_range(ctx, character, target, standoff: float) -> SkillResult:
+        if not (character.get("position") and target.get("position")):
+            return SkillResult("needs_replan", "target has no observed position")
+        origin = coordinates(character["position"])
+        destination = coordinates(target["position"])
+        length = math.dist(origin, destination)
+        if length <= standoff:
+            return SkillResult("needs_replan", "target distance changed during approach")
+        fraction = 1 - standoff / length
+        point = tuple(
+            start + (end - start) * fraction for start, end in zip(origin, destination, strict=True)
+        )
+        result = await ctx.action("move_to", *point)
+        if result["result"] in {"arrived", "partial"}:
+            return SkillResult("done")
+        return action_result(result, "arrived")
+
+    async def fight(self, ctx) -> SkillResult:
+        snapshot = ctx.snapshot(radius=RADIUS)
+        target = combat_target(snapshot, ctx.inputs["target"])
+        if target is None:
+            return SkillResult("needs_replan", "living fight target is not visible")
+        target_guid = target["guid"]
+        guid = int(target_guid, 16)
+        attack_spell = ctx.inputs.get("spell")
+        heal_spell = ctx.inputs.get("heal")
+        spellbook = snapshot["spellbook"]
+        known = {entry["id"] for entry in spellbook}
+        if any(spell is not None and spell not in known for spell in (attack_spell, heal_spell)):
             return SkillResult("needs_replan", "requested spell is not in the spellbook")
-        moved = await self._approach(ctx, target, distance=3)
+        ranged = next(
+            (
+                entry
+                for entry in spellbook
+                if entry.get("ready")
+                and entry.get("max_range_yards", 0) > 8
+                and (
+                    entry["id"] == attack_spell
+                    if attack_spell is not None
+                    else entry.get("direct_damage")
+                )
+                and target["distance"] >= entry["min_range_yards"]
+            ),
+            None,
+        )
+        standoff = None
+        minimum = 0.0
+        if ranged is not None:
+            attack_spell = ranged["id"]
+            minimum = ranged["min_range_yards"]
+            standoff = max(minimum + 0.5, ranged["max_range_yards"] - 4.0)
+        range_retry = False
+        melee_started = False
+        approaches = 0
+        try:
+            async with asyncio.timeout(45):
+                while True:
+                    snapshot = ctx.snapshot(radius=RADIUS)
+                    unit = visible(snapshot, target_guid)
+                    character = snapshot.get("character") or {}
+                    if not character.get("alive"):
+                        return SkillResult("needs_replan", "character died in combat")
+                    if unit is None:
+                        if melee_started:
+                            await ctx.action("stop_attack")
+                        return SkillResult("needs_replan", "fight target left observation range")
+                    if not unit.get("alive"):
+                        return SkillResult("done", f"defeated {target.get('name') or target_guid}")
+
+                    maximum = character.get("max_health") or 0
+                    health = character.get("health") or 0
+                    ratio = health / maximum if maximum else 1.0
+                    attackers = active_attackers(snapshot)
+                    if ratio <= 0.35 or len(attackers) >= 2:
+                        if character.get("in_combat") or attackers:
+                            retreat = await self.retreat(ctx)
+                            return SkillResult("needs_replan", f"fight abandoned: {retreat.reason}")
+                        return SkillResult("needs_replan", "health is too low to start a fight")
+
+                    distance = unit["distance"]
+                    if distance > 4 and (standoff is None or distance > standoff + 0.5):
+                        if approaches >= 3:
+                            return SkillResult("needs_replan", "could not reach combat range")
+                        if standoff is None:
+                            moved = await self._approach(ctx, unit, distance=3)
+                        else:
+                            moved = await self._move_into_spell_range(
+                                ctx, character, unit, standoff
+                            )
+                        if moved.status != "done":
+                            return moved
+                        approaches += 1
+                        continue
+                    if distance > 4 and distance < minimum:
+                        return SkillResult(
+                            "needs_replan", "target is inside the spell's minimum range"
+                        )
+                    approaches = 0
+
+                    await ctx.action("face", guid)
+                    if distance <= 4 and not melee_started:
+                        attack = await ctx.action("attack", guid)
+                        if attack["result"] == "target_died":
+                            return SkillResult(
+                                "done", f"defeated {target.get('name') or target_guid}"
+                            )
+                        if attack["result"] != "started":
+                            return action_result(attack, "started")
+                        melee_started = True
+                        continue
+
+                    spells = {row["id"]: row for row in snapshot["spellbook"] if row.get("ready")}
+                    if heal_spell in spells and ratio <= 0.60:
+                        cast = await ctx.action("cast", heal_spell)
+                        if cast["result"] in {"started", "launched"}:
+                            await asyncio.sleep(0.3)
+                            continue
+                        if "equipped_item" in (cast.get("reason") or ""):
+                            heal_spell = None
+                    if attack_spell in spells and distance >= spells[attack_spell].get(
+                        "min_range_yards", 0
+                    ):
+                        cast = await ctx.action("cast", attack_spell, guid)
+                        reason = cast.get("reason") or ""
+                        if "equipped_item" in reason:
+                            attack_spell = None
+                            if standoff is not None and distance > 4:
+                                return action_result(cast, "launched")
+                        elif standoff is not None and distance > 4 and cast["result"] != "launched":
+                            if reason == "out_of_range" and not range_retry:
+                                range_retry = True
+                                standoff = max(minimum + 0.5, standoff - 4.0)
+                                continue
+                            return action_result(cast, "launched")
+                    await asyncio.sleep(0.3)
+        except TimeoutError:
+            if melee_started:
+                await ctx.action("stop_attack")
+            return SkillResult("needs_replan", "fight timed out")
+
+    async def rest(self, ctx) -> SkillResult:
+        item_id = ctx.inputs.get("item")
+        used_item = False
+        for _ in range(40):
+            snapshot = ctx.snapshot(radius=RADIUS)
+            character = snapshot.get("character") or {}
+            if not character.get("alive"):
+                return SkillResult("needs_replan", "character is not alive")
+            if character.get("in_combat") or active_attackers(snapshot):
+                return SkillResult("needs_replan", "combat interrupted rest")
+            health = character.get("health") or 0
+            maximum = character.get("max_health") or 0
+            if not maximum:
+                return SkillResult("needs_replan", "maximum health is not observed")
+            if health >= maximum * 0.8:
+                return SkillResult("done", f"recovered to {health}/{maximum} health")
+            if item_id is not None and not used_item:
+                item = next((row for row in snapshot["inventory"] if row["entry"] == item_id), None)
+                if item is None:
+                    return SkillResult("needs_replan", "requested rest item is not carried")
+                result = await ctx.action("use_item", int(item["guid"], 16))
+                if result["result"] not in {"started", "launched"}:
+                    return action_result(result, "launched")
+                used_item = True
+            await asyncio.sleep(0.5)
+        return SkillResult("progress", "resting below target health")
+
+    async def equip(self, ctx) -> SkillResult:
+        snapshot = ctx.snapshot()
+        equipped = {row["guid"] for row in snapshot["equipment"] if row}
+        item_id = ctx.inputs["item"]
+        item = next(
+            (
+                row
+                for row in snapshot["inventory"]
+                if row["entry"] == item_id and row["guid"] not in equipped
+            ),
+            None,
+        )
+        if item is None:
+            return SkillResult(
+                "needs_replan", "no unequipped copy of the requested item is carried"
+            )
+        return action_result(
+            await ctx.action("equip_item", int(item["guid"], 16), ctx.inputs.get("slot")),
+            "equipped",
+        )
+
+    async def repair(self, ctx) -> SkillResult:
+        snapshot = ctx.snapshot(radius=RADIUS)
+        name = ctx.inputs["target"]
+        vendor = combat_target(snapshot, name)
+        if vendor is None or vendor.get("type") != "creature" or not vendor.get("can_repair"):
+            return SkillResult("needs_replan", "requested repair vendor is not visible")
+        moved = await self._approach(ctx, vendor)
         if moved.status != "done":
             return moved
-        await ctx.action("face", guid)
-        attack = await ctx.action("attack", guid)
-        if attack["result"] != "started":
-            return action_result(attack, "started")
-        async with asyncio.timeout(45):
-            while True:
-                snapshot = ctx.snapshot()
-                unit = visible(snapshot, target["guid"])
-                if not snapshot["character"]["alive"]:
-                    return SkillResult("needs_replan", "character died in combat")
-                if unit is None:
-                    return SkillResult("needs_replan", "fight target left observation range")
-                if not unit["alive"]:
-                    return SkillResult("done", f"defeated {target.get('name', target['guid'])}")
-                if unit["distance"] > 4:
-                    moved = await self._approach(ctx, unit, distance=3)
-                    if moved.status != "done":
-                        return moved
-                await ctx.action("face", guid)
-                if spell is not None and any(
-                    entry["id"] == spell and entry["ready"] for entry in snapshot["spellbook"]
-                ):
-                    await ctx.action("cast", spell, guid)
-                await asyncio.sleep(0.3)
+        slot = ctx.inputs.get("slot")
+        equipment = ctx.snapshot()["equipment"]
+        if slot is not None and (slot >= len(equipment) or equipment[slot] is None):
+            return SkillResult("needs_replan", "requested slot has no equipped item")
+        selected = equipment if slot is None else [equipment[slot]]
+        damaged = [
+            item
+            for item in selected
+            if item and item.get("max_durability", 0) > item.get("durability", 0)
+        ]
+        if not damaged:
+            return SkillResult("done", "no damaged equipment selected")
+        damaged.sort(
+            key=lambda item: (
+                WEAPON_SLOTS.index(item["slot_name"])
+                if item.get("slot_name") in WEAPON_SLOTS
+                else len(WEAPON_SLOTS)
+            )
+        )
+        repaired = 0
+        spent = 0
+        vendor_guid = int(vendor["guid"], 16)
+        for item in damaged:
+            result = await ctx.action("repair_item", int(item["guid"], 16), vendor_guid)
+            status = result["result"]
+            if status == "repaired":
+                repaired += 1
+                spent += result.get("money_spent", 0)
+            elif status != "already_repaired":
+                reason = result.get("reason") or status
+                if repaired or status == "partial":
+                    spent += result.get("money_spent", 0)
+                    return SkillResult(
+                        "progress", f"repaired {repaired} items for {spent} copper; {reason}"
+                    )
+                return SkillResult("needs_replan", reason)
+        return SkillResult("done", f"repaired {repaired} items for {spent} copper")
 
     async def loot(self, ctx) -> SkillResult:
-        corpse = visible(ctx.snapshot(radius=RADIUS), ctx.inputs["target"])
-        if corpse is None or corpse["alive"]:
-            return SkillResult("needs_replan", "loot target is not an observed corpse")
-        moved = await self._approach(ctx, corpse)
-        if moved.status != "done":
-            return moved
-        result = await ctx.action("loot", int(corpse["guid"], 16))
-        if result["result"] != "opened":
-            return action_result(result, "opened")
-        try:
-            item = ctx.inputs["item"]
-            slot = next((row["slot"] for row in result["items"] if row["item"] == item), None)
-            if slot is None:
-                return SkillResult("needs_replan", f"item {item} is not in the loot window")
-            return action_result(await ctx.action("loot_item", slot), "stored")
-        finally:
-            await ctx.action("release_loot")
+        target = ctx.inputs["target"]
+        item = ctx.inputs.get("item")
+        candidates = [
+            unit
+            for unit in matches(ctx.snapshot(radius=RADIUS), target)
+            if (
+                unit.get("gameobject_type") == 3
+                if unit.get("type") == "gameobject"
+                else unit.get("alive") is False and unit.get("lootable", True)
+            )
+        ]
+        if not candidates:
+            return SkillResult("needs_replan", "no matching corpse or container is visible")
+        last_reason = "matching loot is empty or unavailable"
+        for unit in candidates[:3]:
+            distance = 2 if unit.get("type") == "gameobject" else 4
+            moved = await self._approach(ctx, unit, distance)
+            if moved.status != "done":
+                return moved
+            opened = await ctx.action("loot", int(unit["guid"], 16))
+            if opened["result"] != "opened":
+                if opened.get("reason") in {"chest_in_use", "not_visible", "server_released"}:
+                    last_reason = opened["reason"]
+                    continue
+                return action_result(opened, "opened")
+            try:
+                if item is not None:
+                    slot = next(
+                        (row["slot"] for row in opened["items"] if row["item"] == item), None
+                    )
+                    if slot is None:
+                        last_reason = f"item {item} was not found in matching loot windows"
+                        continue
+                    return action_result(await ctx.action("loot_item", slot), "stored")
+                if not (opened["items"] or opened.get("gold")):
+                    continue
+                stored = 0
+                for row in opened["items"]:
+                    result = await ctx.action("loot_item", row["slot"])
+                    if result["result"] != "stored":
+                        if stored:
+                            reason = result.get("reason") or result["result"]
+                            return SkillResult("progress", f"stored {stored} loot slots; {reason}")
+                        return action_result(result, "stored")
+                    stored += 1
+                if opened.get("gold"):
+                    coins = await ctx.action("loot_money")
+                    if coins["result"] != "collected" and stored:
+                        return SkillResult(
+                            "progress",
+                            f"stored {stored} loot slots; {coins.get('reason') or coins['result']}",
+                        )
+                    return action_result(coins, "collected")
+                return SkillResult("done", f"stored {stored} loot slots")
+            finally:
+                await ctx.action("release_loot")
+        return SkillResult("needs_replan", last_reason)
+
+    async def use(self, ctx) -> SkillResult:
+        snapshot = ctx.snapshot(radius=RADIUS)
+        item = next(
+            (item for item in snapshot["inventory"] if item["entry"] == ctx.inputs["item"]),
+            None,
+        )
+        if item is None:
+            return SkillResult("needs_replan", "that item is not in the carried inventory")
+        target_name = ctx.inputs.get("target")
+        target = None
+        if target_name is not None:
+            target = visible(snapshot, target_name)
+            if target is None:
+                return SkillResult("needs_replan", "item target is not visible")
+        result = await ctx.action(
+            "use_item", int(item["guid"], 16), int(target["guid"], 16) if target else None
+        )
+        if result["result"] in {"started", "launched"}:
+            return SkillResult("done", result["result"])
+        return action_result(result, "started")
 
     async def turn_in(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
         quest = ctx.inputs["quest"]
-        unit = visible(snapshot, ctx.inputs["target"])
+        unit = visible(snapshot, ctx.inputs["target"], alive=True)
         if unit is None:
             return SkillResult("needs_replan", "reward giver is not visible; travel there first")
         moved = await self._approach(ctx, unit)

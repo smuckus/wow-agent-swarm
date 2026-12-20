@@ -4,10 +4,11 @@ import { ZoneMap } from "/zonemap.js";
 const $ = id => document.getElementById(id);
 const show = value => value === null || value === undefined ? "—" : String(value);
 let characters = [], selected = null, grouped = [], pendingDetail = false;
-let inventorySignature = null, tooltipAnchor = null;
+let inventorySignature = null, gearSignature = null, tooltipAnchor = null;
+let characterListSignature = null;
 let viewerStatus = { configured: false, reachable: false };
 let viewerPending = null, viewerError = null;
-let activeTab = "character";
+let activeTab = "agent";
 let scale = 1, offset = { x: 0, y: 0 }, fitted = false, dragging = null;
 const zoneMap = new ZoneMap({ canvas: $("zone-map"), caption: $("zone-caption"), status: $("zone-status"), toggle: $("zone-toggle"), note: $("zone-note") });
 
@@ -26,7 +27,7 @@ const CLASS_COLORS = {
   priest: "#f2f2f2", shaman: "#4b8ee8", mage: "#69ccf0", warlock: "#9482c9",
   druid: "#ff7d0a",
 };
-const TAB_NAMES = ["character", "bags", "location", "quests"];
+const TAB_NAMES = ["agent", "character", "bags", "location", "quests"];
 const QUALITY_LABELS = {
   poor: "Poor", normal: "Common", uncommon: "Uncommon", rare: "Rare", epic: "Epic",
   legendary: "Legendary", artifact: "Artifact",
@@ -75,16 +76,142 @@ function search() {
   $("roster").hidden = !query && document.activeElement !== $("search");
   if (!$("roster").hidden) resultList($("roster"), characters, query);
 }
+function renderCharacterList() {
+  const list = $("character-list");
+  const active = characters.filter(character => !character.stale).length;
+  $("characters-total").textContent = active === characters.length
+    ? String(characters.length)
+    : `${active}/${characters.length}`;
+  const signature = JSON.stringify([
+    selected,
+    characters.map(character => [
+      character.guid,
+      character.name,
+      character.level,
+      character.location?.zone || character.map,
+      character.stale,
+    ]),
+  ]);
+  if (signature === characterListSignature) return;
+  characterListSignature = signature;
+  if (!characters.length) {
+    list.replaceChildren(node("p", "No reporting characters.", "hint roster-empty"));
+    return;
+  }
+  const fragment = document.createDocumentFragment();
+  for (const character of characters) {
+    const chosen = character.guid === selected;
+    const button = node(
+      "button",
+      undefined,
+      `character-list-item${chosen ? " selected" : ""}${character.stale ? " stale" : ""}`,
+    );
+    button.type = "button";
+    button.dataset.guid = character.guid;
+    button.setAttribute("aria-pressed", String(chosen));
+    const top = node("span", undefined, "character-list-main");
+    top.append(
+      node("strong", character.name),
+      node("span", `Lv ${show(character.level)}`, "character-list-level"),
+    );
+    const place = character.location?.zone || `Map ${show(character.map)}`;
+    button.append(
+      top,
+      node("small", character.stale ? `${place} · offline` : place),
+    );
+    button.title = `Select ${character.name}`;
+    button.addEventListener("click", () => select(character));
+    fragment.append(button);
+  }
+  list.replaceChildren(fragment);
+}
 function renderGroup() {
   grouped = grouped.map(c => characters.find(current => current.guid === c.guid)).filter(Boolean);
   if (!grouped.length) { $("group").hidden = true; return; }
   $("group-title").textContent = `${grouped.length} characters nearby`;
   resultList($("group-roster"), grouped, $("group-search").value);
 }
+function formatClock(value) {
+  const date = new Date(Number(value) * 1000);
+  return Number.isNaN(date.getTime())
+    ? "—"
+    : date.toLocaleTimeString([], { hour12: false });
+}
+function replaceAgentFeed(container, signature, entries, emptyText) {
+  if (container.dataset.signature === signature) return;
+  const follow = !container.childElementCount
+    || container.scrollHeight - container.scrollTop - container.clientHeight < 32;
+  container.replaceChildren(...(entries.length ? entries : [node("p", emptyText, "hint agent-empty")]));
+  container.dataset.signature = signature;
+  if (follow) container.scrollTop = container.scrollHeight;
+}
+function clearAgentPane() {
+  $("agent-journal-count").textContent = "0";
+  $("agent-llm-state").textContent = "idle";
+  for (const id of ["agent-journal", "agent-llm"]) {
+    $(id).replaceChildren();
+    $(id).dataset.signature = "";
+  }
+}
+function renderAgentPane(character) {
+  const journal = Array.isArray(character.journal) ? character.journal : [];
+  $("agent-journal-count").textContent = String(journal.length);
+  const journalSignature = JSON.stringify(journal);
+  const journalEntries = journal.map(event => {
+    const item = node("article", undefined, "agent-event");
+    const head = node("div", undefined, "agent-event-head");
+    head.append(
+      node("time", formatClock(event.t), "agent-time"),
+      node("span", String(event.kind || "event").replaceAll("_", " "), "agent-kind"),
+    );
+    item.append(head, node("p", event.text || event.kind || "", "agent-event-text"));
+    return item;
+  });
+  replaceAgentFeed($("agent-journal"), journalSignature, journalEntries, "No journal events reported.");
+
+  const feed = character.llm && typeof character.llm === "object" ? character.llm : {};
+  const recent = Array.isArray(feed.recent) ? feed.recent : [];
+  const calls = [...recent, ...(feed.active ? [feed.active] : [])];
+  const llmSignature = JSON.stringify(calls);
+  $("agent-llm-state").textContent = feed.active
+    ? "streaming"
+    : calls.length
+      ? (calls[calls.length - 1].status || "idle")
+      : "idle";
+  const llmEntries = calls.map(call => {
+    const status = call.status || "streaming";
+    const card = node("article", undefined, `agent-llm-call status-${status}`);
+    const head = node("div", undefined, "agent-llm-head");
+    head.append(
+      node("strong", call.model || "LLM"),
+      node("span", `${call.kind || "call"} · ${status}`, `badge agent-llm-status ${status}`),
+    );
+    const facts = [formatClock(call.started_at || call.updated_at)];
+    if (Number(call.duration_seconds) > 0) facts.push(`${Number(call.duration_seconds).toFixed(2)}s`);
+    if (call.prompt_tokens || call.completion_tokens) {
+      facts.push(`${call.prompt_tokens || 0} in / ${call.completion_tokens || 0} out`);
+    }
+    card.append(head, node("div", facts.join(" · "), "agent-llm-meta"));
+    const input = call.input || "No input captured";
+    const output = call.text || (status === "streaming" ? "Waiting for model output…" : "No output");
+    for (const [label, text, className] of [
+      ["Input", input, "agent-llm-input"],
+      ["Output", output, "agent-llm-text"],
+    ]) {
+      const block = node("div", undefined, "agent-llm-block");
+      block.append(node("span", label, "agent-llm-label"), node("pre", text, className));
+      card.append(block);
+    }
+    if (call.error) card.append(node("p", call.error, "error agent-llm-error"));
+    return card;
+  });
+  replaceAgentFeed($("agent-llm"), llmSignature, llmEntries, "No LLM calls reported.");
+}
 function select(character) {
   selected = character.guid;
   viewerError = null;
   inventorySignature = null;
+  gearSignature = null;
   hideItemTooltip();
   $("inspector").hidden = false;
   $("detail").replaceChildren(node("h2", character.name), node("p", "Loading observations…", "hint"));
@@ -92,7 +219,9 @@ function select(character) {
   $("inventory-panel").replaceChildren();
   $("inventory-panel").hidden = true;
   $("quests").replaceChildren();
+  clearAgentPane();
   setTab(activeTab, { interactive: false });
+  renderCharacterList();
   zoneMap.clear();
   zoneMap.show("Loading zone map…");
   $("search").value = "";
@@ -111,6 +240,7 @@ function select(character) {
 function deselect() {
   selected = null;
   inventorySignature = null;
+  gearSignature = null;
   hideItemTooltip();
   $("inspector").hidden = true;
   $("detail").replaceChildren();
@@ -118,6 +248,8 @@ function deselect() {
   $("inventory-panel").replaceChildren();
   $("inventory-panel").hidden = true;
   $("quests").replaceChildren();
+  clearAgentPane();
+  renderCharacterList();
   zoneMap.clear();
   renderMap();
 }
@@ -406,6 +538,17 @@ function renderCharacterPane(character) {
     { length: EQUIPMENT_LABELS.length },
     (_, index) => inventory?.equipment?.[index] || null,
   );
+  const metrics = characterMetrics(character);
+  const signature = JSON.stringify([
+    character.guid, character.level, character.class, character.race, Boolean(inventory),
+    equipment.map(item => item && [item, items[String(item.entry)]]),
+  ]);
+  if (gearSignature === signature) {
+    panel.firstElementChild.replaceWith(metrics);
+    return;
+  }
+  gearSignature = signature;
+  if (tooltipAnchor && panel.contains(tooltipAnchor)) hideItemTooltip();
   const equipped = equipment.filter(Boolean).length;
   const sheet = node("article", undefined, "character-sheet");
   const heading = node("div", undefined, "row character-sheet-heading");
@@ -441,7 +584,7 @@ function renderCharacterPane(character) {
       "hint",
     ),
   );
-  panel.replaceChildren(characterMetrics(character), sheet);
+  panel.replaceChildren(metrics, sheet);
 }
 
 function setTab(name, { interactive = true } = {}) {
@@ -678,6 +821,7 @@ function detail(character) {
   );
   if (viewerError) fragment.append(node("p", viewerError, "viewer-error"));
   $("detail").replaceChildren(fragment);
+  renderAgentPane(character);
   renderCharacterPane(character);
   renderInventory(character);
   zoneMap.update(character);
@@ -759,6 +903,7 @@ async function poll() {
       characters = await get("/api/characters");
       await refreshViewerStatus();
       if (selected && !characters.some(c => c.guid === selected)) deselect();
+      renderCharacterList();
       search();
       if (!$("group").hidden) renderGroup();
       renderMap();
@@ -770,6 +915,7 @@ async function poll() {
     $("connection").textContent = "Disconnected · retrying";
     $("connection").className = "error";
     characters = characters.map(c => ({ ...c, stale: true }));
+    renderCharacterList();
     renderMap();
   } finally { setTimeout(poll, Math.max(100, 1000 - (performance.now() - started))); }
 }

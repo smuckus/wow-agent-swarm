@@ -198,6 +198,17 @@ and read them through `library.describe(ref)`. Effects are immutable revision
 metadata. Catalogs created before this field get empty effect lists, and a
 new revision can declare its effects alongside updated code or defaults.
 
+The same catalog is planner-facing discovery metadata. A revision can include a
+short description, an input schema and search tags. `library.card(ref)` returns
+the exact revision plus outcome metrics; `library.latest(name)` returns the
+newest revision; `library.list_skills()` and `library.find_skills(query)`
+return compact cards for the latest revision of each skill. The planner context
+shows a bounded set of these cards and accepts a `SkillRef` plus validated
+inputs. It can issue `describe_skill` to request the full schema and defaults
+before acting. The scheduler's player-action whitelist remains separate from
+this catalog: trusted local skills call those actions through
+`SkillContext.action`.
+
 `library.metrics(ref)` counts outcomes for the exact saved revision.
 `library.history(ref)` returns recent records with attempt IDs, reasons, and
 durations. A started attempt that returns `done` counts as a success. A

@@ -143,6 +143,56 @@ def _strip_quest_details(quests: list[dict]) -> list[dict]:
     ]
 
 
+def _clip_tail(text: object, limit: int) -> str:
+    value = text if isinstance(text, str) else ""
+    return value if len(value) <= limit else value[-limit:]
+
+
+def _clip_middle(text: object, limit: int) -> str:
+    value = text if isinstance(text, str) else ""
+    if len(value) <= limit:
+        return value
+    head = max(1, limit * 2 // 3)
+    tail = max(1, limit - head - 1)
+    return value[:head] + "…" + value[-tail:]
+
+
+def _compact_journal(events: list[dict], *, limit: int, text_limit: int) -> list[dict]:
+    return [
+        {**event, "text": _clip_tail(event.get("text"), text_limit)}
+        for event in events[-limit:]
+        if isinstance(event, dict)
+    ]
+
+
+def _compact_llm(
+    llm: dict,
+    *,
+    active_text: int,
+    recent_limit: int,
+    recent_text: int,
+    input_limit: int,
+) -> dict:
+    def call(value, text_limit: int) -> dict | None:
+        if not isinstance(value, dict):
+            return None
+        result = {**value, "text": _clip_tail(value.get("text"), text_limit)}
+        if isinstance(value.get("input"), str):
+            result["input"] = _clip_middle(value["input"], input_limit)
+        return result
+
+    recent = llm.get("recent")
+    selected = recent[-recent_limit:] if isinstance(recent, list) and recent_limit > 0 else []
+    return {
+        "active": call(llm.get("active"), active_text),
+        "recent": [
+            clipped
+            for item in selected
+            if isinstance(item, dict) and (clipped := call(item, recent_text)) is not None
+        ],
+    }
+
+
 async def publish(url: str, report: dict) -> None:
     """One bounded HTTP exchange. No report queue, retries, or lingering writes."""
     endpoint = urlsplit(url)
@@ -156,11 +206,47 @@ async def publish(url: str, report: dict) -> None:
     if len(body) > 32768 and isinstance(outgoing.get("quests"), list):
         outgoing["quests"] = _compact_quests(outgoing["quests"])
         body = _encode(outgoing)
+    if len(body) > 32768 and isinstance(outgoing.get("journal"), list):
+        outgoing["journal"] = _compact_journal(outgoing["journal"], limit=20, text_limit=120)
+        body = _encode(outgoing)
+    if len(body) > 32768 and isinstance(outgoing.get("llm"), dict):
+        outgoing["llm"] = _compact_llm(
+            outgoing["llm"],
+            active_text=1600,
+            recent_limit=3,
+            recent_text=700,
+            input_limit=1200,
+        )
+        body = _encode(outgoing)
     if len(body) > 32768 and outgoing.get("inventory") is not None:
         outgoing["inventory"] = None
         body = _encode(outgoing)
     if len(body) > 32768 and isinstance(outgoing.get("quests"), list):
         outgoing["quests"] = _strip_quest_details(outgoing["quests"])
+        body = _encode(outgoing)
+    if len(body) > 32768 and isinstance(outgoing.get("journal"), list):
+        outgoing["journal"] = _compact_journal(outgoing["journal"], limit=10, text_limit=80)
+        body = _encode(outgoing)
+    if len(body) > 32768 and isinstance(outgoing.get("llm"), dict):
+        outgoing["llm"] = _compact_llm(
+            outgoing["llm"],
+            active_text=600,
+            recent_limit=1,
+            recent_text=300,
+            input_limit=400,
+        )
+        body = _encode(outgoing)
+    if len(body) > 32768 and isinstance(outgoing.get("journal"), list):
+        outgoing["journal"] = None
+        body = _encode(outgoing)
+    if len(body) > 32768 and isinstance(outgoing.get("llm"), dict):
+        outgoing["llm"] = _compact_llm(
+            outgoing["llm"],
+            active_text=200,
+            recent_limit=0,
+            recent_text=0,
+            input_limit=200,
+        )
         body = _encode(outgoing)
     if len(body) > 32768:
         raise ValueError("telemetry report exceeds 32 KiB")

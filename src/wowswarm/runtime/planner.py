@@ -14,6 +14,8 @@ from wowswarm.client.events import ObservationEvent, ObservationGap, Observation
 from wowswarm.inference import InferenceError, InferenceUnavailable, ModelBackend, ModelReply
 from wowswarm.player import PlayerAPI
 
+from .telemetry import AgentTelemetry
+
 
 @dataclass(frozen=True, slots=True)
 class WakeupCause:
@@ -64,6 +66,7 @@ class PlannerWakeups:
         retry_after: float = 30.0,
         max_causes: int = 16,
         max_pending_observations: int = 256,
+        telemetry: AgentTelemetry | None = None,
     ) -> None:
         timings = (coalesce_for, min_interval, retry_after)
         if any(not math.isfinite(value) or value < 0 for value in timings) or retry_after == 0:
@@ -73,7 +76,7 @@ class PlannerWakeups:
         self._kinds = tuple(observation_kinds)
         if self._kinds and player is None:
             raise ValueError("a player is required for observation wakeups")
-        self._backend = backend
+        self._backend = telemetry.wrap_backend(backend, kind="planner") if telemetry else backend
         self._messages = messages
         self._on_reply = on_reply
         self._player = player

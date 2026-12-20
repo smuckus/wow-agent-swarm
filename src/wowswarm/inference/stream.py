@@ -12,12 +12,40 @@ from wowswarm.inference.backend import ModelBackend, ModelReply
 
 MAX_ACTIVE_TEXT = 6000
 MAX_RECENT_TEXT = 2500
+MAX_ACTIVE_INPUT = 3000
+MAX_RECENT_INPUT = 1800
 MAX_RECENT_CALLS = 4
 STREAM_UPDATE_INTERVAL_S = 0.1
 
 
 def _clip_tail(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[-limit:]
+
+
+def _clip_middle(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    head = max(1, limit * 2 // 3)
+    tail = max(1, limit - head - 1)
+    return text[:head] + "…" + text[-tail:]
+
+
+def _input_text(messages: list[dict]) -> str:
+    for message in reversed(messages):
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        content = message.get("content", "")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            return "".join(
+                str(part.get("text", ""))
+                for part in content
+                if isinstance(part, dict) and part.get("type") == "text"
+            )
+        if content is not None:
+            return str(content)
+    return ""
 
 
 def _uint(value) -> int:
@@ -86,6 +114,7 @@ class InferenceStreamBackend:
                 :80
             ],
             "status": status,
+            "input": _clip_middle(str(active.get("input") or ""), MAX_RECENT_INPUT),
             "text": _clip_tail(text, MAX_RECENT_TEXT),
             "duration_seconds": round(max(0.0, time.monotonic() - started), 2),
             "prompt_tokens": _uint(usage.get("prompt_tokens")),
@@ -115,6 +144,7 @@ class InferenceStreamBackend:
             "kind": self.kind,
             "model": self._model(),
             "status": "streaming",
+            "input": _clip_middle(_input_text(messages), MAX_ACTIVE_INPUT),
             "text": "",
             "duration_seconds": 0.0,
             "prompt_tokens": 0,

@@ -31,12 +31,33 @@ VIEWER_TIMEOUT = 2.0
 MAX_INVENTORY_ITEMS = 320
 MAX_INVENTORY_SLOTS = 64
 MAX_INVENTORY_BAGS = 5
+MAX_JOURNAL_EVENTS = 50
+MAX_JOURNAL_TEXT = 240
+MAX_LLM_INPUT = 4000
+MAX_LLM_TEXT = 6000
+MAX_LLM_RECENT = 4
 EQUIPMENT_SLOT_COUNT = 19
 STALE_AFTER = 5
 EXPIRE_AFTER = 120
 ITEM_QUALITIES = frozenset(
     {"", "poor", "normal", "uncommon", "rare", "epic", "legendary", "artifact"}
 )
+LLM_CALL_KEYS = {
+    "id",
+    "kind",
+    "model",
+    "status",
+    "input",
+    "text",
+    "duration_seconds",
+    "prompt_tokens",
+    "completion_tokens",
+    "finish_reason",
+    "error",
+    "started_at",
+    "updated_at",
+}
+LLM_REQUIRED_KEYS = LLM_CALL_KEYS - {"input"}
 
 
 def _valid_icon_filename(value) -> bool:
@@ -144,6 +165,83 @@ def validate_inventory(value) -> dict | None:
             }
         )
     return {"items": items, "equipment": normalized_equipment, "bags": normalized_bags}
+
+
+def validate_journal(value) -> list[dict] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(value) > MAX_JOURNAL_EVENTS:
+        raise ValueError("invalid journal stream")
+    normalized = []
+    for event in value:
+        if not isinstance(event, dict) or set(event) != {"seq", "t", "kind", "text"}:
+            raise ValueError("invalid journal event")
+        sequence = event["seq"]
+        observed = event["t"]
+        kind = event["kind"]
+        text = event["text"]
+        if type(sequence) is not int or not 0 < sequence < 2**64:
+            raise ValueError("invalid journal sequence")
+        if type(observed) not in (int, float) or not math.isfinite(observed) or observed < 0:
+            raise ValueError("invalid journal timestamp")
+        if not isinstance(kind, str) or not 1 <= len(kind) <= 48:
+            raise ValueError("invalid journal kind")
+        if not isinstance(text, str) or len(text) > MAX_JOURNAL_TEXT:
+            raise ValueError("invalid journal text")
+        normalized.append({"seq": sequence, "t": float(observed), "kind": kind, "text": text})
+    return normalized
+
+
+def _validate_llm_call(value) -> dict | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict) or not LLM_REQUIRED_KEYS <= set(value) <= LLM_CALL_KEYS:
+        raise ValueError("invalid LLM call")
+    if type(value["id"]) is not int or not 0 < value["id"] < 2**32:
+        raise ValueError("invalid LLM call ID")
+    if not isinstance(value["kind"], str) or not 1 <= len(value["kind"]) <= 32:
+        raise ValueError("invalid LLM call kind")
+    if not isinstance(value["model"], str) or len(value["model"]) > 80:
+        raise ValueError("invalid LLM model")
+    if value["status"] not in ("streaming", "completed", "error"):
+        raise ValueError("invalid LLM status")
+    input_text = value.get("input", "")
+    if not isinstance(input_text, str) or len(input_text) > MAX_LLM_INPUT:
+        raise ValueError("invalid LLM input")
+    if not isinstance(value["text"], str) or len(value["text"]) > MAX_LLM_TEXT:
+        raise ValueError("invalid LLM text")
+    duration = value["duration_seconds"]
+    if type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0:
+        raise ValueError("invalid LLM duration")
+    for key in ("prompt_tokens", "completion_tokens"):
+        if type(value[key]) is not int or not 0 <= value[key] < 2**32:
+            raise ValueError(f"invalid LLM {key}")
+    if not isinstance(value["finish_reason"], str) or len(value["finish_reason"]) > 32:
+        raise ValueError("invalid LLM finish reason")
+    if not isinstance(value["error"], str) or len(value["error"]) > 300:
+        raise ValueError("invalid LLM error")
+    for key in ("started_at", "updated_at"):
+        observed = value[key]
+        if type(observed) not in (int, float) or not math.isfinite(observed) or observed < 0:
+            raise ValueError(f"invalid LLM {key}")
+    return {**value, "input": input_text, "duration_seconds": float(duration)}
+
+
+def validate_llm(value) -> dict | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {"active", "recent"}:
+        raise ValueError("invalid LLM feed")
+    active = value["active"]
+    recent = value["recent"]
+    if active is not None and not isinstance(active, dict):
+        raise ValueError("invalid active LLM call")
+    if not isinstance(recent, list) or len(recent) > MAX_LLM_RECENT:
+        raise ValueError("invalid recent LLM calls")
+    return {
+        "active": _validate_llm_call(active),
+        "recent": [_validate_llm_call(call) for call in recent],
+    }
 
 
 def validate(report: object) -> dict:
@@ -255,6 +353,8 @@ def validate(report: object) -> dict:
         "stats": stats,
         "quests": normalized_quests,
         "inventory": validate_inventory(report.get("inventory")),
+        "journal": validate_journal(report.get("journal")),
+        "llm": validate_llm(report.get("llm")),
     }
     return data
 
@@ -290,7 +390,13 @@ class Store:
             row = data | {"age_seconds": age, "stale": age >= STALE_AFTER, "received_at": received}
             if guid is not None:
                 return row
-            rows.append({k: v for k, v in row.items() if k not in ("quests", "stats", "inventory")})
+            rows.append(
+                {
+                    k: v
+                    for k, v in row.items()
+                    if k not in ("quests", "stats", "inventory", "journal", "llm")
+                }
+            )
         return None if guid is not None else sorted(rows, key=lambda r: r["name"].lower())
 
 

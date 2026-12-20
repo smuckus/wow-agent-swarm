@@ -186,27 +186,45 @@ class GameplayMixin:
         self.conn.send(packets.MSG_CORPSE_QUERY, b"")
         self.journal.record("corpse_query_requested")
 
+    def _reclaim_delay(self) -> dict | None:
+        remaining = self.corpse_reclaim_ready_at - time.monotonic()
+        if remaining <= 0:
+            return None
+        return {"result": "delayed", "retry_after": math.ceil(remaining * 10) / 10}
+
     async def reclaim_corpse(self) -> dict:
         async with self._actions:
             if not self.dead:
                 return {"result": "alive"}
             if self.conn is None or self.guid is None:
                 return self._failure("reclaim_corpse", "not_connected")
-            remaining = self.corpse_reclaim_ready_at - time.monotonic()
-            if remaining > 35.0:
-                return {"result": "delayed", "retry_after": round(remaining, 1)}
-            if remaining > 0.0:
-                await asyncio.sleep(remaining + 0.05)
+            delay = self._reclaim_delay()
+            if delay is not None:
+                if delay["retry_after"] > 35.0:
+                    return delay
+                await asyncio.sleep(delay["retry_after"] + 0.05)
+                if self.me is not None and not self.dead:
+                    return {"result": "alive"}
+                if delay := self._reclaim_delay():
+                    return delay
+            if self.conn is None or self.closed.is_set():
+                return self._failure("reclaim_corpse", "not_connected")
             self.conn.send(packets.CMSG_RECLAIM_CORPSE, packets.guid_body(self.guid))
             await self.conn.drain()
             self.journal.record("corpse_reclaim_requested")
-            if await self.wait_until(
-                lambda: self.me is not None and self.me.fields.get(F.UNIT_HEALTH, 1) > 0,
+            await self.wait_until(
+                lambda: (
+                    (self.me is not None and not self.dead)
+                    or self.corpse_reclaim_ready_at > time.monotonic()
+                ),
                 timeout=5.0,
-            ):
+            )
+            if self.me is not None and not self.dead:
                 self.journal.record("resurrected", source="corpse")
                 self.corpse_reclaim_ready_at = 0.0
                 return {"result": "resurrected", "source": "corpse"}
+            if delay := self._reclaim_delay():
+                return delay
             return self._failure("reclaim_corpse", "not_resurrected")
 
     async def spirit_heal(self, guid: int) -> dict:
@@ -333,6 +351,7 @@ class GameplayMixin:
             obj = self.objects.get(guid)
             if obj is None:
                 return self._failure("loot", "not_visible")
+            opening_spell = None
             if obj.kind == "gameobject":
                 if obj.gameobject_type != 3:
                     return self._failure(
@@ -369,11 +388,13 @@ class GameplayMixin:
                     and p.message.guid == guid
                     or (
                         p.name == "SMSG_CAST_RESULT"
+                        and opening_spell is not None
                         and p.message.spell == opening_spell
                         and p.message.result != wm.SimpleSpellCastResult.SUCCESS
                     )
                     or (
                         p.name == "SMSG_SPELL_FAILURE"
+                        and opening_spell is not None
                         and p.message.guid == self.guid
                         and p.message.spell == opening_spell
                     )

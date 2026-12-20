@@ -248,6 +248,69 @@ def test_publish_compacts_oversized_inventory_metadata_within_the_32_kib_bound()
     asyncio.run(scenario())
 
 
+def test_publish_keeps_runtime_journal_and_llm_feed_within_the_32_kib_bound():
+    async def scenario():
+        captured = []
+
+        async def capture(reader, writer):
+            head = await reader.readuntil(b"\r\n\r\n")
+            length = next(
+                int(line.split(b":", 1)[1])
+                for line in head.split(b"\r\n")
+                if line.lower().startswith(b"content-length:")
+            )
+            captured.append(await reader.readexactly(length))
+            writer.write(b"HTTP/1.1 204 No Content\r\n\r\n")
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        def call(call_id, status, text):
+            return {
+                "id": call_id,
+                "kind": "planner",
+                "model": "qwen2.5:14b",
+                "status": status,
+                "input": "p" * 4000,
+                "text": text,
+                "duration_seconds": 1.0,
+                "prompt_tokens": 100,
+                "completion_tokens": 50,
+                "finish_reason": "stop",
+                "error": "",
+                "started_at": 100.0,
+                "updated_at": 101.0,
+            }
+
+        server = await asyncio.start_server(capture, "127.0.0.1", 0)
+        async with server:
+            url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+            report = snapshot(reporting_client())
+            report["journal"] = [
+                {"seq": index, "t": float(index), "kind": "chat", "text": "j" * 240}
+                for index in range(1, 51)
+            ]
+            report["llm"] = {
+                "active": call(5, "streaming", "a" * 6000),
+                "recent": [call(index, "completed", "b" * 3000) for index in range(1, 5)],
+            }
+            assert len(json.dumps(report, separators=(",", ":")).encode()) > 32768
+
+            await publish(url, report)
+
+        body = json.loads(captured[0])
+        assert len(captured[0]) <= 32768
+        assert len(body["journal"]) == 20
+        assert all(len(event["text"]) <= 120 for event in body["journal"])
+        assert 0 < len(body["llm"]["active"]["text"]) <= 6000
+        assert 0 < len(body["llm"]["active"]["input"]) <= 1200
+        assert 0 < len(body["llm"]["recent"]) <= 4
+        assert all(len(call["text"]) <= 3000 for call in body["llm"]["recent"])
+        assert all(len(call["input"]) <= 1200 for call in body["llm"]["recent"])
+
+    asyncio.run(scenario())
+
+
 def test_client_report_reaches_real_http_handler_and_close_cancels_reporting():
     async def scenario():
         app = Dashboard()

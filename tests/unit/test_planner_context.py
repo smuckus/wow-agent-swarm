@@ -14,6 +14,7 @@ from wowswarm.runtime import (
     PlannerContextError,
     PlannerWakeup,
     PlannerWakeups,
+    SkillLibrary,
     SkillRef,
     WakeupCause,
     WorkPlan,
@@ -208,3 +209,144 @@ def test_wakeup_passes_completion_cap_and_rejects_an_overbudget_backend():
         assert "201 prompt_tokens, budget 200" in coordinator.trace[-1]["reason"]
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=2))
+
+
+def test_planner_context_includes_the_searched_skill_catalog(tmp_path, chat_tokenizer):
+    _, count = chat_tokenizer
+    journal = Journal()
+    player = PlayerAPI(SimpleNamespace(journal=journal))
+    player.snapshot = lambda: {
+        "journal_id": journal.id,
+        "event_sequence": journal.sequence,
+        "state_version": journal.state_version,
+        "character": {"guid": GUID, "name": "Observer", "level": 1},
+        "nearby": [],
+        "quests": {},
+        "quest_log": {},
+        "dialog": None,
+        "party": None,
+        "equipment": [],
+        "inventory": [],
+    }
+    library = SkillLibrary(tmp_path / "skills.sqlite", {"v1": lambda _: None, "v2": lambda _: None})
+    library.save(
+        SkillRef("talk", "1"),
+        "v1",
+        description="Open dialogue with an NPC.",
+        input_schema={"target": {"type": "string", "required": True}},
+        tags=("social",),
+    )
+    revised = SkillRef("kick", "2")
+    library.save(
+        revised,
+        "v2",
+        description="Kick a remembered melee target.",
+        input_schema={"target": {"type": "string", "required": True}},
+        expected_effects=("enemy interrupted",),
+        tags=("combat", "interrupt"),
+    )
+    library.record_outcome(revised, "attempt", "success", reason=None, duration_seconds=0.1)
+    store = WorkPlanStore(tmp_path / "plan.sqlite")
+    store.install(
+        GUID,
+        WorkPlan(
+            "Interrupt a dangerous melee attacker",
+            (WorkStep("interrupt", revised, "observe"),),
+        ),
+    )
+
+    prompt = asyncio.run(
+        PlannerContext(
+            player,
+            store,
+            count,
+            skills=library,
+            skill_limit=2,
+            skill_query="melee attack",
+        )(PlannerWakeup(1, 1, (WakeupCause("step_ready"),)))
+    )
+    context = json.loads(prompt.messages[1]["content"])
+    cards = context["available_skills"]
+    assert [item["name"] for item in cards] == ["kick", "talk"]
+    card = cards[0]
+    assert card["name"] == "kick"
+    assert card["revision"] == "2"
+    assert card["description"] == "Kick a remembered melee target."
+    assert card["inputs"]["target"]["required"] is True
+    assert card["expected_effects"] == ["enemy interrupted"]
+    assert card["metrics"]["successes"] == 1
+
+
+def test_planner_context_hides_internal_step_bindings(tmp_path, chat_tokenizer):
+    _, count = chat_tokenizer
+    journal = Journal()
+    player = PlayerAPI(SimpleNamespace(journal=journal))
+    player.snapshot = lambda: {
+        "journal_id": journal.id,
+        "event_sequence": journal.sequence,
+        "state_version": journal.state_version,
+        "character": {"guid": GUID, "name": "Observer", "level": 1},
+        "nearby": [],
+        "quests": {},
+        "quest_log": {},
+    }
+    store = WorkPlanStore(tmp_path / "plan.sqlite")
+    store.install(
+        GUID,
+        WorkPlan(
+            "Explore",
+            (
+                WorkStep(
+                    "internal-step-id",
+                    SkillRef("goto", "3"),
+                    "observe",
+                    {"target": "Mindless Zombie", "_step": "internal-step-id"},
+                ),
+            ),
+        ),
+    )
+
+    prompt = asyncio.run(
+        PlannerContext(player, store, count)(PlannerWakeup(1, 1, (WakeupCause("step_ready"),)))
+    )
+    context = json.loads(prompt.messages[1]["content"])
+    assert context["plan"]["step"]["inputs"] == {"target": "Mindless Zombie"}
+    assert "_step" not in prompt.messages[1]["content"]
+
+
+def test_catalog_details_yield_to_quest_observations_under_budget(tmp_path):
+    journal = Journal()
+    player = PlayerAPI(SimpleNamespace(journal=journal))
+    player.snapshot = lambda: {
+        "journal_id": journal.id,
+        "event_sequence": journal.sequence,
+        "state_version": journal.state_version,
+        "character": {"guid": GUID, "name": "Observer"},
+        "nearby": [],
+    }
+    library = SkillLibrary(tmp_path / "skills.sqlite", {"impl": lambda _: None})
+    library.save(SkillRef("travel", "1"), "impl", description="Travel to a discovered destination.")
+    library.save(SkillRef("read", "1"), "impl", description="Read the quest details.")
+    quest_text = "Return to the quest giver once the server shows the required items."
+
+    def count(messages):
+        payload = json.loads(messages[1]["content"])
+        cards = payload.get("available_skills", ())
+        task = payload.get("task_observations", {})
+        return 10 + 5 * len(cards) + 15 * sum("inputs" in card for card in cards) + 20 * len(task)
+
+    builder = PlannerContext(
+        player,
+        WorkPlanStore(tmp_path / "plan.sqlite"),
+        count,
+        budget=PlannerBudget(input_tokens=45),
+        skills=library,
+        supplement=lambda _: {"quest_text": quest_text},
+    )
+    prompt = asyncio.run(builder(PlannerWakeup(1, 1, (WakeupCause("step_ready"),))))
+    payload = json.loads(prompt.messages[1]["content"])
+    assert payload["task_observations"]["quest_text"] == quest_text
+    assert payload["available_skills"] == [
+        {"name": "read", "revision": "1"},
+        {"name": "travel", "revision": "1"},
+    ]

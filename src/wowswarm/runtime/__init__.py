@@ -2,7 +2,15 @@
 
 from .context import PlannerBudget, PlannerContext, PlannerContextError
 from .debugger import ReplayReport, SandboxError, SkillDebugger
-from .library import SkillLibrary, SkillMetrics, SkillOutcome, SkillRef, SkillRevision, SkillSource
+from .library import (
+    SkillCard,
+    SkillLibrary,
+    SkillMetrics,
+    SkillOutcome,
+    SkillRef,
+    SkillRevision,
+    SkillSource,
+)
 from .planner import PlannerWakeup, PlannerWakeups, WakeupCause
 from .plans import (
     PlanBusyError,
@@ -14,8 +22,10 @@ from .plans import (
     WorkStep,
 )
 from .scheduler import Reaction, ReactionScheduler, Skill, SkillContext, SkillResult
+from .telemetry import AgentTelemetry
 
 __all__ = [
+    "AgentTelemetry",
     "PlanBusyError",
     "PlanState",
     "PlannerBudget",
@@ -29,6 +39,7 @@ __all__ = [
     "SandboxError",
     "Skill",
     "SkillContext",
+    "SkillCard",
     "SkillDebugger",
     "SkillLibrary",
     "SkillMetrics",

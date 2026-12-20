@@ -11,7 +11,7 @@ from typing import Any
 
 from wowswarm.player import PlayerAPI
 
-from .library import SkillRef
+from .library import SkillCard, SkillLibrary, SkillRef
 from .planner import PlannerPrompt, PlannerWakeup, WakeupCause
 from .plans import PlanState, WorkPlanStore
 
@@ -83,6 +83,11 @@ def _references(value: Any) -> set[str | int]:
     return set()
 
 
+def _public_inputs(inputs: Mapping[str, Any]) -> dict[str, Any]:
+    """Drop runtime-only bindings that a planner must neither see nor echo."""
+    return {key: value for key, value in inputs.items() if key != "_step"}
+
+
 def _cause(cause: WakeupCause, event: dict | None) -> dict:
     result = {
         "kind": _brief(cause.kind),
@@ -111,7 +116,12 @@ class PlannerContext:
         instructions: str = PLANNER_INSTRUCTIONS,
         observation_radius: float | None = None,
         supplement: Callable[[dict], Mapping[str, Any]] | None = None,
+        skills: SkillLibrary | None = None,
+        skill_limit: int = 12,
+        skill_query: str | None = None,
     ) -> None:
+        if type(skill_limit) is not int or skill_limit < 1:
+            raise ValueError("skill_limit must be a positive integer")
         self._player = player
         self._plans = plans
         self._count_tokens = count_tokens
@@ -119,6 +129,9 @@ class PlannerContext:
         self._instructions = instructions
         self._radius = observation_radius
         self._supplement = supplement
+        self._skills = skills
+        self._skill_limit = skill_limit
+        self._skill_query = skill_query
 
     async def __call__(self, wakeup: PlannerWakeup) -> PlannerPrompt:
         state = await asyncio.to_thread(self._plans.load)
@@ -147,7 +160,22 @@ class PlannerContext:
             key=lambda cause: (cause["kind"].startswith("observation:"), not cause.get("event"))
         )
         extra = self._supplement(snapshot) if self._supplement is not None else {}
-        return await asyncio.to_thread(self._assemble, state, snapshot, wakeup, evidence, extra)
+        skill_cards: list[SkillCard] = []
+        if self._skills is not None:
+            query = (
+                self._skill_query
+                if self._skill_query is not None
+                else (state.plan.goal if state is not None else "")
+            )
+            skill_cards = await asyncio.to_thread(
+                self._skills.find_skills,
+                query,
+                limit=self._skill_limit,
+                include_unmatched=True,
+            )
+        return await asyncio.to_thread(
+            self._assemble, state, snapshot, wakeup, evidence, extra, skill_cards
+        )
 
     def _assemble(
         self,
@@ -156,8 +184,10 @@ class PlannerContext:
         wakeup: PlannerWakeup,
         evidence: list[dict],
         extra: Mapping[str, Any],
+        skill_cards: list[SkillCard],
     ) -> PlannerPrompt:
         step = state.current_step if state is not None else None
+        public_inputs = _public_inputs(step.inputs) if step is not None else {}
         plan = None
         if state is not None:
             plan = {
@@ -181,7 +211,7 @@ class PlannerContext:
             "self": _pick(
                 character,
                 "guid name level class health max_health mana energy rage alive in_combat "
-                "target map_id location position money",
+                "target map_id location position money xp next_level_xp",
             ),
             "dialog": _pick(snapshot.get("dialog"), "kind guid quest_id title text"),
             "invitation": _pick((snapshot.get("party") or {}).get("invitation"), "name inviter"),
@@ -235,7 +265,7 @@ class PlannerContext:
 
         if step is not None:
             for key, value in (
-                ("inputs", _brief(step.inputs)),
+                ("inputs", _brief(public_inputs)),
                 ("check", _brief(step.check)),
                 ("fallback", _brief(step.fallback)),
                 (
@@ -253,9 +283,29 @@ class PlannerContext:
                     if not keep():
                         del plan["step"][key]
 
-        refs = _references(_brief(step.inputs)) if step is not None else set()
+        refs = _references(_brief(public_inputs)) if step is not None else set()
         for cause in evidence:
             refs.update(_references(cause.get("event")))
+
+        # A linked fact carries more information than an event kind alone.
+        for cause in evidence[1:]:
+            if cause.get("event") is not None:
+                keep_cause(cause)
+                break
+
+        # Reserve the exact references so the planner can request full metadata
+        # even when observed quest state leaves little room for descriptions.
+        if skill_cards:
+            context["available_skills"] = []
+            for card in skill_cards:
+                context["available_skills"].append(
+                    {"name": card.ref.name, "revision": card.ref.revision}
+                )
+                if not keep():
+                    context["available_skills"].pop()
+                    break
+            if not context["available_skills"]:
+                del context["available_skills"]
 
         def keep_rows(group: str, rows: list[dict | None]) -> None:
             section = observations.setdefault(group, [])
@@ -275,14 +325,23 @@ class PlannerContext:
             if not context["task_observations"]:
                 del context["task_observations"]
 
-        # A linked fact carries more information than an event kind alone.
-        for cause in evidence[1:]:
-            if cause.get("event") is not None:
-                keep_cause(cause)
-                break
         rows = list(self._extra_observations(snapshot, refs))
         for group, items in rows[:-1]:
             keep_rows(group, items)
+        for index, reference in enumerate(context.get("available_skills", ())):
+            card = skill_cards[index]
+            context["available_skills"][index] = {
+                **reference,
+                "description": _brief(card.description, text=220),
+                "inputs": _brief(card.inputs, text=100, depth=3),
+                "expected_effects": _brief(card.expected_effects, text=100),
+                "metrics": card.metrics.as_dict(),
+                **({"defaults": _brief(card.defaults, text=100)} if card.defaults else {}),
+                **({"tags": list(card.tags[:8])} if card.tags else {}),
+            }
+            if not keep():
+                context["available_skills"][index] = reference
+
         for cause in evidence[1:]:
             if cause not in triggers["causes"]:
                 keep_cause(cause)
@@ -328,8 +387,13 @@ class PlannerContext:
             "quests",
             [
                 _pick(
-                    {**quests.get(quest_id, {}), **log.get(quest_id, {}), "quest_id": quest_id},
-                    "quest_id title objectives complete failed counts",
+                    {
+                        **quests.get(quest_id, {}),
+                        **log.get(quest_id, {}),
+                        "quest_id": quest_id,
+                        "accepted": quest_id in log,
+                    },
+                    "quest_id accepted title objectives complete failed counts",
                 )
                 for quest_id in quest_ids[:6]
             ],
@@ -347,5 +411,11 @@ class PlannerContext:
             snapshot.get("inventory", ()),
             key=lambda item: not (item.get("guid") in refs or item.get("entry") in refs),
         )
-        yield "inventory", [_pick(item, "guid entry name count category") for item in inventory[:6]]
+        yield (
+            "inventory",
+            [
+                _pick(item, "guid entry name count category inventory_type")
+                for item in inventory[:6]
+            ],
+        )
         yield "nearby", [_pick(unit, unit_fields) for unit in nearby if not focused(unit)]

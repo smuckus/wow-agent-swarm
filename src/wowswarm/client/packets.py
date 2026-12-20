@@ -124,6 +124,10 @@ MOVEFLAG_HOVER = 0x40000000
 
 HORDE_RACES = {2, 5, 6, 8}  # orc, undead, tauren, troll
 
+TARGET_FLAG_UNIT = 0x0002
+TARGET_FLAG_GAMEOBJECT = 0x0800
+TARGET_FLAG_LOCKED = 0x4000  # TARGET_FLAG_GAMEOBJECT_ITEM in some classic cores
+
 
 def cstring(text: str) -> bytes:
     data = text.encode("utf-8")
@@ -197,10 +201,18 @@ def cast_spell_item(spell: int, item: int) -> bytes:
 
 
 def use_item(
-    bag_index: int, bag_slot: int, spell_index: int = 0, target: int | None = None
+    bag_index: int,
+    bag_slot: int,
+    spell_index: int = 0,
+    target: int | None = None,
+    *,
+    target_flags: int | None = None,
 ) -> bytes:
-    # Vanilla has no cast counter. Unit targets use a packed GUID and a u16 mask.
-    return struct.pack("<BBBH", bag_index, bag_slot, spell_index, 0 if target is None else 2) + (
+    # Vanilla has no cast counter. Targets use a packed GUID and a u16 mask.
+    flags = 0
+    if target is not None:
+        flags = TARGET_FLAG_UNIT if target_flags is None else target_flags
+    return struct.pack("<BBBH", bag_index, bag_slot, spell_index, flags) + (
         b"" if target is None else pack_guid(target)
     )
 

@@ -157,6 +157,7 @@ class ItemQueryResponse:
     display_id: int | None = None
     quality: int | None = None
     sell_price: int | None = None
+    inventory_type: int | None = None
     item_level: int | None = None
     required_level: int | None = None
     container_slots: int | None = None
@@ -202,6 +203,7 @@ class ItemQueryResponse:
             display_id=fields[0],
             quality=fields[1],
             sell_price=fields[4],
+            inventory_type=fields[5],
             item_level=fields[8],
             required_level=fields[9],
             container_slots=fields[19],
@@ -364,6 +366,7 @@ class ItemMixin:
             "subtype": subtype,
             "display_id": _unsigned(m.display_id),
             "sell_price": _unsigned(getattr(m, "sell_price", 0)),
+            "inventory_type": _unsigned(getattr(m, "inventory_type", 0)),
             "item_level": _unsigned(m.item_level),
             "required_level": _unsigned(m.required_level),
             "container_slots": min(_unsigned(m.container_slots), MAX_BAG_SLOTS),
@@ -396,6 +399,11 @@ class ItemMixin:
             "display_id": int(info.get("display_id", 0)),
             "item_level": int(info.get("item_level", 0)),
             "required_level": int(info.get("required_level", 0)),
+            **(
+                {"inventory_type": info["inventory_type"]}
+                if player_details and info.get("inventory_type")
+                else {}
+            ),
             **{
                 key: info[key]
                 for key in ("stat_bonuses", "damage", "resistances", "item_spells")
@@ -538,7 +546,7 @@ class ItemMixin:
         )
 
     async def use_item(self, item: int, target: int | None = None, spell_index: int = 0) -> dict:
-        """Use an observed inventory item, optionally on a visible unit.
+        """Use an observed inventory item, optionally on a visible unit or gameobject.
 
         Waits until the server starts/launches the item spell or gives a concrete
         inventory or spell failure. Item charges and stacks change through normal
@@ -558,19 +566,23 @@ class ItemMixin:
                     item=guid_text(item),
                     spell_index=spell_index,
                 )
-            if target is not None and not self._visible_unit(target):
-                return self._failure(
-                    "use_item",
-                    "not_visible",
-                    item=guid_text(item),
-                    target=guid_text(target),
-                )
+            target_flags = None
+            if target is not None:
+                observed = self.objects.get(target)
+                if observed is not None and observed.kind == "gameobject":
+                    target_flags = packets.TARGET_FLAG_GAMEOBJECT | packets.TARGET_FLAG_LOCKED
+                elif not self._visible_unit(target):
+                    return self._failure(
+                        "use_item", "not_visible", item=guid_text(item), target=guid_text(target)
+                    )
 
             bag_index, bag_slot = position
             p = await self._game_request(
                 "use_item",
                 packets.CMSG_USE_ITEM,
-                packets.use_item(bag_index, bag_slot, spell_index, target),
+                packets.use_item(
+                    bag_index, bag_slot, spell_index, target, target_flags=target_flags
+                ),
                 lambda p: (
                     (
                         p.name == "SMSG_INVENTORY_CHANGE_FAILURE"
