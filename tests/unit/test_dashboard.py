@@ -121,6 +121,7 @@ def runtime_llm():
                 "kind": "planner",
                 "model": "qwen2.5:14b",
                 "status": "completed",
+                "input": "goal and observations",
                 "text": '{"action":"accept","quest":790,"reason":"take the offer"}',
                 "duration_seconds": 1.25,
                 "prompt_tokens": 821,
@@ -296,6 +297,13 @@ def test_runtime_journal_and_llm_feed_are_validated_and_only_sent_in_detail():
             {
                 "active": None,
                 "recent": [runtime_llm()["recent"][0]] * 5,
+            },
+        ),
+        (
+            "llm",
+            {
+                "active": None,
+                "recent": [{**runtime_llm()["recent"][0], "input": "x" * 4001}],
             },
         ),
     ],

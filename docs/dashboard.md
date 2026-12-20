@@ -69,7 +69,8 @@ the container. JavaScript runs in the viewer's browser.
 Select a character to open a tabbed inspector. The default **Agent** page keeps
 the view intentionally small: it shows the runtime's recent player-visible
 **Journal** and the live **LLM feed**, including the currently streaming call
-and recent completed or failed calls. Other tabs retain the character
+and recent completed or failed calls. Each LLM call shows the bounded input and
+streaming output in separately shaded blocks. Other tabs retain the character
 observation tools: **Character** shows health, resources, experience, active
 quest count and a paper-doll gear pane around a class-colored figure; **Bags**
 shows the backpack and equipped bag grids; **Location** shows the zone map with

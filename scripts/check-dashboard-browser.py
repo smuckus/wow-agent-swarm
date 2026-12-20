@@ -247,6 +247,7 @@ def run_browser(base, bridge_requests):
                     "kind": "planner",
                     "model": "qwen2.5:14b",
                     "status": "streaming",
+                    "input": "planner context for the next step",
                     "text": "Thinking about the next step",
                     "duration_seconds": 0.4,
                     "prompt_tokens": 900,
@@ -262,6 +263,7 @@ def run_browser(base, bridge_requests):
                         "kind": "planner",
                         "model": "qwen2.5:14b",
                         "status": "completed",
+                        "input": "planner context for talking",
                         "text": '{"action":"talk","target":"Hana\'zua","reason":"ask"}',
                         "duration_seconds": 1.2,
                         "prompt_tokens": 800,
@@ -346,6 +348,11 @@ def run_browser(base, bridge_requests):
             expect(page.locator("#agent-journal-count")).to_have_text("2")
             expect(page.locator("#agent-llm .agent-llm-call")).to_have_count(2)
             expect(page.locator("#agent-llm")).to_contain_text("Thinking about the next step")
+            expect(page.locator("#agent-llm .agent-llm-input")).to_have_count(2)
+            expect(page.locator("#agent-llm .agent-llm-text")).to_have_count(2)
+            expect(page.locator("#agent-llm .agent-llm-input").first).to_contain_text(
+                "planner context"
+            )
             expect(page.locator("#agent-llm-state")).to_have_text("streaming")
             page.locator("#tab-button-character").click()
             expect(page.locator("#tab-button-character")).to_have_attribute("aria-selected", "true")

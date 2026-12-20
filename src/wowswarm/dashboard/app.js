@@ -192,8 +192,16 @@ function renderAgentPane(character) {
       facts.push(`${call.prompt_tokens || 0} in / ${call.completion_tokens || 0} out`);
     }
     card.append(head, node("div", facts.join(" · "), "agent-llm-meta"));
-    const text = call.text || (status === "streaming" ? "Waiting for model output…" : "No output");
-    card.append(node("pre", text, "agent-llm-text"));
+    const input = call.input || "No input captured";
+    const output = call.text || (status === "streaming" ? "Waiting for model output…" : "No output");
+    for (const [label, text, className] of [
+      ["Input", input, "agent-llm-input"],
+      ["Output", output, "agent-llm-text"],
+    ]) {
+      const block = node("div", undefined, "agent-llm-block");
+      block.append(node("span", label, "agent-llm-label"), node("pre", text, className));
+      card.append(block);
+    }
     if (call.error) card.append(node("p", call.error, "error agent-llm-error"));
     return card;
   });

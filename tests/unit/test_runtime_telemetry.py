@@ -73,6 +73,7 @@ def test_runtime_backend_streams_model_output_into_llm_feed():
         active = telemetry.llm()["active"]
         assert active["status"] == "streaming"
         assert active["kind"] == "planner"
+        assert active["input"] == "plan"
         assert active["text"] == "hel"
         assert validate_llm(telemetry.llm()) == telemetry.llm()
 
@@ -81,6 +82,7 @@ def test_runtime_backend_streams_model_output_into_llm_feed():
         assert reply.content == "hello"
         llm = telemetry.llm()
         assert llm["active"] is None
+        assert llm["recent"][0]["input"] == "plan"
         assert llm["recent"] == [
             {
                 **llm["recent"][0],
