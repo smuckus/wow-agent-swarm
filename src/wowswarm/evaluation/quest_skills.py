@@ -88,6 +88,24 @@ def _kill_target_phrases(text: str) -> list[tuple[int, str]]:
     return [(int(count), phrase.strip()) for count, phrase in _KILL_PHRASE.findall(text)]
 
 
+def matching_visible(snapshot: dict, name: str, *, alive: bool = True) -> dict | None:
+    """Find the nearest visible unit whose name matches, including plural forms."""
+    exact = visible(snapshot, name, alive=alive)
+    if exact is not None:
+        return exact
+    candidates = set(_singular_candidates(name))
+    matches = [
+        unit
+        for unit in snapshot.get("nearby", ())
+        if isinstance(unit, Mapping)
+        and str(unit.get("name", "")).casefold() in candidates
+        and (alive is None or bool(unit.get("alive", True)) is alive)
+    ]
+    if not matches:
+        return None
+    return min(matches, key=lambda unit: unit.get("distance", float("inf")))
+
+
 def quest_summary(snapshot: dict, observed: Mapping, *, known_names: Mapping | None = None) -> dict:
     """Return quest targets with every observed creature name filled in."""
     summary = quest_target_summary(dict(observed), _creature_names(snapshot))

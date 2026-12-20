@@ -871,6 +871,50 @@ def test_supplement_separates_offered_and_accepted_quests(tmp_path):
     )
     assert partial["next_objective"]["remaining"] == 6
 
+    nearby = [
+        {
+            "guid": "0x10",
+            "name": "Mindless Zombie",
+            "type": "creature",
+            "distance": 2.0,
+            "alive": True,
+            "position": {"x": 2.0, "y": 0.0, "z": 0.0},
+        }
+    ]
+    in_range = baseline._supplement(
+        {
+            **base,
+            "quest_log": {364: {"complete": False, "counts": [2, 0, 0, 0]}},
+            "dialog": None,
+            "nearby": nearby,
+        }
+    )
+    assert in_range["next_objective"]["skill"] == "fight"
+    assert in_range["next_objective"]["inputs"] == {"target": "Mindless Zombie"}
+
+    baseline.sightings = {}
+    plural = baseline._supplement(
+        {
+            **base,
+            "creature_names": {},
+            "quest_log": {364: {"complete": False, "counts": [2, 0, 0, 0]}},
+            "dialog": None,
+            "nearby": nearby,
+        }
+    )
+    assert plural["next_objective"]["skill"] == "fight"
+    assert plural["next_objective"]["inputs"] == {"target": "Mindless Zombie"}
+
+    far = baseline._supplement(
+        {
+            **base,
+            "quest_log": {364: {"complete": False, "counts": [2, 0, 0, 0]}},
+            "dialog": None,
+            "nearby": [{**nearby[0], "distance": 20.0}],
+        }
+    )
+    assert far["next_objective"]["skill"] == "goto"
+
 
 def test_audited_streaming_backend_feeds_runtime_llm_telemetry():
     async def scenario():

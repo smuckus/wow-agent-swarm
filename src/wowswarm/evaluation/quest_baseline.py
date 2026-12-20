@@ -45,6 +45,7 @@ from .quest_skills import (
     RADIUS,
     QuestSkills,
     format_objective_targets,
+    matching_visible,
     objective_requirements_satisfied,
     quest_summary,
 )
@@ -863,8 +864,13 @@ class QuestBaseline:
                     have = int(counts[index]) if index < len(counts) else 0
                     name = target.get("name") or target.get("text_name")
                     if count > have and name:
+                        visible_unit = matching_visible(snapshot, name, alive=True)
+                        in_range = (
+                            visible_unit is not None
+                            and float(visible_unit.get("distance", float("inf"))) <= 4
+                        )
                         next_objective = {
-                            "skill": "goto",
+                            "skill": "fight" if in_range else "goto",
                             "inputs": {"target": name},
                             "quest": quest,
                             "remaining": count - have,
@@ -876,9 +882,18 @@ class QuestBaseline:
             if not kill_targets and targets.get("speak_with_role") == "objective":
                 names = targets.get("speak_with") or []
                 if names:
+                    visible_npc = matching_visible(snapshot, names[0], alive=True)
+                    in_range = (
+                        visible_npc is not None
+                        and float(visible_npc.get("distance", float("inf"))) <= 4
+                    )
                     next_objective = {
-                        "skill": "goto",
-                        "inputs": {"target": names[0]},
+                        "skill": "turn_in" if in_range else "goto",
+                        "inputs": (
+                            {"quest": quest, "target": names[0]}
+                            if in_range
+                            else {"target": names[0]}
+                        ),
                         "quest": quest,
                     }
                     break
