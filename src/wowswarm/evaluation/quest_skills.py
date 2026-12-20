@@ -1768,6 +1768,13 @@ class QuestSkills:
 
     async def loot(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
+        character = snapshot.get("character") or {}
+        if active_attackers(snapshot) or character.get("in_combat"):
+            health = int(character.get("health") or 0)
+            max_health = int(character.get("max_health") or 0)
+            if max_health > 0 and health < max_health * 0.45:
+                return await self._disengage(ctx, snapshot, "attacker")
+            return SkillResult("needs_replan", "in combat; defeat the attacker before looting")
         target = ctx.inputs["target"]
         item = ctx.inputs.get("item")
         target_key = target.casefold()
@@ -2075,7 +2082,7 @@ class QuestSkills:
             max_health = int(character.get("max_health") or 0)
             if character.get("ghost") or not character.get("alive") or health <= 0:
                 return SkillResult("needs_replan", "character died while resting")
-            if character.get("in_combat"):
+            if character.get("in_combat") or active_attackers(snapshot):
                 return await self._disengage(ctx, snapshot, "attacker")
             if max_health <= 0:
                 return SkillResult("needs_replan", "maximum health is not observed")

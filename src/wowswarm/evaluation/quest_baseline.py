@@ -46,6 +46,7 @@ from .quest_skills import (
     HEADINGS,
     RADIUS,
     QuestSkills,
+    active_attackers,
     direction_from_text,
     format_objective_targets,
     likely_source_creatures,
@@ -1605,9 +1606,42 @@ class QuestBaseline:
         defer_hard_quests = bool(available_questgivers) or easy_active_quest
         health = int(character.get("health") or 0)
         max_health = int(character.get("max_health") or 0)
-        if not character.get("in_combat") and max_health > 0 and health < max_health * 0.60:
-            next_objective = {"skill": "rest", "inputs": {}}
         ready_spell = offensive_spell(snapshot)
+        attackers = [
+            unit
+            for unit in active_attackers(snapshot)
+            if isinstance(unit.get("name"), str) and unit["name"].strip()
+        ]
+        if attackers or character.get("in_combat"):
+            if max_health > 0 and health < max_health * 0.45:
+                next_objective = {"skill": "rest", "inputs": {}}
+            elif attackers:
+                attacker = min(
+                    attackers,
+                    key=lambda unit: (
+                        float(unit.get("distance", float("inf"))),
+                        unit["name"].casefold(),
+                    ),
+                )
+                inputs = {"target": attacker["name"].strip()}
+                if ready_spell is not None:
+                    inputs["spell"] = ready_spell
+                next_objective = {
+                    "skill": "fight",
+                    "inputs": inputs,
+                    "reason": f"defend against attacking {attacker['name'].strip()}",
+                }
+            elif (target_name := self._combat_fight_target(snapshot, None)) is not None:
+                inputs = {"target": target_name}
+                if ready_spell is not None:
+                    inputs["spell"] = ready_spell
+                next_objective = {
+                    "skill": "fight",
+                    "inputs": inputs,
+                    "reason": f"fight back against {target_name}",
+                }
+        elif max_health > 0 and health < max_health * 0.60:
+            next_objective = {"skill": "rest", "inputs": {}}
         now = time.monotonic()
         ignored_corpses = getattr(self, "ignored_corpses", {})
         for key, checked_at in list(ignored_corpses.items()):
@@ -2233,6 +2267,12 @@ class QuestBaseline:
         if _objective_matches(action, plan.inputs, objective):
             self._objective_mismatches = 0
             return plan, None
+        if objective.get("skill") == "rest":
+            self._objective_mismatches = 0
+            return (
+                self._objective_decision(objective),
+                "health is low; resting before combat",
+            )
         in_combat = bool((snapshot.get("character") or {}).get("in_combat"))
         if action == "fight" and in_combat:
             requested = plan.inputs.get("target")
@@ -2252,11 +2292,15 @@ class QuestBaseline:
                     "retargeted fight to the active attacker",
                 )
             return plan, None
-        if objective.get("skill") == "rest" and not in_combat:
+        if (
+            objective.get("skill") == "fight"
+            and in_combat
+            and action in {"goto", "loot", "read", "search", "talk", "turn_in", "use"}
+        ):
             self._objective_mismatches = 0
             return (
                 self._objective_decision(objective),
-                "health is low; resting before combat",
+                "an attacker is active; fight back before other actions",
             )
         if objective.get("skill") == "travel":
             self._objective_mismatches = 0

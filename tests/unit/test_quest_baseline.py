@@ -2419,6 +2419,192 @@ def test_objective_guard_rejects_unrelated_navigation_targets():
         assert baseline._enforce_next_objective(snapshot, choice, objective) == (choice, None)
 
 
+def test_active_attacker_takes_priority_over_looting(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline._objective_mismatches = 0
+    baseline.sightings = {}
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    quest = {
+        "quest_level": 5,
+        "title": "Gordo's Task",
+        "objective_text": (
+            "Collect 3 Gloom Weed and deliver them to Junior Apothecary Holland in the "
+            "Brill graveyard."
+        ),
+        "details": "Us need gloom weed. Many weeds around here and near road.",
+        "objectives": [
+            {
+                "creature_id": 0,
+                "kill_count": 0,
+                "required_item_id": 12737,
+                "required_item_count": 3,
+            }
+        ],
+    }
+    weed = {
+        "guid": "0xweed",
+        "name": "Gloom Weed",
+        "type": "gameobject",
+        "entry": 175566,
+        "gameobject_type": 3,
+        "distance": 2.0,
+        "position": {"x": 2.0, "y": 0.0, "z": 0.0},
+    }
+    attacker = {
+        "guid": "0xattacker",
+        "name": "Rotting Dead",
+        "type": "creature",
+        "alive": True,
+        "distance": 4.5,
+        "target": "0x00000000000003B0",
+        "position": {"x": 4.5, "y": 0.0, "z": 0.0},
+    }
+    snapshot = {
+        "character": {
+            "guid": "0x00000000000003B0",
+            "map_id": 0,
+            "level": 5,
+            "xp": 2573,
+            "next_level_xp": 2800,
+            "money": 4,
+            "health": 100,
+            "max_health": 146,
+            "rage": 200,
+            "in_combat": True,
+            "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "location": {"zone": "Tirisfal Glades", "subzone": "Stillwater Pond"},
+        },
+        "nearby": [weed, attacker],
+        "quest_log": {5481: {"complete": False, "counts": [1, 0, 0, 0]}},
+        "quests": {5481: quest},
+        "creature_names": {1525: "Rotting Dead"},
+        "item_names": {12737: "Gloom Weed"},
+        "gameobject_names": {175566: "Gloom Weed"},
+        "equipment": [],
+        "inventory": [{"guid": "0xitem", "entry": 12737, "name": "Gloom Weed", "count": 1}],
+        "spellbook": [
+            {
+                "id": 78,
+                "name": "Heroic Strike",
+                "power_type": "rage",
+                "power_cost": 150,
+                "ready": True,
+            }
+        ],
+        "dialog": None,
+    }
+
+    defended = baseline._supplement(snapshot)
+    assert defended["next_objective"] == {
+        "skill": "fight",
+        "inputs": {"target": "Rotting Dead", "spell": 78},
+        "reason": "defend against attacking Rotting Dead",
+    }
+    loot_plan = PlannerDecision(
+        "skill",
+        SkillRef("loot", BUILTIN_SKILL_REVISION),
+        {"target": "Gloom Weed", "item": 12737},
+        "loot while attacked",
+    )
+    corrected, reason = baseline._enforce_next_objective(
+        snapshot, loot_plan, defended["next_objective"]
+    )
+    assert corrected.skill == SkillRef("fight", BUILTIN_SKILL_REVISION)
+    assert corrected.inputs == {"target": "Rotting Dead", "spell": 78}
+    assert reason == "an attacker is active; fight back before other actions"
+
+    low_health = {**snapshot, "character": {**snapshot["character"], "health": 52}}
+    retreat = baseline._supplement(low_health)
+    assert retreat["next_objective"] == {"skill": "rest", "inputs": {}}
+    corrected, reason = baseline._enforce_next_objective(
+        low_health, loot_plan, retreat["next_objective"]
+    )
+    assert corrected.skill == SkillRef("rest", BUILTIN_SKILL_REVISION)
+    assert corrected.inputs == {}
+    assert reason == "health is low; resting before combat"
+    fight_plan = PlannerDecision(
+        "skill",
+        SkillRef("fight", BUILTIN_SKILL_REVISION),
+        {"target": "Rotting Dead"},
+        "keep fighting at low health",
+    )
+    corrected, reason = baseline._enforce_next_objective(
+        low_health, fight_plan, retreat["next_objective"]
+    )
+    assert corrected.skill == SkillRef("rest", BUILTIN_SKILL_REVISION)
+    assert reason == "health is low; resting before combat"
+
+
+def test_loot_skill_checks_combat_before_opening():
+    async def scenario():
+        actions = []
+        state = {"in_combat": True}
+        attacker = {
+            "guid": "0xattacker",
+            "name": "Rotting Dead",
+            "type": "creature",
+            "alive": True,
+            "distance": 3.0,
+            "target": "0x00000000000003B0",
+            "position": {"x": 3.0, "y": 0.0, "z": 0.0},
+        }
+
+        class Context:
+            inputs = {"target": "Gloom Weed", "item": 12737}
+
+            def __init__(self):
+                self.health = 100
+
+            def snapshot(self, **_options):
+                return {
+                    "character": {
+                        "guid": "0x00000000000003B0",
+                        "alive": True,
+                        "in_combat": state["in_combat"],
+                        "health": self.health,
+                        "max_health": 100,
+                        "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+                    },
+                    "nearby": [attacker],
+                }
+
+            async def action(self, name, *args, **kwargs):
+                actions.append((name, args, kwargs))
+                if name == "move_to":
+                    state["in_combat"] = False
+                    attacker["target"] = None
+                    return {"result": "arrived"}
+                if name == "stop_attack":
+                    return {"result": "stopped"}
+                raise AssertionError(f"unexpected action {name}")
+
+        skill = QuestSkills({})
+        healthy = await skill.loot(Context())
+        assert healthy.status == "needs_replan"
+        assert "in combat" in healthy.reason
+        assert actions == []
+
+        state["in_combat"] = True
+        attacker["target"] = "0x00000000000003B0"
+        low = Context()
+        low.health = 20
+        retreated = await skill.loot(low)
+        assert retreated.status == "needs_replan"
+        assert "retreated from attacker" in retreated.reason
+        assert actions[0][0] == "move_to"
+        assert actions[-1][0] == "stop_attack"
+        assert all(name != "loot" for name, _args, _kwargs in actions)
+
+    asyncio.run(scenario())
+
+
 def test_in_combat_fight_retargets_a_gameobject_to_the_living_attacker():
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline._objective_mismatches = 0
