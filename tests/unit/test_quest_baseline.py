@@ -1691,6 +1691,19 @@ def test_gameobject_quest_guides_named_creature_loot_grave_and_turn_in(tmp_path)
     burying = baseline._supplement({**base, "nearby": [grave], "inventory": inventory})
     assert burying["next_objective"]["skill"] == "use"
     assert burying["next_objective"]["inputs"] == {"item": 16333}
+    assert "marla's grave" in baseline.sightings
+
+    remembered = baseline._supplement({**base, "inventory": inventory})
+    assert remembered["next_objective"]["skill"] == "goto"
+    assert remembered["next_objective"]["inputs"] == {"target": "Marla's Grave"}
+
+    baseline.sightings = {
+        "novice elreth": {"position": {"x": 0.0, "y": 100.0, "z": 0.0}, "map_id": 0}
+    }
+    steering = baseline._supplement({**base, "inventory": inventory})
+    assert steering["next_objective"]["skill"] == "scout"
+    assert steering["next_objective"]["inputs"] == {"heading": "W", "yards": 70}
+    assert steering["next_objective"]["target"] == "Marla's Grave"
 
     npc = {
         "guid": "0x20",

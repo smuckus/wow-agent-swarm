@@ -46,6 +46,8 @@ from .quest_skills import (
     RADIUS,
     QuestSkills,
     direction_from_text,
+    direction_to_position,
+    distance_to_position,
     format_objective_targets,
     likely_source_creatures,
     lootable_visible,
@@ -782,6 +784,15 @@ class QuestBaseline:
         questgivers, questgiver_names = [], set()
         map_id = snapshot["character"]["map_id"]
         for unit in snapshot["nearby"]:
+            if unit.get("type") != "gameobject":
+                continue
+            name = unit.get("name")
+            if isinstance(name, str) and name.strip() and unit.get("position"):
+                self.sightings[name.casefold()] = {
+                    "position": unit["position"],
+                    "map_id": map_id,
+                }
+        for unit in snapshot["nearby"]:
             name = unit.get("name")
             if unit["type"] != "creature" or not name:
                 continue
@@ -1092,6 +1103,33 @@ class QuestBaseline:
                                 "target": go_name,
                             }
                         else:
+                            if go_unit is None and go_name.casefold() not in self.sightings:
+                                return_npc = next(
+                                    (
+                                        name
+                                        for name in targets.get("speak_with") or []
+                                        if isinstance(name, str)
+                                        and name.casefold() in self.sightings
+                                    ),
+                                    None,
+                                )
+                                if return_npc is not None:
+                                    sighting = self.sightings.get(return_npc.casefold())
+                                    position = (
+                                        sighting.get("position")
+                                        if isinstance(sighting, Mapping)
+                                        else None
+                                    )
+                                    distance = distance_to_position(snapshot, position)
+                                    heading = direction_to_position(snapshot, position)
+                                    if distance is not None and distance > 60 and heading:
+                                        next_objective = {
+                                            "skill": "scout",
+                                            "inputs": {"heading": heading, "yards": 70},
+                                            "quest": quest,
+                                            "target": go_name,
+                                        }
+                                        break
                             next_objective = {
                                 "skill": "goto",
                                 "inputs": {"target": go_name},

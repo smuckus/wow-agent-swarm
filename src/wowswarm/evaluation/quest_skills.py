@@ -219,6 +219,35 @@ def direction_from_text(text: str) -> str | None:
     return None
 
 
+def distance_to_position(snapshot: dict, position: Mapping | None) -> float | None:
+    current = (snapshot.get("character") or {}).get("position")
+    if not isinstance(current, Mapping) or not isinstance(position, Mapping):
+        return None
+    try:
+        return math.dist(
+            (float(current["x"]), float(current["y"]), float(current["z"])),
+            (float(position["x"]), float(position["y"]), float(position["z"])),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def direction_to_position(snapshot: dict, position: Mapping | None) -> str | None:
+    current = (snapshot.get("character") or {}).get("position")
+    if not isinstance(current, Mapping) or not isinstance(position, Mapping):
+        return None
+    try:
+        dx = float(position["x"]) - float(current["x"])
+        dy = float(position["y"]) - float(current["y"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    angle = math.degrees(math.atan2(dy, dx))
+    return min(
+        HEADINGS,
+        key=lambda heading: abs(((HEADINGS[heading] - angle + 180) % 360) - 180),
+    )
+
+
 _OFFENSIVE_SPELL_HINTS = (
     "arcane missile",
     "arcane explosion",
