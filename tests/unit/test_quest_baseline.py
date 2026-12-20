@@ -505,6 +505,97 @@ def test_goto_keeps_remembered_target_during_step_limited_progress():
     asyncio.run(scenario())
 
 
+def test_goto_routes_long_remembered_target_along_roads():
+    async def scenario():
+        actions = []
+
+        class Context:
+            inputs = {"target": "Mindless Zombie"}
+
+            @staticmethod
+            def supports_action(name):
+                return name == "travel_road_to"
+
+            @staticmethod
+            def snapshot(**_options):
+                return {
+                    "character": {
+                        "alive": True,
+                        "health": 100,
+                        "max_health": 100,
+                        "in_combat": False,
+                        "map_id": 0,
+                        "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+                    },
+                    "nearby": [],
+                }
+
+            async def action(self, name, *args, **kwargs):
+                actions.append((name, args, kwargs))
+                return {"result": "partial", "stopped": "max_yards", "remaining_yards": 80.0}
+
+        sightings = {
+            "mindless zombie": {
+                "position": {"x": 200.0, "y": 0.0, "z": 0.0},
+                "map_id": 0,
+            }
+        }
+        result = await QuestSkills(sightings).goto(Context())
+        assert result.status == "progress"
+        assert len(actions) == 4
+        assert all(
+            name == "travel_road_to" and kwargs["max_yards"] == 20.0
+            for name, _args, kwargs in actions
+        )
+
+    asyncio.run(scenario())
+
+
+def test_goto_falls_back_to_direct_move_when_no_road_route_exists():
+    async def scenario():
+        actions = []
+
+        class Context:
+            inputs = {"target": "Mindless Zombie"}
+
+            @staticmethod
+            def supports_action(name):
+                return name == "travel_road_to"
+
+            @staticmethod
+            def snapshot(**_options):
+                return {
+                    "character": {
+                        "alive": True,
+                        "health": 100,
+                        "max_health": 100,
+                        "in_combat": False,
+                        "map_id": 0,
+                        "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+                    },
+                    "nearby": [],
+                }
+
+            async def action(self, name, *args, **kwargs):
+                actions.append((name, args, kwargs))
+                if name == "travel_road_to":
+                    return {"result": "no_road", "reason": "no_nearby_road"}
+                return {"result": "partial", "stopped": "step_limit", "remaining_yards": 50.0}
+
+        sightings = {
+            "mindless zombie": {
+                "position": {"x": 200.0, "y": 0.0, "z": 0.0},
+                "map_id": 0,
+            }
+        }
+        result = await QuestSkills(sightings).goto(Context())
+        assert result.status == "progress"
+        assert actions[0][0] == "travel_road_to"
+        assert any(name == "move_to" for name, _args, _kwargs in actions)
+
+    asyncio.run(scenario())
+
+
 def test_goto_keeps_a_quest_spawn_sighting_while_the_target_respawns():
     async def scenario():
         moves = []

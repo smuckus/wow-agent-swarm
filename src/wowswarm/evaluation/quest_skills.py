@@ -1,6 +1,7 @@
 """Player-equivalent local mechanics for the single-agent quest benchmark."""
 
 import asyncio
+import contextlib
 import math
 import re
 import time
@@ -413,6 +414,8 @@ def healing_spell(snapshot: dict) -> int | None:
 
 COMBAT_ESCAPE_YARDS = 45.0
 MOVEMENT_CHECK_YARDS = 15.0
+ROAD_MOVE_SEGMENT_YARDS = 20.0
+ROAD_GOTO_MIN_YARDS = 45.0
 
 
 def active_attackers(snapshot: dict) -> list[dict]:
@@ -1310,23 +1313,30 @@ class QuestSkills:
         *,
         max_yards: float | None = None,
         target_name: str = "target",
+        road: bool = False,
     ) -> tuple[dict, SkillResult | None]:
         budget = float(max_yards) if max_yards is not None else float(RADIUS)
+        action_name = "travel_road_to" if road else "move_to"
+        segment_yards = ROAD_MOVE_SEGMENT_YARDS if road else MOVEMENT_CHECK_YARDS
         moved = 0.0
         last = {"result": "arrived"}
         while moved < budget:
             snapshot = ctx.snapshot(radius=RADIUS)
             if movement_danger(snapshot):
                 return last, await self._disengage(ctx, snapshot, target_name)
-            step = min(MOVEMENT_CHECK_YARDS, max(1.0, budget - moved))
+            step = min(segment_yards, max(1.0, budget - moved))
             try:
-                result = await ctx.action("move_to", *destination, max_yards=step)
+                result = await ctx.action(action_name, *destination, max_yards=step)
             except TypeError:
+                if road:
+                    return {"result": "no_road", "reason": "road_action_unavailable"}, None
                 result = await ctx.action("move_to", *destination)
                 return result, None
             if not isinstance(result, Mapping):
                 return {"result": "failed", "reason": "invalid_move_result"}, None
             last = dict(result)
+            if road and result.get("result") in {"no_road", "no_path", "failed"}:
+                return last, None
             if result.get("result") not in {"arrived", "partial"}:
                 return last, None
             if result.get("result") == "arrived":
@@ -1443,19 +1453,58 @@ class QuestSkills:
         known = self.sightings.get(target.casefold())
         if not known or known["map_id"] != snapshot["character"]["map_id"]:
             return await self.search(ctx)
-        moved, retreat = await self._move_checked(
-            ctx,
-            coordinates(known["position"]),
-            max_yards=150.0,
-            target_name=target,
+        destination = coordinates(known["position"])
+        character_position = (snapshot.get("character") or {}).get("position")
+        distance = None
+        if isinstance(character_position, Mapping):
+            with contextlib.suppress(KeyError, TypeError, ValueError):
+                distance = math.dist(
+                    (float(character_position["x"]), float(character_position["y"])),
+                    (float(destination[0]), float(destination[1])),
+                )
+        supports_action = getattr(ctx, "supports_action", None)
+        can_use_road = bool(
+            distance is not None
+            and distance > ROAD_GOTO_MIN_YARDS
+            and callable(supports_action)
+            and supports_action("travel_road_to")
         )
+        moved = None
+        retreat = None
+        if can_use_road:
+            moved, retreat = await self._move_checked(
+                ctx,
+                destination,
+                max_yards=80.0,
+                target_name=target,
+                road=True,
+            )
+            if retreat is not None:
+                return retreat
+            if moved.get("result") in {"no_road", "no_path", "failed"}:
+                moved = None
+        if moved is None:
+            moved, retreat = await self._move_checked(
+                ctx,
+                destination,
+                max_yards=150.0,
+                target_name=target,
+            )
         if retreat is not None:
             return retreat
         if moved["result"] not in {"arrived", "partial"}:
             return SkillResult("needs_replan", moved.get("reason") or moved["result"])
         arrived = ctx.snapshot(radius=RADIUS)
         unit = matching_visible(arrived, target, alive=True, allow_contested=False)
-        if unit is None and moved["result"] == "partial" and moved.get("stopped") == "step_limit":
+        if (
+            unit is None
+            and moved["result"] == "partial"
+            and moved.get("stopped")
+            in {
+                "step_limit",
+                "max_yards",
+            }
+        ):
             remaining = moved.get("remaining_yards")
             suffix = f"; {remaining:g} yards remaining" if remaining is not None else ""
             return SkillResult("progress", f"moving toward {target}{suffix}")

@@ -404,6 +404,7 @@ SKILL_SPECS = {
 }
 GAME_ACTIONS = (
     "move_to",
+    "travel_road_to",
     "travel_to",
     "talk_to",
     "quest_info",

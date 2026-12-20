@@ -112,6 +112,10 @@ class SkillContext:
     def _record(self, kind: str, **data: Any) -> int:
         return self._scheduler._record_skill(kind, self._invocation, **data)
 
+    def supports_action(self, name: str) -> bool:
+        """Whether the runtime exposes a named player action."""
+        return name in self._scheduler._actions
+
     async def action(self, name: str, *args: Any, **kwargs: Any) -> Any:
         self._check_owner()
         self._capture("action", name, args, kwargs)
