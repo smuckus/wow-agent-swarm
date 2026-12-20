@@ -219,35 +219,6 @@ def direction_from_text(text: str) -> str | None:
     return None
 
 
-def distance_to_position(snapshot: dict, position: Mapping | None) -> float | None:
-    current = (snapshot.get("character") or {}).get("position")
-    if not isinstance(current, Mapping) or not isinstance(position, Mapping):
-        return None
-    try:
-        return math.dist(
-            (float(current["x"]), float(current["y"]), float(current["z"])),
-            (float(position["x"]), float(position["y"]), float(position["z"])),
-        )
-    except (KeyError, TypeError, ValueError):
-        return None
-
-
-def direction_to_position(snapshot: dict, position: Mapping | None) -> str | None:
-    current = (snapshot.get("character") or {}).get("position")
-    if not isinstance(current, Mapping) or not isinstance(position, Mapping):
-        return None
-    try:
-        dx = float(position["x"]) - float(current["x"])
-        dy = float(position["y"]) - float(current["y"])
-    except (KeyError, TypeError, ValueError):
-        return None
-    angle = math.degrees(math.atan2(dy, dx))
-    return min(
-        HEADINGS,
-        key=lambda heading: abs(((HEADINGS[heading] - angle + 180) % 360) - 180),
-    )
-
-
 _OFFENSIVE_SPELL_HINTS = (
     "arcane missile",
     "arcane explosion",
@@ -795,7 +766,11 @@ def incomplete_objective_reason(
 
 
 def return_npc_guard(
-    snapshot: dict, target: str, *, known_names: Mapping | None = None
+    snapshot: dict,
+    target: str,
+    *,
+    known_names: Mapping | None = None,
+    allow_waypoint: bool = False,
 ) -> str | None:
     """Block travel to a return-only NPC while its quest still needs objectives."""
     if not isinstance(target, str) or not target.strip():
@@ -829,6 +804,12 @@ def return_npc_guard(
             return None
         state = raw_state if isinstance(raw_state, Mapping) else {}
         if objective_requirements_satisfied(snapshot, state, observed):
+            return None
+        if (
+            allow_waypoint
+            and gameobject_targets
+            and quest_inventory_item(snapshot, observed) is not None
+        ):
             return None
         blocked = True
     return (
@@ -904,7 +885,9 @@ class QuestSkills:
     async def goto(self, ctx) -> SkillResult:
         target = ctx.inputs["target"]
         snapshot = ctx.snapshot(radius=RADIUS)
-        if blocked := return_npc_guard(snapshot, target, known_names=self.sightings):
+        if blocked := return_npc_guard(
+            snapshot, target, known_names=self.sightings, allow_waypoint=True
+        ):
             return SkillResult("needs_replan", blocked)
         if unit := matching_visible(snapshot, target, alive=True, allow_contested=False):
             if unit["distance"] <= 4:

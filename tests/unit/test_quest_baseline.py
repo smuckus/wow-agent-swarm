@@ -17,6 +17,7 @@ from wowswarm.evaluation.quest_skills import (
     matching_visible,
     offensive_spell,
     quest_summary,
+    return_npc_guard,
 )
 from wowswarm.inference import ModelReply
 from wowswarm.runtime import AgentTelemetry, SkillRef, SkillResult
@@ -1701,8 +1702,8 @@ def test_gameobject_quest_guides_named_creature_loot_grave_and_turn_in(tmp_path)
         "novice elreth": {"position": {"x": 0.0, "y": 100.0, "z": 0.0}, "map_id": 0}
     }
     steering = baseline._supplement({**base, "inventory": inventory})
-    assert steering["next_objective"]["skill"] == "scout"
-    assert steering["next_objective"]["inputs"] == {"heading": "W", "yards": 70}
+    assert steering["next_objective"]["skill"] == "goto"
+    assert steering["next_objective"]["inputs"] == {"target": "Novice Elreth"}
     assert steering["next_objective"]["target"] == "Marla's Grave"
 
     npc = {
@@ -1730,6 +1731,9 @@ def test_return_npc_guard_blocks_incomplete_gameobject_quest():
         class Context:
             inputs = {"target": "Novice Elreth"}
 
+            def __init__(self, inventory=()):
+                self.inventory = list(inventory)
+
             def snapshot(self, **_options):
                 return {
                     "character": {"position": {"x": 0.0, "y": 0.0, "z": 0.0}, "map_id": 0},
@@ -1752,7 +1756,7 @@ def test_return_npc_guard_blocks_incomplete_gameobject_quest():
                             ],
                         }
                     },
-                    "inventory": [],
+                    "inventory": self.inventory,
                     "nearby": [
                         {
                             "guid": "0x10",
@@ -1773,6 +1777,22 @@ def test_return_npc_guard_blocks_incomplete_gameobject_quest():
         assert result.status == "needs_replan"
         assert "return NPC for incomplete quest 6395" in result.reason
         assert "Marla's Grave x1" in result.reason
+
+        snapshot = Context().snapshot()
+        assert return_npc_guard(snapshot, "Novice Elreth", allow_waypoint=True)
+        remains = {
+            "guid": "0x100",
+            "entry": 16333,
+            "count": 1,
+            "name": "Samuel's Remains",
+            "category": "Quest item",
+        }
+        carrying = Context([remains])
+        assert return_npc_guard(carrying.snapshot(), "Novice Elreth", allow_waypoint=True) is None
+        allowed = await QuestSkills({}).goto(carrying)
+        assert allowed.status == "needs_replan"
+        assert "already within 4 yards of Novice Elreth" in allowed.reason
+        assert "return NPC for incomplete quest" not in allowed.reason
 
     asyncio.run(scenario())
 

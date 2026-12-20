@@ -46,8 +46,6 @@ from .quest_skills import (
     RADIUS,
     QuestSkills,
     direction_from_text,
-    direction_to_position,
-    distance_to_position,
     format_objective_targets,
     likely_source_creatures,
     lootable_visible,
@@ -1114,18 +1112,16 @@ class QuestBaseline:
                                     None,
                                 )
                                 if return_npc is not None:
-                                    sighting = self.sightings.get(return_npc.casefold())
-                                    position = (
-                                        sighting.get("position")
-                                        if isinstance(sighting, Mapping)
-                                        else None
+                                    visible_return = matching_visible(
+                                        snapshot, return_npc, alive=True
                                     )
-                                    distance = distance_to_position(snapshot, position)
-                                    heading = direction_to_position(snapshot, position)
-                                    if distance is not None and distance > 60 and heading:
+                                    if (
+                                        visible_return is None
+                                        or float(visible_return.get("distance", float("inf"))) > 10
+                                    ):
                                         next_objective = {
-                                            "skill": "scout",
-                                            "inputs": {"heading": heading, "yards": 70},
+                                            "skill": "goto",
+                                            "inputs": {"target": return_npc},
                                             "quest": quest,
                                             "target": go_name,
                                         }
