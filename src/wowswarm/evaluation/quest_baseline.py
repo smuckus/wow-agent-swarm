@@ -75,6 +75,8 @@ Play like a careful, self-directed player:
   objective creatures; if they are unseen, use goto(target) or search(target) for
   their exact names instead of farming unrelated enemies. Use a ready class ability
   when helpful, monitor health/resources, and recover rather than dying.
+- When fighting as a caster with a ready direct-damage spell in spellbook, include its
+  ID as fight.spell so the kill finishes faster; omit spell when unused.
 - Loot useful drops and objective items. Compare carried gear with what is equipped
   and equip upgrades. Train affordable class abilities at visible trainers. Use a
   carried consumable when it helps and spend only money earned in the game.

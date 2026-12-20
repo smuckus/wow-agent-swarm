@@ -786,7 +786,7 @@ class QuestSkills:
         attack = await ctx.action("attack", guid)
         if attack["result"] != "started":
             return action_result(attack, "started")
-        async with asyncio.timeout(45):
+        async with asyncio.timeout(90):
             while True:
                 snapshot = ctx.snapshot()
                 unit = visible(snapshot, target["guid"])
