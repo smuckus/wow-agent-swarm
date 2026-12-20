@@ -1915,6 +1915,86 @@ def test_item_phrase_from_guides_to_scarlet_casters_without_matching_grave(tmp_p
     }
 
 
+def test_item_quest_uses_inventory_and_bring_recipient_after_reconnect(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {
+        "executor arren": {
+            "position": {"x": 2.0, "y": 0.0, "z": 0.0},
+            "map_id": 0,
+        }
+    }
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    quest = {
+        "title": "The Scarlet Crusade",
+        "objective_text": (
+            "Bring Executor Arren 12 Scarlet Armbands from Scarlet Converts and Scarlet Initiates."
+        ),
+        "details": "My scouts report the Scarlet Crusade camp is southeast of here.",
+        "objectives": [
+            {
+                "creature_id": 0,
+                "kill_count": 0,
+                "required_item_id": 3266,
+                "required_item_count": 12,
+            }
+        ],
+    }
+    base = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "level": 5,
+            "xp": 0,
+            "next_level_xp": 2800,
+            "money": 0,
+        },
+        "nearby": [
+            {
+                "guid": "0x20",
+                "type": "creature",
+                "name": "Executor Arren",
+                "distance": 2.0,
+                "alive": True,
+                "position": {"x": 2.0, "y": 0.0, "z": 0.0},
+            }
+        ],
+        "quest_log": {381: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "quests": {381: quest},
+        "creature_names": {},
+        "item_names": {3266: "Scarlet Armband"},
+        "gameobject_names": {},
+        "equipment": [],
+        "inventory": [{"guid": "0x100", "entry": 3266, "count": 5, "name": "Scarlet Armband"}],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    partial = baseline._supplement(base)
+    assert partial["quests_and_directions"][0]["targets"]["speak_with"] == ["Executor Arren"]
+    assert partial["quests_and_directions"][0]["state"]["counts"] == [5, 0, 0, 0]
+    assert "counts=[5, 0, 0, 0]" in QuestBaseline._quest_target_hint(base)
+
+    ready = baseline._supplement(
+        {
+            **base,
+            "inventory": [{"guid": "0x100", "entry": 3266, "count": 12, "name": "Scarlet Armband"}],
+        }
+    )
+    assert ready["next_objective"] == {
+        "skill": "turn_in",
+        "inputs": {"quest": 381, "target": "Executor Arren"},
+        "quest": 381,
+    }
+
+
 def test_item_quest_can_source_loot_from_gameobject_containers(tmp_path):
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline.sightings = {

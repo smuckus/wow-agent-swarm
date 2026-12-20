@@ -8,7 +8,13 @@ import wow_world_messages.vanilla as wm
 from wowswarm.client import packets
 from wowswarm.client.client import HeadlessClient
 from wowswarm.client.objects import Position, WorldObject
-from wowswarm.client.quests import QUEST_LOG_START, questgiver_marker
+from wowswarm.client.quests import (
+    QUEST_LOG_START,
+    observed_quest_counts,
+    quest_objectives_satisfied,
+    quest_target_summary,
+    questgiver_marker,
+)
 from wowswarm.client.world import parse_body
 from wowswarm.config import ServerSettings
 
@@ -87,6 +93,58 @@ def test_quest_log_queries_missing_active_quest_templates_once():
     assert client.quests[783]["title"] == "A Threat Within"
     client._refresh_quest_log()
     assert len(sent) == 1
+
+
+def test_observed_item_counts_survive_reconnect_from_inventory():
+    info = {
+        "objective_text": (
+            "Bring Executor Arren 12 Scarlet Armbands from Scarlet Converts and Scarlet Initiates."
+        ),
+        "objectives": [
+            {
+                "creature_id": 0,
+                "kill_count": 0,
+                "required_item_id": 3266,
+                "required_item_count": 12,
+            }
+        ],
+    }
+    status = {"counts": [0, 0, 0, 0]}
+    assert observed_quest_counts(status, info, [{"entry": 3266, "count": 5}]) == [5, 0, 0, 0]
+    assert not quest_objectives_satisfied(status, info, [{"entry": 3266, "count": 11}])
+    assert quest_objectives_satisfied(status, info, [{"entry": 3266, "count": 12}])
+
+
+def test_bring_recipient_before_item_count_is_the_turn_in_target():
+    summary = quest_target_summary(
+        {
+            "objective_text": (
+                "Bring Executor Arren 12 Scarlet Armbands from Scarlet Converts and "
+                "Scarlet Initiates."
+            ),
+            "objectives": [
+                {
+                    "creature_id": 0,
+                    "kill_count": 0,
+                    "required_item_id": 3266,
+                    "required_item_count": 12,
+                }
+            ],
+        }
+    )
+    assert summary["speak_with"] == ["Executor Arren"]
+    assert summary["speak_with_role"] == "turn_in"
+
+    located = quest_target_summary(
+        {
+            "objective_text": (
+                "Bring Zenn Foulhoof outside of Dolanaar 3 Nightsaber Fangs and "
+                "3 Strigid Owl Feathers."
+            ),
+            "objectives": [],
+        }
+    )
+    assert located["speak_with"] == ["Zenn Foulhoof"]
 
 
 def test_questgiver_status_marks_available_yellow_exclamation_on_nearby_objects():

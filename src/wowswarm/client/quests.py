@@ -50,6 +50,13 @@ _SPEAK_WITH = re.compile(
     r"(?=\s+(?i:inside|in|at|near|outside|by|on|beside|within|between)\b|[.,;:]|$)",
 )
 
+_BRING_RECIPIENT = re.compile(
+    r"^\s*(?i:bring|deliver|take)\s+"
+    r"([A-Z][A-Za-z' -]+?)"
+    r"(?:\s+(?i:in|at|near|outside(?:\s+of)?|of)\s+[A-Z][A-Za-z' -]+?)?"
+    r"\s+(?i:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|a|an|the)\s+"
+)
+
 _NPC_NEEDS_YOU = re.compile(
     r"^\s*([A-Z][A-Za-z'\" .-]+?)\s+(?:(?:needs|wants|asks)\s+you\b|requires\b)"
 )
@@ -57,14 +64,6 @@ _NPC_NEEDS_YOU = re.compile(
 _RETURN_TO = re.compile(r"\breturn to\s+([A-Z][A-Za-z'\" .-]+?)(?=[.,;:]|$)")
 
 _QUEST_LOCATION = re.compile(r"\b(?:to|at|near)\s+([A-Z][A-Za-z'\" .-]+?)(?=,|\bthen\b|[.;:]|$)")
-
-_DELIVERY_OBJECTIVE = re.compile(r"^\s*(?:take|deliver|bring)\b", re.IGNORECASE)
-
-
-def is_delivery_quest(info: dict) -> bool:
-    """Whether the quest objective is to carry a supplied item to another NPC."""
-    text = info.get("objective_text")
-    return isinstance(text, str) and bool(_DELIVERY_OBJECTIVE.match(text))
 
 
 def quest_target_summary(
@@ -130,6 +129,9 @@ def quest_target_summary(
     for part in [text, *objective_lines]:
         if part:
             speak_with.extend(match.strip() for match in _SPEAK_WITH.findall(part))
+            match = _BRING_RECIPIENT.match(part)
+            if match:
+                speak_with.append(match.group(1).strip())
             match = _NPC_NEEDS_YOU.match(part)
             if match:
                 speak_with.append(match.group(1).strip())
@@ -202,8 +204,6 @@ def observed_quest_counts(status: dict, info: dict, inventory: list[dict]) -> li
     counts = [int(count or 0) for count in (status.get("counts") or [])[:4]]
     while len(counts) < 4:
         counts.append(0)
-    if is_delivery_quest(info):
-        return counts
     objectives = info.get("objectives")
     if not isinstance(objectives, list):
         return counts
