@@ -86,6 +86,26 @@ def repair_cost_floor(snapshot: Mapping) -> int | None:
     return estimates[0][1]
 
 
+def vendor_sell_proceeds(item: Mapping) -> int:
+    """Expected vendor copper after VMaNGOS deducts missing-durability cost."""
+    sell_price = int(item.get("sell_price") or 0)
+    if sell_price <= 0:
+        return 0
+    maximum = int(item.get("max_durability") or 0)
+    current = int(item.get("durability") or 0)
+    if maximum <= 0 or current >= maximum:
+        return sell_price
+    level = int(item.get("item_level") or 0)
+    quality = str(item.get("quality") or "").strip().casefold()
+    factor = REPAIR_QUALITY_FACTORS.get(quality)
+    if level <= 0 or factor is None:
+        return 1
+    repair_cost = max(1, int((maximum - current) * factor * max(1, level // 6)))
+    if repair_cost > sell_price:
+        return 1
+    return sell_price - repair_cost
+
+
 def _main_hand_broken(snapshot: Mapping) -> bool:
     for item in snapshot.get("equipment", ()) or ():
         if not isinstance(item, Mapping) or item.get("slot_name") != "main_hand":
@@ -143,10 +163,10 @@ def _repair_funding_candidates(snapshot: Mapping) -> list[dict]:
         ):
             continue
         count = int(item.get("count") or 0)
-        sell_price = int(item.get("sell_price") or 0)
+        vendor_copper = vendor_sell_proceeds(item)
         category = str(item.get("category") or "").strip().casefold()
         subtype = str(item.get("subtype") or "").strip().casefold()
-        if count <= 0 or sell_price <= 0 or category.startswith("quest") or subtype == "quest":
+        if count <= 0 or vendor_copper <= 0 or category.startswith("quest") or subtype == "quest":
             continue
         name = str(item.get("name") or "").strip() or f"item {entry}"
         spells = item.get("item_spells") or ()
@@ -165,7 +185,7 @@ def _repair_funding_candidates(snapshot: Mapping) -> list[dict]:
                     "entry": entry,
                     "name": name,
                     "stack_count": count,
-                    "sell_price": sell_price,
+                    "vendor_copper": vendor_copper,
                     "reason": "mana drink is unusable by this class",
                 }
             )
@@ -184,7 +204,7 @@ def _repair_funding_candidates(snapshot: Mapping) -> list[dict]:
                     "entry": entry,
                     "name": name,
                     "stack_count": count,
-                    "sell_price": sell_price,
+                    "vendor_copper": vendor_copper,
                     "reason": "broken spare weapon is worse than the equipped weapon",
                 }
             )
@@ -198,11 +218,13 @@ def _repair_funding_candidates(snapshot: Mapping) -> list[dict]:
                     "entry": entry,
                     "name": name,
                     "stack_count": count,
-                    "sell_price": sell_price,
+                    "vendor_copper": vendor_copper,
                     "reason": f"weapon skill {required_skill} is not trained",
                 }
             )
-    candidates.sort(key=lambda row: (row["priority"], row["sell_price"], row["entry"], row["guid"]))
+    candidates.sort(
+        key=lambda row: (row["priority"], row["vendor_copper"], row["entry"], row["guid"])
+    )
     return candidates
 
 
@@ -222,7 +244,7 @@ def repair_funding_plan(snapshot: Mapping) -> list[dict] | None:
     for candidate in _repair_funding_candidates(snapshot):
         if raised >= shortfall:
             break
-        price = int(candidate["sell_price"])
+        price = int(candidate["vendor_copper"])
         stack_count = int(candidate["stack_count"])
         count = min(stack_count, max(1, math.ceil((shortfall - raised) / price)))
         plan.append({**candidate, "count": count})

@@ -23,6 +23,7 @@ from wowswarm.evaluation.quest_skills import (
     repair_cost_floor,
     repair_funding_plan,
     return_npc_guard,
+    vendor_sell_proceeds,
 )
 from wowswarm.inference import ModelReply
 from wowswarm.runtime import AgentTelemetry, SkillLibrary, SkillRef, SkillResult
@@ -437,7 +438,7 @@ def test_repair_prioritizes_weapons_and_stops_when_copper_runs_out():
     asyncio.run(scenario())
 
 
-def repair_funding_snapshot(money=4):
+def repair_funding_snapshot(money=8):
     return {
         "character": {
             "class": "warrior",
@@ -578,9 +579,11 @@ def test_repair_funding_plan_liquidates_only_safe_spares(tmp_path):
     assert [(row["name"], row["count"]) for row in plan] == [
         ("Refreshing Spring Water", 5),
         ("Worn Shortsword", 1),
+        ("Executor Staff", 1),
     ]
-    assert sum(row["count"] * row["sell_price"] for row in plan) >= 12
-    assert not any(row["name"] in {"Executor Staff", "Putrid Claw", "Hearthstone"} for row in plan)
+    assert sum(row["count"] * row["vendor_copper"] for row in plan) == 8
+    assert not any(row["name"] in {"Putrid Claw", "Hearthstone"} for row in plan)
+    assert repair_funding_plan(repair_funding_snapshot(money=4)) is None
 
     affordable = {**snapshot, "character": {**snapshot["character"], "money": 16}}
     assert repair_funding_plan(affordable) == []
@@ -624,7 +627,7 @@ def test_repair_skill_sells_safe_spares_before_repairing_weapon():
                     item = next(
                         row for row in snapshot["inventory"] if int(row["guid"], 16) == item_guid
                     )
-                    received = item["sell_price"] * count
+                    received = vendor_sell_proceeds(item) * count
                     snapshot["character"]["money"] += received
                     item["count"] -= count
                     return {"result": "sold", "count": count, "money_received": received}
@@ -637,10 +640,11 @@ def test_repair_skill_sells_safe_spares_before_repairing_weapon():
 
         result = await QuestSkills({}).repair(Context())
         assert result.status == "done"
-        assert "sold 6 spare items for 12 copper; repaired 1 items for 16 copper" in result.reason
+        assert "sold 7 spare items for 8 copper; repaired 1 items for 16 copper" in result.reason
         assert actions == [
             ("sell_item", (0x201, 0x20, 5)),
             ("sell_item", (0x200, 0x20, 1)),
+            ("sell_item", (0x202, 0x20, 1)),
             ("repair_item", (0x100, 0x20)),
         ]
 
