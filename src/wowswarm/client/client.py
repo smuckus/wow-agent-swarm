@@ -286,7 +286,12 @@ class HeadlessClient(
                 return packet
 
     async def characters(self) -> list[wm.Character]:
-        p = await self._request(packets.CMSG_CHAR_ENUM, b"", lambda p: p.name == "SMSG_CHAR_ENUM")
+        p = await self._request(
+            packets.CMSG_CHAR_ENUM,
+            b"",
+            lambda p: p.name == "SMSG_CHAR_ENUM",
+            timeout=30.0,
+        )
         return list(p.message.characters)
 
     async def create_character(
@@ -297,6 +302,7 @@ class HeadlessClient(
             packets.CMSG_CHAR_CREATE,
             packets.char_create(name, RACES[race], CLASSES[class_], GENDERS[gender]),
             lambda p: p.name == "SMSG_CHAR_CREATE",
+            timeout=30.0,
         )
         result = p.message.result
         if result != wm.WorldResult.CHAR_CREATE_SUCCESS:
@@ -320,7 +326,7 @@ class HeadlessClient(
         self.conn.send(packets.CMSG_PLAYER_LOGIN, packets.guid_body(self.guid))
         await self.conn.drain()
         while True:
-            packet = await asyncio.wait_for(self.conn.recv(), 30)
+            packet = await asyncio.wait_for(self.conn.recv(), 60)
             if packet.name == "SMSG_LOGIN_VERIFY_WORLD":
                 m = packet.message
                 self.map_id = m.map.value

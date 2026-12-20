@@ -205,7 +205,9 @@ def test_character_reads_travel_landmarks_and_inspects_state_across_zones(
     first_landmark, second_landmark = readable_landmarks["landmarks"]
 
     async def scenario(new_client):
-        client = await new_client(class_="warrior", before_login=readable_landmarks["prepare"])
+        client = await new_client(
+            class_="warrior", before_login=readable_landmarks["prepare"], gm_speed=4
+        )
         player = PlayerAPI(client)
         initial = player.snapshot(radius=15)
         money_before = initial["character"]["money"]
@@ -219,6 +221,7 @@ def test_character_reads_travel_landmarks_and_inspects_state_across_zones(
         assert start is not None
         samples = []
         stop = False
+        sample_interval = min(0.5, 5.0 / max(client.run_speed, 7.0))
 
         def observe() -> dict:
             position = client.position
@@ -238,7 +241,7 @@ def test_character_reads_travel_landmarks_and_inspects_state_across_zones(
 
         async def sample_loop() -> None:
             while not stop:
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(sample_interval)
                 if not stop:
                     samples.append(observe())
 

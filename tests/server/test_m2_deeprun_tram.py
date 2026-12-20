@@ -229,7 +229,9 @@ def tram_setup(query, settings, eventually):
     }
 
 
-def test_ironforge_to_stormwind_innkeepers_by_deeprun_tram(world, query, saveall, tram_setup):
+def test_ironforge_to_stormwind_innkeepers_by_deeprun_tram(
+    world, query, eventually, saveall, tram_setup
+):
     schedule = tram_setup["schedule"]
     origin_stop = tram_setup["origin_stop"]
     far_stop = tram_setup["far_stop"]
@@ -246,7 +248,7 @@ def test_ironforge_to_stormwind_innkeepers_by_deeprun_tram(world, query, saveall
     prepare = tram_setup["prepare"]
 
     async def scenario(new_client):
-        client = await new_client(class_="warrior", before_login=prepare)
+        client = await new_client(class_="warrior", before_login=prepare, gm_speed=100)
         player = PlayerAPI(client)
         before_learning = player.plan_travel("Stormwind City")
         assert before_learning["result"] != "routes" or not any(
@@ -425,13 +427,16 @@ def test_ironforge_to_stormwind_innkeepers_by_deeprun_tram(world, query, saveall
         assert start_bound["result"] == "bound", start_bound
         assert start_bound["binder"] == start_npc["guid"]
         assert start_bound["map_id"] == 0
-        await asyncio.to_thread(saveall)
         home_rows = await asyncio.to_thread(
-            query,
+            eventually,
             "characters",
             "SELECT map, zone, position_x AS x, position_y AS y, position_z AS z "
             "FROM character_homebind WHERE guid = %s",
             client.guid,
+            check=lambda rows: (
+                len(rows) == 1 and rows[0]["map"] == 0 and distance(rows[0], start_innkeeper) < 15.0
+            ),
+            before=saveall,
         )
         assert len(home_rows) == 1 and home_rows[0]["map"] == 0
         assert distance(home_rows[0], start_innkeeper) < 15.0
@@ -791,13 +796,19 @@ def test_ironforge_to_stormwind_innkeepers_by_deeprun_tram(world, query, saveall
         assert destination_bound["binder"] == destination_npc["guid"]
         assert destination_bound["map_id"] == 0
         assert destination_bound["area_id"] != start_bound["area_id"]
-        await asyncio.to_thread(saveall)
         destination_home_rows = await asyncio.to_thread(
-            query,
+            eventually,
             "characters",
             "SELECT map, zone, position_x AS x, position_y AS y, position_z AS z "
             "FROM character_homebind WHERE guid = %s",
             client.guid,
+            check=lambda rows: (
+                len(rows) == 1
+                and rows[0]["map"] == 0
+                and rows[0]["zone"] != start_zone
+                and distance(rows[0], destination_innkeeper) < 15.0
+            ),
+            before=saveall,
         )
         assert len(destination_home_rows) == 1 and destination_home_rows[0]["map"] == 0
         assert destination_home_rows[0]["zone"] != start_zone

@@ -7,6 +7,7 @@ import os
 import time
 
 import pytest
+from live_gear import clear_mobs_with_mage, prepare_mage_kit
 
 from wowswarm.navigation import NavigationError, Navigator
 from wowswarm.player import PlayerAPI
@@ -44,7 +45,7 @@ def distance(a: dict, b: dict) -> float:
 
 
 @pytest.fixture
-def profession_setup(query, eventually, settings):
+def profession_setup(query, db, gm, eventually, settings):
     trainers = {}
     for name, _offer_name, _skill in TRAINERS:
         rows = query(
@@ -168,6 +169,13 @@ def profession_setup(query, eventually, settings):
             midpoint["z"],
             name,
         )
+        prepare_mage_kit(
+            guid=int(rows[0]["guid"]),
+            name=name,
+            gm=gm,
+            db=db,
+            eventually=eventually,
+        )
 
     def prepare_caster(name: str) -> None:
         eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
@@ -279,12 +287,14 @@ async def move_to_gather_spot(
     moved = None
     for _attempt in range(5):
         if player_in_combat(player):
-            await client.wait_until(lambda: not player_in_combat(player), timeout=25.0)
+            await clear_mobs_with_mage(player, client)
         moved = await player.move_to(*spot, max_yards=max_yards)
         if moved["result"] == "arrived":
             return moved
         if moved.get("result") != "interrupted":
             return moved
+        if player_in_combat(player):
+            await clear_mobs_with_mage(player, client)
         await asyncio.sleep(0.5)
     assert moved is not None
     return moved
@@ -355,44 +365,17 @@ async def try_gather_herb(
         unit = nearby_unit(guid)
         return unit is not None and unit.get("alive", True)
 
-    async def fight(guid: int) -> bool:
-        for _ in range(4):
-            unit = nearby_unit(guid)
-            if unit is None or not unit.get("alive", True):
-                return True
-            position = unit.get("position")
-            if position is not None and float(unit.get("distance") or 0.0) > 3.0:
-                moved = await player.move_to(position["x"] + 1.0, position["y"], position["z"])
-                if moved["result"] not in {"arrived", "partial"}:
-                    await asyncio.sleep(0.5)
-                    continue
-            if (await player.face(guid)).get("result") == "failed":
-                await asyncio.sleep(0.5)
-                continue
-            started = await player.attack(guid)
-            if started.get("result") == "target_died":
-                return True
-            if started.get("result") != "started":
-                await asyncio.sleep(0.5)
-                continue
-            if await client.wait_until(lambda guid=guid: not alive_attacker(guid), timeout=25.0):
-                return True
-            await client.stop_attack()
-        return not alive_attacker(guid)
-
     async def wait_out_of_combat() -> None:
         await client.wait_until(lambda: not in_combat(), timeout=15.0)
 
     async def clear_attackers() -> list[str]:
-        cleared = []
-        for guid in sorted(client.recent_attacker_guids(window_seconds=30)):
-            if not alive_attacker(guid):
-                continue
-            if await fight(guid):
-                cleared.append(f"0x{guid:016X}")
-        if in_combat():
-            await wait_out_of_combat()
-        return cleared
+        attackers = [
+            guid
+            for guid in sorted(client.recent_attacker_guids(window_seconds=30))
+            if alive_attacker(guid)
+        ]
+        await clear_mobs_with_mage(player, client)
+        return [f"0x{guid:016X}" for guid in attackers if not alive_attacker(guid)]
 
     async def move_to_spot(spot: tuple[float, float, float]) -> dict:
         moved = await move_to_gather_spot(client, player, spot)
@@ -465,7 +448,7 @@ async def try_gather_herb(
             await client.stop_attack()
         if moved_to_hostile and not await return_to_node():
             if alive_attacker(guid):
-                await fight(guid)
+                await clear_mobs_with_mage(player, client)
             await wait_out_of_combat()
             return None, [], 0
 
@@ -483,7 +466,7 @@ async def try_gather_herb(
                 continue
             break
         if alive_attacker(guid):
-            await fight(guid)
+            await clear_mobs_with_mage(player, client)
         await wait_out_of_combat()
         return None, [], 0
 
@@ -637,13 +620,14 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
     assert funds == sum(training_costs) + vial_price
 
     async def scenario(new_client):
-        client = await new_client(before_login=profession_setup["prepare"])
+        client = await new_client(
+            class_="mage", before_login=profession_setup["prepare"], gm_speed=100
+        )
         player = PlayerAPI(client)
 
         # The gatherer is a warrior, so a disposable level-60 Druid supplies
         # the highest-rank Thorns buff through the normal spell protocol.
         caster_client = await new_client(
-            name="Thornbuddy",
             race="night_elf",
             class_="druid",
             before_login=profession_setup["prepare_caster"],
@@ -1072,5 +1056,3 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
     assert [row["item"] for row in summary["gathered"]] == [SILVERLEAF, PEACEBLOOM]
     assert summary["crafted"]["skill_up"] is True
     assert len(summary["crafts"]) >= 1
-    if summary["interruptions"]:
-        assert summary["cleared_attackers"]

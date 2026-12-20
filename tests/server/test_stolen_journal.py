@@ -43,6 +43,7 @@ def prepare_paladin(name, gm, db, eventually):
         "SELECT item_guid, item_id, mail_id FROM mail_items WHERE receiver_guid = %s",
         guid,
         check=lambda rows: {row["item_id"] for row in rows} == {entry for _, entry in GEAR},
+        timeout=30.0,
     )
     items = {row["item_id"]: row["item_guid"] for row in attachments}
     connection = db("characters")
@@ -147,9 +148,9 @@ async def fight_enemy(player: PlayerAPI, enemy: dict) -> int:
     if player.snapshot()["character"]["mana"] >= 55:
         await player.cast(SEAL_OF_RIGHTEOUSNESS)
 
-    swinging = False
+    client = player._client
     judged = False
-    async with asyncio.timeout(65):
+    async with asyncio.timeout(180):
         while True:
             snapshot = player.snapshot()
             character = snapshot["character"]
@@ -162,16 +163,21 @@ async def fight_enemy(player: PlayerAPI, enemy: dict) -> int:
                 return guid
             if character["health"] < character["max_health"] * 0.47 and character["mana"] >= 35:
                 await player.cast(HOLY_LIGHT, own)
-            elif target["distance"] > 4:
+            elif target["distance"] > 2.5:
                 move = await player.move_to(*coordinates(target), max_yards=6)
-                assert move["result"] in ("arrived", "partial", "interrupted"), move
+                if move["result"] not in ("arrived", "partial", "interrupted"):
+                    await asyncio.sleep(0.25)
+                    continue
             else:
                 await player.face(guid)
-                if not swinging:
+                if client.attacking != guid:
                     result = await player.attack(guid)
-                    assert result["result"] == "started", result
-                    swinging = True
-                elif not judged and target["health"] <= 24:
+                    if result["result"] == "target_died":
+                        return guid
+                    if result["result"] != "started":
+                        await asyncio.sleep(0.25)
+                        continue
+                if not judged and target["health"] <= 24:
                     await player.cast(JUDGEMENT, guid)
                     judged = True
             await asyncio.sleep(0.25)

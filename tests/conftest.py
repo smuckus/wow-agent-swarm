@@ -11,6 +11,7 @@ import json
 import os
 import secrets
 import socket
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -53,8 +54,14 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    if config.getoption("--watch-scenario") and config.getoption("numprocesses", default=0):
-        raise pytest.UsageError("--watch-scenario needs -n 0 because the viewer has one camera")
+    if (
+        config.getoption("--watch-scenario")
+        and config.getoption("numprocesses", default=0)
+        and not os.environ.get("WOWSWARM_WATCH_TEST")
+    ):
+        raise pytest.UsageError(
+            "parallel --watch-scenario requires WOWSWARM_WATCH_TEST=<node-id substring>"
+        )
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -94,25 +101,33 @@ def gm(settings: ServerSettings) -> SoapGM:
 def db(settings: ServerSettings) -> Iterator[Callable[[str], pymysql.connections.Connection]]:
     """`db("realmd")` gives an autocommit connection to that database (realmd, characters,
     mangos, logs). Rows come back as dicts."""
-    connections: dict[str, pymysql.connections.Connection] = {}
+    connection: pymysql.connections.Connection | None = None
+    lock = threading.RLock()
 
     def connect(name: str) -> pymysql.connections.Connection:
-        if name not in connections:
-            connections[name] = pymysql.connect(
-                host=settings.host,
-                port=settings.db_port,
-                user=settings.db_user,
-                password=settings.db_password,
-                database=name,
-                autocommit=True,
-                cursorclass=pymysql.cursors.DictCursor,
-            )
-        connections[name].ping()
-        return connections[name]
+        nonlocal connection
+        with lock:
+            if connection is None:
+                connection = pymysql.connect(
+                    host=settings.host,
+                    port=settings.db_port,
+                    user=settings.db_user,
+                    password=settings.db_password,
+                    database=name,
+                    autocommit=True,
+                    cursorclass=pymysql.cursors.DictCursor,
+                )
+            else:
+                connection.select_db(name)
+            connection.ping()
+            return connection
+
+    connect.lock = lock
 
     yield connect
-    for connection in connections.values():
-        connection.close()
+    if connection is not None:
+        with lock:
+            connection.close()
 
 
 @pytest.fixture
@@ -120,7 +135,7 @@ def query(db) -> Callable[..., list[dict]]:
     """`query("realmd", "SELECT ... WHERE x = %s", value)` returns all rows."""
 
     def run(database: str, sql: str, *params) -> list[dict]:
-        with db(database).cursor() as cursor:
+        with db.lock, db(database).cursor() as cursor:
             cursor.execute(sql, params)
             return list(cursor.fetchall())
 
@@ -359,7 +374,7 @@ async def _watch_map_changes(client: HeadlessClient, dashboard: str) -> None:
 
 
 @pytest.fixture
-def world(settings, temp_account, tmp_path, pytestconfig):
+def world(settings, gm, temp_account, tmp_path, pytestconfig):
     """Run an async scenario with headless clients on the live server:
 
         def test_x(world):
@@ -374,7 +389,11 @@ def world(settings, temp_account, tmp_path, pytestconfig):
     if not settings.client_dir:
         pytest.skip("WOWSWARM_CLIENT_DIR is needed for the login integrity proof")
 
-    watch = pytestconfig.getoption("--watch-scenario")
+    watch_target = os.environ.get("WOWSWARM_WATCH_TEST")
+    current_test = os.environ.get("PYTEST_CURRENT_TEST", "")
+    watch = pytestconfig.getoption("--watch-scenario") and (
+        not watch_target or watch_target in current_test
+    )
     dashboard = settings.dashboard_url
     if watch and not dashboard:
         pytest.fail("--watch-scenario needs a configured dashboard")
@@ -393,10 +412,18 @@ def world(settings, temp_account, tmp_path, pytestconfig):
                 reconnect: bool = False,
                 watch_client: bool = False,
                 before_login=None,
+                gm_speed: float | None = None,
                 travel_knowledge_path: str | Path | None = None,
                 **character,
             ) -> HeadlessClient:
                 selected_account = account or temp_account()
+                if gm_speed is not None and not 1.0 <= float(gm_speed) <= 100.0:
+                    raise ValueError("gm_speed must be between 1 and 100")
+                if gm_speed is not None:
+                    # .modify speed is an in-game GM command and requires Basic
+                    # Admin for the 100x cap. Disposable accounts are deleted at
+                    # teardown, so the temporary permission cannot persist.
+                    gm.execute(f"account set gmlevel {selected_account} 4")
                 for attempt in range(5):
                     chosen = name or random_character_name()
                     journal_name = f"{chosen}-reconnect" if reconnect else chosen
@@ -416,6 +443,14 @@ def world(settings, temp_account, tmp_path, pytestconfig):
                         if before_login is not None:
                             await asyncio.to_thread(before_login, chosen)
                         await client.enter_world(chosen, **character)
+                        if gm_speed is not None:
+                            await client.say(f".modify speed {float(gm_speed):g}")
+                            assert await client.wait_until(
+                                lambda client=client, gm_speed=gm_speed: (
+                                    client.run_speed >= 7.0 * float(gm_speed) * 0.98
+                                ),
+                                timeout=30.0,
+                            ), client.run_speed
                         if watch:
                             reports.append(asyncio.create_task(report_loop(client, dashboard)))
                             if len(reports) == 1 or watch_client:

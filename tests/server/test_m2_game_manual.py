@@ -118,6 +118,11 @@ def test_manual_rules_match_live_consumable_and_hearthstone_behavior(
                 try:
                     now = time.monotonic()
                     character = player.snapshot()["character"]
+                    if character is None:
+                        # Teleports briefly clear the object manager before the
+                        # destination character update arrives.
+                        await asyncio.sleep(0.1)
+                        continue
                     assert character is not None and character["alive"], character
                     assert character["health"] > 0 and character["map_id"] == 0, character
                     samples.append(

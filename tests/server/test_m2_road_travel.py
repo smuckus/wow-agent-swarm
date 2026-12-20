@@ -247,6 +247,7 @@ def test_five_characters_follow_roads_between_distinct_adjacent_zone_innkeepers(
             race=spec.race,
             class_="warrior",
             before_login=item["prepare"],
+            gm_speed=4,
         )
 
     async def travel(client, item: dict) -> dict:
@@ -289,10 +290,11 @@ def test_five_characters_follow_roads_between_distinct_adjacent_zone_innkeepers(
 
         samples = [observe()]
         stop = False
+        sample_interval = min(0.5, 5.0 / max(client.run_speed, 7.0))
 
         async def sample_loop() -> None:
             while not stop:
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(sample_interval)
                 if not stop:
                     samples.append(observe())
 
@@ -513,7 +515,7 @@ def test_follow_an_unknown_road_to_a_settlement(world, settings, eventually, que
         )
 
     async def scenario(new_client):
-        client = await new_client(class_="warrior", before_login=prepare)
+        client = await new_client(class_="warrior", before_login=prepare, gm_speed=4)
         player = PlayerAPI(client)
         assert player.nearby_roads()["available"]
         assert not player.travel_places(name="Goldshire")

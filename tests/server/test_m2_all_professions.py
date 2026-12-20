@@ -3,9 +3,9 @@
 import asyncio
 import contextlib
 import math
-import time
 
 import pytest
+from live_gear import cast_arcane_explosion, clear_mobs_with_mage, prepare_mage_kit
 
 from wowswarm.client.objects import F
 from wowswarm.navigation import Navigator
@@ -134,6 +134,7 @@ def attach_items(
         check=lambda current: (
             len([r for r in current if r["item_guid"] not in before]) == len(items)
         ),
+        timeout=30.0,
     )
     new_rows = [row for row in rows if row["item_guid"] not in before]
     remaining = list(items)
@@ -324,56 +325,23 @@ def in_combat(player: PlayerAPI) -> bool:
     return bool(int(character.get("flags") or 0) & UNIT_FLAG_IN_COMBAT)
 
 
-async def wait_out_of_combat(client, player: PlayerAPI, timeout: float = 15.0) -> None:
-    assert await client.wait_until(lambda: not in_combat(player), timeout=timeout)
-
-
-async def kill_visible_attacker(client, player: PlayerAPI, guid: int) -> bool:
-    for _ in range(5):
-        target = client.objects.get(guid)
-        if target is None or target.fields.get(F.UNIT_HEALTH, 0) == 0:
-            return True
-        position = target.current_position()
-        if position is not None:
-            character = player.snapshot()["character"]
-            current = character["position"]
-            if (
-                math.dist(
-                    (current["x"], current["y"], current["z"]),
-                    (position.x, position.y, position.z),
-                )
-                > 3.5
-            ):
-                moved = await player.move_to(position.x + 1.0, position.y, position.z)
-                if moved["result"] not in {"arrived", "partial"}:
-                    await asyncio.sleep(0.5)
-                    continue
-        await player.face(guid)
-        started = await player.attack(guid)
-        if started["result"] == "target_died":
-            return True
-        if started["result"] != "started":
-            await asyncio.sleep(0.5)
-            continue
-        if await client.wait_until(
-            lambda: (
-                (obj := client.objects.get(guid)) is None or obj.fields.get(F.UNIT_HEALTH, 0) == 0
-            ),
-            timeout=25.0,
-        ):
-            return True
-        await client.stop_attack()
-    target = client.objects.get(guid)
-    return target is None or target.fields.get(F.UNIT_HEALTH, 0) == 0
-
-
 async def clear_combat(client, player: PlayerAPI) -> None:
-    for guid in sorted(client.recent_attacker_guids(window_seconds=30)):
-        target = client.objects.get(guid)
-        if target is not None and target.fields.get(F.UNIT_HEALTH, 0) > 0:
-            await kill_visible_attacker(client, player, guid)
-    if in_combat(player):
-        await wait_out_of_combat(client, player)
+    await clear_mobs_with_mage(player, client)
+
+
+async def move_clearing_combat(client, player: PlayerAPI, destination) -> dict:
+    moved = None
+    for _ in range(5):
+        if in_combat(player):
+            await clear_combat(client, player)
+        moved = await player.move_to(*destination)
+        if moved["result"] in {"arrived", "partial"}:
+            return moved
+        if moved["result"] != "interrupted" and not in_combat(player):
+            return moved
+        await asyncio.sleep(0.5)
+    assert moved is not None
+    return moved
 
 
 async def loot_gathered_node(
@@ -536,6 +504,13 @@ def skinning_leatherworking_setup(query, db, gm, eventually, settings):
             gm=gm,
             eventually=eventually,
         )
+        prepare_mage_kit(
+            guid=guid,
+            name=name,
+            gm=gm,
+            db=db,
+            eventually=eventually,
+        )
 
     return {
         "prepare": prepare,
@@ -552,7 +527,7 @@ def test_skinning_and_leatherworking_from_live_beast_corpses(
 
     async def scenario(new_client):
         client = await new_client(
-            class_="warrior", before_login=skinning_leatherworking_setup["prepare"]
+            class_="mage", before_login=skinning_leatherworking_setup["prepare"]
         )
         player = PlayerAPI(client)
 
@@ -617,12 +592,7 @@ def test_skinning_and_leatherworking_from_live_beast_corpses(
                 assert position is not None
                 moved = await player.move_to(position.x, position.y, position.z)
                 assert moved["result"] == "arrived", moved
-                await player.face(wolf_guid)
-                await client.target(wolf_guid)
-                started = await player.attack(wolf_guid)
-                assert started["result"] in {"started", "target_died"}, started
-                deadline = time.monotonic() + 20.0
-                while time.monotonic() < deadline:
+                for _ in range(10):
                     target = client.objects.get(wolf_guid)
                     if target is None or target.fields.get(F.UNIT_HEALTH, 0) == 0:
                         break
@@ -633,19 +603,23 @@ def test_skinning_and_leatherworking_from_live_beast_corpses(
                             player.snapshot()["character"]["position"],
                             {"x": position.x, "y": position.y, "z": position.z},
                         )
-                        > 3.5
+                        > 8.0
                     ):
                         moved = await player.move_to(position.x, position.y, position.z)
                         assert moved["result"] == "arrived", moved
-                    await player.face(wolf_guid)
-                    if client.attacking != wolf_guid:
-                        started = await player.attack(wolf_guid)
-                        assert started["result"] in {"started", "target_died"}, started
-                    await asyncio.sleep(0.2)
-                else:
+                    if not player.snapshot()["character"]["in_combat"]:
+                        await cast_arcane_explosion(player)
+                        await asyncio.sleep(0.4)
+                    await clear_mobs_with_mage(player, client)
+                target = client.objects.get(wolf_guid)
+                if target is not None and target.fields.get(F.UNIT_HEALTH, 0) != 0:
                     pytest.fail("Mangy Wolf did not die")
-                if client.attacking == wolf_guid:
-                    await client.stop_attack()
+                corpse_position = target.current_position() if target is not None else None
+                if corpse_position is not None:
+                    moved = await player.move_to(
+                        corpse_position.x, corpse_position.y, corpse_position.z
+                    )
+                    assert moved["result"] in {"arrived", "partial"}, moved
 
                 corpse_loot = await player.loot(wolf_guid)
                 assert corpse_loot["result"] == "opened", corpse_loot
@@ -700,13 +674,16 @@ def test_skinning_and_leatherworking_from_live_beast_corpses(
                 ),
                 before=saveall,
             )
-            kit_rows = query(
+            kit_rows = await asyncio.to_thread(
+                eventually,
                 "characters",
                 "SELECT ii.item_id, SUM(ii.count) AS count FROM character_inventory ci "
                 "JOIN item_instance ii ON ii.guid = ci.item_guid "
                 "WHERE ci.guid = %s AND ii.item_id = %s GROUP BY ii.item_id",
                 client.guid,
                 2304,
+                check=lambda rows: rows == [{"item_id": 2304, "count": 1}],
+                before=saveall,
             )
             assert kit_rows == [{"item_id": 2304, "count": 1}]
 
@@ -1345,6 +1322,19 @@ def mining_setup(query, db, gm, eventually, settings):
     forge_spot = navigator.nearest(0, (forge["x"] + 1.5, forge["y"], forge["z"]), search=(5, 5, 5))
     assert forge_spot is not None
 
+    base_prepare = setup["prepare"]
+
+    def prepare(name: str) -> None:
+        base_prepare(name)
+        character = eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)[0]
+        prepare_mage_kit(
+            guid=int(character["guid"]),
+            name=name,
+            gm=gm,
+            db=db,
+            eventually=eventually,
+        )
+
     def prepare_caster(name: str) -> None:
         character = eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)[0]
         guid = int(character["guid"])
@@ -1371,6 +1361,7 @@ def mining_setup(query, db, gm, eventually, settings):
         copper=copper,
         forge=forge,
         forge_spot=forge_spot,
+        prepare=prepare,
         prepare_caster=prepare_caster,
     )
     return setup
@@ -1384,10 +1375,9 @@ def test_mining_tracks_gathers_smelts_and_verifies_find_minerals(
     copper = list(mining_setup["copper"])
 
     async def scenario(new_client):
-        client = await new_client(class_="warrior", before_login=mining_setup["prepare"])
+        client = await new_client(class_="mage", before_login=mining_setup["prepare"], gm_speed=100)
         player = PlayerAPI(client)
         caster_client = await new_client(
-            name="Thornbuddy",
             race="night_elf",
             class_="druid",
             before_login=mining_setup["prepare_caster"],
@@ -1482,8 +1472,8 @@ def test_mining_tracks_gathers_smelts_and_verifies_find_minerals(
                         ),
                     )
                     tried_points.add((round(candidate["x"], 1), round(candidate["y"], 1)))
-                    moved = await player.move_to(
-                        candidate["x"] + 1.5, candidate["y"], candidate["z"]
+                    moved = await move_clearing_combat(
+                        client, player, (candidate["x"] + 1.5, candidate["y"], candidate["z"])
                     )
                     if moved["result"] not in {"arrived", "partial"}:
                         gather_failures.append((candidate, moved))
@@ -1496,10 +1486,10 @@ def test_mining_tracks_gathers_smelts_and_verifies_find_minerals(
                     node_position = candidate["position"]
                     tried_nodes.add(node_name)
                     node = int(node_name, 16)
-                    moved = await player.move_to(
-                        node_position["x"] + 1.5,
-                        node_position["y"],
-                        node_position["z"],
+                    moved = await move_clearing_combat(
+                        client,
+                        player,
+                        (node_position["x"] + 1.5, node_position["y"], node_position["z"]),
                     )
                     if moved["result"] not in {"arrived", "partial"}:
                         gather_failures.append((candidate, moved))
@@ -1530,20 +1520,28 @@ def test_mining_tracks_gathers_smelts_and_verifies_find_minerals(
                                 "interrupted_combat",
                             }:
                                 await clear_combat(client, player)
-                                moved = await player.move_to(
-                                    node_position["x"] + 1.5,
-                                    node_position["y"],
-                                    node_position["z"],
+                                moved = await move_clearing_combat(
+                                    client,
+                                    player,
+                                    (
+                                        node_position["x"] + 1.5,
+                                        node_position["y"],
+                                        node_position["z"],
+                                    ),
                                 )
                                 if moved["result"] not in {"arrived", "partial"}:
                                     break
                                 await asyncio.sleep(0.5)
                                 continue
                             if reason == "node_out_of_range":
-                                moved = await player.move_to(
-                                    node_position["x"] + 1.5,
-                                    node_position["y"],
-                                    node_position["z"],
+                                moved = await move_clearing_combat(
+                                    client,
+                                    player,
+                                    (
+                                        node_position["x"] + 1.5,
+                                        node_position["y"],
+                                        node_position["z"],
+                                    ),
                                 )
                                 if moved["result"] in {"arrived", "partial"}:
                                     await asyncio.sleep(0.5)
@@ -1580,16 +1578,10 @@ def test_mining_tracks_gathers_smelts_and_verifies_find_minerals(
             assert mined_taps >= 2 and len(tap_history) == mined_taps
             assert max(tap_history.count(guid) for guid in set(tap_history)) >= 2
 
-            for _attempt in range(5):
-                if in_combat(player):
-                    await clear_combat(client, player)
-                moved = await player.move_to(*mining_setup["forge_spot"])
-                if moved["result"] == "arrived":
-                    break
-                if moved.get("result") != "interrupted":
-                    await clear_combat(client, player)
-            else:
-                pytest.fail(f"could not return to Sentinel Hill forge: {moved}")
+            moved = await move_clearing_combat(client, player, mining_setup["forge_spot"])
+            assert moved["result"] in {"arrived", "partial"}, (
+                f"could not return to Sentinel Hill forge: {moved}"
+            )
             furnace = await wait_object(player, "Forge", kind="gameobject", radius=10)
             assert distance(furnace["position"], forge) < 3.0
             recipe = player.recipe(SMELT_COPPER)
