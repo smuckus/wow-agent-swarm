@@ -325,6 +325,7 @@ class HeadlessClient(
                 m = packet.message
                 self.map_id = m.map.value
                 self.position = Position(m.position.x, m.position.y, m.position.z, m.orientation)
+                self._sync_area_triggers(reset=True)
                 self._travel_track_position()
                 break
             if packet.name == "SMSG_CHARACTER_LOGIN_FAILED":
@@ -546,6 +547,7 @@ class HeadlessClient(
                         self.run_speed = block.running_speed
                     if obj.position is not None:
                         self.position = obj.position
+                        self._sync_area_triggers(reset=True)
                     continue
                 if obj.kind in ("item", "container"):
                     self._identify_item(obj)
@@ -764,6 +766,7 @@ class HeadlessClient(
         from_position = self.position.rounded() if self.position is not None else None
         p = m.info.position
         self.position = Position(p.x, p.y, p.z, m.info.orientation)
+        self._sync_area_triggers(reset=True)
         self._move_interrupted = True
         assert self.conn is not None
         self.conn.send(
@@ -773,6 +776,7 @@ class HeadlessClient(
         self.journal.record("teleported", map=self.map_id, position=self.position.rounded())
         self._travel_on_teleport(from_map, from_position, self.map_id, self.position.rounded())
         self._travel_track_position()
+        self._finish_auto_area_trigger()
 
     def _on_SMSG_NEW_WORLD(self, m) -> None:
         from_map = self.map_id
@@ -816,9 +820,11 @@ class HeadlessClient(
                     position=self.position.rounded(),
                     pending_transport=pending.get("transport") if pending else None,
                 )
+        self._sync_area_triggers(reset=True)
         self.journal.record("teleported", **teleported)
         self._travel_on_teleport(from_map, from_position, self.map_id, self.position.rounded())
         self._travel_track_position()
+        self._finish_auto_area_trigger()
 
     def _on_SMSG_TRIGGER_CINEMATIC(self, m) -> None:
         # A new character's first login plays the intro cinematic, and the server moves
@@ -1647,9 +1653,11 @@ class HeadlessClient(
         self.journal.record(
             "move_started", to=goal.rounded(), distance=round(total, 1), turns=len(legs) - 1
         )
+        self._sync_area_triggers()
         self.position = at(0.0)
         self.conn.send(packets.MSG_MOVE_START_FORWARD, self._movement(packets.MOVEFLAG_FORWARD))
         await self.conn.drain()
+        self._sync_area_triggers()
 
         began = time.monotonic()
         progress = {"distance": 0.0, "time": began, "speed": self.run_speed}
@@ -1665,6 +1673,7 @@ class HeadlessClient(
                 )
                 self.position = at(distance)
                 self.conn.send(packets.MSG_MOVE_STOP, self._movement(packets.MOVEFLAG_NONE))
+                self._sync_area_triggers()
                 self.journal.record("move_cancelled", position=self.position.rounded())
             raise
 
@@ -1734,6 +1743,7 @@ class HeadlessClient(
                 opcode = packets.MSG_MOVE_HEARTBEAT
             self.conn.send(opcode, self._movement(packets.MOVEFLAG_FORWARD))
             await self.conn.drain()
+            self._sync_area_triggers()
             if distance - last_sample >= 20:
                 self.journal.record("move_sample", position=self.position.rounded())
                 last_sample = distance
@@ -1741,5 +1751,6 @@ class HeadlessClient(
 
         self.conn.send(packets.MSG_MOVE_STOP, self._movement(packets.MOVEFLAG_NONE))
         await self.conn.drain()
+        self._sync_area_triggers()
         self.journal.record("move_finished", position=self.position.rounded())
         return {"result": "arrived", "position": self.position.rounded()}

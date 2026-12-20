@@ -77,6 +77,86 @@ def test_nearby_area_triggers_is_local_and_includes_inside_state(tmp_path):
     assert [row["trigger"] for row in client.nearby_area_triggers(radius=30.0)] == [78]
 
 
+def test_area_trigger_sync_sends_once_per_entry_and_rearms_after_leaving(tmp_path):
+    client = portal_client(tmp_path, map_id=0, x=-11225.0, y=1685.34, z=25.76)
+    sent = []
+    client.conn = SimpleNamespace(
+        send=lambda opcode, body=b"": sent.append((opcode, body)),
+        drain=lambda: asyncio.sleep(0),
+    )
+
+    client._sync_area_triggers()
+    client.position = Position(-11208.5, 1685.34, 25.76)
+    client._sync_area_triggers()
+    client.position = Position(-11205.0, 1685.34, 25.76)
+    client._sync_area_triggers()
+    client.position = Position(-11225.0, 1685.34, 25.76)
+    client._sync_area_triggers()
+    client.position = Position(-11208.5, 1685.34, 25.76)
+    client._sync_area_triggers()
+
+    assert sent == [
+        (packets.CMSG_AREATRIGGER, packets.area_trigger(78)),
+        (packets.CMSG_AREATRIGGER, packets.area_trigger(78)),
+    ]
+    entered = client.journal.query(["area_trigger_entered"])
+    assert [event["trigger"] for event in entered] == [78, 78]
+
+
+def test_area_trigger_sync_primes_without_sending_when_starting_inside(tmp_path):
+    client = portal_client(tmp_path, map_id=0, x=-11208.5, y=1685.34, z=25.76)
+    sent = []
+    client.conn = SimpleNamespace(
+        send=lambda opcode, body=b"": sent.append((opcode, body)),
+        drain=lambda: asyncio.sleep(0),
+    )
+
+    client._sync_area_triggers(reset=True)
+
+    assert sent == []
+    assert client.journal.query(["area_trigger_entered"]) == []
+
+
+def test_automatic_area_trigger_records_the_server_map_transition(tmp_path):
+    client = portal_client(tmp_path, map_id=0, x=-11225.0, y=1685.34, z=25.76)
+    client.conn = SimpleNamespace(send=lambda *args, **kwargs: None, drain=lambda: asyncio.sleep(0))
+    client._sync_area_triggers()
+    client.position = Position(-11208.5, 1685.34, 25.76)
+    client._sync_area_triggers()
+
+    client._on_SMSG_NEW_WORLD(
+        SimpleNamespace(
+            map=SimpleNamespace(value=36),
+            position=SimpleNamespace(x=-14.57, y=-385.48, z=62.46),
+            orientation=1.57,
+        )
+    )
+
+    event = client.journal.query(["portal_traversed"])[-1]
+    assert event["trigger"] == 78
+    assert event["from_map"] == 0 and event["to_map"] == 36
+    assert event["to_map"] == client.map_id
+    assert client.journal.query(["area_trigger_entered"])[-1]["trigger"] == 78
+
+
+def test_move_to_sends_area_trigger_after_entering_its_volume(tmp_path):
+    async def scenario():
+        client = portal_client(tmp_path, map_id=0, x=-11225.0, y=1685.34, z=25.76)
+        client.run_speed = 100.0
+        sent = []
+        client.conn = SimpleNamespace(
+            send=lambda opcode, body=b"": sent.append((opcode, body)),
+            drain=lambda: asyncio.sleep(0),
+        )
+
+        result = await client.move_to(-11208.5, 1685.34, 25.76, pathfind=False)
+
+        assert result["result"] == "arrived", result
+        assert sent.count((packets.CMSG_AREATRIGGER, packets.area_trigger(78))) == 1
+
+    asyncio.run(scenario())
+
+
 def test_enter_area_trigger_reports_requirement_denial(tmp_path):
     async def scenario():
         client = portal_client(tmp_path, map_id=0, x=-11208.5, y=1685.34, z=25.76)

@@ -8,7 +8,7 @@ import wow_world_messages.vanilla as wm
 from wowswarm.client import packets
 from wowswarm.client.client import HeadlessClient
 from wowswarm.client.loot import LootResponse
-from wowswarm.client.objects import F, Position, WorldObject
+from wowswarm.client.objects import GAMEOBJECT_TYPE_ID, F, Position, WorldObject
 from wowswarm.client.world import Packet, parse_body
 from wowswarm.config import ServerSettings
 
@@ -38,6 +38,24 @@ def test_exploration_experience_records_the_area_enum_value():
     assert event["experience"] == 42
 
 
+def test_current_location_uses_the_position_terrain_lookup():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.map_id = 0
+    client.position = Position(-9807.0, 106.0, 7.0)
+    client.area_lookup = SimpleNamespace(
+        locate=lambda map_id, position: {
+            "zone": "Elwynn Forest",
+            "zone_id": 12,
+            "subzone": "Fargodeep Mine",
+            "area_id": 57,
+            "source": "terrain",
+            "position": position,
+        }
+    )
+
+    assert client.current_location()["subzone"] == "Fargodeep Mine"
+
+
 def test_loot_parser_preserves_multiple_items_and_signed_random_property():
     body = struct.pack("<QBIB", 123, 1, 7, 2)
     body += struct.pack("<BIIIIiB", 0, 117, 2, 100, 0, -7, 0)
@@ -55,6 +73,45 @@ def test_loot_error_packet_ends_after_the_error_byte():
     assert packet.error is None
     assert packet.message.loot_error == 4
     assert packet.message.items == []
+
+
+def test_loot_chest_casts_opening_spell_and_returns_the_loot_window():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.guid = 1
+    client.position = Position(0, 0, 0)
+    client.objects.objects[2] = WorldObject(
+        2,
+        "gameobject",
+        {F.OBJECT_ENTRY: 161557, GAMEOBJECT_TYPE_ID: 3},
+        position=Position(1, 0, 0),
+    )
+    client._gameobject_info[161557] = {"type": 3, "raw_data": [43]}
+    client._profession_catalog = lambda: SimpleNamespace(
+        locks={43: SimpleNamespace(cases=[SimpleNamespace(index=13)])}
+    )
+    sent = {}
+
+    async def request(action, opcode, body, predicate, **details):
+        sent.update(action=action, opcode=opcode, body=body, details=details)
+        client.loot_window = {
+            "guid": 2,
+            "gold": 0,
+            "items": [{"slot": 0, "item": 11119, "count": 1}],
+        }
+        return Packet(0x160, b"", SimpleNamespace(guid=2, loot_error=None))
+
+    client._game_request = request
+    opened = asyncio.run(client.loot(2))
+
+    assert sent["action"] == "loot"
+    assert sent["opcode"] == packets.CMSG_CAST_SPELL
+    assert sent["body"] == packets.cast_spell_gameobject(6478, 2)
+    assert opened == {
+        "result": "opened",
+        "guid": 2,
+        "gold": 0,
+        "items": [{"slot": 0, "item": 11119, "count": 1}],
+    }
 
 
 @pytest.mark.parametrize(
