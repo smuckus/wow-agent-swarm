@@ -1032,6 +1032,27 @@ def test_supplement_separates_offered_and_accepted_quests(tmp_path):
         "offered": True,
     }
 
+    cached_gossip = baseline._supplement(
+        {
+            **base,
+            "quests": {
+                3095: {"title": "First Choice", "objective_text": "Kill 8 Mindless Zombies."},
+                3901: {"title": "Second Choice"},
+            },
+            "dialog": {
+                "kind": "gossip",
+                "guid": 16,
+                "quests": [{"quest_id": 3095}, {"quest_id": 3901}],
+            },
+        }
+    )
+    assert cached_gossip["next_objective"] == {
+        "skill": "accept",
+        "inputs": {"quest": 3095},
+        "quest": 3095,
+        "offered": True,
+    }
+
 
 def test_item_quest_guides_source_creatures_loot_and_turn_in(tmp_path):
     baseline = QuestBaseline.__new__(QuestBaseline)

@@ -856,6 +856,14 @@ class QuestBaseline:
                 ),
             }
 
+        def quest_has_details(quest: int) -> bool:
+            observed = snapshot["quests"].get(quest)
+            return isinstance(observed, Mapping) and bool(
+                observed.get("objectives")
+                or observed.get("objective_text")
+                or observed.get("details")
+            )
+
         active_quests = [quest_view(quest, state) for quest, state in snapshot["quest_log"].items()]
         next_objective = None
         # Incomplete gather/kill objectives take priority over returning to an NPC.
@@ -1011,14 +1019,8 @@ class QuestBaseline:
                 and isinstance(offered_id, int)
                 and offered_id not in snapshot["quest_log"]
             ):
-                observed = snapshot["quests"].get(offered_id)
-                has_details = isinstance(observed, Mapping) and bool(
-                    observed.get("objectives")
-                    or observed.get("objective_text")
-                    or observed.get("details")
-                )
                 next_objective = {
-                    "skill": "accept" if has_details else "read",
+                    "skill": "accept" if quest_has_details(offered_id) else "read",
                     "inputs": {"quest": offered_id},
                     "quest": offered_id,
                     "offered": True,
@@ -1032,10 +1034,15 @@ class QuestBaseline:
                     and row["quest_id"] not in snapshot["quest_log"]
                 ]
                 if choices:
+                    cached = next(
+                        (choice for choice in choices if quest_has_details(choice)),
+                        None,
+                    )
+                    offering = cached if cached is not None else choices[0]
                     next_objective = {
-                        "skill": "read",
-                        "inputs": {"quest": choices[0]},
-                        "quest": choices[0],
+                        "skill": "accept" if cached is not None else "read",
+                        "inputs": {"quest": offering},
+                        "quest": offering,
                         "offered": True,
                     }
         offered_quest = None
