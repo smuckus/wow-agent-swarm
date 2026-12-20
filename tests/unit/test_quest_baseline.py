@@ -2350,20 +2350,26 @@ def test_over_level_quest_waits_for_an_easier_quest_or_available_questgiver(tmp_
     assert ready["next_objective"]["inputs"] == {"destination": "Solliden Farmstead"}
 
 
-def test_over_level_quest_returns_to_the_remembered_quest_hub_first(tmp_path):
+def test_over_level_quest_travels_to_quest_hub_before_red_area(tmp_path):
     baseline = QuestBaseline.__new__(QuestBaseline)
-    baseline.sightings = {
-        "executor zygand": {
-            "position": {"x": 2278.08, "y": 295.59, "z": 36.82},
-            "map_id": 0,
-        }
-    }
+    baseline.sightings = {}
     baseline.memory_path = tmp_path / "sightings.json"
     baseline.rewards = {}
-    baseline.player = SimpleNamespace(
-        events=lambda _kinds: [],
-        plan_travel=lambda _destination: {"result": "routes"},
-    )
+
+    class Player:
+        hub_arrived = False
+
+        @staticmethod
+        def events(_kinds):
+            return []
+
+        def plan_travel(self, destination):
+            if destination == "Brill" and self.hub_arrived:
+                return {"result": "arrived"}
+            return {"result": "routes"}
+
+    player = Player()
+    baseline.player = player
     baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
     baseline.described_skill = None
     baseline.required_rewards = None
@@ -2423,11 +2429,12 @@ def test_over_level_quest_returns_to_the_remembered_quest_hub_first(tmp_path):
         }
     )
     assert in_brill["next_objective"] == {
-        "skill": "goto",
-        "inputs": {"target": "Executor Zygand", "waypoint": True},
+        "skill": "travel",
+        "inputs": {"destination": "Brill"},
         "quest": 427,
     }
 
+    player.hub_arrived = True
     at_hub = baseline._supplement(
         {
             **base,

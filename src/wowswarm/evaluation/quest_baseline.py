@@ -1205,7 +1205,6 @@ class QuestBaseline:
         character_level = int(character.get("level") or 0)
         if character_level <= 0:
             return None
-        current_locations = self._character_locations(snapshot)
         for quest, state in (snapshot.get("quest_log") or {}).items():
             observed = (snapshot.get("quests") or {}).get(quest)
             if not isinstance(state, Mapping) or not isinstance(observed, Mapping):
@@ -1217,9 +1216,7 @@ class QuestBaseline:
             targets = quest_summary(snapshot, observed, known_names=self.sightings)
             for raw in targets.get("speak_with_locations") or []:
                 hub = " ".join(str(raw).split()).strip(" .,:;")
-                if not hub or hub.casefold() in current_locations:
-                    continue
-                if self._travel_recently_failed(hub):
+                if not hub or self._travel_recently_failed(hub):
                     continue
                 if self._can_travel_to(hub):
                     return {
@@ -1227,16 +1224,6 @@ class QuestBaseline:
                         "inputs": {"destination": hub},
                         "quest": quest,
                     }
-            for raw in targets.get("speak_with") or []:
-                name = str(raw).strip()
-                distance = self._sighting_distance(snapshot, name)
-                if distance is None or distance <= 20.0:
-                    continue
-                return {
-                    "skill": "goto",
-                    "inputs": {"target": name, "waypoint": True},
-                    "quest": quest,
-                }
         return None
 
     def _supplement(self, snapshot):
