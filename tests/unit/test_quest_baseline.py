@@ -23,7 +23,7 @@ from wowswarm.evaluation.quest_skills import (
     return_npc_guard,
 )
 from wowswarm.inference import ModelReply
-from wowswarm.runtime import AgentTelemetry, SkillRef, SkillResult
+from wowswarm.runtime import AgentTelemetry, SkillLibrary, SkillRef, SkillResult
 
 
 def test_decision_uses_skill_refs_and_accepts_legacy_action_shape():
@@ -103,6 +103,24 @@ def test_skill_results_bind_by_active_step_without_planner_input():
         assert baseline.results == {"current-step": result}
 
     asyncio.run(scenario())
+
+
+def test_planner_skill_revision_falls_back_to_the_catalog_revision(tmp_path):
+    library = SkillLibrary(tmp_path / "skills.sqlite", {"run": lambda _inputs: None})
+    library.save(SkillRef("read", "15"), "run", description="Read a quest.")
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.library = library
+
+    card, corrected = baseline._resolve_planner_skill(SkillRef("read", "3482"))
+    assert corrected is True
+    assert card.ref == SkillRef("read", "15")
+
+    exact, corrected = baseline._resolve_planner_skill(SkillRef("read", "15"))
+    assert corrected is False
+    assert exact.ref == SkillRef("read", "15")
+
+    with pytest.raises(KeyError):
+        baseline._resolve_planner_skill(SkillRef("missing", "15"))
 
 
 def test_trial_metrics_survive_a_process_restart(tmp_path):

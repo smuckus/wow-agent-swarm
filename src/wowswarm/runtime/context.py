@@ -195,7 +195,6 @@ class PlannerContext:
         plan = None
         if state is not None:
             plan = {
-                "version": state.version,
                 "status": state.status,
                 "reason": _brief(state.reason),
                 "outcome_unknown": state.outcome_unknown,

@@ -2412,6 +2412,16 @@ class QuestBaseline:
     def _skill_card(self, ref: SkillRef):
         return self.library.latest(ref.name) if ref.revision == "latest" else self.library.card(ref)
 
+    def _resolve_planner_skill(self, ref: SkillRef):
+        """Resolve a valid skill name to the catalog revision when the model misquotes it."""
+        try:
+            return self._skill_card(ref), False
+        except (KeyError, ValueError):
+            if ref.revision == "latest":
+                raise
+            latest = self.library.latest(ref.name)
+            return latest, latest.ref.revision != ref.revision
+
     @staticmethod
     def _objective_decision(objective: Mapping) -> PlannerDecision:
         reason = objective.get("reason")
@@ -2918,11 +2928,18 @@ class QuestBaseline:
                     continue
                 if plan.kind == "describe_skill":
                     try:
-                        card = self._skill_card(plan.skill)
+                        card, corrected = self._resolve_planner_skill(plan.skill)
                     except (KeyError, ValueError) as exc:
                         feedback = f"Skill unavailable: {exc}"
                         self._audit("invalid_action", reason=str(exc), response=reply.content)
                     else:
+                        if corrected:
+                            self._audit(
+                                "skill_revision_corrected",
+                                skill=plan.skill.name,
+                                requested=plan.skill.revision,
+                                revision=card.ref.revision,
+                            )
                         already_described = (
                             isinstance(self.described_skill, dict)
                             and self.described_skill.get("name") == card.ref.name
@@ -2961,13 +2978,20 @@ class QuestBaseline:
                     return
                 assert plan.kind == "skill" and plan.skill is not None
                 try:
-                    card = self._skill_card(plan.skill)
+                    card, corrected = self._resolve_planner_skill(plan.skill)
                     ref = card.ref
                     args = self.library.validate_inputs(ref, plan.inputs)
                 except (KeyError, ValueError) as exc:
                     feedback = f"Invalid skill or inputs: {exc}"
                     self._audit("invalid_action", reason=str(exc), response=reply.content)
                     continue
+                if corrected:
+                    self._audit(
+                        "skill_revision_corrected",
+                        skill=plan.skill.name,
+                        requested=plan.skill.revision,
+                        revision=ref.revision,
+                    )
                 snapshot = self.player.snapshot(radius=RADIUS)
                 self.tracker.observe(snapshot)
                 next_objective = self._supplement(snapshot).get("next_objective")

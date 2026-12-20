@@ -312,6 +312,7 @@ def test_planner_context_hides_internal_step_bindings(tmp_path, chat_tokenizer):
     )
     context = json.loads(prompt.messages[1]["content"])
     assert context["plan"]["step"]["inputs"] == {"target": "Mindless Zombie"}
+    assert "version" not in context["plan"]
     assert "_step" not in prompt.messages[1]["content"]
 
 
