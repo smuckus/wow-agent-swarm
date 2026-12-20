@@ -136,6 +136,7 @@ def test_bounded_prompt_keeps_the_plan_and_relevant_observations(tmp_path, chat_
         questgiver,
     ]
     assert context["observations"]["quests"][0]["quest_id"] == 783
+    assert context["observations"]["quests"][0]["accepted"] is True
     assert context["wakeup"]["causes"][0]["event"]["message"] == say["message"]
     assert context["wakeup"]["causes"][0]["evidence"]["event_sequence"] == say["sequence"]
 
@@ -312,3 +313,33 @@ def test_planner_context_hides_internal_step_bindings(tmp_path, chat_tokenizer):
     context = json.loads(prompt.messages[1]["content"])
     assert context["plan"]["step"]["inputs"] == {"target": "Mindless Zombie"}
     assert "_step" not in prompt.messages[1]["content"]
+
+
+def test_planner_context_marks_cached_quest_metadata_as_unaccepted(tmp_path, chat_tokenizer):
+    _, count = chat_tokenizer
+    journal = Journal()
+    player = PlayerAPI(SimpleNamespace(journal=journal))
+    player.snapshot = lambda: {
+        "journal_id": journal.id,
+        "event_sequence": journal.sequence,
+        "state_version": journal.state_version,
+        "character": {"guid": GUID, "name": "Observer", "level": 1},
+        "nearby": [],
+        "quests": {790: {"title": "Offered Quest", "objectives": []}},
+        "quest_log": {},
+    }
+    store = WorkPlanStore(tmp_path / "plan.sqlite")
+    store.install(
+        GUID,
+        WorkPlan(
+            "Inspect an offered quest",
+            (WorkStep("inspect-offer", SkillRef("read", "4"), "observe", {"quest": 790}),),
+        ),
+    )
+    prompt = asyncio.run(
+        PlannerContext(player, store, count)(PlannerWakeup(1, 1, (WakeupCause("step_ready"),)))
+    )
+    context = json.loads(prompt.messages[1]["content"])
+    quest = context["observations"]["quests"][0]
+    assert quest["quest_id"] == 790
+    assert quest["accepted"] is False

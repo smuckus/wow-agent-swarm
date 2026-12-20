@@ -83,6 +83,22 @@ def test_player_snapshot_resolves_the_current_subzone_on_every_read():
     assert player.snapshot()["character"]["location"]["subzone"] == "Fargodeep Mine"
 
 
+def test_player_snapshot_resolves_observed_objective_creature_names():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.guid = 1
+    client.map_id = 0
+    client.position = Position(0, 0, 0)
+    client._creature_names[6] = "Kobold Vermin"
+    client.quests[783] = {
+        "title": "A Threat Within",
+        "objectives": [{"creature_id": 6, "kill_count": 5}],
+    }
+    snapshot = PlayerAPI(client).snapshot()
+    assert snapshot["creature_names"][6] == "Kobold Vermin"
+    assert snapshot["quests"][783]["objectives"][0]["label"] == "Kobold Vermin"
+    assert "label" not in client.quests[783]["objectives"][0]
+
+
 def test_player_snapshot_exposes_the_corpse_marker_without_low_level_trigger_apis():
     client = HeadlessClient(ServerSettings(), "test", "test")
     client.map_id = 0

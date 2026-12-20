@@ -375,16 +375,18 @@ class PlannerContext:
             log.keys() | {quest_id for quest_id in quests if quest_id in refs},
             key=lambda quest_id: quest_id not in refs,
         )
-        yield (
-            "quests",
-            [
-                _pick(
-                    {**quests.get(quest_id, {}), **log.get(quest_id, {}), "quest_id": quest_id},
-                    "quest_id title objectives complete failed counts",
-                )
-                for quest_id in quest_ids[:6]
-            ],
-        )
+        quest_rows = []
+        for quest_id in quest_ids[:6]:
+            row = {
+                **quests.get(quest_id, {}),
+                **log.get(quest_id, {}),
+                "quest_id": quest_id,
+                "accepted": quest_id in log,
+            }
+            quest_rows.append(
+                _pick(row, "quest_id accepted title objectives complete failed counts")
+            )
+        yield "quests", quest_rows
 
         worn = [item for item in snapshot.get("equipment", ()) if item and item.get("broken")]
         yield (

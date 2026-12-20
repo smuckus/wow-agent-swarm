@@ -45,10 +45,38 @@ class PlayerAPI:
         # to advance, which would make the two positions describe different
         # instants.
         transport = client.transport_ride_summary()
+        nearby = client.nearby(radius)
+        creature_names: dict[int, str] = {}
+        raw_names = getattr(client, "_creature_names", {})
+        if isinstance(raw_names, dict):
+            for entry, name in raw_names.items():
+                if len(creature_names) >= 512:
+                    break
+                if isinstance(entry, int) and entry > 0 and isinstance(name, str) and name:
+                    creature_names[entry] = name[:48]
+        for unit in nearby:
+            entry = unit.get("entry")
+            name = unit.get("name")
+            if isinstance(entry, int) and entry > 0 and isinstance(name, str) and name:
+                creature_names.setdefault(entry, name[:48])
+        quests = deepcopy(client.quests)
+        for observed in quests.values():
+            if not isinstance(observed, dict):
+                continue
+            objectives = observed.get("objectives")
+            if not isinstance(objectives, list):
+                continue
+            for objective in objectives:
+                if not isinstance(objective, dict) or objective.get("label"):
+                    continue
+                creature_id = objective.get("creature_id")
+                if isinstance(creature_id, int) and creature_id in creature_names:
+                    objective["label"] = creature_names[creature_id]
         return {
             "character": character,
             "spellbook": self.spellbook(),
-            "nearby": client.nearby(radius),
+            "nearby": nearby,
+            "creature_names": creature_names,
             "dialog": deepcopy(client.dialog),
             "readable": deepcopy(client.readable),
             "page_texts": deepcopy(client.page_texts),
@@ -60,7 +88,7 @@ class PlayerAPI:
             "transports": client.cached_transports(),
             "transport": transport,
             "travel": client.travel_graph(),
-            "quests": deepcopy(client.quests),
+            "quests": quests,
             "quest_log": client.quest_log,
             "party": client.party,
             "trade": client.trade,

@@ -122,6 +122,8 @@ def test_turn_in_reuses_an_open_reward_offer_and_honors_reward_choice():
 
             def snapshot(self, **_options):
                 return {
+                    "quest_log": {790: {"complete": True, "failed": False, "counts": [0, 0, 0, 0]}},
+                    "quests": {},
                     "nearby": [
                         {
                             "guid": "0x0000000000000010",
@@ -320,6 +322,7 @@ def test_goto_falls_back_to_bounded_search_for_an_unseen_target():
 def test_quest_hint_distinguishes_incomplete_kill_objectives_from_turn_in():
     snapshot = {
         "quest_log": {364: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "creature_names": {1501: "Mindless Zombie", 1502: "Wretched Zombie"},
         "quests": {
             364: {
                 "title": "The Mindless Ones",
@@ -337,8 +340,241 @@ def test_quest_hint_distinguishes_incomplete_kill_objectives_from_turn_in():
     hint = QuestBaseline._quest_target_hint(snapshot)
     assert "INCOMPLETE" in hint and "do not turn in yet" in hint
     assert "counts=[0, 0, 0, 0]" in hint
-    assert "creature_id" in hint
+    assert "Mindless Zombie x8" in hint and "Wretched Zombie x8" in hint
+    assert "do not go to or talk to return NPC Shadow Priest Sarvis" in hint
     assert "only after objectives complete" in hint
+
+
+def test_turn_in_refuses_missing_or_incomplete_quest_without_actions():
+    async def scenario():
+        actions = []
+
+        class Context:
+            inputs = {"quest": 364, "target": "Shadow Priest Sarvis"}
+
+            def __init__(self, quest_log):
+                self.quest_log = quest_log
+
+            def snapshot(self, **_options):
+                return {
+                    "quest_log": self.quest_log,
+                    "quests": {
+                        364: {
+                            "title": "The Mindless Ones",
+                            "objective_text": (
+                                "Shadow Priest Sarvis wants you to kill 8 Mindless Zombies "
+                                "and 8 Wretched Zombies."
+                            ),
+                            "objectives": [
+                                {"creature_id": 1501, "kill_count": 8},
+                                {"creature_id": 1502, "kill_count": 8},
+                            ],
+                        }
+                    },
+                    "creature_names": {1501: "Mindless Zombie", 1502: "Wretched Zombie"},
+                    "inventory": [],
+                    "nearby": [
+                        {
+                            "guid": "0x10",
+                            "name": "Shadow Priest Sarvis",
+                            "type": "creature",
+                            "distance": 2.0,
+                            "position": {"x": 1.0, "y": 2.0, "z": 3.0},
+                        }
+                    ],
+                    "dialog": None,
+                }
+
+            async def action(self, *args):
+                actions.append(args)
+                raise AssertionError("a refused turn-in must not touch the game")
+
+        skill = QuestSkills({})
+        missing = await skill.turn_in(Context({}))
+        assert missing.status == "needs_replan"
+        assert "not in your quest_log; you do not have it accepted" in missing.reason
+        incomplete = await skill.turn_in(
+            Context({364: {"complete": False, "counts": [0, 0, 0, 0]}})
+        )
+        assert incomplete.status == "needs_replan"
+        assert "INCOMPLETE" in incomplete.reason
+        assert "Mindless Zombie x8" in incomplete.reason
+        assert actions == []
+
+    asyncio.run(scenario())
+
+
+def test_return_npc_guard_blocks_incomplete_kill_quest_but_allows_speak_quest():
+    async def scenario():
+        actions = []
+        npc = {
+            "guid": "0x10",
+            "name": "Shadow Priest Sarvis",
+            "type": "creature",
+            "distance": 10.0,
+            "position": {"x": 1.0, "y": 2.0, "z": 3.0},
+        }
+
+        class Context:
+            inputs = {"target": "Shadow Priest Sarvis"}
+
+            def __init__(self, quest_log, quests):
+                self.quest_log = quest_log
+                self.quests = quests
+
+            def snapshot(self, **_options):
+                return {
+                    "character": {"position": {"x": 0.0, "y": 0.0, "z": 0.0}, "map_id": 0},
+                    "quest_log": self.quest_log,
+                    "quests": self.quests,
+                    "creature_names": {1501: "Mindless Zombie", 1502: "Wretched Zombie"},
+                    "inventory": [],
+                    "nearby": [npc],
+                    "dialog": None,
+                }
+
+            async def action(self, name, *args):
+                actions.append((name, *args))
+                if name == "talk_to":
+                    return {"result": "opened", "kind": "gossip"}
+                return {"result": "arrived"}
+
+        kill_quest = {
+            "title": "The Mindless Ones",
+            "objective_text": (
+                "Shadow Priest Sarvis wants you to kill 8 Mindless Zombies and 8 Wretched Zombies."
+            ),
+            "objectives": [
+                {"creature_id": 1501, "kill_count": 8},
+                {"creature_id": 1502, "kill_count": 8},
+            ],
+        }
+        skill = QuestSkills({})
+        incomplete = Context({364: {"complete": False, "counts": [0, 0, 0, 0]}}, {364: kill_quest})
+        for call in (skill.goto, skill.talk, skill.search):
+            result = await call(incomplete)
+            assert result.status == "needs_replan"
+            assert "return NPC for incomplete quest 364" in result.reason
+        assert actions == []
+
+        npc["quest_status"] = "available"
+        available = await skill.talk(incomplete)
+        assert available.status == "done"
+        assert actions[-1] == ("talk_to", 16)
+        actions.clear()
+        npc["quest_status"] = "incomplete"
+
+        speak_quest = {
+            "title": "Rude Awakening",
+            "objective_text": "Speak with Shadow Priest Sarvis.",
+            "objectives": [],
+        }
+        speak_context = Context(
+            {363: {"complete": True, "counts": [0, 0, 0, 0]}}, {363: speak_quest}
+        )
+        result = await skill.talk(speak_context)
+        assert result.status == "done"
+        assert actions == [("move_to", 1.0, 2.0, 3.0), ("talk_to", 16)]
+
+    asyncio.run(scenario())
+
+
+def test_fight_feedback_redirects_nonobjective_targets():
+    snapshot = {
+        "quest_log": {364: {"complete": False, "counts": [1, 0, 0, 0]}},
+        "quests": {
+            364: {
+                "objective_text": (
+                    "Shadow Priest Sarvis wants you to kill 8 Mindless Zombies "
+                    "and 8 Wretched Zombies."
+                ),
+                "objectives": [
+                    {"creature_id": 1501, "kill_count": 8},
+                    {"creature_id": 1502, "kill_count": 8},
+                ],
+            }
+        },
+        "creature_names": {1501: "Mindless Zombie", 1502: "Wretched Zombie"},
+        "inventory": [],
+    }
+    assert QuestBaseline._fight_feedback(snapshot, "Mindless Zombie") is None
+    feedback = QuestBaseline._fight_feedback(snapshot, "Young Scavenger")
+    assert "not an objective target" in feedback
+    assert "Mindless Zombie x8" in feedback and "Wretched Zombie x8" in feedback
+
+
+def test_supplement_separates_offered_and_accepted_quests(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {}
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    quest = {
+        "title": "The Mindless Ones",
+        "objective_text": (
+            "Shadow Priest Sarvis wants you to kill 8 Mindless Zombies and 8 Wretched Zombies."
+        ),
+        "objectives": [
+            {"creature_id": 1501, "kill_count": 8},
+            {"creature_id": 1502, "kill_count": 8},
+        ],
+    }
+    base = {
+        "character": {
+            "map_id": 0,
+            "level": 1,
+            "xp": 40,
+            "next_level_xp": 400,
+            "money": 0,
+        },
+        "nearby": [],
+        "quest_log": {},
+        "quests": {364: quest},
+        "creature_names": {1501: "Mindless Zombie", 1502: "Wretched Zombie"},
+        "equipment": [],
+        "inventory": [],
+        "spellbook": [],
+    }
+    offered = baseline._supplement(
+        {
+            **base,
+            "dialog": {
+                "kind": "quest_details",
+                "guid": 16,
+                "quest_id": 364,
+                "title": quest["title"],
+            },
+        }
+    )
+    assert offered["quests_and_directions"] == []
+    assert offered["offered_quest"]["id"] == 364
+    assert offered["offered_quest"]["accepted"] is False
+
+    accepted = baseline._supplement(
+        {
+            **base,
+            "quest_log": {364: {"complete": False, "counts": [0, 0, 0, 0]}},
+            "dialog": {
+                "kind": "gossip",
+                "guid": 16,
+                "quests": [{"quest_id": 364, "title": quest["title"]}],
+            },
+        }
+    )
+    active = accepted["quests_and_directions"][0]
+    assert active["accepted"] is True
+    assert [row["name"] for row in active["targets"]["kill_targets"]] == [
+        "Mindless Zombie",
+        "Wretched Zombie",
+    ]
+    assert accepted["dialog_quest_choices"] == [
+        {"quest_id": 364, "title": quest["title"], "accepted": True}
+    ]
+    assert "offered_quest" not in accepted
 
 
 def test_audited_streaming_backend_feeds_runtime_llm_telemetry():

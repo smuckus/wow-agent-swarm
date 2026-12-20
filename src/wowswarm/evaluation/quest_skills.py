@@ -2,7 +2,9 @@
 
 import asyncio
 import math
+from collections.abc import Mapping
 
+from wowswarm.client.quests import quest_objectives_satisfied, quest_target_summary
 from wowswarm.runtime import SkillResult
 
 RADIUS = 130.0
@@ -27,6 +29,142 @@ def visible(snapshot: dict, name: str) -> dict | None:
 def action_result(result: dict, expected: str) -> SkillResult:
     reason = result.get("reason") or result.get("kind") or result["result"]
     return SkillResult("done" if result["result"] == expected else "needs_replan", reason)
+
+
+def _creature_names(snapshot: dict) -> dict[int, str]:
+    names: dict[int, str] = {}
+    for unit in snapshot.get("nearby", ()):
+        if not isinstance(unit, Mapping):
+            continue
+        entry = unit.get("entry")
+        name = unit.get("name")
+        if isinstance(entry, int) and entry > 0 and isinstance(name, str) and name.strip():
+            names.setdefault(entry, name.strip()[:48])
+    raw = snapshot.get("creature_names")
+    if isinstance(raw, Mapping):
+        for entry, name in raw.items():
+            try:
+                creature_id = int(entry)
+            except (TypeError, ValueError):
+                continue
+            if creature_id > 0 and isinstance(name, str) and name.strip():
+                names.setdefault(creature_id, name.strip()[:48])
+    return names
+
+
+def quest_summary(snapshot: dict, observed: Mapping) -> dict:
+    """Return quest targets with every observed creature name filled in."""
+    return quest_target_summary(dict(observed), _creature_names(snapshot))
+
+
+def format_objective_targets(summary: Mapping) -> str:
+    parts = []
+    for target in summary.get("kill_targets") or []:
+        if not isinstance(target, Mapping):
+            continue
+        name = target.get("name") or f"creature {target.get('creature_id')}"
+        parts.append(f"{name} x{target.get('count', 0)}")
+    for target in summary.get("item_targets") or []:
+        if not isinstance(target, Mapping):
+            continue
+        name = target.get("name") or f"item {target.get('item_id')}"
+        parts.append(f"{name} x{target.get('count', 0)}")
+    return ", ".join(parts)
+
+
+def objective_requirements_satisfied(snapshot: dict, state: Mapping, observed: Mapping) -> bool:
+    summary = quest_summary(snapshot, observed)
+    if not (summary.get("kill_targets") or summary.get("item_targets")):
+        return True
+    if state.get("complete"):
+        return True
+    return quest_objectives_satisfied(dict(state), dict(observed), snapshot.get("inventory") or [])
+
+
+def incomplete_objective_reason(
+    snapshot: dict, *, quest: int | None = None, target: str | None = None
+) -> str | None:
+    """Explain why an incomplete kill/item quest cannot be advanced at an NPC."""
+    log = snapshot.get("quest_log") or {}
+    quests = snapshot.get("quests") or {}
+    target_key = target.casefold() if isinstance(target, str) else None
+    reasons = []
+    for quest_id, raw_state in log.items():
+        if quest is not None and quest_id != quest:
+            continue
+        state = raw_state if isinstance(raw_state, Mapping) else {}
+        observed = quests.get(quest_id)
+        if not isinstance(observed, Mapping):
+            continue
+        summary = quest_summary(snapshot, observed)
+        kill_targets = summary.get("kill_targets") or []
+        item_targets = summary.get("item_targets") or []
+        if not kill_targets and not item_targets:
+            continue
+        if objective_requirements_satisfied(snapshot, state, observed):
+            continue
+        speak_with = [
+            str(name).strip() for name in summary.get("speak_with") or [] if str(name).strip()
+        ]
+        if target_key is not None:
+            if summary.get("speak_with_role") != "turn_in":
+                continue
+            if target_key not in {name.casefold() for name in speak_with}:
+                continue
+        counts = state.get("counts") or [0, 0, 0, 0]
+        targets = format_objective_targets(summary) or "the quest objectives"
+        if target_key is not None:
+            reasons.append(
+                f"{target} is the return NPC for incomplete quest {quest_id} "
+                f"(counts={counts}); {target} cannot advance it yet. "
+                f"Objective targets: {targets}. Use goto/search for those targets first."
+            )
+        else:
+            tail = ""
+            if speak_with and summary.get("speak_with_role") == "turn_in":
+                tail = f"; return to {', '.join(speak_with)} only after objectives complete"
+            reasons.append(
+                f"quest {quest_id} is INCOMPLETE (counts={counts}); do not turn in yet; "
+                f"objective targets: {targets}{tail}"
+            )
+    return "; ".join(reasons) if reasons else None
+
+
+def return_npc_guard(snapshot: dict, target: str) -> str | None:
+    """Block travel to a return-only NPC while its quest still needs objectives."""
+    if not isinstance(target, str) or not target.strip():
+        return None
+    visible_npc = visible(snapshot, target)
+    if visible_npc and visible_npc.get("quest_status") in {
+        "available",
+        "chat",
+        "complete",
+        "reward",
+        "reward2",
+        "reward_old",
+    }:
+        return None
+    key = target.casefold()
+    log = snapshot.get("quest_log") or {}
+    quests = snapshot.get("quests") or {}
+    blocked = False
+    for quest_id, raw_state in log.items():
+        observed = quests.get(quest_id)
+        if not isinstance(observed, Mapping):
+            continue
+        summary = quest_summary(snapshot, observed)
+        speaks = {str(name).casefold() for name in summary.get("speak_with") or []}
+        if key not in speaks:
+            continue
+        kill_targets = summary.get("kill_targets") or []
+        item_targets = summary.get("item_targets") or []
+        if not kill_targets and not item_targets:
+            return None
+        state = raw_state if isinstance(raw_state, Mapping) else {}
+        if objective_requirements_satisfied(snapshot, state, observed):
+            return None
+        blocked = True
+    return incomplete_objective_reason(snapshot, target=target) if blocked else None
 
 
 class QuestSkills:
@@ -56,6 +194,8 @@ class QuestSkills:
     async def goto(self, ctx) -> SkillResult:
         target = ctx.inputs["target"]
         snapshot = ctx.snapshot(radius=RADIUS)
+        if blocked := return_npc_guard(snapshot, target):
+            return SkillResult("needs_replan", blocked)
         if unit := visible(snapshot, target):
             if unit["distance"] <= 4:
                 return SkillResult(
@@ -75,6 +215,8 @@ class QuestSkills:
     async def search(self, ctx) -> SkillResult:
         target_text = ctx.inputs["target"]
         snapshot = ctx.snapshot(radius=RADIUS)
+        if blocked := return_npc_guard(snapshot, target_text):
+            return SkillResult("needs_replan", blocked)
         if unit := visible(snapshot, target_text):
             return await self._approach(ctx, unit)
         key = target_text.casefold()
@@ -121,7 +263,10 @@ class QuestSkills:
         )
 
     async def talk(self, ctx) -> SkillResult:
-        unit = visible(ctx.snapshot(radius=RADIUS), ctx.inputs["target"])
+        snapshot = ctx.snapshot(radius=RADIUS)
+        if blocked := return_npc_guard(snapshot, ctx.inputs["target"]):
+            return SkillResult("needs_replan", blocked)
+        unit = visible(snapshot, ctx.inputs["target"])
         if unit is None:
             return SkillResult("needs_replan", "talk target is not visible; travel there first")
         moved = await self._approach(ctx, unit)
@@ -268,6 +413,14 @@ class QuestSkills:
     async def turn_in(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
         quest = ctx.inputs["quest"]
+        if quest not in (snapshot.get("quest_log") or {}):
+            return SkillResult(
+                "needs_replan",
+                f"quest {quest} is not in your quest_log; you do not have it accepted. "
+                f"Check quest_log or accept it before calling turn_in",
+            )
+        if blocked := incomplete_objective_reason(snapshot, quest=quest):
+            return SkillResult("needs_replan", blocked)
         unit = visible(snapshot, ctx.inputs["target"])
         if unit is None:
             return SkillResult("needs_replan", "reward giver is not visible; travel there first")

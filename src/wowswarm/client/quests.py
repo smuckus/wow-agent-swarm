@@ -7,6 +7,7 @@ import enum
 import re
 import struct
 import time
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, is_dataclass
 
 import wow_world_messages.vanilla as wm
@@ -60,9 +61,10 @@ def is_delivery_quest(info: dict) -> bool:
     return isinstance(text, str) and bool(_DELIVERY_OBJECTIVE.match(text))
 
 
-def quest_target_summary(info: dict) -> dict:
+def quest_target_summary(info: dict, creature_names: Mapping[int, str] | None = None) -> dict:
     """Extract actionable targets only from quest data this client received."""
     text = str(info.get("objective_text", ""))
+    names = creature_names or {}
     objective_lines = [
         str(line).strip() for line in info.get("objective_texts", []) if str(line).strip()
     ]
@@ -73,12 +75,15 @@ def quest_target_summary(info: dict) -> dict:
         if not isinstance(objective, dict):
             continue
         if objective.get("creature_id"):
-            kill_targets.append(
-                {
-                    "creature_id": int(objective["creature_id"]),
-                    "count": int(objective.get("kill_count") or 0),
-                }
-            )
+            creature_id = int(objective["creature_id"])
+            target = {
+                "creature_id": creature_id,
+                "count": int(objective.get("kill_count") or 0),
+            }
+            label = objective.get("label") or names.get(creature_id)
+            if isinstance(label, str) and label.strip():
+                target["name"] = label.strip()[:48]
+            kill_targets.append(target)
         if objective.get("required_item_id"):
             item_targets.append(
                 {

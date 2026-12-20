@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Literal
 
 from wowswarm.client.client import ClientError, HeadlessClient
-from wowswarm.client.quests import quest_target_summary
 from wowswarm.config import ServerSettings
 from wowswarm.inference import (
     InferenceSettings,
@@ -41,7 +40,14 @@ from wowswarm.runtime import (
     WorkStep,
 )
 
-from .quest_skills import HEADINGS, RADIUS, QuestSkills
+from .quest_skills import (
+    HEADINGS,
+    RADIUS,
+    QuestSkills,
+    format_objective_targets,
+    objective_requirements_satisfied,
+    quest_summary,
+)
 
 INSTRUCTIONS = """You are the real-time decision planner for one WoW Classic character.
 The user supplies a goal; keep playing until current observations prove every part of
@@ -56,9 +62,13 @@ Play like a careful, self-directed player:
   goto can revisit them later.
 - Keep a quest loop: talk to visible quest givers, read before accepting, accept
   useful quests, pursue objectives from the quest text and observations, loot
-  required items, then turn completed quests in to the named turn-in NPC.
-- Fight only when useful or necessary. Prefer manageable targets, use a ready class
-  ability when helpful, monitor health/resources, and recover rather than dying.
+  required items, then turn completed quests in to the named turn-in NPC. Only
+  quests in quests_and_directions (accepted=true) are yours; offered_quest is not
+  accepted until accept succeeds.
+- Fight only when useful or necessary. For an active kill quest, target the named
+  objective creatures; if they are unseen, use goto(target) or search(target) for
+  their exact names instead of farming unrelated enemies. Use a ready class ability
+  when helpful, monitor health/resources, and recover rather than dying.
 - Loot useful drops and objective items. Compare carried gear with what is equipped
   and equip upgrades. Train affordable class abilities at visible trainers. Use a
   carried consumable when it helps and spend only money earned in the game.
@@ -84,9 +94,9 @@ JSON object per turn:
 
 Action rules:
 - visible_questgivers comes from the server's questgiver status. yellow_exclamation
-  means a new quest, gray_question_mark means an accepted quest is incomplete, and
-  blue/yellow question marks mean a turn-in or reward. status=none means that NPC
-  currently has no quest for you.
+  means a new quest, gray_question_mark/incomplete means an accepted quest is unfinished
+  (never ready to turn in), and blue/yellow question marks mean a turn-in or reward.
+  status=none means that NPC currently has no quest for you.
 - Prefer visible_questgivers whose marker is a yellow exclamation or question mark;
   check their status again after accepting or completing a quest.
 - talk only opens a dialog; it never turns in a quest.
@@ -95,8 +105,9 @@ Action rules:
   missing quest objectives instead of retrying.
 - If an accepted quest is complete and names a turn-in NPC, use that NPC from
   targets.speak_with. A return NPC does not make an incomplete quest turn-in-ready.
-- A quest whose objective is to "speak with" an NPC is advanced by turn_in at that NPC.
-- Do not call turn_in until every kill count and required item count is complete.
+- A quest whose only objective is to "speak with" an NPC is advanced by turn_in there.
+- For kill or item objectives, fill every required count before going to the return NPC
+  or calling turn_in. Quest hints name the exact objective creatures to pursue.
 - Never accept a quest already in quest_log.
 - An NPC who offers no useful quest is not progress; scout toward unseen ground
   to find a new quest giver instead of revisiting the same town NPCs.
@@ -111,12 +122,12 @@ Action rules:
   direction when a new objective is unseen."""
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "3"
+BUILTIN_SKILL_REVISION = "4"
 SKILL_SPECS = {
     "talk": {
         "description": (
             "Approach a visible named NPC and open dialogue. This never accepts or "
-            "turns in a quest."
+            "turns in a quest, and refuses a return NPC for an incomplete kill/item quest."
         ),
         "input_schema": {
             "target": {"type": "string", "required": True, "description": "Visible NPC name."}
@@ -148,7 +159,8 @@ SKILL_SPECS = {
     "goto": {
         "description": (
             "Approach a visible or previously observed named NPC or creature. If it has "
-            "not been observed, perform a bounded area search for it."
+            "not been observed, perform a bounded area search for it. Refuses a return-only "
+            "NPC while its quest still needs objectives."
         ),
         "input_schema": {
             "target": {
@@ -200,7 +212,8 @@ SKILL_SPECS = {
     "fight": {
         "description": (
             "Approach and fight a visible enemy until defeated or interrupted. "
-            "Optionally cast the given observed spell when ready."
+            "Prefer named objective targets for active kill quests and optionally cast "
+            "the given observed spell when ready."
         ),
         "input_schema": {
             "target": {"type": "string", "required": True, "description": "Visible enemy name."},
@@ -264,8 +277,8 @@ SKILL_SPECS = {
     },
     "turn_in": {
         "description": (
-            "Turn in a completed quest to a visible NPC, optionally choosing a "
-            "zero-based reward index."
+            "Turn in a completed or speak-with quest to a visible NPC, optionally choosing "
+            "a zero-based reward index. Refuses missing or incomplete kill/item quests."
         ),
         "input_schema": {
             "target": {
@@ -805,28 +818,40 @@ class QuestBaseline:
             )
             if key in dialog and dialog[key] not in (None, "", [])
         }
-        quest_ids = list(snapshot["quest_log"])
-        if dialog.get("quest_id") not in (None, *quest_ids):
-            quest_ids.append(dialog["quest_id"])
-        current_quests = []
-        for quest in quest_ids:
+
+        def quest_view(quest: int, state=None) -> dict:
             observed = snapshot["quests"].get(quest, {})
+            if not isinstance(observed, Mapping):
+                observed = {}
             details = observed.get("details") or observed.get("text")
             if not details and observed.get("texts"):
                 details = " ".join(text for text in observed["texts"] if text)
-            current_quests.append(
-                {
-                    "id": quest,
-                    "title": observed.get("title"),
-                    "state": snapshot["quest_log"].get(quest),
-                    "objective": (
-                        observed.get("objective_text")
-                        or " ".join(observed.get("objective_texts", []))
-                    )[:600],
-                    "details": (details or "")[:900],
-                    "requirements": observed.get("objectives"),
-                    "targets": quest_target_summary(observed) if observed else None,
-                }
+            return {
+                "id": quest,
+                "accepted": state is not None,
+                "title": observed.get("title"),
+                "state": state,
+                "objective": (
+                    observed.get("objective_text") or " ".join(observed.get("objective_texts", []))
+                )[:600],
+                "details": (details or "")[:900],
+                "requirements": observed.get("objectives"),
+                "targets": quest_summary(snapshot, observed) if observed else None,
+            }
+
+        active_quests = [quest_view(quest, state) for quest, state in snapshot["quest_log"].items()]
+        offered_quest = None
+        if (
+            isinstance(dialog.get("quest_id"), int)
+            and dialog["quest_id"] not in snapshot["quest_log"]
+        ):
+            offered_quest = quest_view(dialog["quest_id"])
+        dialog_quest_choices = []
+        for row in dialog.get("quests", dialog.get("quest_items", []))[:8]:
+            if not isinstance(row, Mapping) or not isinstance(row.get("quest_id"), int):
+                continue
+            dialog_quest_choices.append(
+                {**dict(row), "accepted": row["quest_id"] in snapshot["quest_log"]}
             )
         self._observe_rewards()
         equipped_guids = {row["guid"] for row in snapshot["equipment"] if row}
@@ -862,9 +887,9 @@ class QuestBaseline:
                     "money": character.get("money"),
                 },
                 "reward_confirmations": list(self.rewards.values()),
-                "quests_and_directions": current_quests[:4],
+                "quests_and_directions": active_quests[:4],
                 "current_dialog": display_dialog,
-                "dialog_quest_choices": dialog.get("quests", dialog.get("quest_items", [])),
+                "dialog_quest_choices": dialog_quest_choices,
                 "visible_services": services[:16],
                 "visible_questgivers": questgivers[:16],
                 "carried_items": carried_items,
@@ -877,6 +902,8 @@ class QuestBaseline:
                 "previously_seen_names": sorted(self.sightings)[-48:],
             }
         )
+        if offered_quest is not None:
+            payload["offered_quest"] = offered_quest
         return payload
 
     async def _reply(self, wakeup: PlannerWakeup, reply: ModelReply) -> None:
@@ -892,27 +919,29 @@ class QuestBaseline:
             observed = snapshot["quests"].get(quest)
             if not observed:
                 continue
-            summary = quest_target_summary(observed)
+            summary = quest_summary(snapshot, observed)
             parts = []
             kill_targets = summary.get("kill_targets") or []
-            required_items = summary.get("required_item_ids") or []
-            names = summary.get("speak_with") or []
-            if kill_targets or required_items:
-                if state.get("complete"):
+            item_targets = summary.get("item_targets") or []
+            names = [str(name) for name in summary.get("speak_with") or [] if str(name).strip()]
+            if kill_targets or item_targets:
+                if objective_requirements_satisfied(snapshot, state, observed):
                     return (
                         f"quest {quest} objectives are COMPLETE; turn in to "
-                        f"{names or 'the quest giver'}"
+                        f"{', '.join(names) if names else 'the quest giver'}"
                     )
-                if kill_targets:
-                    parts.append(f"kill_targets={kill_targets}")
-                if required_items:
-                    parts.append(f"required_items={required_items}")
+                targets = format_objective_targets(summary)
                 counts = state.get("counts")
-                return (
+                text = (
                     f"quest {quest} is INCOMPLETE (counts={counts}); do not turn in yet; "
-                    + ", ".join(parts)
-                    + (f"; return to {names} only after objectives complete" if names else "")
+                    f"objective targets: {targets or 'the quest objectives'}"
                 )
+                if names and summary.get("speak_with_role") == "turn_in":
+                    text += (
+                        f"; do not go to or talk to return NPC {', '.join(names)} yet; "
+                        f"return only after objectives complete"
+                    )
+                return text
             if names:
                 role = summary.get("speak_with_role") or "interact"
                 if role == "turn_in" and not state.get("complete"):
@@ -923,6 +952,32 @@ class QuestBaseline:
                     parts.append(f"{role}={names}")
             if parts:
                 return f"quest {quest} objective " + ", ".join(parts)
+        return None
+
+    @staticmethod
+    def _fight_feedback(snapshot, target: str) -> str | None:
+        if not isinstance(target, str) or not target.strip():
+            return None
+        target_key = target.casefold()
+        for quest, state in snapshot["quest_log"].items():
+            observed = snapshot["quests"].get(quest)
+            if not isinstance(observed, Mapping):
+                continue
+            summary = quest_summary(snapshot, observed)
+            kill_targets = summary.get("kill_targets") or []
+            if not kill_targets or objective_requirements_satisfied(snapshot, state, observed):
+                continue
+            names = [
+                str(row["name"])
+                for row in kill_targets
+                if isinstance(row, Mapping) and isinstance(row.get("name"), str)
+            ]
+            if not names or target_key in {name.casefold() for name in names}:
+                continue
+            return (
+                f"'{target}' is not an objective target for incomplete quest {quest}; "
+                f"pursue {format_objective_targets(summary)} or use goto/search for those names"
+            )
         return None
 
     def _goal_satisfied(self) -> bool:
@@ -1237,7 +1292,7 @@ class QuestBaseline:
                         if quest not in snapshot["quest_log"]:
                             continue
                         observed = snapshot["quests"].get(quest) or {}
-                        summary = quest_target_summary(observed)
+                        summary = quest_summary(snapshot, observed)
                         if (
                             summary.get("speak_with_role") == "objective"
                             and not summary.get("kill_targets")
@@ -1264,7 +1319,8 @@ class QuestBaseline:
                     elif all_choices:
                         feedback = (
                             f"no new quests here; {all_choices} are already in quest_log. "
-                            f"Continue their objectives or explore for another quest giver"
+                            f"Use goto/search for their objective targets instead of "
+                            f"revisiting this NPC"
                         )
                     elif isinstance(args.get("target"), str):
                         target = args["target"]
@@ -1297,6 +1353,13 @@ class QuestBaseline:
                         feedback = f"{target_hint}; {feedback}"
                     else:
                         feedback += f"; {target_hint}"
+                if (
+                    action == "fight"
+                    and settled
+                    and isinstance(args.get("target"), str)
+                    and (fight_hint := self._fight_feedback(snapshot, args["target"]))
+                ):
+                    feedback += f"; {fight_hint}"
                 repeated = 0
                 for previous in reversed(self.recent[-3:]):
                     if previous.get("action") == action and previous.get("args") == args:
