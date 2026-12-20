@@ -163,7 +163,10 @@ class PlannerContext:
                 else (state.plan.goal if state is not None else "")
             )
             skill_cards = await asyncio.to_thread(
-                self._skills.find_skills, query, limit=self._skill_limit
+                self._skills.find_skills,
+                query,
+                limit=self._skill_limit,
+                include_unmatched=True,
             )
         return await asyncio.to_thread(
             self._assemble, state, snapshot, wakeup, evidence, extra, skill_cards

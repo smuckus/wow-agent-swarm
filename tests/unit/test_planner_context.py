@@ -261,12 +261,14 @@ def test_planner_context_includes_the_searched_skill_catalog(tmp_path, chat_toke
             store,
             count,
             skills=library,
-            skill_limit=1,
+            skill_limit=2,
             skill_query="melee attack",
         )(PlannerWakeup(1, 1, (WakeupCause("step_ready"),)))
     )
     context = json.loads(prompt.messages[1]["content"])
-    [card] = context["available_skills"]
+    cards = context["available_skills"]
+    assert [item["name"] for item in cards] == ["kick", "talk"]
+    card = cards[0]
     assert card["name"] == "kick"
     assert card["revision"] == "2"
     assert card["description"] == "Kick a remembered melee target."

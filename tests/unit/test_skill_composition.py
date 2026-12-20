@@ -315,6 +315,12 @@ def test_skill_catalog_lists_latest_cards_and_searches_metadata(tmp_path):
     assert kick.metrics.successes == 1
     assert library.latest("kick").ref == latest
     assert [card.ref for card in library.find_skills("remembered melee")] == [latest]
+    assert [
+        card.ref for card in library.find_skills("remembered melee", include_unmatched=True)
+    ] == [
+        latest,
+        talk,
+    ]
     assert [card.ref for card in library.find_skills(tags=("social",))] == [talk]
     assert [card.ref for card in library.find_skills("missing words")] == [latest, talk]
 

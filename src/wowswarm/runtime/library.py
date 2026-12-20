@@ -341,6 +341,7 @@ class SkillLibrary:
         *,
         tags: Iterable[str] = (),
         limit: int = 20,
+        include_unmatched: bool = False,
     ) -> list[SkillCard]:
         """Return compact cards ranked by simple metadata text overlap."""
         if not isinstance(query, str):
@@ -398,7 +399,10 @@ class SkillLibrary:
             key=lambda entry: (-entry[0], entry[1].ref.name.casefold()),
         )
         matched = [card for value, card in ranked if value > 0]
-        return (matched or cards)[:limit]
+        if matched and not include_unmatched:
+            return matched[:limit]
+        remaining = [card for _value, card in ranked if not matched or card not in matched]
+        return [*matched, *remaining][:limit] if matched else cards[:limit]
 
     def validate_inputs(self, ref: SkillRef, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """Validate planner inputs against the saved revision's metadata."""
