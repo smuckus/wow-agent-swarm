@@ -1692,6 +1692,76 @@ def test_fight_auto_casts_a_ready_damage_spell_without_planner_input():
     asyncio.run(scenario())
 
 
+def test_fight_caster_holds_range_instead_of_walking_into_melee():
+    async def scenario():
+        actions = []
+        state = {"x": 0.0, "target_died": False}
+
+        class Context:
+            inputs = {"target": "Mindless Zombie"}
+
+            def snapshot(self, **_options):
+                return {
+                    "character": {
+                        "guid": "0x1",
+                        "alive": True,
+                        "health": 100,
+                        "max_health": 100,
+                        "mana": 100,
+                        "in_combat": False,
+                        "position": {"x": state["x"], "y": 0.0, "z": 0.0},
+                    },
+                    "spellbook": [
+                        {
+                            "id": 133,
+                            "name": "Fireball",
+                            "power_type": "mana",
+                            "power_cost": 25,
+                            "ready": True,
+                        }
+                    ],
+                    "nearby": [
+                        {
+                            "guid": "0x10",
+                            "name": "Mindless Zombie",
+                            "type": "creature",
+                            "distance": 30.0 - state["x"],
+                            "alive": not state["target_died"],
+                            "health": 0 if state["target_died"] else 100,
+                            "max_health": 100,
+                            "position": {"x": 30.0, "y": 0.0, "z": 0.0},
+                        }
+                    ],
+                }
+
+            async def action(self, name, *args, **_kwargs):
+                actions.append((name, args))
+                if name == "move_to":
+                    state["x"] = args[0]
+                    return {"result": "arrived"}
+                if name == "face":
+                    return {"result": "sent"}
+                if name == "attack":
+                    raise AssertionError("caster should not autoattack from 26 yards")
+                if name == "cast":
+                    state["target_died"] = True
+                    return {"result": "launched"}
+                raise AssertionError(name)
+
+        result = await QuestSkills({}).fight(Context())
+
+        assert result.status == "done"
+        assert state["x"] == 4.0
+        assert actions == [
+            ("move_to", (4.0, 0.0, 0.0)),
+            ("face", (0x10,)),
+            ("face", (0x10,)),
+            ("cast", (133, 0x10)),
+        ]
+
+    asyncio.run(scenario())
+
+
 def test_fight_heals_when_hurt_by_one_attacker():
     async def scenario():
         actions = []

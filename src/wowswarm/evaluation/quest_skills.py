@@ -735,6 +735,47 @@ def offensive_spell(snapshot: dict, *, exclude: set[int] | None = None) -> int |
     return None
 
 
+_RANGED_OFFENSIVE_SPELL_HINTS = (
+    ("arcane missile", 30.0),
+    ("chain lightning", 30.0),
+    ("corruption", 30.0),
+    ("earth shock", 18.0),
+    ("fire blast", 18.0),
+    ("fireball", 30.0),
+    ("flame shock", 18.0),
+    ("frostbolt", 28.0),
+    ("holy fire", 30.0),
+    ("immolate", 30.0),
+    ("insect swarm", 30.0),
+    ("lightning bolt", 30.0),
+    ("mind blast", 30.0),
+    ("moonfire", 30.0),
+    ("searing pain", 30.0),
+    ("shadow bolt", 30.0),
+    ("shadow word", 30.0),
+    ("smite", 30.0),
+    ("soul fire", 30.0),
+    ("starfire", 30.0),
+    ("wrath", 30.0),
+)
+
+
+def _ranged_cast_range(snapshot: Mapping, *, preferred_spell: int | None = None) -> float | None:
+    ranges = []
+    for spell in snapshot.get("spellbook", ()) or ():
+        if not isinstance(spell, Mapping) or not _spell_affordable(snapshot, spell):
+            continue
+        spell_id = spell.get("id")
+        if preferred_spell is not None and spell_id != preferred_spell:
+            continue
+        name = str(spell.get("name") or "").casefold()
+        for hint, range_yards in _RANGED_OFFENSIVE_SPELL_HINTS:
+            if hint in name:
+                ranges.append(range_yards)
+                break
+    return max(ranges) if ranges else None
+
+
 def healing_spell(snapshot: dict) -> int | None:
     """Return a ready, affordable direct healing spell copied from the spellbook."""
     for spell in snapshot.get("spellbook", ()):
@@ -1714,6 +1755,64 @@ class QuestSkills:
                 return last, await self._disengage(ctx, snapshot, target_name)
         return last, None
 
+    async def _approach_ranged(self, ctx, unit: dict, distance: float) -> SkillResult:
+        target_guid = unit.get("guid")
+        target_name = unit.get("name")
+        label = target_name or target_guid or "target"
+        for _ in range(3):
+            target_distance = float(unit.get("distance", float("inf")))
+            if target_distance <= distance + 0.5:
+                return SkillResult(
+                    "done",
+                    f"within {distance:g} yards of {label}; "
+                    f"choose an interaction or objective skill",
+                )
+            snapshot = ctx.snapshot(radius=RADIUS)
+            character_position = (snapshot.get("character") or {}).get("position")
+            target_position = unit.get("position")
+            if not isinstance(character_position, Mapping) or not isinstance(
+                target_position, Mapping
+            ):
+                return SkillResult("needs_replan", "target has no observed position")
+            cx, cy, cz = coordinates(character_position)
+            tx, ty, _tz = coordinates(target_position)
+            dx, dy = cx - tx, cy - ty
+            length = math.hypot(dx, dy)
+            if length <= distance + 0.5:
+                return SkillResult(
+                    "done",
+                    f"within {distance:g} yards of {label}; "
+                    f"choose an interaction or objective skill",
+                )
+            ratio = distance / length
+            destination = (tx + dx * ratio, ty + dy * ratio, cz)
+            result, retreat = await self._move_checked(ctx, destination, target_name=str(label))
+            if retreat is not None:
+                return retreat
+            if result["result"] not in {"arrived", "partial"}:
+                return action_result(result, "arrived")
+            snapshot = ctx.snapshot(radius=RADIUS)
+            updated = visible(
+                snapshot,
+                target_guid if isinstance(target_guid, str) and target_guid else str(label),
+                alive=True,
+            )
+            if updated is None:
+                return SkillResult("needs_replan", "target left observation range")
+            if updated.get("alive") is False:
+                return SkillResult("needs_replan", f"{updated.get('name', label)} is dead")
+            unit = updated
+        if float(unit.get("distance", float("inf"))) <= distance + 0.5:
+            return SkillResult(
+                "done",
+                f"within {distance:g} yards of {label}; choose an interaction or objective skill",
+            )
+        return SkillResult(
+            "needs_replan",
+            f"target is still {float(unit.get('distance', 0.0)):.1f} yards away; "
+            f"use goto/search again",
+        )
+
     async def _approach(self, ctx, unit: dict, distance: float = 4) -> SkillResult:
         target_guid = unit.get("guid")
         target_name = unit.get("name")
@@ -2076,13 +2175,24 @@ class QuestSkills:
                 "needs_replan",
                 f"health is {health}/{max_health}; rest before starting another fight",
             )
-        moved = await self._approach(ctx, target, distance=3)
+        ranged_range = _ranged_cast_range(snapshot, preferred_spell=requested_spell)
+        if ranged_range is not None:
+            moved = await self._approach_ranged(ctx, target, max(10.0, ranged_range - 4.0))
+        else:
+            moved = await self._approach(ctx, target, distance=3)
         if moved.status != "done":
             return moved
+        snapshot = ctx.snapshot(radius=RADIUS)
+        refreshed = visible(snapshot, target["guid"])
+        if refreshed is not None:
+            target = refreshed
         await ctx.action("face", guid)
-        attack = await ctx.action("attack", guid)
-        if attack["result"] != "started":
-            return action_result(attack, "started")
+        auto_attacking = False
+        if float(target.get("distance", float("inf"))) <= 4.0:
+            attack = await ctx.action("attack", guid)
+            if attack["result"] != "started":
+                return action_result(attack, "started")
+            auto_attacking = True
         disabled_spells: set[int] = set()
         async with asyncio.timeout(90):
             while True:
@@ -2110,11 +2220,32 @@ class QuestSkills:
                     return await self._disengage(
                         ctx, snapshot, str(target.get("name") or ctx.inputs["target"])
                     )
+                ranged_range = _ranged_cast_range(snapshot, preferred_spell=requested_spell)
                 if unit["distance"] > 4:
-                    moved = await self._approach(ctx, unit, distance=3)
-                    if moved.status != "done":
-                        return moved
+                    if ranged_range is not None:
+                        standoff = max(10.0, ranged_range - 4.0)
+                        if unit["distance"] > standoff:
+                            moved = await self._approach_ranged(ctx, unit, standoff)
+                            if moved.status != "done":
+                                return moved
+                            snapshot = ctx.snapshot(radius=RADIUS)
+                            unit = visible(snapshot, target["guid"]) or unit
+                            character = snapshot.get("character") or character
+                    else:
+                        moved = await self._approach(ctx, unit, distance=3)
+                        if moved.status != "done":
+                            return moved
+                        snapshot = ctx.snapshot(radius=RADIUS)
+                        unit = visible(snapshot, target["guid"]) or unit
+                        character = snapshot.get("character") or character
                 await ctx.action("face", guid)
+                if unit["distance"] > 4:
+                    auto_attacking = False
+                elif not auto_attacking:
+                    attack = await ctx.action("attack", guid)
+                    if attack["result"] != "started":
+                        return action_result(attack, "started")
+                    auto_attacking = True
                 if len(attackers) <= 1 and health_ratio <= 0.60:
                     heal = healing_spell(snapshot)
                     if heal is not None:
@@ -2138,6 +2269,10 @@ class QuestSkills:
                         disabled_spells.add(spell)
                         if requested_spell == spell:
                             requested_spell = None
+                    elif "range" in reason and ranged_range is not None:
+                        moved = await self._approach_ranged(ctx, unit, max(6.0, ranged_range - 8.0))
+                        if moved.status != "done":
+                            return moved
                 await asyncio.sleep(0.3)
 
     async def loot(self, ctx) -> SkillResult:
