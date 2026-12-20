@@ -1322,6 +1322,20 @@ class HeadlessClient(
                 break
         return combined, {"partial": partial, "legs": legs}
 
+    @staticmethod
+    def _road_reentry_target(
+        road_points: list[list[float]] | list[tuple[float, float]],
+        current: Position,
+    ) -> tuple[float, float] | None:
+        for point in road_points:
+            x, y = float(point[0]), float(point[1])
+            if math.hypot(x - current.x, y - current.y) >= 5.0:
+                return x, y
+        for x, y in _road_waypoints(road_points, 30.0):
+            if math.hypot(float(x) - current.x, float(y) - current.y) >= 5.0:
+                return float(x), float(y)
+        return None
+
     async def follow_road(
         self,
         heading: float | None = None,
@@ -1505,32 +1519,87 @@ class HeadlessClient(
                     position=current.rounded(),
                 )
                 return {"result": "failed", "reason": "no navigation service configured"}
-            route = self.road_book.route(self.map_id, current.x, current.y, float(x), float(y))
-            if not route.get("found"):
-                reason = route.get("reason", "no_nearby_road")
-                self.journal.record(
-                    "road_failed",
-                    action="travel",
-                    goal=goal.rounded(),
-                    reason=reason,
-                    position=current.rounded(),
-                )
-                return {"result": "no_road", "reason": reason, "position": current.rounded()}
-            road_points = [(float(p[0]), float(p[1])) for p in route["points"]]
-            original_distance = float(route["distance"])
-            step_limited = False
-            if max_yards is not None and original_distance > float(max_yards) + 0.5:
-                limited, _ = _limit_polyline(
-                    [(px, py, 0.0) for px, py in road_points], float(max_yards)
-                )
-                if len(limited) >= 2:
-                    road_points = [(p[0], p[1]) for p in limited]
-                step_limited = True
-            offroad_goal = (
-                None if step_limited else (float(x), float(y), None if z is None else float(z))
-            )
             start_position = current.rounded()
-            planned, info = await self._plan_road_movement(road_points, offroad_goal=offroad_goal)
+            planned = None
+            info: dict = {}
+            fallback_plan = None
+            fallback_info: dict = {}
+            route = None
+            original_distance = 0.0
+            step_limited = False
+            for attempt in range(4):
+                route = self.road_book.route(self.map_id, current.x, current.y, float(x), float(y))
+                if not route.get("found"):
+                    reason = route.get("reason", "no_nearby_road")
+                    self.journal.record(
+                        "road_failed",
+                        action="travel",
+                        goal=goal.rounded(),
+                        reason=reason,
+                        position=current.rounded(),
+                    )
+                    return {"result": "no_road", "reason": reason, "position": current.rounded()}
+                road_points = [(float(p[0]), float(p[1])) for p in route["points"]]
+                original_distance = float(route["distance"])
+                step_limited = False
+                if max_yards is not None and original_distance > float(max_yards) + 0.5:
+                    limited, _ = _limit_polyline(
+                        [(px, py, 0.0) for px, py in road_points], float(max_yards)
+                    )
+                    if len(limited) >= 2:
+                        road_points = [(p[0], p[1]) for p in limited]
+                    step_limited = True
+                offroad_goal = (
+                    None if step_limited else (float(x), float(y), None if z is None else float(z))
+                )
+                candidate, candidate_info = await self._plan_road_movement(
+                    road_points, offroad_goal=offroad_goal
+                )
+                if candidate is not None:
+                    endpoint = candidate[-1]
+                    if (
+                        not candidate_info.get("partial")
+                        or math.hypot(endpoint[0] - float(x), endpoint[1] - float(y))
+                        <= ROAD_ARRIVAL_YARDS
+                    ):
+                        planned, info = candidate, candidate_info
+                        break
+                    fallback_plan, fallback_info = candidate, candidate_info
+                if max_yards is not None:
+                    planned, info = candidate, candidate_info
+                    break
+                reentry = self._road_reentry_target(route["points"], current)
+                if reentry is None:
+                    break
+                target_x, target_y = reentry
+                distance = math.hypot(target_x - current.x, target_y - current.y)
+                if distance <= 0.5:
+                    break
+                step = min(distance, 80.0)
+                fraction = step / distance
+                next_x = current.x + (target_x - current.x) * fraction
+                next_y = current.y + (target_y - current.y) * fraction
+                next_z = await self._road_height_hint(next_x, next_y, current.z)
+                if next_z is None:
+                    next_z = current.z
+                reentered = await self._follow(
+                    [(current.x, current.y, current.z), (next_x, next_y, next_z)],
+                    Position(next_x, next_y, next_z),
+                )
+                if reentered.get("result") not in {"arrived", "partial"}:
+                    break
+                moved = self.position
+                if moved is None or math.hypot(moved.x - current.x, moved.y - current.y) < 1.0:
+                    break
+                self.journal.record(
+                    "road_reentry",
+                    action="travel",
+                    attempt=attempt + 1,
+                    position=moved.rounded(),
+                )
+                current = moved
+            if planned is None and fallback_plan is not None:
+                planned, info = fallback_plan, fallback_info
             if planned is None:
                 reason = info.get("reason", "no route along road")
                 self.journal.record(
@@ -1541,6 +1610,7 @@ class HeadlessClient(
                     position=current.rounded(),
                 )
                 return {"result": "no_path", "reason": reason, "position": current.rounded()}
+            assert route is not None
             self.journal.record(
                 "road_started",
                 action="travel",

@@ -214,6 +214,30 @@ def test_travel_road_to_follows_prebaked_segments_to_the_goal(tmp_path):
     asyncio.run(scenario())
 
 
+def test_travel_road_to_reenters_road_from_an_isolated_navmesh_pocket(tmp_path):
+    async def scenario():
+        client = make_client(tmp_path, (-180, 0, 0))
+        navigator = client.navigator
+        assert isinstance(navigator, FakeNavigator)
+        original = navigator.apath
+
+        async def trapped(map_id, start, end):
+            if start[0] < -120:
+                destination = (start[0] + 1.0, start[1], start[2])
+                return NavPath("partial", points=[start, destination], length=1.0)
+            return await original(map_id, start, end)
+
+        navigator.apath = trapped
+
+        result = await client.travel_road_to(25, 0, 0)
+
+        assert result["result"] == "arrived"
+        assert client.position.x == 25.0
+        assert any(event["kind"] == "road_reentry" for event in client.journal.query())
+
+    asyncio.run(scenario())
+
+
 def test_travel_road_to_walks_offroad_onto_the_road_and_back_to_the_goal(tmp_path):
     async def scenario():
         client = make_client(tmp_path, (-180, 0, 0))
