@@ -59,6 +59,15 @@ class PlayerAPI:
             name = unit.get("name")
             if isinstance(entry, int) and entry > 0 and isinstance(name, str) and name:
                 creature_names.setdefault(entry, name[:48])
+        item_names: dict[int, str] = {}
+        raw_items = getattr(client, "_item_info", {})
+        if isinstance(raw_items, dict):
+            for entry, info in raw_items.items():
+                if len(item_names) >= 512:
+                    break
+                name = info.get("name") if isinstance(info, dict) else None
+                if isinstance(entry, int) and entry > 0 and isinstance(name, str) and name:
+                    item_names[entry] = name[:48]
         quests = deepcopy(client.quests)
         for observed in quests.values():
             if not isinstance(observed, dict):
@@ -72,11 +81,16 @@ class PlayerAPI:
                 creature_id = objective.get("creature_id")
                 if isinstance(creature_id, int) and creature_id in creature_names:
                     objective["label"] = creature_names[creature_id]
+                    continue
+                item_id = objective.get("required_item_id")
+                if isinstance(item_id, int) and item_id in item_names:
+                    objective["label"] = item_names[item_id]
         return {
             "character": character,
             "spellbook": self.spellbook(),
             "nearby": nearby,
             "creature_names": creature_names,
+            "item_names": item_names,
             "dialog": deepcopy(client.dialog),
             "readable": deepcopy(client.readable),
             "page_texts": deepcopy(client.page_texts),

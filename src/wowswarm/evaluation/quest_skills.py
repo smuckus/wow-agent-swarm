@@ -5,7 +5,11 @@ import math
 import re
 from collections.abc import Mapping
 
-from wowswarm.client.quests import quest_objectives_satisfied, quest_target_summary
+from wowswarm.client.quests import (
+    observed_quest_counts,
+    quest_objectives_satisfied,
+    quest_target_summary,
+)
 from wowswarm.runtime import SkillResult
 
 RADIUS = 130.0
@@ -55,9 +59,30 @@ def _creature_names(snapshot: dict) -> dict[int, str]:
     return names
 
 
+def _item_names(snapshot: dict) -> dict[int, str]:
+    names: dict[int, str] = {}
+    for item in snapshot.get("inventory", ()):
+        if not isinstance(item, Mapping):
+            continue
+        entry = item.get("entry")
+        name = item.get("name")
+        if isinstance(entry, int) and entry > 0 and isinstance(name, str) and name.strip():
+            names.setdefault(entry, name.strip()[:48])
+    raw = snapshot.get("item_names")
+    if isinstance(raw, Mapping):
+        for entry, name in raw.items():
+            try:
+                item_id = int(entry)
+            except (TypeError, ValueError):
+                continue
+            if item_id > 0 and isinstance(name, str) and name.strip():
+                names.setdefault(item_id, name.strip()[:48])
+    return names
+
+
 _KILL_PHRASE = re.compile(
     r"\b(\d+)\s+([A-Z][A-Za-z'’-]*(?:\s+[A-Z][A-Za-z'’-]*){0,3}?)"
-    r"(?=\s+(?:and|or|then|before|after|while)\b|[.,;:]|$)"
+    r"(?=\s+(?:and|or|then|before|after|while|to)\b|[.,;:]|$)"
 )
 
 
@@ -86,6 +111,90 @@ def _kill_target_phrases(text: str) -> list[tuple[int, str]]:
     if not re.search(r"\b(?:kill|slay|destroy|defeat|eliminate)\b", text, re.IGNORECASE):
         return []
     return [(int(count), phrase.strip()) for count, phrase in _KILL_PHRASE.findall(text)]
+
+
+def _item_target_phrases(text: str) -> list[tuple[int, str]]:
+    if not re.search(
+        r"\b(?:require|requires|required|collect|gather|bring|obtain|find|get)\b",
+        text,
+        re.IGNORECASE,
+    ):
+        return []
+    return [(int(count), phrase.strip()) for count, phrase in _KILL_PHRASE.findall(text)]
+
+
+_ITEM_NOUNS = {
+    "bone",
+    "bones",
+    "claw",
+    "claws",
+    "ear",
+    "ears",
+    "eye",
+    "eyes",
+    "fang",
+    "fangs",
+    "feather",
+    "feathers",
+    "fur",
+    "furs",
+    "gill",
+    "gills",
+    "head",
+    "heads",
+    "heart",
+    "hearts",
+    "horn",
+    "horns",
+    "liver",
+    "livers",
+    "meat",
+    "paw",
+    "paws",
+    "pelt",
+    "pelts",
+    "scale",
+    "scales",
+    "silk",
+    "tail",
+    "tails",
+    "tallow",
+    "tooth",
+    "teeth",
+    "venom",
+    "web",
+    "webs",
+    "wing",
+    "wings",
+}
+_PHRASE_STOPWORDS = {"a", "an", "and", "of", "the"}
+_DIRECTION_WORDS = {
+    "north": "N",
+    "northeast": "NE",
+    "east": "E",
+    "southeast": "SE",
+    "south": "S",
+    "southwest": "SW",
+    "west": "W",
+    "northwest": "NW",
+}
+
+
+def _phrase_tokens(phrase: str) -> set[str]:
+    tokens: set[str] = set()
+    for word in re.findall(r"[a-z]+", str(phrase).casefold()):
+        if word in _PHRASE_STOPWORDS:
+            continue
+        tokens.update(_singular_candidates(word))
+    return tokens
+
+
+def direction_from_text(text: str) -> str | None:
+    lowered = str(text).casefold()
+    for word, heading in _DIRECTION_WORDS.items():
+        if re.search(rf"\b{word}\b", lowered):
+            return heading
+    return None
 
 
 def matching_visible(snapshot: dict, name: str, *, alive: bool = True) -> dict | None:
@@ -120,11 +229,10 @@ def matching_visible(snapshot: dict, name: str, *, alive: bool = True) -> dict |
 
 
 def quest_summary(snapshot: dict, observed: Mapping, *, known_names: Mapping | None = None) -> dict:
-    """Return quest targets with every observed creature name filled in."""
-    summary = quest_target_summary(dict(observed), _creature_names(snapshot))
+    """Return quest targets with observed creature and item names filled in."""
+    summary = quest_target_summary(dict(observed), _creature_names(snapshot), _item_names(snapshot))
+    objective_text = str(summary.get("objective_text") or "")
     kill_targets = summary.get("kill_targets") or []
-    if not kill_targets:
-        return summary
     known: dict[str, str] = {}
     for unit in snapshot.get("nearby", ()):
         if isinstance(unit, Mapping) and isinstance(unit.get("name"), str):
@@ -139,22 +247,164 @@ def quest_summary(snapshot: dict, observed: Mapping, *, known_names: Mapping | N
             if isinstance(name, str) and name.strip():
                 display = name if any(character.isupper() for character in name) else name.title()
                 known.setdefault(name.casefold(), display)
-    phrases = _kill_target_phrases(str(summary.get("objective_text") or ""))
-    for index, target in enumerate(kill_targets):
-        if not isinstance(target, dict) or target.get("name") or index >= len(phrases):
-            continue
-        count, phrase = phrases[index]
-        if target.get("count") and count != target["count"]:
-            continue
-        match = next(
-            (known[candidate] for candidate in _singular_candidates(phrase) if candidate in known),
-            None,
-        )
-        if match:
-            target["name"] = match
-        else:
-            target["text_name"] = phrase
+    if kill_targets:
+        phrases = _kill_target_phrases(objective_text)
+        for index, target in enumerate(kill_targets):
+            if not isinstance(target, dict) or target.get("name") or index >= len(phrases):
+                continue
+            count, phrase = phrases[index]
+            if target.get("count") and count != target["count"]:
+                continue
+            match = next(
+                (
+                    known[candidate]
+                    for candidate in _singular_candidates(phrase)
+                    if candidate in known
+                ),
+                None,
+            )
+            if match:
+                target["name"] = match
+            else:
+                target["text_name"] = phrase
+    item_targets = summary.get("item_targets") or []
+    if item_targets:
+        known_items = {
+            name.casefold(): name for name in _item_names(snapshot).values() if name.strip()
+        }
+        item_phrases = _item_target_phrases(objective_text)
+        for index, target in enumerate(item_targets):
+            if not isinstance(target, dict) or target.get("name") or index >= len(item_phrases):
+                continue
+            count, phrase = item_phrases[index]
+            if target.get("count") and count != target["count"]:
+                continue
+            match = next(
+                (
+                    known_items[candidate]
+                    for candidate in _singular_candidates(phrase)
+                    if candidate in known_items
+                ),
+                None,
+            )
+            if match:
+                target["name"] = match
+            else:
+                target["text_name"] = phrase
     return summary
+
+
+def likely_source_creatures(
+    snapshot: dict, item_name: str, *, known_names: Mapping | None = None
+) -> list[str]:
+    """Rank observed creature names that share a meaningful token with an item name."""
+    item_tokens = _phrase_tokens(item_name)
+    item_tokens = {token for token in item_tokens if token not in _ITEM_NOUNS} or item_tokens
+    if not item_tokens:
+        return []
+    candidates: dict[str, str] = {}
+    for unit in snapshot.get("nearby", ()):
+        if not isinstance(unit, Mapping) or unit.get("type") != "creature":
+            continue
+        name = unit.get("name")
+        if isinstance(name, str) and name.strip():
+            candidates.setdefault(name.casefold(), name.strip()[:48])
+    raw = snapshot.get("creature_names")
+    if isinstance(raw, Mapping):
+        for name in raw.values():
+            if isinstance(name, str) and name.strip():
+                candidates.setdefault(name.casefold(), name.strip()[:48])
+    if isinstance(known_names, Mapping):
+        for name in known_names:
+            if isinstance(name, str) and name.strip():
+                display = name if any(character.isupper() for character in name) else name.title()
+                candidates.setdefault(name.casefold(), display)
+
+    own_position = (snapshot.get("character") or {}).get("position")
+
+    def observed_distance(name_key: str, display: str) -> float:
+        unit = visible(snapshot, display, alive=None)
+        if unit is not None:
+            return float(unit.get("distance", float("inf")))
+        if isinstance(known_names, Mapping) and isinstance(own_position, Mapping):
+            sighting = known_names.get(name_key)
+            position = sighting.get("position") if isinstance(sighting, Mapping) else None
+            if isinstance(position, Mapping):
+                try:
+                    return math.dist(
+                        (own_position["x"], own_position["y"], own_position["z"]),
+                        (position["x"], position["y"], position["z"]),
+                    )
+                except (KeyError, TypeError, ValueError):
+                    pass
+        return float("inf")
+
+    ranked = []
+    for key, display in candidates.items():
+        tokens = _phrase_tokens(display)
+        overlap = item_tokens & tokens
+        if not overlap:
+            continue
+        ranked.append(
+            (
+                (
+                    -len(overlap),
+                    len(tokens - item_tokens),
+                    observed_distance(key, display),
+                    len(tokens),
+                    key,
+                ),
+                display,
+            )
+        )
+    ranked.sort(key=lambda entry: entry[0])
+    return [display for _rank, display in ranked]
+
+
+def lootable_visible(snapshot: dict, name: str) -> dict | None:
+    candidates = set(_singular_candidates(name))
+    matches = [
+        unit
+        for unit in snapshot.get("nearby", ())
+        if isinstance(unit, Mapping)
+        and unit.get("alive", True) is False
+        and unit.get("lootable")
+        and str(unit.get("name", "")).casefold() in candidates
+    ]
+    if not matches:
+        return None
+    return min(matches, key=lambda unit: unit.get("distance", float("inf")))
+
+
+def remaining_item_objectives(
+    snapshot: dict, state: Mapping, observed: Mapping, *, known_names: Mapping | None = None
+) -> list[dict]:
+    summary = quest_summary(snapshot, observed, known_names=known_names)
+    counts = observed_quest_counts(dict(state), dict(observed), snapshot.get("inventory") or [])
+    remaining = []
+    for position, target in enumerate(summary.get("item_targets") or []):
+        if not isinstance(target, Mapping):
+            continue
+        index = target.get("index", position)
+        if not isinstance(index, int):
+            index = position
+        required = int(target.get("count") or 0)
+        have = int(counts[index]) if 0 <= index < len(counts) else 0
+        if required <= have:
+            continue
+        item_id = int(target.get("item_id") or 0)
+        name = target.get("name") or target.get("text_name") or f"item {item_id}"
+        remaining.append(
+            {
+                "item_id": item_id,
+                "name": name,
+                "count": required,
+                "have": have,
+                "remaining": required - have,
+                "index": index,
+            }
+        )
+    return remaining
 
 
 def format_objective_targets(summary: Mapping) -> str:
@@ -169,7 +419,7 @@ def format_objective_targets(summary: Mapping) -> str:
     for target in summary.get("item_targets") or []:
         if not isinstance(target, Mapping):
             continue
-        name = target.get("name") or f"item {target.get('item_id')}"
+        name = target.get("name") or target.get("text_name") or f"item {target.get('item_id')}"
         parts.append(f"{name} x{target.get('count', 0)}")
     return ", ".join(parts)
 

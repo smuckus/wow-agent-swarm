@@ -1033,6 +1033,168 @@ def test_supplement_separates_offered_and_accepted_quests(tmp_path):
     }
 
 
+def test_item_quest_guides_source_creatures_loot_and_turn_in(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {
+        "young scavenger": {
+            "position": {"x": 20.0, "y": 20.0, "z": 0.0},
+            "map_id": 0,
+        },
+        "duskbat": {"position": {"x": 25.0, "y": 25.0, "z": 0.0}, "map_id": 0},
+    }
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    quest = {
+        "title": "The Damned",
+        "objective_text": "Novice Elreth requires 6 Scavenger Paws and 6 Duskbat Wings.",
+        "details": "You'll find a good number of wolves and bats to the south.",
+        "objectives": [
+            {"creature_id": 0, "kill_count": 0, "required_item_id": 3265, "required_item_count": 6},
+            {"creature_id": 0, "kill_count": 0, "required_item_id": 3264, "required_item_count": 6},
+        ],
+    }
+    base = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "level": 2,
+            "xp": 0,
+            "next_level_xp": 1000,
+            "money": 0,
+        },
+        "nearby": [],
+        "quest_log": {376: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "quests": {376: quest},
+        "creature_names": {},
+        "item_names": {},
+        "equipment": [],
+        "inventory": [],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    planned = baseline._supplement(base)
+    active = planned["quests_and_directions"][0]
+    assert active["targets"]["speak_with"] == ["Novice Elreth"]
+    assert active["targets"]["speak_with_role"] == "turn_in"
+    assert [
+        target.get("name") or target.get("text_name")
+        for target in active["targets"]["item_targets"]
+    ] == ["Scavenger Paws", "Duskbat Wings"]
+    assert planned["next_objective"]["skill"] == "goto"
+    assert planned["next_objective"]["inputs"] == {"target": "Young Scavenger"}
+
+    living = {
+        "guid": "0x10",
+        "type": "creature",
+        "name": "Young Scavenger",
+        "distance": 3.0,
+        "alive": True,
+        "lootable": False,
+        "position": {"x": 3.0, "y": 0.0, "z": 0.0},
+    }
+    hunting = baseline._supplement({**base, "nearby": [living]})
+    assert hunting["next_objective"]["skill"] == "fight"
+    assert hunting["next_objective"]["inputs"] == {"target": "Young Scavenger"}
+
+    corpse = {**living, "alive": False, "lootable": True}
+    looting = baseline._supplement({**base, "nearby": [corpse]})
+    assert looting["next_objective"] == {
+        "skill": "loot",
+        "inputs": {"target": "Young Scavenger", "item": 3265},
+        "quest": 376,
+        "remaining": 6,
+        "item": "Scavenger Paws",
+    }
+
+    baseline.sightings = {}
+    exploring = baseline._supplement(base)
+    assert exploring["next_objective"] == {
+        "skill": "scout",
+        "inputs": {"heading": "S", "yards": 30},
+        "quest": 376,
+        "item": "Scavenger Paws",
+    }
+
+    npc = {
+        "guid": "0x20",
+        "type": "creature",
+        "name": "Novice Elreth",
+        "distance": 2.0,
+        "alive": True,
+        "position": {"x": 1.0, "y": 1.0, "z": 0.0},
+    }
+    inventory = [
+        {"guid": "0x100", "entry": 3265, "count": 6, "name": "Scavenger Paw"},
+        {"guid": "0x101", "entry": 3264, "count": 6, "name": "Duskbat Wing"},
+    ]
+    ready = baseline._supplement({**base, "nearby": [npc], "inventory": inventory})
+    assert ready["next_objective"]["skill"] == "turn_in"
+    assert ready["next_objective"]["inputs"] == {"quest": 376, "target": "Novice Elreth"}
+
+
+def test_return_npc_guard_blocks_incomplete_item_quest_npc():
+    async def scenario():
+        class Context:
+            inputs = {"target": "Novice Elreth"}
+
+            def snapshot(self, **_options):
+                return {
+                    "character": {"position": {"x": 0.0, "y": 0.0, "z": 0.0}, "map_id": 0},
+                    "quest_log": {376: {"complete": False, "counts": [0, 0, 0, 0]}},
+                    "quests": {
+                        376: {
+                            "title": "The Damned",
+                            "objective_text": (
+                                "Novice Elreth requires 6 Scavenger Paws and 6 Duskbat Wings."
+                            ),
+                            "objectives": [
+                                {
+                                    "creature_id": 0,
+                                    "kill_count": 0,
+                                    "required_item_id": 3265,
+                                    "required_item_count": 6,
+                                },
+                                {
+                                    "creature_id": 0,
+                                    "kill_count": 0,
+                                    "required_item_id": 3264,
+                                    "required_item_count": 6,
+                                },
+                            ],
+                        }
+                    },
+                    "inventory": [],
+                    "nearby": [
+                        {
+                            "guid": "0x10",
+                            "name": "Novice Elreth",
+                            "type": "creature",
+                            "distance": 2.0,
+                            "alive": True,
+                            "position": {"x": 1.0, "y": 1.0, "z": 0.0},
+                        }
+                    ],
+                    "dialog": None,
+                }
+
+            async def action(self, *args):
+                raise AssertionError("a refused return-NPC action must not touch the game")
+
+        result = await QuestSkills({}).goto(Context())
+        assert result.status == "needs_replan"
+        assert "return NPC for incomplete quest 376" in result.reason
+        assert "Scavenger Paws x6" in result.reason
+
+    asyncio.run(scenario())
+
+
 def test_audited_streaming_backend_feeds_runtime_llm_telemetry():
     async def scenario():
         records = []

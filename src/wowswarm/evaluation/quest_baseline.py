@@ -44,10 +44,14 @@ from .quest_skills import (
     HEADINGS,
     RADIUS,
     QuestSkills,
+    direction_from_text,
     format_objective_targets,
+    likely_source_creatures,
+    lootable_visible,
     matching_visible,
     objective_requirements_satisfied,
     quest_summary,
+    remaining_item_objectives,
 )
 
 INSTRUCTIONS = """You are the real-time decision planner for one WoW Classic character.
@@ -109,6 +113,9 @@ Action rules:
 - A quest whose only objective is to "speak with" an NPC is advanced by turn_in there.
 - For kill or item objectives, fill every required count before going to the return NPC
   or calling turn_in. Quest hints name the exact objective creatures to pursue.
+- For item objectives, compare the item names and quest details with visible or previously
+  seen creature names, travel to likely source creatures, fight them, and loot their corpses
+  for the required item IDs. If a corpse lacks the item, find another source creature.
 - If task_observations.next_objective is present, immediately use its skill and exact
   target name; it is derived from the current accepted quest state and counts.
 - Never accept a quest already in quest_log.
@@ -851,13 +858,16 @@ class QuestBaseline:
 
         active_quests = [quest_view(quest, state) for quest, state in snapshot["quest_log"].items()]
         next_objective = None
+        # Incomplete gather/kill objectives take priority over returning to an NPC.
         for quest, state in snapshot["quest_log"].items():
             observed = snapshot["quests"].get(quest)
             if not isinstance(observed, Mapping) or not isinstance(state, Mapping):
                 continue
             targets = quest_summary(snapshot, observed, known_names=self.sightings)
+            if objective_requirements_satisfied(snapshot, state, observed):
+                continue
             kill_targets = targets.get("kill_targets") or []
-            if kill_targets and not objective_requirements_satisfied(snapshot, state, observed):
+            if kill_targets:
                 counts = state.get("counts") or []
                 for index, target in enumerate(kill_targets):
                     if not isinstance(target, Mapping):
@@ -879,26 +889,120 @@ class QuestBaseline:
                             "return_npc": targets.get("speak_with") or [],
                         }
                         break
-            if next_objective is not None:
-                break
-            if not kill_targets and targets.get("speak_with_role") == "objective":
-                names = targets.get("speak_with") or []
-                if names:
-                    visible_npc = matching_visible(snapshot, names[0], alive=True)
-                    in_range = (
-                        visible_npc is not None
-                        and float(visible_npc.get("distance", float("inf"))) <= 4
-                    )
-                    next_objective = {
-                        "skill": "turn_in" if in_range else "goto",
-                        "inputs": (
-                            {"quest": quest, "target": names[0]}
-                            if in_range
-                            else {"target": names[0]}
-                        ),
-                        "quest": quest,
-                    }
+                if next_objective is not None:
                     break
+
+            item_targets = targets.get("item_targets") or []
+            if item_targets:
+                for item in remaining_item_objectives(
+                    snapshot, state, observed, known_names=self.sightings
+                ):
+                    sources = likely_source_creatures(
+                        snapshot, item["name"], known_names=self.sightings
+                    )
+                    corpse = next(
+                        (
+                            found
+                            for source in sources
+                            if (found := lootable_visible(snapshot, source)) is not None
+                        ),
+                        None,
+                    )
+                    if corpse is not None:
+                        next_objective = {
+                            "skill": "loot",
+                            "inputs": {
+                                "target": corpse.get("name", sources[0]),
+                                "item": item["item_id"],
+                            },
+                            "quest": quest,
+                            "remaining": item["remaining"],
+                            "item": item["name"],
+                        }
+                        break
+
+                    visible_source = next(
+                        (
+                            (source, match)
+                            for source in sources
+                            if (match := matching_visible(snapshot, source, alive=True)) is not None
+                        ),
+                        None,
+                    )
+                    if visible_source is not None:
+                        source, unit = visible_source
+                        target_name = unit.get("name") or source
+                        in_range = float(unit.get("distance", float("inf"))) <= 4
+                        next_objective = {
+                            "skill": "fight" if in_range else "goto",
+                            "inputs": {"target": target_name},
+                            "quest": quest,
+                            "remaining": item["remaining"],
+                            "item": item["name"],
+                        }
+                        break
+
+                    if sources:
+                        next_objective = {
+                            "skill": "goto",
+                            "inputs": {"target": sources[0]},
+                            "quest": quest,
+                            "remaining": item["remaining"],
+                            "item": item["name"],
+                        }
+                        break
+
+                    heading = direction_from_text(
+                        " ".join(
+                            str(part)
+                            for part in (observed.get("details"), targets.get("objective_text"))
+                            if part
+                        )
+                    )
+                    if heading:
+                        next_objective = {
+                            "skill": "scout",
+                            "inputs": {"heading": heading, "yards": 30},
+                            "quest": quest,
+                            "item": item["name"],
+                        }
+                        break
+                if next_objective is not None:
+                    break
+
+        if next_objective is None:
+            for quest, state in snapshot["quest_log"].items():
+                observed = snapshot["quests"].get(quest)
+                if not isinstance(observed, Mapping) or not isinstance(state, Mapping):
+                    continue
+                targets = quest_summary(snapshot, observed, known_names=self.sightings)
+                has_requirements = bool(targets.get("kill_targets") or targets.get("item_targets"))
+                if has_requirements and not objective_requirements_satisfied(
+                    snapshot, state, observed
+                ):
+                    continue
+                role = targets.get("speak_with_role")
+                names = [str(name) for name in targets.get("speak_with") or [] if str(name).strip()]
+                if not names:
+                    continue
+                if has_requirements:
+                    if role != "turn_in":
+                        continue
+                elif role not in {"objective", "turn_in"}:
+                    continue
+                visible_npc = matching_visible(snapshot, names[0], alive=True)
+                in_range = (
+                    visible_npc is not None
+                    and float(visible_npc.get("distance", float("inf"))) <= 4
+                )
+                next_objective = {
+                    "skill": "turn_in" if in_range else "goto",
+                    "inputs": (
+                        {"quest": quest, "target": names[0]} if in_range else {"target": names[0]}
+                    ),
+                    "quest": quest,
+                }
+                break
         if next_objective is None:
             dialog_kind = dialog.get("kind")
             offered_id = dialog.get("quest_id")
@@ -1284,6 +1388,15 @@ class QuestBaseline:
                     feedback = (
                         "the quest is not complete yet; pursue its objective and progress "
                         "before calling turn_in again"
+                    )
+                if (
+                    action == "loot"
+                    and isinstance(args.get("item"), int)
+                    and "not in the loot window" in feedback
+                ):
+                    feedback += (
+                        "; that corpse did not contain the needed quest item; "
+                        "use goto/search for another likely source creature"
                     )
                 if action == "read" and feedback == "unknown_quest":
                     questgivers = [
