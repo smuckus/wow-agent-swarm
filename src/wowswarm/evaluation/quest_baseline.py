@@ -415,6 +415,7 @@ GAME_ACTIONS = (
     "stop_attack",
     "cast",
     "repair_items",
+    "repair_item",
     "loot",
     "loot_item",
     "loot_money",
@@ -1283,6 +1284,9 @@ class QuestBaseline:
 
     def _repair_objective(self, snapshot: Mapping) -> dict | None:
         if self._repair_recently_incomplete() or not self._needs_equipment_repair(snapshot):
+            return None
+        money = (snapshot.get("character") or {}).get("money")
+        if isinstance(money, (int, float)) and not isinstance(money, bool) and money <= 0:
             return None
         nearby_vendors = [
             unit

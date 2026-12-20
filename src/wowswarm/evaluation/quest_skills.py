@@ -1724,24 +1724,62 @@ class QuestSkills:
         moved = await self._approach(ctx, vendor, distance=4)
         if moved.status != "done":
             return moved
-        result = await ctx.action("repair_items", int(vendor["guid"], 16))
+        slot_priority = {
+            "main_hand": 0,
+            "off_hand": 1,
+            "chest": 2,
+            "legs": 3,
+            "feet": 4,
+            "hands": 5,
+            "waist": 6,
+            "wrist": 7,
+            "shoulders": 8,
+            "head": 9,
+            "back": 10,
+        }
+
+        def repair_priority(item: Mapping) -> tuple[int, float, str]:
+            slot = str(item.get("slot_name") or "")
+            maximum = int(item.get("max_durability") or 0)
+            current = int(item.get("durability") or 0)
+            ratio = current / maximum if maximum > 0 else 1.0
+            return (slot_priority.get(slot, 20), ratio, slot)
+
         name = str(vendor.get("name") or "repair vendor")
-        if result.get("result") == "repaired":
+        vendor_guid = int(vendor["guid"], 16)
+        repaired_count = 0
+        money_spent = 0
+        remaining = len(damaged)
+        last_failure = None
+        for item in sorted(damaged, key=repair_priority):
+            result = await ctx.action("repair_item", int(item["guid"], 16), vendor_guid)
+            if result.get("result") in {"repaired", "already_repaired", "nothing_to_repair"}:
+                if result.get("result") == "repaired":
+                    repaired_count += 1
+                remaining -= 1
+                money_spent += int(result.get("money_spent") or 0)
+                continue
+            last_failure = result
+            break
+        if remaining <= 0:
             return SkillResult(
                 "done",
-                f"repaired {int(result.get('repaired_count') or 0)} items for "
-                f"{int(result.get('money_spent') or 0)} copper with {name}",
+                f"repaired {repaired_count} items for {money_spent} copper with {name}",
             )
-        if result.get("result") == "partial":
+        if repaired_count > 0:
+            reason = (
+                str(last_failure.get("reason") or last_failure.get("result") or "failed")
+                if isinstance(last_failure, Mapping)
+                else "failed"
+            )
             return SkillResult(
                 "done",
-                f"partially repaired equipment: {int(result.get('repaired_count') or 0)} items "
-                f"repaired, {int(result.get('remaining_count') or 0)} still damaged "
-                f"(spent {int(result.get('money_spent') or 0)} copper)",
+                f"partially repaired equipment: {repaired_count} items repaired, "
+                f"{remaining} still damaged (spent {money_spent} copper; {reason})",
             )
-        if result.get("result") in {"nothing_to_repair", "already_repaired"}:
-            return SkillResult("done", "equipment durability is already full")
-        return action_result(result, "repaired")
+        return action_result(
+            last_failure or {"result": "failed", "reason": "no_repair_update"}, "repaired"
+        )
 
     async def use(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)

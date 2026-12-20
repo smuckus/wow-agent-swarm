@@ -234,13 +234,29 @@ def test_repair_uses_visible_vendor_and_restores_damaged_equipment():
             "character": {"position": {"x": 0.0, "y": 0.0, "z": 0.0}},
             "equipment": [
                 {
+                    "slot_name": "legs",
+                    "guid": "0x102",
+                    "entry": 139,
+                    "max_durability": 25,
+                    "durability": 0,
+                    "broken": True,
+                },
+                {
+                    "slot_name": "chest",
+                    "guid": "0x101",
+                    "entry": 6125,
+                    "max_durability": 40,
+                    "durability": 0,
+                    "broken": True,
+                },
+                {
                     "slot_name": "main_hand",
                     "guid": "0x100",
                     "entry": 25,
                     "max_durability": 20,
                     "durability": 0,
                     "broken": True,
-                }
+                },
             ],
             "nearby": [
                 {
@@ -263,19 +279,80 @@ def test_repair_uses_visible_vendor_and_restores_damaged_equipment():
 
             async def action(self, name, *args, **_kwargs):
                 actions.append((name, args))
-                if name == "repair_items":
+                if name == "repair_item":
                     return {
                         "result": "repaired",
-                        "repaired_count": 1,
-                        "remaining_count": 0,
-                        "money_spent": 15,
+                        "money_spent": 5,
                     }
                 raise AssertionError(name)
 
         result = await QuestSkills({}).repair(Context())
         assert result.status == "done"
-        assert "repaired 1 items for 15 copper with Abe Winters" in result.reason
-        assert actions == [("repair_items", (0x20,))]
+        assert "repaired 3 items for 15 copper with Abe Winters" in result.reason
+        assert actions == [
+            ("repair_item", (0x100, 0x20)),
+            ("repair_item", (0x101, 0x20)),
+            ("repair_item", (0x102, 0x20)),
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_repair_prioritizes_weapons_and_stops_when_copper_runs_out():
+    async def scenario():
+        actions = []
+        snapshot = {
+            "character": {"position": {"x": 0.0, "y": 0.0, "z": 0.0}},
+            "equipment": [
+                {
+                    "slot_name": "chest",
+                    "guid": "0x101",
+                    "entry": 6125,
+                    "max_durability": 40,
+                    "durability": 0,
+                },
+                {
+                    "slot_name": "main_hand",
+                    "guid": "0x100",
+                    "entry": 25,
+                    "max_durability": 20,
+                    "durability": 0,
+                },
+            ],
+            "nearby": [
+                {
+                    "guid": "0x20",
+                    "name": "Abe Winters",
+                    "type": "creature",
+                    "distance": 3.0,
+                    "alive": True,
+                    "can_repair": True,
+                    "position": {"x": 3.0, "y": 0.0, "z": 0.0},
+                }
+            ],
+        }
+
+        class Context:
+            inputs = {"target": "Abe Winters"}
+
+            def snapshot(self, **_options):
+                return snapshot
+
+            async def action(self, name, *args, **_kwargs):
+                actions.append((name, args))
+                if name == "repair_item" and args[0] == 0x100:
+                    return {"result": "repaired", "money_spent": 12}
+                if name == "repair_item" and args[0] == 0x101:
+                    return {"result": "failed", "reason": "no_repair_update"}
+                raise AssertionError(name)
+
+        result = await QuestSkills({}).repair(Context())
+        assert result.status == "done"
+        assert "partially repaired equipment: 1 items repaired, 1 still damaged" in result.reason
+        assert actions == [
+            ("repair_item", (0x100, 0x20)),
+            ("repair_item", (0x101, 0x20)),
+        ]
 
     asyncio.run(scenario())
 
