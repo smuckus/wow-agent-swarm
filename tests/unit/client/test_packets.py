@@ -6,7 +6,9 @@ import pytest
 import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
-from wowswarm.client.world import parse_body
+from wowswarm.client.client import ClientError, HeadlessClient
+from wowswarm.client.world import Packet, parse_body
+from wowswarm.config import ServerSettings
 
 
 def test_pack_guid_keeps_only_nonzero_bytes():
@@ -81,6 +83,51 @@ def test_parse_body_known_and_unknown():
     packet = asyncio.run(parse_body(0x1EC, struct.pack("<I", 42)))  # SMSG_AUTH_CHALLENGE
     assert packet.error is None and packet.message.server_seed == 42
     assert asyncio.run(parse_body(0xFFFF, b"x")).error == "unknown opcode"
+
+
+def character_enum_body(flags: int) -> bytes:
+    gear = b"".join(struct.pack("<IB", 0, 0) for _ in range(19))
+    return (
+        b"\x01"
+        + struct.pack("<Q", 947)
+        + b"Ostrid\0"
+        + bytes([5, 5, 0, 0, 0, 0, 0, 0, 6])
+        + struct.pack("<II", 0, 0)
+        + struct.pack("<fff", 2265.2, 251.05, 41.11)
+        + struct.pack("<II", 0, flags)
+        + b"\x00"
+        + struct.pack("<III", 0, 0, 0)
+        + gear
+        + struct.pack("<I", 0)
+        + b"\x00"
+    )
+
+
+def test_character_enum_tolerates_unknown_server_flag_bits():
+    unknown = asyncio.run(parse_body(0x3B, character_enum_body(0x2)))
+    assert unknown.error is None
+    assert [
+        (character.name, character.level, character.flags.value)
+        for character in unknown.message.characters
+    ] == [("Ostrid", 6, 0)]
+
+    known_and_unknown = asyncio.run(parse_body(0x3B, character_enum_body(0x2002)))
+    assert known_and_unknown.error is None
+    assert known_and_unknown.message.characters[0].flags is wm.CharacterFlags.GHOST
+
+
+def test_characters_reports_an_unparsed_character_enum():
+    async def scenario():
+        client = HeadlessClient(ServerSettings(navigation_url=None), "test", "test")
+
+        async def unparsed(*_args, **_kwargs):
+            return Packet(0x3B, b"", error="ValueError: invalid flag")
+
+        client._request = unparsed
+        with pytest.raises(ClientError, match="could not parse SMSG_CHAR_ENUM"):
+            await client.characters()
+
+    asyncio.run(scenario())
 
 
 def test_parse_body_accepts_successful_and_failed_sell_results():

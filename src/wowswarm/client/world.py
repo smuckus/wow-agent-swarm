@@ -35,6 +35,16 @@ SMSG_AUTH_RESPONSE = 0x1EE
 AUTH_OK = 0x0C
 
 
+def _known_character_flags() -> int:
+    mask = 0
+    for flag in wm.CharacterFlags:
+        mask |= flag.value
+    return mask
+
+
+KNOWN_CHARACTER_FLAGS = _known_character_flags()
+
+
 class WorldError(Exception):
     pass
 
@@ -204,6 +214,8 @@ async def parse_body(opcode: int, body: bytes) -> Packet:
             message = await read_party_member_stats(reader)
         elif opcode == 0x130:
             message = await CastResult.read(reader)
+        elif opcode == 0x3B:
+            message = await read_character_enum(reader)
         elif opcode == 0x133:
             # CMaNGOS sends SMSG_SPELL_FAILURE with a packed GUID, while the
             # generated 1.12.1 definition reads a fixed 8-byte GUID. The
@@ -242,6 +254,71 @@ async def parse_body(opcode: int, body: bytes) -> Packet:
     except Exception as exc:  # generated parsers raise all sorts of errors on bad input
         return Packet(opcode, body, error=f"{type(exc).__name__}: {exc}")
     return Packet(opcode, body, message=message)
+
+
+async def read_character_enum(reader: asyncio.StreamReader) -> wm.SMSG_CHAR_ENUM:
+    """Read the 1.12 character list while tolerating server-side flag bits.
+
+    The generated enum rejects unknown CharacterFlags values even though VMaNGOS
+    can send extra bits (for example 0x2). Those bits do not affect the headless
+    client, so retain every known flag and ignore the rest instead of dropping
+    the whole character list.
+    """
+    count = await wm.read_int(reader, 1)
+    characters = []
+    for _ in range(count):
+        guid = await wm.read_int(reader, 8)
+        name = await wm.read_cstring(reader)
+        race = wm.Race(await wm.read_int(reader, 1))
+        class_type = wm.Class(await wm.read_int(reader, 1))
+        gender = wm.Gender(await wm.read_int(reader, 1))
+        skin = await wm.read_int(reader, 1)
+        face = await wm.read_int(reader, 1)
+        hair_style = await wm.read_int(reader, 1)
+        hair_color = await wm.read_int(reader, 1)
+        facial_hair = await wm.read_int(reader, 1)
+        level = await wm.read_int(reader, 1)
+        area = wm.Area(await wm.read_int(reader, 4))
+        map_id = wm.Map(await wm.read_int(reader, 4))
+        position = await wm.Vector3d.read(reader)
+        guild_id = await wm.read_int(reader, 4)
+        raw_flags = await wm.read_int(reader, 4)
+        flags = wm.CharacterFlags(raw_flags & KNOWN_CHARACTER_FLAGS)
+        first_login = await wm.read_bool(reader, 1)
+        pet_display_id = await wm.read_int(reader, 4)
+        pet_level = await wm.read_int(reader, 4)
+        pet_family = wm.CreatureFamily(await wm.read_int(reader, 4))
+        equipment = [await wm.CharacterGear.read(reader) for _ in range(19)]
+        await wm.read_int(reader, 4)
+        await wm.read_int(reader, 1)
+        characters.append(
+            wm.Character(
+                guid=guid,
+                name=name,
+                race=race,
+                class_type=class_type,
+                gender=gender,
+                skin=skin,
+                face=face,
+                hair_style=hair_style,
+                hair_color=hair_color,
+                facial_hair=facial_hair,
+                level=level,
+                area=area,
+                map=map_id,
+                position=position,
+                guild_id=guild_id,
+                flags=flags,
+                first_login=first_login,
+                pet_display_id=pet_display_id,
+                pet_level=pet_level,
+                pet_family=pet_family,
+                equipment=equipment,
+            )
+        )
+    if not reader.at_eof():
+        raise ValueError("trailing character enum bytes")
+    return wm.SMSG_CHAR_ENUM(characters=characters)
 
 
 async def read_gameobject_query_response(reader: asyncio.StreamReader):
