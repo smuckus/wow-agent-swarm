@@ -147,8 +147,7 @@ SKILL_SPECS = {
     },
     "fight": {
         "description": (
-            "Approach and fight a visible enemy until defeated or interrupted. "
-            "Optionally cast the given observed spell when ready."
+            "Fight a visible enemy. Optionally specify a damage spell and a self-heal spell."
         ),
         "input_schema": {
             "target": {
@@ -163,9 +162,49 @@ SKILL_SPECS = {
                 "minimum": 1,
                 "description": "Optional observed spell ID.",
             },
+            "heal": {"type": "integer", "minimum": 1, "description": "Optional self-heal spell ID."},
         },
         "expected_effects": ("enemy defeated or fight ends with feedback",),
         "tags": ("combat",),
+    },
+    "cast": {
+        "description": "Cast a ready spell, optionally on a visible living unit.",
+        "input_schema": {
+            "spell": {"type": "integer", "required": True, "minimum": 1},
+            "target": {"type": "string", "minLength": 1},
+        },
+        "expected_effects": ("selected spell launches",),
+        "tags": ("combat", "spell"),
+    },
+    "retreat": {
+        "description": "Disengage from observed attackers.",
+        "input_schema": {},
+        "expected_effects": ("combat clears or the skill reports a blocked retreat",),
+        "tags": ("combat", "survival"),
+    },
+    "rest": {
+        "description": "Recover outside combat, optionally using one selected carried item.",
+        "input_schema": {"item": {"type": "integer", "minimum": 1}},
+        "expected_effects": ("character recovers health",),
+        "tags": ("combat", "recovery"),
+    },
+    "equip": {
+        "description": "Equip a selected item by entry ID, optionally in a specific equipment slot.",
+        "input_schema": {
+            "item": {"type": "integer", "required": True, "minimum": 1},
+            "slot": {"type": "integer", "minimum": 0, "maximum": 18},
+        },
+        "expected_effects": ("selected item is equipped",),
+        "tags": ("gear", "inventory"),
+    },
+    "repair": {
+        "description": "Repair equipped items using current funds at a visible named repairer.",
+        "input_schema": {
+            "target": {"type": "string", "required": True, "minLength": 1},
+            "slot": {"type": "integer", "minimum": 0, "maximum": 18},
+        },
+        "expected_effects": ("selected equipment gains durability at the server's price",),
+        "tags": ("gear", "repair", "vendor"),
     },
     "loot": {
         "description": "Loot a visible corpse or container. Omit item to collect items and money.",
@@ -230,7 +269,11 @@ GAME_ACTIONS = (
     "choose_reward",
     "face",
     "attack",
+    "stop_attack",
     "cast",
+    "use_item",
+    "equip_item",
+    "repair_item",
     "loot",
     "loot_item",
     "loot_money",
@@ -730,6 +773,27 @@ class QuestBaseline:
             ],
             "visible_creatures_name_distance_state": seen[:48],
             "visible_gameobjects_name_distance_type": gameobjects[:24],
+            "visible_repairers": [
+                {"name": unit["name"], "distance": unit["distance"]}
+                for unit in snapshot["nearby"]
+                if unit.get("can_repair") and unit.get("name")
+            ][:8],
+            "equipped_items": [
+                {
+                    key: item[key]
+                    for key in (
+                        "entry",
+                        "slot",
+                        "slot_name",
+                        "name",
+                        "durability",
+                        "max_durability",
+                    )
+                    if key in item
+                }
+                for item in snapshot.get("equipment", ())
+                if item
+            ],
             "recent_actions": self.recent[-7:],
             "known_travel_destinations": list(destinations)[:16],
             "previously_seen_names": sorted(self.sightings)[-48:],

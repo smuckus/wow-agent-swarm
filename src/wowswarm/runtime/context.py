@@ -403,5 +403,11 @@ class PlannerContext:
             snapshot.get("inventory", ()),
             key=lambda item: not (item.get("guid") in refs or item.get("entry") in refs),
         )
-        yield "inventory", [_pick(item, "guid entry name count category") for item in inventory[:6]]
+        yield (
+            "inventory",
+            [
+                _pick(item, "guid entry name count category inventory_type")
+                for item in inventory[:6]
+            ],
+        )
         yield "nearby", [_pick(unit, unit_fields) for unit in nearby if not focused(unit)]

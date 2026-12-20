@@ -222,3 +222,39 @@ def test_player_spellbook_reads_static_client_metadata_from_the_data_dir(tmp_pat
         },
     ]
     assert player.snapshot()["spellbook"] == player.spellbook()
+
+
+def test_player_spellbook_scales_rage_cost_for_ready_check(tmp_path, monkeypatch):
+    monkeypatch.delenv("WOWSWARM_SPELL_DBC", raising=False)
+    path = tmp_path / "mangosd/extracted-data/5875/dbc/Spell.dbc"
+    path.parent.mkdir(parents=True)
+    strings = bytearray(b"\0")
+
+    def string_offset(text):
+        offset = len(strings)
+        strings.extend(text.encode() + b"\0")
+        return offset
+
+    row = [0] * 139
+    row[0] = 78
+    row[120] = string_offset("Heroic Strike")
+    row[129] = string_offset("Rank 1")
+    row[31] = 1
+    row[32] = 150
+    path.write_bytes(
+        struct.pack("<4s4I", b"WDBC", 1, 139, 139 * 4, len(strings))
+        + struct.pack("<139I", *row)
+        + strings
+    )
+
+    client = HeadlessClient(ServerSettings(data_dir=str(tmp_path)), "test", "test")
+    client.guid = 1
+    client.spells = {78}
+    client.objects.objects[1] = WorldObject(1, "player", {F.UNIT_POWER2: 150})
+    player = PlayerAPI(client)
+    spell = player.spellbook()[0]
+    assert spell["power_cost"] == 150
+    assert spell["ready"] is True
+
+    client.objects.objects[1].fields[F.UNIT_POWER2] = 140
+    assert player.spellbook()[0]["ready"] is False
