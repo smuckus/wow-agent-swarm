@@ -292,6 +292,8 @@ class HeadlessClient(
             lambda p: p.name == "SMSG_CHAR_ENUM",
             timeout=30.0,
         )
+        if p.message is None:
+            raise ClientError(f"could not parse SMSG_CHAR_ENUM: {p.error or 'no message data'}")
         return list(p.message.characters)
 
     async def create_character(
