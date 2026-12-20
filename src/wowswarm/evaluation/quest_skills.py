@@ -105,7 +105,7 @@ def _gameobject_names(snapshot: dict) -> dict[int, str]:
 
 _KILL_PHRASE = re.compile(
     r"\b(\d+)\s+([A-Z][A-Za-z'’-]*(?:\s+[A-Z][A-Za-z'’-]*){0,3}?)"
-    r"(?=\s+(?:and|or|then|before|after|while|to)\b|[.,;:]|$)"
+    r"(?=\s+(?:and|or|then|before|after|while|to|from)\b|[.,;:]|$)"
 )
 
 
@@ -250,7 +250,7 @@ _DIRECTION_WORDS = {
 def _phrase_tokens(phrase: str) -> set[str]:
     tokens: set[str] = set()
     for word in re.findall(r"[a-z]+", str(phrase).casefold()):
-        if word in _PHRASE_STOPWORDS:
+        if len(word) < 2 or word in _PHRASE_STOPWORDS:
             continue
         tokens.update(_singular_candidates(word))
     return tokens

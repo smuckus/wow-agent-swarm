@@ -1818,6 +1818,103 @@ def test_item_quest_guides_source_creatures_loot_and_turn_in(tmp_path):
     assert ready["next_objective"]["inputs"] == {"quest": 376, "target": "Novice Elreth"}
 
 
+def test_item_phrase_from_guides_to_scarlet_casters_without_matching_grave(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {
+        "scarlet convert": {
+            "position": {"x": 10.0, "y": 0.0, "z": 0.0},
+            "map_id": 0,
+        },
+        "scarlet initiate": {
+            "position": {"x": 20.0, "y": 0.0, "z": 0.0},
+            "map_id": 0,
+        },
+        "scarlet warrior": {
+            "position": {"x": 30.0, "y": 0.0, "z": 0.0},
+            "map_id": 0,
+        },
+        "marla's grave": {
+            "position": {"x": 2.0, "y": 0.0, "z": 0.0},
+            "map_id": 0,
+        },
+    }
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    quest = {
+        "title": "The Scarlet Crusade",
+        "objective_text": (
+            "Bring Executor Arren 12 Scarlet Armbands from Scarlet Converts and Scarlet Initiates."
+        ),
+        "details": (
+            "My scouts report the Scarlet Crusade camp is southeast of here. Their unholy zeal "
+            "makes them dangerous, and their Lich King's Scourge allies are no better."
+        ),
+        "objectives": [
+            {
+                "creature_id": 0,
+                "kill_count": 0,
+                "required_item_id": 3266,
+                "required_item_count": 12,
+            }
+        ],
+    }
+    grave = {
+        "guid": "0x178090",
+        "type": "gameobject",
+        "name": "Marla's Grave",
+        "gameobject_type": 10,
+        "distance": 2.0,
+        "position": {"x": 2.0, "y": 0.0, "z": 0.0},
+    }
+    base = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "level": 5,
+            "xp": 0,
+            "next_level_xp": 2800,
+            "money": 0,
+        },
+        "nearby": [grave],
+        "quest_log": {381: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "quests": {381: quest},
+        "creature_names": {},
+        "item_names": {},
+        "gameobject_names": {178090: "Marla's Grave"},
+        "equipment": [],
+        "inventory": [],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    planned = baseline._supplement(base)
+    targets = planned["quests_and_directions"][0]["targets"]["item_targets"]
+    assert targets[0]["text_name"] == "Scarlet Armbands"
+    assert planned["next_objective"] == {
+        "skill": "goto",
+        "inputs": {"target": "Scarlet Convert"},
+        "quest": 381,
+        "remaining": 12,
+        "item": "Scarlet Armbands",
+    }
+
+    baseline.sightings = {"marla's grave": baseline.sightings["marla's grave"]}
+    scouting = baseline._supplement(base)
+    assert scouting["next_objective"] == {
+        "skill": "scout",
+        "inputs": {"heading": "SE", "yards": 30},
+        "quest": 381,
+        "item": "Scarlet Armbands",
+    }
+
+
 def test_item_quest_can_source_loot_from_gameobject_containers(tmp_path):
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline.sightings = {
