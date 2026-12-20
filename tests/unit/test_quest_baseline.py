@@ -1674,6 +1674,23 @@ def test_objective_guard_overrides_stale_or_repeated_plans():
     assert second.inputs == incomplete["inputs"]
     assert "did not advance" in second_reason
 
+    search = PlannerDecision(
+        "skill",
+        SkillRef("search", BUILTIN_SKILL_REVISION),
+        {"target": "Mindless Zombie"},
+        "search locally instead of returning to the remembered sighting",
+    )
+    first, first_reason = baseline._enforce_next_objective(
+        {"character": {"in_combat": False}, "quest_log": {}, "quests": {}}, search, incomplete
+    )
+    assert first is search and first_reason is None
+    recalled, recall_reason = baseline._enforce_next_objective(
+        {"character": {"in_combat": False}, "quest_log": {}, "quests": {}}, search, incomplete
+    )
+    assert recalled.skill == SkillRef("goto", BUILTIN_SKILL_REVISION)
+    assert recalled.inputs == incomplete["inputs"]
+    assert "did not advance" in recall_reason
+
     read = PlannerDecision(
         "skill", SkillRef("read", BUILTIN_SKILL_REVISION), {"quest": 3098}, "read again"
     )

@@ -454,14 +454,16 @@ def _objective_matches(action: str, args: Mapping, objective: Mapping | None) ->
     inputs = inputs if isinstance(inputs, Mapping) else {}
     target = str(args.get("target") or "").casefold()
     expected_target = str(inputs.get("target") or "").casefold()
-    if expected in {"goto", "search"}:
-        if action in {"goto", "search"}:
+    if expected == "goto":
+        if action == "goto":
             if target != expected_target:
                 return False
             return "waypoint" not in inputs or bool(args.get("waypoint")) == bool(
                 inputs.get("waypoint")
             )
-        return expected == "goto" and action == "fight" and target == expected_target
+        return action == "fight" and target == expected_target
+    if expected == "search":
+        return action in {"goto", "search"} and target == expected_target
     if expected == "fight":
         return action in {"fight", "goto", "search"} and target == expected_target
     if expected == "scout":
