@@ -85,7 +85,8 @@ Play like a careful, self-directed player:
   required items, then turn completed quests in to the named turn-in NPC. Only
   quests in quests_and_directions (accepted=true) are yours; offered_quest is not
   accepted until accept succeeds. Never claim to have, complete, or turn in a
-  quest that is not accepted in quests_and_directions.
+  quest that is not accepted in quests_and_directions. When several quests are
+  active, keep each quest's own title and objective targets separate.
 - quest_log and quests_and_directions are authoritative. Ignore cached quest details
   from earlier actions when accepted=false. If an accepted quest is complete and its
   return NPC is visible or remembered, finish that turn-in before collecting more
@@ -2733,10 +2734,49 @@ class QuestBaseline:
         return None
 
     @staticmethod
+    def _target_relevant_to_active_quests(snapshot, target_key: str, known_names=None) -> bool:
+        """Whether an incomplete active quest can justify fighting this target."""
+        quests = snapshot.get("quests") or {}
+        for quest, state in (snapshot.get("quest_log") or {}).items():
+            observed = quests.get(quest)
+            if not isinstance(observed, Mapping) or not isinstance(state, Mapping):
+                continue
+            if objective_requirements_satisfied(snapshot, state, observed):
+                continue
+            summary = quest_summary(snapshot, observed, known_names=known_names)
+            for group in ("kill_targets", "gameobject_targets"):
+                for row in summary.get(group) or ():
+                    if not isinstance(row, Mapping):
+                        continue
+                    if any(
+                        isinstance(row.get(field), str)
+                        and row[field].strip().casefold() == target_key
+                        for field in ("name", "text_name")
+                    ):
+                        return True
+            for row in summary.get("item_targets") or ():
+                if not isinstance(row, Mapping):
+                    continue
+                item_name = row.get("name") or row.get("text_name")
+                if not isinstance(item_name, str) or not item_name.strip():
+                    continue
+                sources = likely_source_creatures(
+                    snapshot,
+                    item_name,
+                    observed=observed,
+                    known_names=known_names,
+                )
+                if target_key in {str(source).strip().casefold() for source in sources}:
+                    return True
+        return False
+
+    @staticmethod
     def _fight_feedback(snapshot, target: str, known_names=None) -> str | None:
         if not isinstance(target, str) or not target.strip():
             return None
         target_key = target.casefold()
+        if QuestBaseline._target_relevant_to_active_quests(snapshot, target_key, known_names):
+            return None
         for quest, state in snapshot["quest_log"].items():
             observed = snapshot["quests"].get(quest)
             if not isinstance(observed, Mapping):

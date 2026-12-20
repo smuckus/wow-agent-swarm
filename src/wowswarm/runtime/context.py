@@ -28,7 +28,10 @@ class PlannerContextError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class PlannerBudget:
-    input_tokens: int = 4000
+    # Each Ollama slot has an 8192-token context. Keep enough room for the full
+    # accepted-quest directions alongside the skill catalog instead of letting
+    # the catalog crowd out authoritative quest state.
+    input_tokens: int = 6000
     output_tokens: int = 350
     context_window: int = 8192
 
@@ -287,6 +290,27 @@ class PlannerContext:
         for cause in evidence:
             refs.update(_references(cause.get("event")))
 
+        def keep_rows(group: str, rows: list[dict | None]) -> None:
+            section = observations.setdefault(group, [])
+            for row in rows:
+                section.append(row)
+                if not keep():
+                    section.pop()
+            if not section:
+                del observations[group]
+
+        if extra:
+            context["task_observations"] = {}
+            for key, value in extra.items():
+                context["task_observations"][key] = value
+                if not keep():
+                    del context["task_observations"][key]
+            if not context["task_observations"]:
+                del context["task_observations"]
+
+        # Task state is authoritative and must win any remaining budget over
+        # optional catalog detail. Otherwise the skill cards can consume the
+        # whole window and silently drop quests_and_directions.
         if skill_cards:
             context["available_skills"] = []
             for card in skill_cards:
@@ -307,24 +331,6 @@ class PlannerContext:
                     break
             if not context["available_skills"]:
                 del context["available_skills"]
-
-        def keep_rows(group: str, rows: list[dict | None]) -> None:
-            section = observations.setdefault(group, [])
-            for row in rows:
-                section.append(row)
-                if not keep():
-                    section.pop()
-            if not section:
-                del observations[group]
-
-        if extra:
-            context["task_observations"] = {}
-            for key, value in extra.items():
-                context["task_observations"][key] = value
-                if not keep():
-                    del context["task_observations"][key]
-            if not context["task_observations"]:
-                del context["task_observations"]
 
         # A linked fact carries more information than an event kind alone.
         for cause in evidence[1:]:
@@ -371,10 +377,13 @@ class PlannerContext:
 
         quests = snapshot.get("quests", {})
         log = snapshot.get("quest_log", {})
-        quest_ids = sorted(
-            log.keys() | {quest_id for quest_id in quests if quest_id in refs},
-            key=lambda quest_id: quest_id not in refs,
-        )
+        active_ids = list(log)
+        quest_ids = [quest_id for quest_id in active_ids if quest_id in refs]
+        quest_ids.extend(quest_id for quest_id in active_ids if quest_id not in refs)
+        dialog = snapshot.get("dialog")
+        offered_id = dialog.get("quest_id") if isinstance(dialog, Mapping) else None
+        if isinstance(offered_id, int) and offered_id in quests and offered_id not in log:
+            quest_ids.append(offered_id)
         quest_rows = []
         for quest_id in quest_ids[:6]:
             row = {

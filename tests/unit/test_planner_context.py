@@ -315,31 +315,262 @@ def test_planner_context_hides_internal_step_bindings(tmp_path, chat_tokenizer):
     assert "_step" not in prompt.messages[1]["content"]
 
 
-def test_planner_context_marks_cached_quest_metadata_as_unaccepted(tmp_path, chat_tokenizer):
+def test_planner_context_only_exposes_accepted_or_currently_offered_quests(
+    tmp_path, chat_tokenizer
+):
     _, count = chat_tokenizer
     journal = Journal()
     player = PlayerAPI(SimpleNamespace(journal=journal))
-    player.snapshot = lambda: {
+    snapshot = {
         "journal_id": journal.id,
         "event_sequence": journal.sequence,
         "state_version": journal.state_version,
         "character": {"guid": GUID, "name": "Observer", "level": 1},
         "nearby": [],
-        "quests": {790: {"title": "Offered Quest", "objectives": []}},
-        "quest_log": {},
+        "party": None,
+        "equipment": [],
+        "inventory": [],
+        "dialog": None,
+        "quest_log": {
+            404: {"slot": 0, "complete": False, "failed": False, "counts": [6, 0, 0, 0]},
+            427: {"slot": 1, "complete": False, "failed": False, "counts": [0, 0, 0, 0]},
+        },
+        "quests": {
+            427: {"title": "At War With The Scarlet Crusade", "objectives": []},
+            364: {"title": "Already Turned In", "objectives": []},
+            790: {"title": "Offered Quest", "objectives": []},
+            404: {"title": "A Putrid Task", "objectives": []},
+        },
     }
+    player.snapshot = lambda: snapshot
     store = WorkPlanStore(tmp_path / "plan.sqlite")
     store.install(
         GUID,
         WorkPlan(
-            "Inspect an offered quest",
-            (WorkStep("inspect-offer", SkillRef("read", "4"), "observe", {"quest": 790}),),
+            "Finish quests and inspect an offer",
+            (WorkStep("complete-offer", SkillRef("turn_in", "15"), "observe", {"quest": 790}),),
         ),
     )
-    prompt = asyncio.run(
-        PlannerContext(player, store, count)(PlannerWakeup(1, 1, (WakeupCause("step_ready"),)))
-    )
+    builder = PlannerContext(player, store, count)
+
+    prompt = asyncio.run(builder(PlannerWakeup(1, 1, (WakeupCause("step_ready"),))))
     context = json.loads(prompt.messages[1]["content"])
-    quest = context["observations"]["quests"][0]
-    assert quest["quest_id"] == 790
-    assert quest["accepted"] is False
+    assert [quest["quest_id"] for quest in context["observations"]["quests"]] == [404, 427]
+
+    snapshot["dialog"] = {
+        "kind": "quest_details",
+        "guid": 16,
+        "quest_id": 790,
+        "title": "Offered Quest",
+    }
+    prompt = asyncio.run(builder(PlannerWakeup(2, 1, (WakeupCause("step_ready"),))))
+    context = json.loads(prompt.messages[1]["content"])
+    assert [quest["quest_id"] for quest in context["observations"]["quests"]] == [
+        404,
+        427,
+        790,
+    ]
+    assert context["observations"]["quests"][-1]["accepted"] is False
+
+
+def test_planner_context_keeps_task_directions_ahead_of_skill_cards(tmp_path):
+    def count_tokens(messages):
+        return sum(len(message["content"]) // 4 for message in messages)
+
+    journal = Journal()
+    player = PlayerAPI(SimpleNamespace(journal=journal))
+    snapshot = {
+        "journal_id": journal.id,
+        "event_sequence": journal.sequence,
+        "state_version": journal.state_version,
+        "character": {"guid": GUID, "name": "Observer", "level": 6},
+        "nearby": [],
+        "party": None,
+        "equipment": [],
+        "inventory": [],
+        "dialog": None,
+        "quest_log": {
+            404: {"slot": 0, "complete": False, "failed": False, "counts": [6, 0, 0, 0]},
+            427: {"slot": 1, "complete": False, "failed": False, "counts": [0, 0, 0, 0]},
+        },
+        "quests": {
+            404: {"title": "A Putrid Task", "objectives": []},
+            427: {"title": "At War With The Scarlet Crusade", "objectives": []},
+        },
+    }
+    player.snapshot = lambda: snapshot
+    store = WorkPlanStore(tmp_path / "plan.sqlite")
+    store.install(
+        GUID,
+        WorkPlan(
+            "Play a mage toward level 20",
+            (WorkStep("goto", SkillRef("goto", "1"), "observe", {"target": "Ravaged Corpse"}),),
+        ),
+    )
+    library = SkillLibrary(tmp_path / "skills.sqlite", {"run": lambda _inputs: None})
+    for index in range(16):
+        library.save(
+            SkillRef(f"action-{index:02d}", "1"),
+            "run",
+            description=(
+                f"Catalog action {index} for exploring, fighting, questing, looting, "
+                "recovering, and travelling through the world."
+            )
+            * 2,
+            input_schema={"target": {"type": "string", "description": "Target name."}},
+            expected_effects=("observable state change",),
+            tags=("quest", "movement", "combat"),
+        )
+    supplement = {
+        "character_progress": {"level": 6, "xp": 1070, "next_level_xp": 3600},
+        "next_objective": {
+            "skill": "goto",
+            "inputs": {"target": "Ravaged Corpse"},
+            "quest": 404,
+            "remaining": 1,
+            "item": "Putrid Claw",
+        },
+        "quests_and_directions": [
+            {
+                "id": 404,
+                "accepted": True,
+                "title": "A Putrid Task",
+                "objective": "Bring 7 Putrid Claws to Deathguard Dillinger in Brill.",
+                "targets": {"speak_with": ["Deathguard Dillinger"]},
+            },
+            {
+                "id": 427,
+                "accepted": True,
+                "title": "At War With The Scarlet Crusade",
+                "objective": "Executor Zygand wants you to kill 10 Scarlet Warriors.",
+                "targets": {"speak_with": ["Executor Zygand"]},
+            },
+        ],
+    }
+    builder = PlannerContext(
+        player,
+        store,
+        count_tokens,
+        budget=PlannerBudget(input_tokens=800, output_tokens=100, context_window=2000),
+        supplement=lambda _snapshot: supplement,
+        skills=library,
+        skill_limit=16,
+    )
+    prompt = asyncio.run(builder(PlannerWakeup(1, 1, (WakeupCause("step_ready"),))))
+    context = json.loads(prompt.messages[1]["content"])
+    assert [quest["id"] for quest in context["task_observations"]["quests_and_directions"]] == [
+        404,
+        427,
+    ]
+    assert 0 < len(context["available_skills"]) < 16
+
+
+def test_compact_llm_input_preserves_all_active_quests(tmp_path):
+    from wowswarm.inference import InferenceStreamBackend
+
+    def count_tokens(messages):
+        return sum(len(message["content"]) // 4 for message in messages)
+
+    class Backend:
+        async def complete(self, _messages, *, max_tokens=None):
+            return ModelReply("{}")
+
+    journal = Journal()
+    player = PlayerAPI(SimpleNamespace(journal=journal))
+    snapshot = {
+        "journal_id": journal.id,
+        "event_sequence": journal.sequence,
+        "state_version": journal.state_version,
+        "character": {
+            "guid": GUID,
+            "name": "Maelis",
+            "class": "mage",
+            "level": 6,
+            "health": 100,
+            "max_health": 137,
+            "position": {"x": 2340, "y": 480, "z": 33, "o": 2},
+            "location": {"zone": "Tirisfal Glades"},
+        },
+        "nearby": [],
+        "party": None,
+        "equipment": [],
+        "inventory": [],
+        "dialog": None,
+        "quest_log": {
+            404: {"slot": 0, "complete": False, "failed": False, "counts": [6, 0, 0, 0]},
+            427: {"slot": 1, "complete": False, "failed": False, "counts": [0, 0, 0, 0]},
+        },
+        "quests": {
+            404: {
+                "title": "A Putrid Task",
+                "objective_text": "Bring 7 Putrid Claws to Deathguard Dillinger in Brill.",
+                "objectives": [
+                    {
+                        "creature_id": 0,
+                        "kill_count": 0,
+                        "required_item_id": 2855,
+                        "required_item_count": 7,
+                    }
+                ],
+            },
+            427: {
+                "title": "At War With The Scarlet Crusade",
+                "objective_text": (
+                    "Executor Zygand of Brill wants you to kill 10 Scarlet Warriors."
+                ),
+                "objectives": [{"creature_id": 1535, "kill_count": 10}],
+            },
+        },
+    }
+    player.snapshot = lambda: snapshot
+    store = WorkPlanStore(tmp_path / "plan.sqlite")
+    store.install(
+        GUID,
+        WorkPlan(
+            "Play toward level 20",
+            (WorkStep("goto", SkillRef("goto", "15"), "observe", {"target": "Ravaged Corpse"}),),
+        ),
+    )
+    library = SkillLibrary(tmp_path / "skills.sqlite", {"run": lambda _inputs: None})
+    for index in range(16):
+        library.save(
+            SkillRef(f"action-{index:02d}", "1"),
+            "run",
+            description=(
+                f"Catalog action {index} for exploring, fighting, questing, looting, "
+                "recovering, and travelling through the world."
+            )
+            * 2,
+            input_schema={"target": {"type": "string", "description": "Target name."}},
+            expected_effects=("observable state change",),
+            tags=("quest", "movement", "combat"),
+        )
+    supplement = {
+        "character_progress": {"level": 6, "xp": 1070, "next_level_xp": 3600},
+        "next_objective": {
+            "skill": "goto",
+            "inputs": {"target": "Ravaged Corpse"},
+            "quest": 404,
+            "remaining": 1,
+            "item": "Putrid Claw",
+        },
+        "quests_and_directions": [
+            {"id": 404, "accepted": True, "title": "A Putrid Task"},
+            {"id": 427, "accepted": True, "title": "At War With The Scarlet Crusade"},
+        ],
+    }
+    prompt = asyncio.run(
+        PlannerContext(
+            player,
+            store,
+            count_tokens,
+            supplement=lambda _snapshot: supplement,
+            skills=library,
+            skill_limit=16,
+        )(PlannerWakeup(1, 1, (WakeupCause("step_ready"),)))
+    )
+    stream = InferenceStreamBackend(Backend())
+    asyncio.run(stream.complete(prompt.messages, max_tokens=10))
+    captured = stream.snapshot()["recent"][0]["input"]
+    assert '"quest_id":404' in captured
+    assert '"quest_id":427' in captured

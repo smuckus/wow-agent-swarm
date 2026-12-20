@@ -1693,6 +1693,57 @@ def test_fight_feedback_redirects_nonobjective_targets():
     assert "Mindless Zombie x8" in feedback and "Wretched Zombie x8" in feedback
 
 
+def test_fight_feedback_does_not_flag_another_quests_item_source():
+    snapshot = {
+        "character": {"position": {"x": 2300, "y": 500, "z": 35}},
+        "nearby": [],
+        "quest_log": {
+            404: {"complete": False, "failed": False, "counts": [6, 0, 0, 0]},
+            427: {"complete": False, "failed": False, "counts": [0, 0, 0, 0]},
+        },
+        "quests": {
+            404: {
+                "title": "A Putrid Task",
+                "objective_text": "Bring 7 Putrid Claws to Deathguard Dillinger in Brill.",
+                "details": (
+                    "Go west of Brill, beat back the rotting dead and ravaged corpses, "
+                    "and bring back their putrid claws."
+                ),
+                "objectives": [
+                    {
+                        "creature_id": 0,
+                        "kill_count": 0,
+                        "required_item_id": 2855,
+                        "required_item_count": 7,
+                    }
+                ],
+            },
+            427: {
+                "title": "At War With The Scarlet Crusade",
+                "objective_text": (
+                    "Executor Zygand of Brill wants you to kill 10 Scarlet Warriors."
+                ),
+                "objectives": [{"creature_id": 1535, "kill_count": 10}],
+            },
+        },
+        "creature_names": {1535: "Scarlet Warrior", 1525: "Rotting Dead"},
+        "item_names": {2855: "Putrid Claw"},
+        "inventory": [],
+    }
+    sightings = {
+        "rotting dead": {
+            "type": "creature",
+            "map_id": 0,
+            "position": {"x": 2320, "y": 540, "z": 35},
+        }
+    }
+
+    assert QuestBaseline._fight_feedback(snapshot, "Rotting Dead", sightings) is None
+    assert QuestBaseline._fight_feedback(snapshot, "Scarlet Warrior", sightings) is None
+    unrelated = QuestBaseline._fight_feedback(snapshot, "Rat", sightings)
+    assert unrelated is not None and "not an objective target" in unrelated
+
+
 def test_supplement_separates_offered_and_accepted_quests(tmp_path):
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline.sightings = {}

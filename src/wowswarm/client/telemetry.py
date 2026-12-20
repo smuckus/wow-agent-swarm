@@ -215,7 +215,7 @@ async def publish(url: str, report: dict) -> None:
             active_text=1600,
             recent_limit=3,
             recent_text=700,
-            input_limit=1200,
+            input_limit=3000,
         )
         body = _encode(outgoing)
     if len(body) > 32768 and outgoing.get("inventory") is not None:

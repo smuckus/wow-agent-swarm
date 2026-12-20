@@ -303,10 +303,10 @@ def test_publish_keeps_runtime_journal_and_llm_feed_within_the_32_kib_bound():
         assert len(body["journal"]) == 20
         assert all(len(event["text"]) <= 120 for event in body["journal"])
         assert 0 < len(body["llm"]["active"]["text"]) <= 6000
-        assert 0 < len(body["llm"]["active"]["input"]) <= 1200
+        assert 0 < len(body["llm"]["active"]["input"]) <= 3000
         assert 0 < len(body["llm"]["recent"]) <= 4
         assert all(len(call["text"]) <= 3000 for call in body["llm"]["recent"])
-        assert all(len(call["input"]) <= 1200 for call in body["llm"]["recent"])
+        assert all(len(call["input"]) <= 3000 for call in body["llm"]["recent"])
 
     asyncio.run(scenario())
 
