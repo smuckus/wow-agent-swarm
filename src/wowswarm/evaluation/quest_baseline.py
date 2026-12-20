@@ -1200,6 +1200,45 @@ class QuestBaseline:
             and unit["name"].strip()
         ]
 
+    def _under_level_hub_objective(self, snapshot: Mapping) -> dict | None:
+        character = snapshot.get("character") or {}
+        character_level = int(character.get("level") or 0)
+        if character_level <= 0:
+            return None
+        current_locations = self._character_locations(snapshot)
+        for quest, state in (snapshot.get("quest_log") or {}).items():
+            observed = (snapshot.get("quests") or {}).get(quest)
+            if not isinstance(state, Mapping) or not isinstance(observed, Mapping):
+                continue
+            if objective_requirements_satisfied(snapshot, state, observed):
+                continue
+            if self._quest_level(observed) <= character_level + 1:
+                continue
+            targets = quest_summary(snapshot, observed, known_names=self.sightings)
+            for raw in targets.get("speak_with_locations") or []:
+                hub = " ".join(str(raw).split()).strip(" .,:;")
+                if not hub or hub.casefold() in current_locations:
+                    continue
+                if self._travel_recently_failed(hub):
+                    continue
+                if self._can_travel_to(hub):
+                    return {
+                        "skill": "travel",
+                        "inputs": {"destination": hub},
+                        "quest": quest,
+                    }
+            for raw in targets.get("speak_with") or []:
+                name = str(raw).strip()
+                distance = self._sighting_distance(snapshot, name)
+                if distance is None or distance <= 20.0:
+                    continue
+                return {
+                    "skill": "goto",
+                    "inputs": {"target": name, "waypoint": True},
+                    "quest": quest,
+                }
+        return None
+
     def _supplement(self, snapshot):
         seen, names = [], set()
         services, service_names = [], set()
@@ -1370,6 +1409,8 @@ class QuestBaseline:
                 next_objective = min(
                     known_turn_ins, key=lambda objective: objective["skill"] != "turn_in"
                 )
+        if next_objective is None and not available_questgivers and not easy_active_quest:
+            next_objective = self._under_level_hub_objective(snapshot)
         # If no completed quest can be handed in nearby, pursue local objectives first.
         for quest, state in snapshot["quest_log"].items():
             if next_objective is not None:

@@ -2350,6 +2350,98 @@ def test_over_level_quest_waits_for_an_easier_quest_or_available_questgiver(tmp_
     assert ready["next_objective"]["inputs"] == {"destination": "Solliden Farmstead"}
 
 
+def test_over_level_quest_returns_to_the_remembered_quest_hub_first(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {
+        "executor zygand": {
+            "position": {"x": 2278.08, "y": 295.59, "z": 36.82},
+            "map_id": 0,
+        }
+    }
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(
+        events=lambda _kinds: [],
+        plan_travel=lambda _destination: {"result": "routes"},
+    )
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    quest = {
+        "quest_level": 8,
+        "title": "At War With The Scarlet Crusade",
+        "objective_text": "Executor Zygand of Brill wants you to kill 10 Scarlet Warriors.",
+        "details": (
+            "Prove to me you are capable of serving The Dark Lady by travelling west "
+            "to the tower past the Solliden Farmstead and slay 10 Scarlet Warriors."
+        ),
+        "objectives": [{"creature_id": 1535, "kill_count": 10}],
+    }
+    base = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 2331.25, "y": 1405.25, "z": 33.0},
+            "location": {"zone": "Tirisfal Glades", "subzone": "Solliden Farmstead"},
+            "level": 5,
+            "xp": 2577,
+            "next_level_xp": 2800,
+            "money": 98,
+            "health": 122,
+            "max_health": 122,
+            "in_combat": False,
+        },
+        "nearby": [],
+        "quest_log": {427: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "quests": {427: quest},
+        "creature_names": {1535: "Scarlet Warrior"},
+        "item_names": {},
+        "gameobject_names": {},
+        "equipment": [],
+        "inventory": [],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    away = baseline._supplement(base)
+    assert away["next_objective"] == {
+        "skill": "travel",
+        "inputs": {"destination": "Brill"},
+        "quest": 427,
+    }
+
+    in_brill = baseline._supplement(
+        {
+            **base,
+            "character": {
+                **base["character"],
+                "position": {"x": 2349.71, "y": 484.75, "z": 33.37},
+                "location": {"zone": "Tirisfal Glades", "subzone": "Brill"},
+            },
+        }
+    )
+    assert in_brill["next_objective"] == {
+        "skill": "goto",
+        "inputs": {"target": "Executor Zygand", "waypoint": True},
+        "quest": 427,
+    }
+
+    at_hub = baseline._supplement(
+        {
+            **base,
+            "character": {
+                **base["character"],
+                "position": {"x": 2278.08, "y": 295.59, "z": 36.82},
+                "location": {"zone": "Tirisfal Glades", "subzone": "Brill"},
+            },
+        }
+    )
+    assert at_hub["next_objective"]["skill"] == "travel"
+    assert at_hub["next_objective"]["inputs"] == {"destination": "Solliden Farmstead"}
+
+
 def test_no_active_quest_targets_nearest_available_questgiver(tmp_path):
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline.sightings = {}
