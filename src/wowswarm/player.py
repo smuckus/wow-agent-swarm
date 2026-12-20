@@ -356,6 +356,21 @@ class PlayerAPI:
             return None
         return math.dist(origin, target)
 
+    @staticmethod
+    def _corpse_distance(character: Mapping, corpse: object) -> float | None:
+        if not isinstance(corpse, Mapping) or corpse.get("result") != "found":
+            return None
+        if corpse.get("map") != character.get("map_id"):
+            return None
+        distance = corpse.get("distance_yards")
+        if isinstance(distance, (int, float)) and not isinstance(distance, bool):
+            return float(distance)
+        origin = PlayerAPI._valid_position(character.get("position"))
+        target = PlayerAPI._valid_position(corpse)
+        if origin is None or target is None:
+            return None
+        return math.dist(origin, target)
+
     async def _recover_at_safe_point(self, safe_position: Mapping, *, path_segments: int) -> dict:
         target = self._valid_position(safe_position)
         if target is None:
@@ -418,6 +433,15 @@ class PlayerAPI:
                     break
         safe_target = self._valid_position(safe_position)
         corpse = snapshot.get("corpse")
+        ghost_corpse_distance = self._corpse_distance(character, corpse)
+        if ghost_corpse_distance is not None and ghost_corpse_distance <= 15.0:
+            reclaimed = await self.reclaim_corpse()
+            if reclaimed.get("result") == "resurrected":
+                return reclaimed
+            snapshot = self.snapshot(radius=RECOVERY_OBSERVATION_RADIUS)
+            character = snapshot.get("character") or {}
+            corpse = snapshot.get("corpse")
+            ghost_corpse_distance = self._corpse_distance(character, corpse)
         prefer_safe_point = safe_target is not None and character.get("ghost")
         if prefer_safe_point and isinstance(corpse, dict) and corpse.get("result") == "found":
             try:
@@ -425,7 +449,9 @@ class PlayerAPI:
                     (float(corpse["x"]), float(corpse["y"]), float(corpse["z"])),
                     safe_target,
                 )
-                prefer_safe_point = corpse_distance >= 80.0
+                prefer_safe_point = corpse_distance >= 80.0 and (
+                    ghost_corpse_distance is None or ghost_corpse_distance > 80.0
+                )
             except (KeyError, TypeError, ValueError):
                 pass
         if prefer_safe_point:
@@ -473,10 +499,18 @@ class PlayerAPI:
                 return reclaimed
         healer = self._spirit_healer(snapshot)
         healer_distance = self._unit_distance(healer, character) if healer is not None else None
-        if healer is not None and (healer_distance is None or healer_distance <= 5.0):
-            healed = await self.spirit_heal(int(healer["guid"], 16))
-            if healed.get("result") == "resurrected":
-                return healed
+        if healer is not None:
+            if healer_distance is None or healer_distance <= 5.0:
+                healed = await self.spirit_heal(int(healer["guid"], 16))
+                if healed.get("result") == "resurrected":
+                    return healed
+            elif healer_position := self._valid_position(healer.get("position")):
+                recovered = await self._recover_at_safe_point(
+                    {"x": healer_position[0], "y": healer_position[1], "z": healer_position[2]},
+                    path_segments=path_segments,
+                )
+                if recovered.get("result") in {"alive", "resurrected"}:
+                    return recovered
         return {"result": "failed", "reason": "no_recovery_path"}
 
     async def release_loot(self) -> dict:
