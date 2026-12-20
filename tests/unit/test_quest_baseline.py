@@ -2,35 +2,63 @@ import asyncio
 
 import pytest
 
-from wowswarm.evaluation.quest_baseline import AuditedBackend, TrialTracker, decision
+from wowswarm.evaluation.quest_baseline import (
+    AuditedBackend,
+    PlannerDecision,
+    TrialTracker,
+    decision,
+)
 from wowswarm.evaluation.quest_skills import QuestSkills
 from wowswarm.inference import ModelReply
-from wowswarm.runtime import AgentTelemetry
+from wowswarm.runtime import AgentTelemetry, SkillRef
 
 
-def test_decision_validates_bounded_quest_actions():
+def test_decision_uses_skill_refs_and_accepts_legacy_action_shape():
     assert decision(
-        '{"action":"goto","target":"Hana\'zua","reason":"return to the quest giver"}'
-    ) == ("goto", {"target": "Hana'zua"}, "return to the quest giver")
-    assert decision('{"action":"fight","target":"Sarkoth","spell":1752,"reason":"defend"}')[1] == {
-        "target": "Sarkoth",
-        "spell": 1752,
-    }
-    assert decision('{"action":"accept","args":{"quest":790},"reason":"take the bounty"}') == (
-        "accept",
+        '{"skill":{"name":"goto","revision":"2"},"inputs":{"target":"Hana\'zua"},'
+        '"reason":"return to the quest giver"}'
+    ) == PlannerDecision(
+        "skill",
+        SkillRef("goto", "2"),
+        {"target": "Hana'zua"},
+        "return to the quest giver",
+    )
+    assert decision(
+        '{"action":"accept","args":{"quest":790},"reason":"take the bounty"}'
+    ) == PlannerDecision(
+        "skill",
+        SkillRef("accept", "latest"),
         {"quest": 790},
         "take the bounty",
     )
     assert decision(
-        '{"action":"turn_in","target":"Gornek","quest":804,"reward_index":1,"reason":"choose"}'
-    )[1] == {"target": "Gornek", "quest": 804, "choice": 1}
+        '{"action":"describe_skill","skill":{"name":"turn_in","revision":"2"},'
+        '"reason":"check reward inputs"}'
+    ) == PlannerDecision(
+        "describe_skill",
+        SkillRef("turn_in", "2"),
+        reason="check reward inputs",
+    )
+    assert decision(
+        '{"skill":{"name":"describe_skill","revision":"2"},'
+        '"inputs":{"skill":{"name":"talk","revision":"2"}},"reason":"inspect"}'
+    ) == PlannerDecision(
+        "describe_skill",
+        SkillRef("talk", "2"),
+        reason="inspect",
+    )
+    assert decision('{"action":"finish","reason":"level 20 reached"}') == PlannerDecision(
+        "finish", reason="level 20 reached"
+    )
+    assert decision(
+        '{"skill":"scout@2","inputs":{"heading":"N","yards":20},"reason":"explore"}'
+    ).skill == SkillRef("scout", "2")
 
     for content in (
-        '{"action":"accept","quest":0,"reason":"bad id"}',
         '{"action":"accept","args":{"quest":790},"quest":790,"reason":"duplicate"}',
-        '{"action":"scout","heading":"up","yards":20,"reason":"bad heading"}',
-        '{"action":"wait","target":"extra","reason":"unexpected argument"}',
         '{"action":"finish","reason":false}',
+        '{"skill":{"name":"goto"},"inputs":[],"reason":"bad inputs"}',
+        '{"skill":{"name":"goto"},"action":"goto","reason":"duplicate"}',
     ):
         with pytest.raises(ValueError):
             decision(content)
@@ -98,6 +126,60 @@ def test_turn_in_reuses_an_open_reward_offer_and_honors_reward_choice():
         rewarded = await skill.turn_in(Context(choice=1))
         assert rewarded.status == "done"
         assert actions == [("choose_reward", 16, 790, 1)]
+
+    asyncio.run(scenario())
+
+
+def test_equip_and_train_use_observed_carried_items_and_affordable_offers():
+    async def scenario():
+        actions = []
+
+        class Context:
+            def __init__(self, inputs, snapshot):
+                self.inputs = inputs
+                self._snapshot = snapshot
+
+            def snapshot(self, **_options):
+                return self._snapshot
+
+            async def action(self, name, *args):
+                actions.append((name, *args))
+                if name == "equip_item":
+                    return {"result": "equipped"}
+                if name == "list_trainer":
+                    return {
+                        "result": "opened",
+                        "offers": [
+                            {"offer": 11, "state": "available", "price": 25, "required_level": 2},
+                            {"offer": 12, "state": "available", "price": 500, "required_level": 4},
+                        ],
+                    }
+                if name == "train_spell":
+                    return {"result": "trained"}
+                raise AssertionError(name)
+
+        base = {
+            "character": {"money": 100},
+            "equipment": [{"guid": "0x1", "entry": 25}],
+            "inventory": [
+                {"guid": "0x1", "entry": 25, "item_level": 2, "required_level": 1},
+                {"guid": "0x2", "entry": 117, "item_level": 5, "required_level": 1},
+            ],
+            "nearby": [
+                {
+                    "guid": "0x10",
+                    "name": "Deathguard Trainer",
+                    "type": "creature",
+                    "distance": 2.0,
+                    "position": {"x": 1.0, "y": 2.0, "z": 3.0},
+                    "alive": True,
+                }
+            ],
+        }
+        skill = QuestSkills({})
+        assert (await skill.equip(Context({"item": 117}, base))).status == "done"
+        assert (await skill.train(Context({"target": "Deathguard Trainer"}, base))).status == "done"
+        assert actions == [("equip_item", 2), ("list_trainer", 16), ("train_spell", 16, 11)]
 
     asyncio.run(scenario())
 

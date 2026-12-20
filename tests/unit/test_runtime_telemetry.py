@@ -34,8 +34,9 @@ def test_journal_telemetry_keeps_player_visible_high_signal_events():
     journal.record("quest_rewarded", quest_id=790, experience_reward=450)
     assert telemetry.journal()[-1]["seq"] == 3
     assert telemetry.journal()[-1]["kind"] == "quest_rewarded"
-    assert "experience_reward=450" not in telemetry.journal()[-1]["text"]
-    assert "quest_id=790" in telemetry.journal()[-1]["text"]
+    assert telemetry.journal()[-1]["text"] == (
+        "quest rewarded: experience_reward=450, quest_id=790"
+    )
 
     telemetry.detach()
     journal.record("quest_rewarded", quest_id=804, experience_reward=110)

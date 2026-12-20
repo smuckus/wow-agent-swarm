@@ -14,6 +14,7 @@ from wowswarm.runtime import (
     PlannerContextError,
     PlannerWakeup,
     PlannerWakeups,
+    SkillLibrary,
     SkillRef,
     WakeupCause,
     WorkPlan,
@@ -208,3 +209,67 @@ def test_wakeup_passes_completion_cap_and_rejects_an_overbudget_backend():
         assert "201 prompt_tokens, budget 200" in coordinator.trace[-1]["reason"]
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=2))
+
+
+def test_planner_context_includes_the_searched_skill_catalog(tmp_path, chat_tokenizer):
+    _, count = chat_tokenizer
+    journal = Journal()
+    player = PlayerAPI(SimpleNamespace(journal=journal))
+    player.snapshot = lambda: {
+        "journal_id": journal.id,
+        "event_sequence": journal.sequence,
+        "state_version": journal.state_version,
+        "character": {"guid": GUID, "name": "Observer", "level": 1},
+        "nearby": [],
+        "quests": {},
+        "quest_log": {},
+        "dialog": None,
+        "party": None,
+        "equipment": [],
+        "inventory": [],
+    }
+    library = SkillLibrary(tmp_path / "skills.sqlite", {"v1": lambda _: None, "v2": lambda _: None})
+    library.save(
+        SkillRef("talk", "1"),
+        "v1",
+        description="Open dialogue with an NPC.",
+        input_schema={"target": {"type": "string", "required": True}},
+        tags=("social",),
+    )
+    revised = SkillRef("kick", "2")
+    library.save(
+        revised,
+        "v2",
+        description="Kick a remembered melee target.",
+        input_schema={"target": {"type": "string", "required": True}},
+        expected_effects=("enemy interrupted",),
+        tags=("combat", "interrupt"),
+    )
+    library.record_outcome(revised, "attempt", "success", reason=None, duration_seconds=0.1)
+    store = WorkPlanStore(tmp_path / "plan.sqlite")
+    store.install(
+        GUID,
+        WorkPlan(
+            "Interrupt a dangerous melee attacker",
+            (WorkStep("interrupt", revised, "observe"),),
+        ),
+    )
+
+    prompt = asyncio.run(
+        PlannerContext(
+            player,
+            store,
+            count,
+            skills=library,
+            skill_limit=1,
+            skill_query="melee attack",
+        )(PlannerWakeup(1, 1, (WakeupCause("step_ready"),)))
+    )
+    context = json.loads(prompt.messages[1]["content"])
+    [card] = context["available_skills"]
+    assert card["name"] == "kick"
+    assert card["revision"] == "2"
+    assert card["description"] == "Kick a remembered melee target."
+    assert card["inputs"]["target"]["required"] is True
+    assert card["expected_effects"] == ["enemy interrupted"]
+    assert card["metrics"]["successes"] == 1

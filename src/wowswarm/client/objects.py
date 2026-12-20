@@ -28,6 +28,7 @@ PLAYER_FLAGS_RESTING = 0x20
 UNIT_FLAG_IN_COMBAT = 0x00080000
 REST_STATES = {1: "rested", 2: "normal", 3: "tired", 4: "very_tired", 5: "exhausted"}
 UNIT_DYNFLAG_LOOTABLE = 0x01
+UNIT_NPC_FLAG_QUESTGIVER = 0x02
 UNIT_NPC_FLAG_VENDOR = 0x04
 UNIT_NPC_FLAG_FLIGHTMASTER = 0x08
 UNIT_NPC_FLAG_TRAINER = 0x10
@@ -166,6 +167,7 @@ class WorldObject:
                 info["distance"] = round(origin.distance_to(pos), 1)
         info.update(self.unit_stats())
         if self.is_unit:
+            info["is_questgiver"] = bool(int(info.get("npc_flags") or 0) & UNIT_NPC_FLAG_QUESTGIVER)
             info["is_vendor"] = bool(int(info.get("npc_flags") or 0) & UNIT_NPC_FLAG_VENDOR)
             info["is_flightmaster"] = bool(
                 int(info.get("npc_flags") or 0) & UNIT_NPC_FLAG_FLIGHTMASTER

@@ -264,6 +264,98 @@ def test_legacy_catalog_keeps_its_bindings_and_starts_with_empty_metrics(tmp_pat
     assert library.resolve(newer, {})[0].expected_effects == ("Reach the goal",)
 
 
+def test_skill_catalog_lists_latest_cards_and_searches_metadata(tmp_path):
+    path = tmp_path / "skills.sqlite"
+    library = SkillLibrary(path, {"v1": lambda _: None, "v2": lambda _: None})
+    old = SkillRef("kick", "1")
+    latest = SkillRef("kick", "2")
+    talk = SkillRef("talk", "1")
+    library.save(
+        old,
+        "v1",
+        description="Old kick",
+        expected_effects=("enemy staggered",),
+        tags=("combat",),
+    )
+    library.save(
+        latest,
+        "v2",
+        description="Kick a remembered melee target.",
+        input_schema={
+            "target": {
+                "type": "string",
+                "required": True,
+                "description": "Visible target name.",
+            }
+        },
+        expected_effects=("enemy interrupted",),
+        tags=("combat", "interrupt"),
+    )
+    library.save(
+        talk,
+        "v1",
+        description="Open dialogue with a nearby NPC.",
+        input_schema={"target": {"type": "string", "required": True, "description": "NPC name."}},
+        tags=("social", "dialogue"),
+    )
+    library.record_outcome(
+        latest,
+        "attempt-1",
+        "success",
+        reason=None,
+        duration_seconds=0.25,
+    )
+
+    cards = library.list_skills()
+    assert [card.ref for card in cards] == [latest, talk]
+    kick = next(card for card in cards if card.ref == latest)
+    assert kick.description == "Kick a remembered melee target."
+    assert kick.inputs["target"]["description"] == "Visible target name."
+    assert kick.tags == ("combat", "interrupt")
+    assert kick.metrics.successes == 1
+    assert library.latest("kick").ref == latest
+    assert [card.ref for card in library.find_skills("remembered melee")] == [latest]
+    assert [card.ref for card in library.find_skills(tags=("social",))] == [talk]
+    assert [card.ref for card in library.find_skills("missing words")] == [latest, talk]
+
+
+def test_skill_input_schema_validation_reports_specific_errors(tmp_path):
+    library = SkillLibrary(tmp_path / "skills.sqlite", {"v1": lambda _: None})
+    ref = SkillRef("scout", "1")
+    library.save(
+        ref,
+        "v1",
+        input_schema={
+            "heading": {
+                "type": "string",
+                "required": True,
+                "enum": ["N", "S"],
+            },
+            "yards": {
+                "type": "integer",
+                "required": True,
+                "minimum": 10,
+                "maximum": 70,
+            },
+            "spell": {"type": "integer", "required": False, "minimum": 1},
+        },
+    )
+    assert library.validate_inputs(ref, {"heading": "N", "yards": 20}) == {
+        "heading": "N",
+        "yards": 20,
+    }
+    for inputs, message in (
+        ({"heading": "N"}, "missing required"),
+        ({"heading": "E", "yards": 20}, "choose one of"),
+        ({"heading": "N", "yards": 5}, "below its minimum"),
+        ({"heading": "N", "yards": 80}, "above its maximum"),
+        ({"heading": "N", "yards": True}, "expected integer"),
+        ({"heading": "N", "yards": 20, "extra": 1}, "unknown inputs"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            library.validate_inputs(ref, inputs)
+
+
 def test_saved_attempt_statuses_are_classified_without_counting_unstarted_skills(tmp_path):
     async def scenario():
         player = ObservedPlayer()

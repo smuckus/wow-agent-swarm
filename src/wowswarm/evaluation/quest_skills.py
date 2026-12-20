@@ -144,6 +144,73 @@ class QuestSkills:
         finally:
             await ctx.action("release_loot")
 
+    async def equip(self, ctx) -> SkillResult:
+        snapshot = ctx.snapshot()
+        equipped = {row["guid"] for row in snapshot["equipment"] if row}
+        candidates = [
+            row
+            for row in snapshot["inventory"]
+            if row["entry"] == ctx.inputs["item"] and row["guid"] not in equipped
+        ]
+        if not candidates:
+            return SkillResult("needs_replan", "no carried copy of that item is unequipped")
+        item = max(
+            candidates,
+            key=lambda row: (
+                int(row.get("item_level", 0)),
+                int(row.get("required_level", 0)),
+            ),
+        )
+        return action_result(
+            await ctx.action("equip_item", int(item["guid"], 16)),
+            "equipped",
+        )
+
+    async def use(self, ctx) -> SkillResult:
+        item = next(
+            (row for row in ctx.snapshot()["inventory"] if row["entry"] == ctx.inputs["item"]),
+            None,
+        )
+        if item is None:
+            return SkillResult("needs_replan", "that item is not in the carried inventory")
+        result = await ctx.action("use_item", int(item["guid"], 16))
+        if result["result"] in {"started", "launched"}:
+            return SkillResult("done", result["result"])
+        return action_result(result, "started")
+
+    async def train(self, ctx) -> SkillResult:
+        snapshot = ctx.snapshot(radius=RADIUS)
+        unit = visible(snapshot, ctx.inputs["target"])
+        if unit is None:
+            return SkillResult("needs_replan", "trainer is not visible; travel there first")
+        moved = await self._approach(ctx, unit)
+        if moved.status != "done":
+            return moved
+        guid = int(unit["guid"], 16)
+        screen = await ctx.action("list_trainer", guid)
+        if screen["result"] != "opened":
+            return action_result(screen, "opened")
+        money = int(snapshot["character"].get("money") or 0)
+        offers = sorted(
+            (
+                offer
+                for offer in screen.get("offers", [])
+                if offer.get("state") == "available" and int(offer.get("price") or 0) <= money
+            ),
+            key=lambda offer: (
+                int(offer.get("price") or 0),
+                int(offer.get("required_level") or 0),
+                int(offer.get("offer") or 0),
+            ),
+        )
+        if not offers:
+            return SkillResult("needs_replan", "no affordable available trainer offer")
+        offer = offers[0]
+        return action_result(
+            await ctx.action("train_spell", guid, offer["offer"]),
+            "trained",
+        )
+
     async def turn_in(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
         quest = ctx.inputs["quest"]

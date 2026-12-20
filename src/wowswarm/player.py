@@ -36,6 +36,8 @@ class PlayerAPI:
             character["map_id"] = client.map_id
             character["location"] = location
             character["money"] = client.money
+            character["xp"] = me.fields.get(F.PLAYER_XP)
+            character["next_level_xp"] = me.fields.get(F.PLAYER_NEXT_LEVEL_XP)
             character["auras"] = client.auras()
             character["sheet"] = me.character_sheet()
         # Capture this immediately after the character state above. Building
@@ -354,6 +356,9 @@ class PlayerAPI:
 
     async def select_gossip(self, guid: int, option: int, code: str | None = None) -> dict:
         return await self._client.select_gossip(guid, option, code)
+
+    async def quest_status(self, guid: int) -> dict:
+        return await self._client.quest_status(guid)
 
     async def quest_details(self, guid: int, quest: int) -> dict:
         return await self._client.quest_details(guid, quest)
