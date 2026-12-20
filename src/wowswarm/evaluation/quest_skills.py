@@ -476,12 +476,12 @@ def movement_danger(snapshot: dict) -> bool:
     attackers = active_attackers(snapshot)
     if not character.get("in_combat") and not attackers:
         return False
+    if len(attackers) >= 2:
+        return True
     health = int(character.get("health") or 0)
     max_health = int(character.get("max_health") or 0)
     ratio = health / max_health if max_health > 0 else 1.0
-    if ratio <= 0.45 or len(attackers) >= 3:
-        return True
-    return len(attackers) >= 2 and ratio <= 0.70
+    return ratio <= 0.60
 
 
 _SERVICE_FLAGS = (
@@ -1476,7 +1476,7 @@ class QuestSkills:
         return action_result(await ctx.action("quest_info", ctx.inputs["quest"]), "read")
 
     async def _disengage(self, ctx, snapshot: dict, target_name: str) -> SkillResult:
-        for _ in range(2):
+        for _ in range(6):
             character = snapshot.get("character") or {}
             if not character.get("alive"):
                 break
@@ -1567,8 +1567,8 @@ class QuestSkills:
                 target_ratio = target_health / target_max_health if target_max_health > 0 else 1.0
                 attackers = active_attackers(snapshot)
                 if (
-                    (len(attackers) >= 3 and health_ratio <= 0.75)
-                    or (len(attackers) >= 2 and health_ratio <= 0.60)
+                    len(attackers) >= 3
+                    or (len(attackers) >= 2 and (health_ratio <= 0.75 or target_ratio > 0.25))
                     or (health_ratio <= 0.35 and target_ratio > 0.15)
                 ):
                     return await self._disengage(

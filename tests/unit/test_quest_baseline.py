@@ -1195,7 +1195,7 @@ def test_goto_retreats_when_multiple_mobs_attack_during_a_long_move():
                         "character": {
                             "guid": "0x1",
                             "alive": True,
-                            "health": 90,
+                            "health": 140,
                             "max_health": 140,
                             "in_combat": False,
                             "map_id": 0,
@@ -1208,7 +1208,7 @@ def test_goto_retreats_when_multiple_mobs_attack_during_a_long_move():
                         "character": {
                             "guid": "0x1",
                             "alive": True,
-                            "health": 90,
+                            "health": 140,
                             "max_health": 140,
                             "in_combat": True,
                             "map_id": 0,
