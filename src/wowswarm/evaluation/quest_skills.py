@@ -108,6 +108,12 @@ _KILL_PHRASE = re.compile(
     r"(?=\s+(?:and|or|then|before|after|while|to|from)\b|[.,;:]|$)"
 )
 
+_NAMED_KILL = re.compile(
+    r"\b(?i:kill|slay|destroy|defeat|eliminate|assassinate)\b\s+(?:the\s+)?"
+    r"([A-Z][A-Za-z' -]+?)"
+    r"(?=,|\s+(?i:at|in|near|outside|inside|and|then|to|from|for|who)\b|[.;:]|$)"
+)
+
 
 def _singular_candidates(phrase: str) -> list[str]:
     normalized = " ".join(phrase.split()).strip(" .,;:").casefold()
@@ -134,6 +140,26 @@ def _kill_target_phrases(text: str) -> list[tuple[int, str]]:
     if not re.search(r"\b(?:kill|slay|destroy|defeat|eliminate)\b", text, re.IGNORECASE):
         return []
     return [(int(count), phrase.strip()) for count, phrase in _KILL_PHRASE.findall(text)]
+
+
+def quest_kill_names(observed: Mapping) -> list[str]:
+    """Extract named kill targets from narrative objective text."""
+    parts = [observed.get("objective_text")]
+    objective_texts = observed.get("objective_texts")
+    if isinstance(objective_texts, (list, tuple)):
+        parts.extend(objective_texts)
+    names = []
+    seen = set()
+    for part in parts:
+        if not isinstance(part, str):
+            continue
+        for match in _NAMED_KILL.finditer(part):
+            name = " ".join(match.group(1).split()).strip(" .,;:")
+            key = name.casefold()
+            if name and key not in seen:
+                seen.add(key)
+                names.append(name)
+    return names
 
 
 def _item_target_phrases(text: str) -> list[tuple[int, str]]:
@@ -573,9 +599,20 @@ def likely_source_gameobjects(
     known_names: Mapping | None = None,
 ) -> list[str]:
     """Rank containers whose names match an item objective's quest text."""
-    text_tokens = _phrase_tokens(quest_text(observed)) | _phrase_tokens(item_name)
+    item_tokens = _phrase_tokens(item_name)
+    text_tokens = _phrase_tokens(quest_text(observed)) | item_tokens
     if not text_tokens:
         return []
+    container_hint = bool(text_tokens & _CONTAINER_NOUNS)
+
+    def eligible(display: str, *, is_chest: bool) -> bool:
+        tokens = _phrase_tokens(display)
+        return bool(
+            tokens & item_tokens
+            or (tokens & text_tokens and tokens & _CONTAINER_NOUNS)
+            or (is_chest and container_hint)
+        )
+
     candidates: dict[str, tuple[str, bool]] = {}
     for unit in snapshot.get("nearby", ()):
         if not isinstance(unit, Mapping) or unit.get("type") != "gameobject":
@@ -585,22 +622,20 @@ def likely_source_gameobjects(
         name = unit.get("name")
         if not isinstance(name, str) or not name.strip():
             continue
-        tokens = _phrase_tokens(name)
         is_chest = unit.get("gameobject_type") == 3
-        if is_chest or tokens & text_tokens:
+        if eligible(name, is_chest=is_chest):
             candidates.setdefault(name.casefold(), (name.strip()[:48], is_chest))
     for name in _gameobject_names(snapshot).values():
         if not isinstance(name, str) or not name.strip():
             continue
-        if _phrase_tokens(name) & text_tokens:
+        if eligible(name, is_chest=False):
             candidates.setdefault(name.casefold(), (name.strip()[:48], False))
     if isinstance(known_names, Mapping):
         for raw in known_names:
             if not isinstance(raw, str) or not raw.strip():
                 continue
             display = raw if any(character.isupper() for character in raw) else raw.title()
-            tokens = _phrase_tokens(display)
-            if tokens & text_tokens and tokens & _CONTAINER_NOUNS:
+            if eligible(display, is_chest=False):
                 candidates.setdefault(display.casefold(), (display[:48], False))
 
     own_position = (snapshot.get("character") or {}).get("position")

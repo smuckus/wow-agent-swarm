@@ -58,6 +58,7 @@ from .quest_skills import (
     objective_requirements_satisfied,
     offensive_spell,
     quest_inventory_item,
+    quest_kill_names,
     quest_summary,
     quest_text,
     remaining_item_objectives,
@@ -1281,6 +1282,8 @@ class QuestBaseline:
                         observed=observed,
                         known_names=self.sightings,
                     )
+                    if not sources:
+                        sources = quest_kill_names(observed)
                     corpse = next(
                         (
                             found

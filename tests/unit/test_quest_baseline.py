@@ -2090,6 +2090,112 @@ def test_item_quest_can_source_loot_from_gameobject_containers(tmp_path):
     }
 
 
+def test_named_kill_item_quest_targets_messenger_not_unrelated_containers(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {
+        "meven korgal": {
+            "position": {"x": 10.0, "y": 0.0, "z": 0.0},
+            "map_id": 0,
+        }
+    }
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    quest = {
+        "title": "The Red Messenger",
+        "objective_text": (
+            "Kill Meven Korgal, the messenger, at the Crusader camp, then return any "
+            "information you find to Executor Arren."
+        ),
+        "details": (
+            "Reports from my superiors in Brill indicate that an agent of the Scarlet Crusade "
+            "was dispatched from the Scarlet Monastery and sent here to Deathknell."
+        ),
+        "objectives": [
+            {
+                "creature_id": 0,
+                "kill_count": 0,
+                "required_item_id": 2885,
+                "required_item_count": 1,
+            }
+        ],
+    }
+    brill = {
+        "guid": "0x146081",
+        "type": "gameobject",
+        "name": "Brill",
+        "gameobject_type": 10,
+        "distance": 2.0,
+        "position": {"x": 2.0, "y": 0.0, "z": 0.0},
+    }
+    boxes = {
+        "guid": "0x164662",
+        "type": "gameobject",
+        "name": "Equipment Boxes",
+        "gameobject_type": 3,
+        "distance": 3.0,
+        "position": {"x": 3.0, "y": 0.0, "z": 0.0},
+    }
+    base = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "level": 5,
+            "xp": 0,
+            "next_level_xp": 2800,
+            "money": 0,
+        },
+        "nearby": [brill, boxes],
+        "quest_log": {382: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "quests": {382: quest},
+        "creature_names": {},
+        "item_names": {},
+        "gameobject_names": {146081: "Brill", 164662: "Equipment Boxes"},
+        "equipment": [],
+        "inventory": [],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    planned = baseline._supplement(base)
+    assert planned["next_objective"] == {
+        "skill": "goto",
+        "inputs": {"target": "Meven Korgal"},
+        "quest": 382,
+        "remaining": 1,
+        "item": "item 2885",
+    }
+
+    living = {
+        "guid": "0x1667",
+        "type": "creature",
+        "name": "Meven Korgal",
+        "distance": 3.0,
+        "alive": True,
+        "lootable": False,
+        "position": {"x": 3.0, "y": 0.0, "z": 0.0},
+    }
+    fighting = baseline._supplement({**base, "nearby": [brill, boxes, living]})
+    assert fighting["next_objective"]["skill"] == "fight"
+    assert fighting["next_objective"]["inputs"] == {"target": "Meven Korgal"}
+
+    corpse = {**living, "alive": False, "lootable": True}
+    looting = baseline._supplement({**base, "nearby": [brill, boxes, corpse]})
+    assert looting["next_objective"] == {
+        "skill": "loot",
+        "inputs": {"target": "Meven Korgal", "item": 2885},
+        "quest": 382,
+        "remaining": 1,
+        "item": "item 2885",
+    }
+
+
 def test_loot_opens_a_visible_equipment_box():
     async def scenario():
         actions = []
