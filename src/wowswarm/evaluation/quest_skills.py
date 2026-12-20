@@ -190,6 +190,22 @@ _ITEM_NOUNS = {
     "wing",
     "wings",
 }
+_CONTAINER_NOUNS = {
+    "barrel",
+    "barrels",
+    "box",
+    "boxes",
+    "chest",
+    "chests",
+    "container",
+    "containers",
+    "crate",
+    "crates",
+    "sack",
+    "sacks",
+    "supplies",
+    "supply",
+}
 _PHRASE_STOPWORDS = {"a", "an", "and", "of", "the"}
 _DIRECTION_WORDS = {
     "north": "N",
@@ -478,6 +494,85 @@ def likely_source_creatures(
     return [display for _rank, display in ranked]
 
 
+def likely_source_gameobjects(
+    snapshot: dict,
+    item_name: str,
+    observed: Mapping,
+    *,
+    known_names: Mapping | None = None,
+) -> list[str]:
+    """Rank containers whose names match an item objective's quest text."""
+    text_tokens = _phrase_tokens(quest_text(observed)) | _phrase_tokens(item_name)
+    if not text_tokens:
+        return []
+    candidates: dict[str, tuple[str, bool]] = {}
+    for unit in snapshot.get("nearby", ()):
+        if not isinstance(unit, Mapping) or unit.get("type") != "gameobject":
+            continue
+        if unit.get("gameobject_type") == 5:
+            continue
+        name = unit.get("name")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        tokens = _phrase_tokens(name)
+        is_chest = unit.get("gameobject_type") == 3
+        if is_chest or tokens & text_tokens:
+            candidates.setdefault(name.casefold(), (name.strip()[:48], is_chest))
+    for name in _gameobject_names(snapshot).values():
+        if not isinstance(name, str) or not name.strip():
+            continue
+        if _phrase_tokens(name) & text_tokens:
+            candidates.setdefault(name.casefold(), (name.strip()[:48], False))
+    if isinstance(known_names, Mapping):
+        for raw in known_names:
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            display = raw if any(character.isupper() for character in raw) else raw.title()
+            tokens = _phrase_tokens(display)
+            if tokens & text_tokens and tokens & _CONTAINER_NOUNS:
+                candidates.setdefault(display.casefold(), (display[:48], False))
+
+    own_position = (snapshot.get("character") or {}).get("position")
+
+    def observed_distance(name_key: str, display: str) -> float:
+        for unit in visible_gameobjects(snapshot, display):
+            return float(unit.get("distance", float("inf")))
+        if isinstance(known_names, Mapping) and isinstance(own_position, Mapping):
+            sighting = known_names.get(name_key)
+            position = sighting.get("position") if isinstance(sighting, Mapping) else None
+            if isinstance(position, Mapping):
+                try:
+                    return math.dist(
+                        (own_position["x"], own_position["y"], own_position["z"]),
+                        (position["x"], position["y"], position["z"]),
+                    )
+                except (KeyError, TypeError, ValueError):
+                    pass
+        return float("inf")
+
+    ranked = []
+    for key, (display, is_chest) in candidates.items():
+        tokens = _phrase_tokens(display)
+        overlap = tokens & text_tokens
+        if not overlap and not is_chest:
+            continue
+        ranked.append(
+            (
+                (
+                    -len(overlap),
+                    0 if is_chest else 1,
+                    -len(tokens & _CONTAINER_NOUNS),
+                    observed_distance(key, display),
+                    len(tokens),
+                    key,
+                ),
+                display,
+            )
+        )
+    ranked.sort(key=lambda entry: entry[0])
+    return [display for _rank, display in ranked]
+
+
 def lootable_visible(
     snapshot: dict,
     name: str,
@@ -653,9 +748,9 @@ def quest_inventory_item(snapshot: dict, observed: Mapping) -> dict | None:
     return best[1] if best else None
 
 
-def visible_gameobject(
+def visible_gameobjects(
     snapshot: dict, name: str = "", *, gameobject_id: int | None = None
-) -> dict | None:
+) -> list[dict]:
     key = name.casefold()
     matches = []
     for unit in snapshot.get("nearby", ()):
@@ -668,9 +763,14 @@ def visible_gameobject(
             and str(unit.get("name", "")).casefold() == key
         ):
             matches.append(unit)
-    if not matches:
-        return None
-    return min(matches, key=lambda unit: unit.get("distance", float("inf")))
+    return sorted(matches, key=lambda unit: unit.get("distance", float("inf")))
+
+
+def visible_gameobject(
+    snapshot: dict, name: str = "", *, gameobject_id: int | None = None
+) -> dict | None:
+    matches = visible_gameobjects(snapshot, name, gameobject_id=gameobject_id)
+    return matches[0] if matches else None
 
 
 def format_objective_targets(summary: Mapping) -> str:
@@ -1060,34 +1160,45 @@ class QuestSkills:
         snapshot = ctx.snapshot(radius=RADIUS)
         target = ctx.inputs["target"]
         item = ctx.inputs.get("item")
-        corpse = next(
-            (
-                unit
-                for unit in snapshot.get("nearby", ())
-                if isinstance(unit, Mapping)
-                and target.casefold()
-                in (str(unit.get("name", "")).casefold(), str(unit.get("guid", "")).casefold())
-                and unit.get("alive", True) is False
-                and unit.get("lootable", True)
-                and (str(unit.get("guid", "")), 0) not in self.ignored_corpses
-                and (
-                    not isinstance(item, int)
-                    or (str(unit.get("guid", "")), item) not in self.ignored_corpses
-                )
-            ),
-            None,
+        target_key = target.casefold()
+        candidates = []
+        for unit in snapshot.get("nearby", ()):
+            if not isinstance(unit, Mapping):
+                continue
+            if target_key not in (
+                str(unit.get("name", "")).casefold(),
+                str(unit.get("guid", "")).casefold(),
+            ):
+                continue
+            if unit.get("type") == "gameobject":
+                if unit.get("gameobject_type") not in {None, 3}:
+                    continue
+            elif unit.get("alive", True) is not False or not unit.get("lootable", True):
+                continue
+            guid = str(unit.get("guid", ""))
+            if (guid, 0) in self.ignored_corpses or (
+                isinstance(item, int) and (guid, item) in self.ignored_corpses
+            ):
+                continue
+            candidates.append(unit)
+        loot_target = (
+            min(candidates, key=lambda unit: unit.get("distance", float("inf")))
+            if candidates
+            else None
         )
-        if corpse is None:
+        container_names = {name.casefold() for name in _gameobject_names(snapshot).values() if name}
+        target_kind = "container" if target_key in container_names else "corpse"
+        if loot_target is None:
             return SkillResult(
                 "needs_replan",
-                f"no unchecked {target} corpse is visible; use goto/search for another "
+                f"no unchecked {target} {target_kind} is visible; use goto/search for another "
                 f"source creature",
             )
-        moved = await self._approach(ctx, corpse)
+        moved = await self._approach(ctx, loot_target)
         if moved.status != "done":
             return moved
-        corpse_guid = str(corpse.get("guid", ""))
-        result = await ctx.action("loot", int(corpse["guid"], 16))
+        target_guid_text = str(loot_target.get("guid", ""))
+        result = await ctx.action("loot", int(loot_target["guid"], 16))
         if result["result"] != "opened":
             return action_result(result, "opened")
         try:
@@ -1101,10 +1212,10 @@ class QuestSkills:
                 gold = int(result.get("gold") or 0)
                 if gold:
                     await ctx.action("loot_money")
-                if corpse_guid:
-                    self.ignored_corpses[(corpse_guid, 0)] = time.monotonic()
+                if target_guid_text:
+                    self.ignored_corpses[(target_guid_text, 0)] = time.monotonic()
                 if not stored and not gold:
-                    return SkillResult("needs_replan", f"{target} corpse was empty")
+                    return SkillResult("needs_replan", f"{target} {target_kind} was empty")
                 for _ in range(10):
                     inventory = ctx.snapshot().get("inventory", ())
                     if not isinstance(inventory, list):
@@ -1119,14 +1230,17 @@ class QuestSkills:
                 if gold:
                     parts.append(f"{gold} copper")
                 return SkillResult("done", "looted " + ", ".join(parts))
-            slot = next((row["slot"] for row in result["items"] if row["item"] == item), None)
-            if slot is None:
-                if corpse_guid:
-                    self.ignored_corpses[(corpse_guid, item)] = time.monotonic()
+            row = next((row for row in result["items"] if row["item"] == item), None)
+            if row is None:
+                if target_guid_text:
+                    self.ignored_corpses[(target_guid_text, item)] = time.monotonic()
                 return SkillResult("needs_replan", f"item {item} is not in the loot window")
-            stored = await ctx.action("loot_item", slot)
-            if stored.get("result") == "stored" and corpse_guid:
-                self.ignored_corpses[(corpse_guid, item)] = time.monotonic()
+            stored = await ctx.action("loot_item", row["slot"])
+            if stored.get("result") == "stored":
+                if target_guid_text:
+                    self.ignored_corpses[(target_guid_text, item)] = time.monotonic()
+                count = int(row.get("count") or 1)
+                return SkillResult("done", f"looted item {item} x{count}")
             return action_result(stored, "stored")
         finally:
             await ctx.action("release_loot")

@@ -1772,6 +1772,141 @@ def test_item_quest_guides_source_creatures_loot_and_turn_in(tmp_path):
     assert ready["next_objective"]["inputs"] == {"quest": 376, "target": "Novice Elreth"}
 
 
+def test_item_quest_can_source_loot_from_gameobject_containers(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {
+        "equipment boxes": {
+            "position": {"x": 20.0, "y": 0.0, "z": 0.0},
+            "map_id": 0,
+        }
+    }
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    quest = {
+        "title": "Scavenging Deathknell",
+        "objective_text": (
+            "Search Deathknell and the vicinity for 6 pieces of Scavenged Goods, and return "
+            "them to Deathguard Saltain."
+        ),
+        "details": (
+            "We need fresh recruits to search Deathknell for useful equipment. Most likely, "
+            "they'll be in stacks of boxes."
+        ),
+        "objectives": [
+            {
+                "creature_id": 0,
+                "kill_count": 0,
+                "required_item_id": 11127,
+                "required_item_count": 6,
+            }
+        ],
+    }
+    base = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "level": 4,
+            "xp": 0,
+            "next_level_xp": 1000,
+            "money": 0,
+        },
+        "nearby": [],
+        "quest_log": {3902: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "quests": {3902: quest},
+        "creature_names": {},
+        "item_names": {11127: "Scavenged Goods"},
+        "gameobject_names": {164662: "Equipment Boxes"},
+        "equipment": [],
+        "inventory": [],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    remembered = baseline._supplement(base)
+    assert remembered["next_objective"] == {
+        "skill": "goto",
+        "inputs": {"target": "Equipment Boxes"},
+        "quest": 3902,
+        "remaining": 6,
+        "item": "Scavenged Goods",
+    }
+
+    container = {
+        "guid": "0x00F11002833600B00C",
+        "name": "Equipment Boxes",
+        "type": "gameobject",
+        "entry": 164662,
+        "gameobject_type": 3,
+        "distance": 3.0,
+        "position": {"x": 3.0, "y": 0.0, "z": 0.0},
+    }
+    planned = baseline._supplement({**base, "nearby": [container]})
+    assert planned["next_objective"] == {
+        "skill": "loot",
+        "inputs": {"target": "Equipment Boxes", "item": 11127},
+        "quest": 3902,
+        "remaining": 6,
+        "item": "Scavenged Goods",
+    }
+
+
+def test_loot_opens_a_visible_equipment_box():
+    async def scenario():
+        actions = []
+        container_guid = 0x00F11002833600B00C
+
+        class Context:
+            inputs = {"target": "Equipment Boxes", "item": 11127}
+
+            def snapshot(self, **_options):
+                return {
+                    "nearby": [
+                        {
+                            "guid": hex(container_guid),
+                            "name": "Equipment Boxes",
+                            "type": "gameobject",
+                            "entry": 164662,
+                            "gameobject_type": 3,
+                            "distance": 2.0,
+                            "position": {"x": 2.0, "y": 0.0, "z": 0.0},
+                        }
+                    ],
+                    "inventory": [],
+                }
+
+            async def action(self, name, *args):
+                actions.append((name, *args))
+                if name == "loot":
+                    return {
+                        "result": "opened",
+                        "items": [{"slot": 0, "item": 11127, "count": 1}],
+                        "gold": 0,
+                    }
+                if name == "loot_item":
+                    return {"result": "stored"}
+                if name == "release_loot":
+                    return {"result": "released"}
+                raise AssertionError(name)
+
+        result = await QuestSkills({}).loot(Context())
+        assert result.status == "done"
+        assert "looted item 11127 x1" in result.reason
+        assert actions == [
+            ("loot", container_guid),
+            ("loot_item", 0),
+            ("release_loot",),
+        ]
+
+    asyncio.run(scenario())
+
+
 def test_offensive_spell_uses_only_ready_affordable_spellbook_entries():
     snapshot = {
         "character": {"mana": 130},

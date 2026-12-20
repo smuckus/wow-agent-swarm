@@ -49,6 +49,7 @@ from .quest_skills import (
     direction_from_text,
     format_objective_targets,
     likely_source_creatures,
+    likely_source_gameobjects,
     lootable_visible,
     matching_visible,
     named_lootable_corpse,
@@ -60,6 +61,7 @@ from .quest_skills import (
     quest_text,
     remaining_item_objectives,
     visible_gameobject,
+    visible_gameobjects,
 )
 
 INSTRUCTIONS = """You are the real-time decision planner for one WoW Classic character.
@@ -149,7 +151,7 @@ Action rules:
   direction when a new objective is unseen."""
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "12"
+BUILTIN_SKILL_REVISION = "13"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -264,11 +266,15 @@ SKILL_SPECS = {
     },
     "loot": {
         "description": (
-            "Open a visible corpse and take the requested observed item entry ID, or omit item "
-            "to take all items and coin from the corpse."
+            "Open a visible corpse or type-3 chest/container and take the requested observed "
+            "item entry ID, or omit item to take all items and coin."
         ),
         "input_schema": {
-            "target": {"type": "string", "required": True, "description": "Visible corpse name."},
+            "target": {
+                "type": "string",
+                "required": True,
+                "description": "Visible corpse or container name.",
+            },
             "item": {
                 "type": "integer",
                 "required": False,
@@ -1318,6 +1324,45 @@ class QuestBaseline:
                         }
                         break
 
+                    containers = likely_source_gameobjects(
+                        snapshot,
+                        item["name"],
+                        observed,
+                        known_names=self.sightings,
+                    )
+                    if containers:
+                        visible_container = next(
+                            (
+                                unit
+                                for container in containers
+                                for unit in visible_gameobjects(snapshot, container)
+                                if (str(unit.get("guid", "")), 0) not in ignored_corpse_keys
+                                and (str(unit.get("guid", "")), item["item_id"])
+                                not in ignored_corpse_keys
+                            ),
+                            None,
+                        )
+                        if visible_container is not None:
+                            next_objective = {
+                                "skill": "loot",
+                                "inputs": {
+                                    "target": visible_container.get("name", containers[0]),
+                                    "item": item["item_id"],
+                                },
+                                "quest": quest,
+                                "remaining": item["remaining"],
+                                "item": item["name"],
+                            }
+                        else:
+                            next_objective = {
+                                "skill": "goto",
+                                "inputs": {"target": containers[0]},
+                                "quest": quest,
+                                "remaining": item["remaining"],
+                                "item": item["name"],
+                            }
+                        break
+
                     heading = direction_from_text(
                         " ".join(
                             str(part)
@@ -1973,7 +2018,7 @@ class QuestBaseline:
                     and "not in the loot window" in feedback
                 ):
                     feedback += (
-                        "; that corpse did not contain the needed quest item; "
+                        "; that loot target did not contain the needed quest item; "
                         "use goto/search for another likely source creature"
                     )
                 if action == "read" and feedback == "unknown_quest":
