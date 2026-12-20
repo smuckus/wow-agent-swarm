@@ -2503,8 +2503,9 @@ class QuestBaseline:
         known = getattr(self, "sightings", None)
         related = set()
         for quest_id in quest_log:
+            state = quest_log.get(quest_id)
             observed = quests.get(quest_id)
-            if not isinstance(observed, Mapping):
+            if not isinstance(state, Mapping) or not isinstance(observed, Mapping):
                 continue
             summary = quest_summary(snapshot, observed, known_names=known)
             for group in ("kill_targets", "item_targets", "gameobject_targets"):
@@ -2515,8 +2516,8 @@ class QuestBaseline:
                         value = row.get(field_name)
                         if isinstance(value, str) and value.strip():
                             related.add(value.strip().casefold())
-            for group in ("speak_with",):
-                for value in summary.get(group) or ():
+            if objective_requirements_satisfied(snapshot, state, observed):
+                for value in summary.get("speak_with") or ():
                     if isinstance(value, str) and value.strip():
                         related.add(value.strip().casefold())
             for row in summary.get("item_targets") or ():

@@ -2764,6 +2764,77 @@ def test_objective_guard_rejects_unrelated_navigation_targets():
         assert baseline._enforce_next_objective(snapshot, choice, objective) == (choice, None)
 
 
+def test_objective_guard_rejects_incomplete_return_npc_as_navigation_target():
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline._objective_mismatches = 0
+    baseline.sightings = {
+        "decrepit darkhound": {
+            "map_id": 0,
+            "type": "creature",
+            "position": {"x": 2167.16, "y": 267.49, "z": 42.57},
+        }
+    }
+    snapshot = {
+        "character": {
+            "in_combat": False,
+            "map_id": 0,
+            "position": {"x": 2246.33, "y": 308.24, "z": 35.19},
+        },
+        "quest_log": {367: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "quests": {
+            367: {
+                "title": "A New Plague",
+                "objective_text": (
+                    "Apothecary Johaan in the town of Brill wants you to collect "
+                    "5 Vials of Darkhound Blood."
+                ),
+                "objectives": [
+                    {
+                        "creature_id": 0,
+                        "kill_count": 0,
+                        "required_item_id": 2858,
+                        "required_item_count": 5,
+                    }
+                ],
+            }
+        },
+        "item_names": {2858: "Darkhound Blood"},
+        "creature_names": {},
+        "gameobject_names": {},
+        "inventory": [],
+        "nearby": [
+            {
+                "guid": "0x10",
+                "name": "Apothecary Johaan",
+                "type": "creature",
+                "alive": True,
+                "is_questgiver": True,
+                "quest_status": "incomplete",
+                "distance": 40.0,
+            }
+        ],
+    }
+    objective = {
+        "skill": "goto",
+        "inputs": {"target": "Decrepit Darkhound"},
+        "quest": 367,
+        "remaining": 5,
+        "item": "Darkhound Blood",
+    }
+    plan = PlannerDecision(
+        "skill",
+        SkillRef("goto", BUILTIN_SKILL_REVISION),
+        {"target": "Apothecary Johaan"},
+        "return to the quest giver",
+    )
+
+    overridden, reason = baseline._enforce_next_objective(snapshot, plan, objective)
+
+    assert overridden.skill == SkillRef("goto", BUILTIN_SKILL_REVISION)
+    assert overridden.inputs == {"target": "Decrepit Darkhound"}
+    assert reason == "the planned target is not part of the current derived objective"
+
+
 def test_active_attacker_takes_priority_over_looting(tmp_path):
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline._objective_mismatches = 0
