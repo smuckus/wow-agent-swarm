@@ -33,6 +33,7 @@ MAX_INVENTORY_SLOTS = 64
 MAX_INVENTORY_BAGS = 5
 MAX_JOURNAL_EVENTS = 50
 MAX_JOURNAL_TEXT = 240
+MAX_LLM_INPUT = 4000
 MAX_LLM_TEXT = 6000
 MAX_LLM_RECENT = 4
 EQUIPMENT_SLOT_COUNT = 19
@@ -46,6 +47,7 @@ LLM_CALL_KEYS = {
     "kind",
     "model",
     "status",
+    "input",
     "text",
     "duration_seconds",
     "prompt_tokens",
@@ -55,6 +57,7 @@ LLM_CALL_KEYS = {
     "started_at",
     "updated_at",
 }
+LLM_REQUIRED_KEYS = LLM_CALL_KEYS - {"input"}
 
 
 def _valid_icon_filename(value) -> bool:
@@ -192,7 +195,7 @@ def validate_journal(value) -> list[dict] | None:
 def _validate_llm_call(value) -> dict | None:
     if value is None:
         return None
-    if not isinstance(value, dict) or set(value) != LLM_CALL_KEYS:
+    if not isinstance(value, dict) or not LLM_REQUIRED_KEYS <= set(value) <= LLM_CALL_KEYS:
         raise ValueError("invalid LLM call")
     if type(value["id"]) is not int or not 0 < value["id"] < 2**32:
         raise ValueError("invalid LLM call ID")
@@ -202,6 +205,9 @@ def _validate_llm_call(value) -> dict | None:
         raise ValueError("invalid LLM model")
     if value["status"] not in ("streaming", "completed", "error"):
         raise ValueError("invalid LLM status")
+    input_text = value.get("input", "")
+    if not isinstance(input_text, str) or len(input_text) > MAX_LLM_INPUT:
+        raise ValueError("invalid LLM input")
     if not isinstance(value["text"], str) or len(value["text"]) > MAX_LLM_TEXT:
         raise ValueError("invalid LLM text")
     duration = value["duration_seconds"]
@@ -218,7 +224,7 @@ def _validate_llm_call(value) -> dict | None:
         observed = value[key]
         if type(observed) not in (int, float) or not math.isfinite(observed) or observed < 0:
             raise ValueError(f"invalid LLM {key}")
-    return {**value, "duration_seconds": float(duration)}
+    return {**value, "input": input_text, "duration_seconds": float(duration)}
 
 
 def validate_llm(value) -> dict | None:

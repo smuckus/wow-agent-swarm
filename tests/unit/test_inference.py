@@ -213,12 +213,13 @@ def test_inference_stream_backend_publishes_active_and_recent_generations():
 
     backend = InferenceStreamBackend(StreamingBackend(), kind="planner", on_update=updates.append)
 
-    reply = asyncio.run(backend.complete([]))
+    reply = asyncio.run(backend.complete([{"role": "user", "content": "plan context"}]))
 
     assert reply.content == '{"action":"finish"}'
     state = backend.snapshot()
     assert state["active"] is None
     assert updates[0]["active"]["status"] == "streaming"
+    assert updates[0]["active"]["input"] == "plan context"
     assert updates[-1] == state
     assert state["recent"] == [
         {
@@ -226,6 +227,7 @@ def test_inference_stream_backend_publishes_active_and_recent_generations():
             "kind": "planner",
             "model": "served-model",
             "status": "completed",
+            "input": "plan context",
             "text": '{"action":"finish"}',
             "duration_seconds": state["recent"][0]["duration_seconds"],
             "prompt_tokens": 40,

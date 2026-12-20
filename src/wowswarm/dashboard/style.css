@@ -151,7 +151,11 @@ main { display: flex; min-height: 0; flex: 1; position: relative; }
 .agent-llm-status.streaming { background: #284332; color: #b5dfbd; }
 .agent-llm-status.error { background: #453622; color: #ebc58e; }
 .agent-llm-meta { margin: 4px 0 7px; }
-.agent-llm-text { max-height: 210px; margin: 0; padding: 8px; overflow: auto; border-radius: 4px; background: #0a110d; color: #dce8df; font: 10px/1.45 ui-monospace, SFMono-Regular, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
+.agent-llm-block { margin-top: 8px; }
+.agent-llm-label { display: block; margin: 0 0 3px 2px; color: var(--muted); font-size: 8px; font-weight: 700; letter-spacing: .7px; text-transform: uppercase; }
+.agent-llm-input, .agent-llm-text { max-height: 210px; margin: 0; padding: 8px; overflow: auto; border-radius: 4px; font: 10px/1.45 ui-monospace, SFMono-Regular, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
+.agent-llm-input { max-height: 150px; border-left: 2px solid #4d7891; background: #101b24; color: #c4d7e3; }
+.agent-llm-text { border-left: 2px solid #5f8b67; background: #0a110d; color: #dce8df; }
 .agent-llm-error { margin: 7px 0 0; font-size: 10px; }
 .character-sheet { padding-bottom: 0 !important; }
 .character-sheet-heading { margin-bottom: 10px; }

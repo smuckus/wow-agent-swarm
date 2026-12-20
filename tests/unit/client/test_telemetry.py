@@ -271,6 +271,7 @@ def test_publish_keeps_runtime_journal_and_llm_feed_within_the_32_kib_bound():
                 "kind": "planner",
                 "model": "qwen2.5:14b",
                 "status": status,
+                "input": "p" * 4000,
                 "text": text,
                 "duration_seconds": 1.0,
                 "prompt_tokens": 100,
@@ -302,8 +303,10 @@ def test_publish_keeps_runtime_journal_and_llm_feed_within_the_32_kib_bound():
         assert len(body["journal"]) == 20
         assert all(len(event["text"]) <= 120 for event in body["journal"])
         assert 0 < len(body["llm"]["active"]["text"]) <= 6000
+        assert 0 < len(body["llm"]["active"]["input"]) <= 1200
         assert 0 < len(body["llm"]["recent"]) <= 4
         assert all(len(call["text"]) <= 3000 for call in body["llm"]["recent"])
+        assert all(len(call["input"]) <= 1200 for call in body["llm"]["recent"])
 
     asyncio.run(scenario())
 
