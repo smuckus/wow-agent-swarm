@@ -930,6 +930,18 @@ class QuestSkills:
         self.ignored_corpses: dict[tuple[str, int], float] = {}
 
     @staticmethod
+    def _is_quest_target(snapshot: dict, target: str) -> bool:
+        key = target.strip().casefold()
+        if not key:
+            return False
+        quests = snapshot.get("quests") or {}
+        for quest_id in snapshot.get("quest_log") or {}:
+            observed = quests.get(quest_id)
+            if isinstance(observed, Mapping) and key in quest_text(observed).casefold():
+                return True
+        return False
+
+    @staticmethod
     async def _approach(ctx, unit: dict, distance: float = 4) -> SkillResult:
         target_guid = unit.get("guid")
         target_name = unit.get("name")
@@ -1021,7 +1033,8 @@ class QuestSkills:
             suffix = f"; {remaining:g} yards remaining" if remaining is not None else ""
             return SkillResult("progress", f"moving toward {target}{suffix}")
         if unit is None:
-            self.sightings.pop(target.casefold(), None)
+            if not self._is_quest_target(arrived, target):
+                self.sightings.pop(target.casefold(), None)
             return await self.search(ctx)
         return await self._approach(ctx, unit)
 

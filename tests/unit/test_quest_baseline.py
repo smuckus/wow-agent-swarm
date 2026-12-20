@@ -253,7 +253,7 @@ def test_search_sweeps_bounded_waypoints_and_finds_an_unseen_target():
                 )
                 return {"character": {"position": self.position}, "nearby": nearby}
 
-            async def action(self, name, *args):
+            async def action(self, name, *args, **_kwargs):
                 assert name == "move_to"
                 moves.append(args)
                 self.move_count += 1
@@ -370,6 +370,52 @@ def test_goto_keeps_remembered_target_during_step_limited_progress():
         assert "250 yards remaining" in result.reason
         assert "shadow priest sarvis" in sightings
         assert len(moves) == 1
+
+    asyncio.run(scenario())
+
+
+def test_goto_keeps_a_quest_spawn_sighting_while_the_target_respawns():
+    async def scenario():
+        moves = []
+        sightings = {
+            "samuel fipps": {
+                "position": {"x": 100.0, "y": 0.0, "z": 0.0},
+                "map_id": 0,
+            }
+        }
+
+        class Context:
+            inputs = {"target": "Samuel Fipps"}
+
+            def __init__(self):
+                self.position = {"x": 0.0, "y": 0.0, "z": 0.0}
+
+            def snapshot(self, **_options):
+                return {
+                    "character": {"position": self.position, "map_id": 0},
+                    "nearby": [],
+                    "quest_log": {6395: {"complete": False, "counts": [0, 0, 0, 0]}},
+                    "quests": {
+                        6395: {
+                            "objective_text": (
+                                "Bring Samuel Fipps' Remains to Marla's Grave, then return "
+                                "to Novice Elreth."
+                            )
+                        }
+                    },
+                }
+
+            async def action(self, name, *args, **_kwargs):
+                assert name == "move_to"
+                moves.append(args)
+                self.position = {"x": args[0], "y": args[1], "z": args[2]}
+                return {"result": "arrived"}
+
+        result = await QuestSkills(sightings).goto(Context())
+        assert result.status == "progress"
+        assert "searched 3/12 waypoints for Samuel Fipps" in result.reason
+        assert "samuel fipps" in sightings
+        assert len(moves) == 4
 
     asyncio.run(scenario())
 
