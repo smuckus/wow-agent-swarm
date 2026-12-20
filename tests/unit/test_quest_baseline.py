@@ -2312,6 +2312,109 @@ def test_objective_guard_overrides_stale_or_repeated_plans():
     assert accept_reason == "the offered quest is already read"
 
 
+def test_in_combat_fight_retargets_a_gameobject_to_the_living_attacker():
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline._objective_mismatches = 0
+    snapshot = {
+        "character": {"guid": "0x1", "in_combat": True},
+        "nearby": [
+            {
+                "guid": "0x10",
+                "name": "Rot Hide Graverobber",
+                "type": "creature",
+                "alive": True,
+                "target": "0x1",
+                "distance": 3.0,
+            },
+            {
+                "guid": "0x20",
+                "name": "Gloom Weed",
+                "type": "gameobject",
+                "distance": 1.0,
+            },
+        ],
+    }
+    objective = {
+        "skill": "loot",
+        "inputs": {"target": "Gloom Weed", "item": 12737},
+        "quest": 5481,
+    }
+    plan = PlannerDecision(
+        "skill",
+        SkillRef("fight", BUILTIN_SKILL_REVISION),
+        {"target": "Gloom Weed"},
+        "fight while attacked",
+    )
+
+    retargeted, reason = baseline._enforce_next_objective(snapshot, plan, objective)
+    assert retargeted.skill == plan.skill
+    assert retargeted.inputs == {"target": "Rot Hide Graverobber"}
+    assert reason == "retargeted fight to the active attacker"
+
+
+def test_in_combat_fight_without_a_living_target_follows_the_derived_objective():
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline._objective_mismatches = 0
+    snapshot = {
+        "character": {"guid": "0x1", "in_combat": True},
+        "nearby": [
+            {
+                "guid": "0x20",
+                "name": "Gloom Weed",
+                "type": "gameobject",
+                "distance": 1.0,
+            }
+        ],
+    }
+    objective = {
+        "skill": "loot",
+        "inputs": {"target": "Gloom Weed", "item": 12737},
+        "quest": 5481,
+    }
+    plan = PlannerDecision(
+        "skill",
+        SkillRef("fight", BUILTIN_SKILL_REVISION),
+        {"target": "Gloom Weed"},
+        "fight while attacked",
+    )
+
+    overridden, reason = baseline._enforce_next_objective(snapshot, plan, objective)
+    assert overridden.skill == SkillRef("loot", BUILTIN_SKILL_REVISION)
+    assert overridden.inputs == objective["inputs"]
+    assert reason == "no living creature matches the requested fight target"
+
+
+def test_fight_skill_refuses_a_gameobject_target():
+    async def scenario():
+        class Context:
+            inputs = {"target": "Gloom Weed"}
+
+            @staticmethod
+            def snapshot(**_options):
+                return {
+                    "character": {"alive": True},
+                    "spellbook": [],
+                    "nearby": [
+                        {
+                            "guid": "0x20",
+                            "name": "Gloom Weed",
+                            "type": "gameobject",
+                            "alive": True,
+                            "distance": 2.0,
+                        }
+                    ],
+                }
+
+            async def action(self, *_args):
+                raise AssertionError("must not attack a gameobject")
+
+        result = await QuestSkills({}).fight(Context())
+        assert result.status == "needs_replan"
+        assert "is not a creature" in result.reason
+
+    asyncio.run(scenario())
+
+
 def test_travel_objective_overrides_local_goto_without_waiting_for_a_second_mismatch():
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline._objective_mismatches = 0

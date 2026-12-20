@@ -2006,6 +2006,52 @@ class QuestBaseline:
             reason=f"Follow derived objective for quest {objective.get('quest')}",
         )
 
+    @staticmethod
+    def _combat_fight_target(snapshot: Mapping, requested: object) -> str | None:
+        if "nearby" not in snapshot:
+            return str(requested).strip() or None
+        character = snapshot.get("character") or {}
+        own_guid = str(character.get("guid") or "").casefold()
+        requested_key = str(requested or "").strip().casefold()
+        service_flags = (
+            "is_questgiver",
+            "is_vendor",
+            "is_flightmaster",
+            "is_trainer",
+            "is_innkeeper",
+            "is_auctioneer",
+            "can_repair",
+        )
+        living = [
+            unit
+            for unit in snapshot.get("nearby", ())
+            if isinstance(unit, Mapping)
+            and unit.get("type") in {"creature", "player"}
+            and unit.get("alive", True) is not False
+            and isinstance(unit.get("name"), str)
+            and unit["name"].strip()
+            and not any(unit.get(flag) for flag in service_flags)
+        ]
+        if requested_key:
+            for unit in living:
+                if unit["name"].strip().casefold() == requested_key:
+                    return unit["name"].strip()
+        attackers = [
+            unit
+            for unit in living
+            if own_guid and str(unit.get("target") or "").casefold() == own_guid
+        ]
+        if attackers:
+            best = min(attackers, key=lambda unit: float(unit.get("distance", float("inf"))))
+            return best["name"].strip()
+        fighting = [
+            unit for unit in living if unit.get("in_combat") and int(unit.get("level") or 0) > 1
+        ]
+        if fighting:
+            best = min(fighting, key=lambda unit: float(unit.get("distance", float("inf"))))
+            return best["name"].strip()
+        return None
+
     def _enforce_next_objective(
         self, snapshot: dict, plan: PlannerDecision, objective: Mapping | None
     ) -> tuple[PlannerDecision, str | None]:
@@ -2023,7 +2069,22 @@ class QuestBaseline:
             return plan, None
         in_combat = bool((snapshot.get("character") or {}).get("in_combat"))
         if action == "fight" and in_combat:
+            requested = plan.inputs.get("target")
+            target = self._combat_fight_target(snapshot, requested)
+            if target is None:
+                self._objective_mismatches = 0
+                return (
+                    self._objective_decision(objective),
+                    "no living creature matches the requested fight target",
+                )
             self._objective_mismatches = 0
+            if not isinstance(requested, str) or requested.strip().casefold() != target.casefold():
+                inputs = dict(plan.inputs)
+                inputs["target"] = target
+                return (
+                    PlannerDecision("skill", plan.skill, inputs, plan.reason),
+                    "retargeted fight to the active attacker",
+                )
             return plan, None
         if objective.get("skill") == "rest" and not in_combat:
             self._objective_mismatches = 0

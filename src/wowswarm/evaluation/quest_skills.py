@@ -1664,6 +1664,8 @@ class QuestSkills:
     async def fight(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
         target = matching_visible(snapshot, ctx.inputs["target"], alive=True, allow_contested=False)
+        if target is not None and target.get("type") not in {"creature", "player"}:
+            return SkillResult("needs_replan", f"{ctx.inputs['target']} is not a creature")
         if target is None:
             if matching_visible(snapshot, ctx.inputs["target"], alive=True) is not None:
                 return SkillResult(
