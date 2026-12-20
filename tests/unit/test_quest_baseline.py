@@ -10,7 +10,7 @@ from wowswarm.evaluation.quest_baseline import (
 )
 from wowswarm.evaluation.quest_skills import QuestSkills
 from wowswarm.inference import ModelReply
-from wowswarm.runtime import AgentTelemetry, SkillRef
+from wowswarm.runtime import AgentTelemetry, SkillRef, SkillResult
 
 
 def test_decision_uses_skill_refs_and_accepts_legacy_action_shape():
@@ -180,6 +180,85 @@ def test_equip_and_train_use_observed_carried_items_and_affordable_offers():
         assert (await skill.equip(Context({"item": 117}, base))).status == "done"
         assert (await skill.train(Context({"target": "Deathguard Trainer"}, base))).status == "done"
         assert actions == [("equip_item", 2), ("list_trainer", 16), ("train_spell", 16, 11)]
+
+    asyncio.run(scenario())
+
+
+def test_search_sweeps_bounded_waypoints_and_finds_an_unseen_target():
+    async def scenario():
+        moves = []
+
+        class Context:
+            def __init__(self):
+                self.inputs = {"target": "Shadow Priest Sarvis"}
+                self.position = {"x": 0.0, "y": 0.0, "z": 10.0}
+                self.move_count = 0
+
+            def snapshot(self, **_options):
+                nearby = (
+                    [
+                        {
+                            "guid": "0x10",
+                            "name": "Shadow Priest Sarvis",
+                            "type": "creature",
+                            "distance": 2.0,
+                            "position": {"x": 0.0, "y": 0.0, "z": 10.0},
+                            "alive": True,
+                        }
+                    ]
+                    if self.move_count >= 5
+                    else []
+                )
+                return {"character": {"position": self.position}, "nearby": nearby}
+
+            async def action(self, name, *args):
+                assert name == "move_to"
+                moves.append(args)
+                self.move_count += 1
+                self.position = {"x": args[0], "y": args[1], "z": args[2]}
+                return {"result": "arrived"}
+
+        skill = QuestSkills({})
+        context = Context()
+        first = await skill.search(context)
+        assert first.status == "progress"
+        assert len(moves) == 3
+        second = await skill.search(context)
+        assert second == SkillResult("done", "found Shadow Priest Sarvis")
+        assert len(moves) == 5
+
+    asyncio.run(scenario())
+
+
+def test_goto_reports_already_there_without_claiming_another_move():
+    async def scenario():
+        actions = []
+
+        class Context:
+            inputs = {"target": "Undertaker Mordo"}
+
+            def snapshot(self, **_options):
+                return {
+                    "character": {"position": {"x": 1.0, "y": 2.0, "z": 3.0}, "map_id": 0},
+                    "nearby": [
+                        {
+                            "guid": "0x10",
+                            "name": "Undertaker Mordo",
+                            "type": "creature",
+                            "distance": 0.0,
+                            "position": {"x": 1.0, "y": 2.0, "z": 3.0},
+                        }
+                    ],
+                }
+
+            async def action(self, *args):
+                actions.append(args)
+                return {"result": "arrived"}
+
+        result = await QuestSkills({}).goto(Context())
+        assert result.status == "needs_replan"
+        assert "already within 4 yards" in result.reason
+        assert actions == []
 
     asyncio.run(scenario())
 

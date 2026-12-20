@@ -32,6 +32,7 @@ def action_result(result: dict, expected: str) -> SkillResult:
 class QuestSkills:
     def __init__(self, sightings: dict) -> None:
         self.sightings = sightings
+        self._searches: dict[str, dict] = {}
 
     @staticmethod
     async def _approach(ctx, unit: dict, distance: float = 4) -> SkillResult:
@@ -56,6 +57,11 @@ class QuestSkills:
         target = ctx.inputs["target"]
         snapshot = ctx.snapshot(radius=RADIUS)
         if unit := visible(snapshot, target):
+            if unit["distance"] <= 4:
+                return SkillResult(
+                    "needs_replan",
+                    f"already within 4 yards of {target}; choose an interaction or objective skill",
+                )
             return await self._approach(ctx, unit)
         known = self.sightings.get(target.casefold())
         if not known or known["map_id"] != snapshot["character"]["map_id"]:
@@ -64,6 +70,54 @@ class QuestSkills:
         return SkillResult(
             "done" if moved["result"] in {"arrived", "partial"} else "needs_replan",
             moved.get("reason") or moved["result"],
+        )
+
+    async def search(self, ctx) -> SkillResult:
+        target_text = ctx.inputs["target"]
+        snapshot = ctx.snapshot(radius=RADIUS)
+        if unit := visible(snapshot, target_text):
+            return await self._approach(ctx, unit)
+        key = target_text.casefold()
+        search = self._searches.get(key)
+        if search is None:
+            character = snapshot["character"]
+            search = {
+                "center": coordinates(character["position"]),
+                "index": 0,
+            }
+            self._searches[key] = search
+        center = search["center"]
+        waypoints = ((40, 0), (40, -90), (40, 180), (40, 90)) + tuple(
+            (90, angle) for angle in (0, -45, -90, -135, 180, 135, 90, 45)
+        )
+        end = min(search["index"] + 3, len(waypoints))
+        for radius, angle in waypoints[search["index"] : end]:
+            radians = math.radians(angle)
+            result = await ctx.action(
+                "move_to",
+                center[0] + radius * math.cos(radians),
+                center[1] + radius * math.sin(radians),
+                center[2],
+            )
+            snapshot = ctx.snapshot(radius=RADIUS)
+            if unit := visible(snapshot, target_text):
+                self._searches.pop(key, None)
+                moved = await self._approach(ctx, unit)
+                return (
+                    moved if moved.status != "done" else SkillResult("done", f"found {target_text}")
+                )
+            if result.get("result") not in {"arrived", "partial"}:
+                continue
+        search["index"] = end
+        if end >= len(waypoints):
+            self._searches.pop(key, None)
+            return SkillResult(
+                "needs_replan",
+                f"{target_text} was not seen after searching around the area",
+            )
+        return SkillResult(
+            "progress",
+            f"searched {end}/{len(waypoints)} waypoints for {target_text}",
         )
 
     async def talk(self, ctx) -> SkillResult:

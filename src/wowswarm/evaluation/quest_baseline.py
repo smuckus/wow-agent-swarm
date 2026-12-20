@@ -51,8 +51,9 @@ Never claim success from a single action or from your own intentions.
 
 Play like a careful, self-directed player:
 - Explore deliberately and keep learning the nearby world. When an objective or NPC
-  is unseen, scout in short 10-60 yard legs, change direction after a bad leg, and
-  remember visible names so goto can revisit them later.
+  is unseen, use search(target) to sweep the nearby area; use scout for a specific
+  chosen direction, change direction after a bad leg, and remember visible names so
+  goto can revisit them later.
 - Keep a quest loop: talk to visible quest givers, read before accepting, accept
   useful quests, pursue objectives from the quest text and observations, loot
   required items, then turn completed quests in to the named turn-in NPC.
@@ -72,7 +73,8 @@ quest solution.
 The context includes available_skills: compact cards from the runtime skill catalog.
 Each card gives the exact name, revision, description, input schema, expected effects
 and outcome metrics. Choose the smallest suitable skill and copy its exact name and
-revision. Return ONE JSON object per turn:
+revision. Use describe_skill at most once for a skill, then act. Return ONE JSON
+object per turn:
 - Run a skill: {"skill":{"name":"...","revision":"..."},"inputs":{...},"reason":"..."}
 - Inspect full skill metadata first:
   {"action":"describe_skill","skill":{"name":"...","revision":"..."},"reason":"..."}
@@ -97,6 +99,8 @@ Action rules:
 - An NPC who offers no useful quest is not progress; scout toward unseen ground
   to find a new quest giver instead of revisiting the same town NPCs.
 - Never choose goto for a name absent from both visible and previously seen names.
+- If a needed named target is unseen, prefer search(target) over repeating scout in
+  the same direction.
 - Coordinates increase north on x and west on y; quest text is the main source of
   direction when a new objective is unseen."""
 
@@ -145,6 +149,21 @@ SKILL_SPECS = {
         },
         "expected_effects": ("character moves toward the named target",),
         "tags": ("movement", "explore"),
+    },
+    "search": {
+        "description": (
+            "Search the area around the current position in bounded waypoints for an "
+            "unseen named NPC or creature."
+        ),
+        "input_schema": {
+            "target": {
+                "type": "string",
+                "required": True,
+                "description": "Exact unseen NPC or creature name.",
+            }
+        },
+        "expected_effects": ("target becomes visible or search area is exhausted",),
+        "tags": ("movement", "explore", "quest", "combat"),
     },
     "scout": {
         "description": (
@@ -995,16 +1014,29 @@ class QuestBaseline:
                         feedback = f"Skill unavailable: {exc}"
                         self._audit("invalid_action", reason=str(exc), response=reply.content)
                     else:
+                        already_described = (
+                            isinstance(self.described_skill, dict)
+                            and self.described_skill.get("name") == card.ref.name
+                            and self.described_skill.get("revision") == card.ref.revision
+                        )
                         self.described_skill = card.to_dict()
                         self._audit(
-                            "skill_described",
+                            "skill_description_repeated"
+                            if already_described
+                            else "skill_described",
                             skill=card.ref.name,
                             revision=card.ref.revision,
                         )
-                        feedback = (
-                            f"Skill details for {card.ref.name}@{card.ref.revision} are in "
-                            f"described_skill; choose a skill or control action next."
-                        )
+                        if already_described:
+                            feedback = (
+                                f"Skill details for {card.ref.name}@{card.ref.revision} were "
+                                f"already provided; choose and run a skill now."
+                            )
+                        else:
+                            feedback = (
+                                f"Skill details for {card.ref.name}@{card.ref.revision} are in "
+                                f"described_skill; choose a skill or control action next."
+                            )
                     continue
                 self.described_skill = None
                 if plan.kind == "finish":
@@ -1222,6 +1254,17 @@ class QuestBaseline:
                     hint_applied = True
                 if not hint_applied and (target_hint := self._quest_target_hint(snapshot)):
                     feedback += f"; {target_hint}"
+                repeated = 0
+                for previous in reversed(self.recent[-3:]):
+                    if previous.get("action") == action and previous.get("args") == args:
+                        repeated += 1
+                    else:
+                        break
+                if repeated >= 2 and action in {"goto", "scout", "talk", "read", "turn_in"}:
+                    feedback += (
+                        f"; {action} has repeated with the same inputs without progress; "
+                        f"change strategy (use search for an unseen target or another skill)"
+                    )
                 latest = snapshot["character"]
                 p = latest["position"]
                 recent = {
