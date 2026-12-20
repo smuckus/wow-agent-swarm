@@ -727,6 +727,8 @@ class PlayerAPI:
             percent = spell["power_cost_percent"]
             if spell["power_type"] == "mana" and percent:
                 cost += fields.get(F.UNIT_BASE_MANA, 0) * percent // 100
+            elif spell["power_type"] == "rage":
+                cost /= 10
             spell["cooldown"] = cooldown
             spell["ready"] = (
                 me is not None
