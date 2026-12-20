@@ -1739,7 +1739,11 @@ class QuestSkills:
                 if target_guid_text:
                     self.ignored_corpses[(target_guid_text, item)] = time.monotonic()
                 count = int(row.get("count") or 1)
-                return SkillResult("done", f"looted item {item} x{count}")
+                gold = int(result.get("gold") or 0)
+                if gold:
+                    await ctx.action("loot_money")
+                coin = f" and {gold} copper" if gold else ""
+                return SkillResult("done", f"looted item {item} x{count}{coin}")
             return action_result(stored, "stored")
         finally:
             await ctx.action("release_loot")

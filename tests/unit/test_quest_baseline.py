@@ -3528,6 +3528,59 @@ def test_loot_opens_a_visible_equipment_box():
     asyncio.run(scenario())
 
 
+def test_loot_with_requested_item_also_takes_coin_from_the_window():
+    async def scenario():
+        actions = []
+        container_guid = 0x00F11002833600B00C
+
+        class Context:
+            inputs = {"target": "Equipment Boxes", "item": 11127}
+
+            def snapshot(self, **_options):
+                return {
+                    "nearby": [
+                        {
+                            "guid": hex(container_guid),
+                            "name": "Equipment Boxes",
+                            "type": "gameobject",
+                            "entry": 164662,
+                            "gameobject_type": 3,
+                            "distance": 2.0,
+                            "position": {"x": 2.0, "y": 0.0, "z": 0.0},
+                        }
+                    ],
+                    "inventory": [],
+                }
+
+            async def action(self, name, *args):
+                actions.append((name, *args))
+                if name == "loot":
+                    return {
+                        "result": "opened",
+                        "items": [{"slot": 0, "item": 11127, "count": 1}],
+                        "gold": 17,
+                    }
+                if name == "loot_item":
+                    return {"result": "stored"}
+                if name == "loot_money":
+                    return {"result": "collected", "copper": 17}
+                if name == "release_loot":
+                    return {"result": "released"}
+                raise AssertionError(name)
+
+        result = await QuestSkills({}).loot(Context())
+        assert result.status == "done"
+        assert result.reason == "looted item 11127 x1 and 17 copper"
+        assert actions == [
+            ("loot", container_guid),
+            ("loot_item", 0),
+            ("loot_money",),
+            ("release_loot",),
+        ]
+
+    asyncio.run(scenario())
+
+
 def test_loot_retries_the_next_container_when_one_is_in_use():
     async def scenario():
         actions = []
