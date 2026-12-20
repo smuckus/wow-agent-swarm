@@ -1931,7 +1931,11 @@ class QuestSkills:
             if row is None:
                 if target_guid_text:
                     self.ignored_corpses[(target_guid_text, item)] = time.monotonic()
-                return SkillResult("needs_replan", f"item {item} is not in the loot window")
+                gold = int(result.get("gold") or 0)
+                if gold:
+                    await ctx.action("loot_money")
+                coin = f"; took {gold} copper" if gold else ""
+                return SkillResult("needs_replan", f"item {item} is not in the loot window{coin}")
             stored = await ctx.action("loot_item", row["slot"])
             if stored.get("result") == "stored":
                 if target_guid_text:

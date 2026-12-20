@@ -4666,6 +4666,57 @@ def test_loot_with_requested_item_also_takes_coin_from_the_window():
     asyncio.run(scenario())
 
 
+def test_loot_takes_coin_when_requested_item_is_absent():
+    async def scenario():
+        actions = []
+        container_guid = 0x00F11002833600B00C
+
+        class Context:
+            inputs = {"target": "Equipment Boxes", "item": 11127}
+
+            def snapshot(self, **_options):
+                return {
+                    "nearby": [
+                        {
+                            "guid": hex(container_guid),
+                            "name": "Equipment Boxes",
+                            "type": "gameobject",
+                            "entry": 164662,
+                            "gameobject_type": 3,
+                            "distance": 2.0,
+                            "position": {"x": 2.0, "y": 0.0, "z": 0.0},
+                        }
+                    ],
+                    "inventory": [],
+                }
+
+            async def action(self, name, *args):
+                actions.append((name, *args))
+                if name == "loot":
+                    return {
+                        "result": "opened",
+                        "items": [{"slot": 0, "item": 22222, "count": 1}],
+                        "gold": 11,
+                    }
+                if name == "loot_money":
+                    return {"result": "collected", "copper": 11}
+                if name == "release_loot":
+                    return {"result": "released"}
+                raise AssertionError(name)
+
+        result = await QuestSkills({}).loot(Context())
+
+        assert result.status == "needs_replan"
+        assert result.reason == "item 11127 is not in the loot window; took 11 copper"
+        assert actions == [
+            ("loot", container_guid),
+            ("loot_money",),
+            ("release_loot",),
+        ]
+
+    asyncio.run(scenario())
+
+
 def test_loot_retries_the_next_container_when_one_is_in_use():
     async def scenario():
         actions = []
