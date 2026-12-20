@@ -10,7 +10,7 @@ from wowswarm.evaluation.quest_baseline import (
     TrialTracker,
     decision,
 )
-from wowswarm.evaluation.quest_skills import QuestSkills, quest_summary
+from wowswarm.evaluation.quest_skills import QuestSkills, matching_visible, quest_summary
 from wowswarm.inference import ModelReply
 from wowswarm.runtime import AgentTelemetry, SkillRef, SkillResult
 
@@ -601,6 +601,61 @@ def test_fight_avoids_a_mob_another_player_is_already_fighting():
         assert actions == [("face", 18), ("attack", 18)]
 
     asyncio.run(scenario())
+
+
+def test_matching_visible_avoids_a_mob_claimed_by_a_nearby_player():
+    snapshot = {
+        "character": {"guid": "0x1"},
+        "nearby": [
+            {
+                "guid": "0x11",
+                "name": "Mindless Zombie",
+                "type": "creature",
+                "distance": 1.0,
+                "alive": True,
+            },
+            {
+                "guid": "0x12",
+                "name": "Mindless Zombie",
+                "type": "creature",
+                "distance": 3.0,
+                "alive": True,
+            },
+            {
+                "guid": "0x2",
+                "name": "Lyssa",
+                "type": "player",
+                "distance": 1.0,
+                "alive": True,
+                "target": "0x11",
+            },
+        ],
+    }
+    assert matching_visible(snapshot, "Mindless Zombie")["guid"] == "0x12"
+
+
+def test_matching_visible_spreads_parallel_choices_by_character_guid():
+    nearby = [
+        {
+            "guid": "0x11",
+            "name": "Young Scavenger",
+            "type": "creature",
+            "distance": 1.0,
+            "alive": True,
+        },
+        {
+            "guid": "0x12",
+            "name": "Young Scavenger",
+            "type": "creature",
+            "distance": 2.0,
+            "alive": True,
+        },
+    ]
+    chosen = {
+        matching_visible({"character": {"guid": guid}, "nearby": nearby}, "Young Scavenger")["guid"]
+        for guid in ("0x00000000000003AF", "0x00000000000003B1")
+    }
+    assert chosen == {"0x11", "0x12"}
 
 
 def test_fight_explains_when_only_a_corpse_is_visible():

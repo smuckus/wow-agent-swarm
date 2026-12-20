@@ -132,7 +132,7 @@ Action rules:
   direction when a new objective is unseen."""
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "7"
+BUILTIN_SKILL_REVISION = "8"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -224,7 +224,8 @@ SKILL_SPECS = {
         "description": (
             "Approach and fight a visible living enemy until defeated or interrupted. "
             "Prefer named objective targets for active kill quests and mobs not already "
-            "fighting another unit, and optionally cast the given observed spell when ready."
+            "claimed by another player, spread simultaneous choices across available mobs, "
+            "and optionally cast the given observed spell when ready."
         ),
         "input_schema": {
             "target": {"type": "string", "required": True, "description": "Visible enemy name."},

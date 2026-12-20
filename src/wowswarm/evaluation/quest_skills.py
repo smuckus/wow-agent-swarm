@@ -218,14 +218,42 @@ def matching_visible(snapshot: dict, name: str, *, alive: bool = True) -> dict |
     if not matches:
         return None
     own_guid = str((snapshot.get("character") or {}).get("guid") or "").casefold()
+    claimed = {
+        str(unit.get("target")).casefold()
+        for unit in nearby
+        if unit.get("type") == "player"
+        and own_guid
+        and str(unit.get("guid", "")).casefold() != own_guid
+        and unit.get("target")
+    }
 
     def contested(unit: Mapping) -> bool:
         target = unit.get("target")
+        if str(unit.get("guid", "")).casefold() in claimed:
+            return True
         return bool(
             own_guid and unit.get("in_combat") and target and str(target).casefold() != own_guid
         )
 
-    return min(matches, key=lambda unit: (contested(unit), unit.get("distance", float("inf"))))
+    ranked = sorted(matches, key=lambda unit: (contested(unit), unit.get("distance", float("inf"))))
+    uncontested = [unit for unit in ranked if not contested(unit)]
+    if not own_guid or not uncontested:
+        return ranked[0]
+    nearest = float(uncontested[0].get("distance", float("inf")))
+    choices = [
+        unit for unit in uncontested if float(unit.get("distance", float("inf"))) <= nearest + 15
+    ]
+    if len(choices) <= 1:
+        return choices[0] if choices else uncontested[0]
+    try:
+        digits = re.sub(r"[^0-9a-f]", "", own_guid)
+        value = int(digits or "0", 16)
+    except ValueError:
+        value = 0
+    value ^= value >> 16
+    value = (value * 0x7FEB352D) & 0xFFFFFFFF
+    value ^= value >> 15
+    return choices[value % len(choices)]
 
 
 def quest_summary(snapshot: dict, observed: Mapping, *, known_names: Mapping | None = None) -> dict:
