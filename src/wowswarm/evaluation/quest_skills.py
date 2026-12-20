@@ -89,21 +89,34 @@ def _kill_target_phrases(text: str) -> list[tuple[int, str]]:
 
 
 def matching_visible(snapshot: dict, name: str, *, alive: bool = True) -> dict | None:
-    """Find the nearest visible unit whose name matches, including plural forms."""
-    exact = visible(snapshot, name, alive=alive)
-    if exact is not None:
-        return exact
-    candidates = set(_singular_candidates(name))
+    """Find the best visible match, preferring mobs not fighting another unit."""
+    key = name.casefold()
+    nearby = [unit for unit in snapshot.get("nearby", ()) if isinstance(unit, Mapping)]
     matches = [
         unit
-        for unit in snapshot.get("nearby", ())
-        if isinstance(unit, Mapping)
-        and str(unit.get("name", "")).casefold() in candidates
+        for unit in nearby
+        if str(unit.get("name", "")).casefold() == key
         and (alive is None or bool(unit.get("alive", True)) is alive)
     ]
     if not matches:
+        candidates = set(_singular_candidates(name))
+        matches = [
+            unit
+            for unit in nearby
+            if str(unit.get("name", "")).casefold() in candidates
+            and (alive is None or bool(unit.get("alive", True)) is alive)
+        ]
+    if not matches:
         return None
-    return min(matches, key=lambda unit: unit.get("distance", float("inf")))
+    own_guid = str((snapshot.get("character") or {}).get("guid") or "").casefold()
+
+    def contested(unit: Mapping) -> bool:
+        target = unit.get("target")
+        return bool(
+            own_guid and unit.get("in_combat") and target and str(target).casefold() != own_guid
+        )
+
+    return min(matches, key=lambda unit: (contested(unit), unit.get("distance", float("inf"))))
 
 
 def quest_summary(snapshot: dict, observed: Mapping, *, known_names: Mapping | None = None) -> dict:
@@ -333,7 +346,7 @@ class QuestSkills:
         snapshot = ctx.snapshot(radius=RADIUS)
         if blocked := return_npc_guard(snapshot, target, known_names=self.sightings):
             return SkillResult("needs_replan", blocked)
-        if unit := visible(snapshot, target, alive=True):
+        if unit := matching_visible(snapshot, target, alive=True):
             if unit["distance"] <= 4:
                 return SkillResult(
                     "needs_replan",
@@ -349,7 +362,7 @@ class QuestSkills:
         if moved["result"] not in {"arrived", "partial"}:
             return SkillResult("needs_replan", moved.get("reason") or moved["result"])
         arrived = ctx.snapshot(radius=RADIUS)
-        unit = visible(arrived, target, alive=True)
+        unit = matching_visible(arrived, target, alive=True)
         if unit is None:
             self.sightings.pop(target.casefold(), None)
             return await self.search(ctx)
@@ -360,7 +373,7 @@ class QuestSkills:
         snapshot = ctx.snapshot(radius=RADIUS)
         if blocked := return_npc_guard(snapshot, target_text, known_names=self.sightings):
             return SkillResult("needs_replan", blocked)
-        if unit := visible(snapshot, target_text, alive=True):
+        if unit := matching_visible(snapshot, target_text, alive=True):
             return await self._approach(ctx, unit)
         key = target_text.casefold()
         search = self._searches.get(key)
@@ -385,7 +398,7 @@ class QuestSkills:
                 center[2],
             )
             snapshot = ctx.snapshot(radius=RADIUS)
-            if unit := visible(snapshot, target_text, alive=True):
+            if unit := matching_visible(snapshot, target_text, alive=True):
                 self._searches.pop(key, None)
                 moved = await self._approach(ctx, unit)
                 return (
@@ -437,7 +450,7 @@ class QuestSkills:
 
     async def fight(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
-        target = visible(snapshot, ctx.inputs["target"], alive=True)
+        target = matching_visible(snapshot, ctx.inputs["target"], alive=True)
         if target is None:
             if visible(snapshot, ctx.inputs["target"], alive=False):
                 return SkillResult(

@@ -550,6 +550,59 @@ def test_fight_prefers_the_living_target_over_a_nearer_corpse():
     asyncio.run(scenario())
 
 
+def test_fight_avoids_a_mob_another_player_is_already_fighting():
+    async def scenario():
+        actions = []
+        attacked = False
+
+        class Context:
+            inputs = {"target": "Mindless Zombie"}
+
+            def snapshot(self, **_options):
+                return {
+                    "character": {"alive": True, "guid": "0x1"},
+                    "spellbook": [],
+                    "nearby": [
+                        {
+                            "guid": "0x11",
+                            "name": "Mindless Zombie",
+                            "type": "creature",
+                            "distance": 1.0,
+                            "alive": True,
+                            "in_combat": True,
+                            "target": "0x2",
+                            "position": {"x": 1.0, "y": 0.0, "z": 0.0},
+                        },
+                        {
+                            "guid": "0x12",
+                            "name": "Mindless Zombie",
+                            "type": "creature",
+                            "distance": 3.0,
+                            "alive": not attacked,
+                            "in_combat": attacked,
+                            "target": "0x1" if attacked else None,
+                            "position": {"x": 3.0, "y": 0.0, "z": 0.0},
+                        },
+                    ],
+                }
+
+            async def action(self, name, *args):
+                nonlocal attacked
+                actions.append((name, *args))
+                if name == "attack":
+                    attacked = True
+                    return {"result": "started"}
+                if name == "face":
+                    return {"result": "faced"}
+                raise AssertionError(name)
+
+        result = await QuestSkills({}).fight(Context())
+        assert result.status == "done"
+        assert actions == [("face", 18), ("attack", 18)]
+
+    asyncio.run(scenario())
+
+
 def test_fight_explains_when_only_a_corpse_is_visible():
     async def scenario():
         actions = []
