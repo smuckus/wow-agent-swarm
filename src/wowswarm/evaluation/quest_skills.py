@@ -431,13 +431,17 @@ def active_attackers(snapshot: dict) -> list[dict]:
     return list(found.values())
 
 
-def retreat_destination(
-    snapshot: dict, threats: list[dict], target: Mapping | None = None
-) -> tuple[float, float, float] | None:
-    """Choose a nearby point with the widest clearance from active threats."""
+def retreat_destinations(
+    snapshot: dict,
+    threats: list[dict],
+    target: Mapping | None = None,
+    *,
+    safe_position: Mapping | None = None,
+) -> list[tuple[float, float, float]]:
+    """Rank nearby retreat points, preferring clearance and reachable directions."""
     position = (snapshot.get("character") or {}).get("position")
     if not isinstance(position, Mapping):
-        return None
+        return []
     try:
         x, y, z = (
             float(position["x"]),
@@ -445,7 +449,7 @@ def retreat_destination(
             float(position.get("z") or 0.0),
         )
     except (KeyError, TypeError, ValueError):
-        return None
+        return []
     threat_positions = []
     for unit in [*threats, *([target] if isinstance(target, Mapping) else [])]:
         other = unit.get("position") if isinstance(unit, Mapping) else None
@@ -455,17 +459,54 @@ def retreat_destination(
             threat_positions.append((float(other["x"]), float(other["y"])))
         except (KeyError, TypeError, ValueError):
             continue
-    if not threat_positions:
-        return None
-    best = None
+    scored = []
     for step in range(8):
         angle = math.radians(step * 45)
         px = x + COMBAT_ESCAPE_YARDS * math.cos(angle)
         py = y + COMBAT_ESCAPE_YARDS * math.sin(angle)
-        clearance = min(math.hypot(px - tx, py - ty) for tx, ty in threat_positions)
-        if best is None or clearance > best[0]:
-            best = (clearance, (px, py, z))
-    return best[1] if best is not None else None
+        clearance = (
+            min(math.hypot(px - tx, py - ty) for tx, ty in threat_positions)
+            if threat_positions
+            else 0.0
+        )
+        scored.append((clearance, angle))
+    scored.sort(key=lambda row: (-row[0], row[1]))
+    candidates = []
+
+    def add_direction(angle: float) -> None:
+        for radius in (COMBAT_ESCAPE_YARDS, 20.0):
+            candidates.append((x + radius * math.cos(angle), y + radius * math.sin(angle), z))
+
+    safe_direction = None
+    if isinstance(safe_position, Mapping):
+        try:
+            sx, sy = float(safe_position["x"]), float(safe_position["y"])
+        except (KeyError, TypeError, ValueError):
+            sx = sy = None
+        if sx is not None and sy is not None and math.hypot(sx - x, sy - y) > 1.0:
+            safe_direction = math.atan2(sy - y, sx - x)
+
+    if threat_positions:
+        primary = scored[:2]
+        remaining = scored[2:]
+    else:
+        primary = []
+        remaining = scored
+    for _clearance, angle in primary:
+        add_direction(angle)
+    if safe_direction is not None:
+        add_direction(safe_direction)
+    for _clearance, angle in remaining:
+        add_direction(angle)
+
+    unique = []
+    for candidate in candidates:
+        if any(
+            math.hypot(candidate[0] - seen[0], candidate[1] - seen[1]) <= 0.5 for seen in unique
+        ):
+            continue
+        unique.append(candidate)
+    return unique
 
 
 def movement_danger(snapshot: dict) -> bool:
@@ -1227,6 +1268,41 @@ class QuestSkills:
                 return True
         return False
 
+    def _nearest_safe_position(self, snapshot: dict) -> Mapping | None:
+        character = snapshot.get("character") or {}
+        position = character.get("position")
+        map_id = character.get("map_id")
+        if not isinstance(position, Mapping):
+            return None
+        try:
+            origin = (float(position["x"]), float(position["y"]))
+        except (KeyError, TypeError, ValueError):
+            return None
+        best = None
+        for raw_name, sighting in (getattr(self, "sightings", {}) or {}).items():
+            if not isinstance(sighting, Mapping) or sighting.get("map_id") != map_id:
+                continue
+            name = str(raw_name or "").strip().casefold()
+            if not (
+                sighting.get("can_repair")
+                or sighting.get("is_questgiver")
+                or name == "spirit healer"
+            ):
+                continue
+            target = sighting.get("position")
+            if not isinstance(target, Mapping):
+                continue
+            try:
+                target_xy = (float(target["x"]), float(target["y"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            distance = math.dist(origin, target_xy)
+            if distance <= 1.0:
+                continue
+            if best is None or distance < best[0]:
+                best = (distance, target)
+        return best[1] if best is not None else None
+
     async def _move_checked(
         self,
         ctx,
@@ -1492,12 +1568,40 @@ class QuestSkills:
                 ),
                 None,
             )
-            destination = retreat_destination(snapshot, threats, target)
-            if destination is None:
+            destinations = retreat_destinations(
+                snapshot,
+                threats,
+                target,
+                safe_position=self._nearest_safe_position(snapshot),
+            )
+            if not destinations:
                 break
-            moved = await ctx.action("move_to", *destination, max_yards=COMBAT_ESCAPE_YARDS)
-            snapshot = ctx.snapshot(radius=RADIUS)
-            if moved.get("result") not in {"arrived", "partial"}:
+            moved_ok = False
+            for destination in destinations[:8]:
+                before = (snapshot.get("character") or {}).get("position")
+                moved = await ctx.action("move_to", *destination, max_yards=COMBAT_ESCAPE_YARDS)
+                snapshot = ctx.snapshot(radius=RADIUS)
+                character = snapshot.get("character") or {}
+                if not character.get("alive"):
+                    break
+                if moved.get("result") in {"arrived", "partial"}:
+                    moved_ok = True
+                    break
+                after = character.get("position")
+                if isinstance(before, Mapping) and isinstance(after, Mapping):
+                    try:
+                        if (
+                            math.dist(
+                                (float(before["x"]), float(before["y"])),
+                                (float(after["x"]), float(after["y"])),
+                            )
+                            > 1.0
+                        ):
+                            moved_ok = True
+                            break
+                    except (KeyError, TypeError, ValueError):
+                        pass
+            if not moved_ok or not (snapshot.get("character") or {}).get("alive"):
                 break
         if (snapshot.get("character") or {}).get("alive"):
             await ctx.action("stop_attack")
@@ -1907,7 +2011,7 @@ class QuestSkills:
             if character.get("ghost") or not character.get("alive") or health <= 0:
                 return SkillResult("needs_replan", "character died while resting")
             if character.get("in_combat"):
-                return SkillResult("needs_replan", "entered combat while resting")
+                return await self._disengage(ctx, snapshot, "attacker")
             if max_health <= 0:
                 return SkillResult("needs_replan", "maximum health is not observed")
             target_health = max(1, int(max_health * 0.8))

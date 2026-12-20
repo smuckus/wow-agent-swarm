@@ -1275,6 +1275,72 @@ def test_goto_retreats_when_multiple_mobs_attack_during_a_long_move():
     asyncio.run(scenario())
 
 
+def test_rest_disengages_and_tries_another_direction_when_retreat_has_no_path():
+    async def scenario():
+        actions = []
+        safe = False
+
+        class Context:
+            inputs = {}
+
+            def snapshot(self, **_options):
+                if safe:
+                    return {
+                        "character": {
+                            "guid": "0x1",
+                            "alive": True,
+                            "ghost": False,
+                            "health": 80,
+                            "max_health": 100,
+                            "in_combat": False,
+                            "map_id": 0,
+                            "position": {"x": -20.0, "y": 0.0, "z": 0.0},
+                        },
+                        "nearby": [],
+                    }
+                return {
+                    "character": {
+                        "guid": "0x1",
+                        "alive": True,
+                        "ghost": False,
+                        "health": 80,
+                        "max_health": 100,
+                        "in_combat": True,
+                        "map_id": 0,
+                        "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+                    },
+                    "nearby": [
+                        {
+                            "guid": "0x10",
+                            "name": "Ravaged Corpse",
+                            "type": "creature",
+                            "alive": True,
+                            "target": "0x1",
+                            "position": {"x": 2.0, "y": 0.0, "z": 0.0},
+                        }
+                    ],
+                }
+
+            async def action(self, name, *args, **kwargs):
+                nonlocal safe
+                actions.append((name, args, kwargs))
+                if name == "move_to" and len(actions) == 1:
+                    return {"result": "failed", "reason": "end is off the mesh"}
+                if name == "move_to":
+                    safe = True
+                    return {"result": "partial"}
+                if name == "stop_attack":
+                    return {"result": "stopped"}
+                raise AssertionError(name)
+
+        result = await QuestSkills({}).rest(Context())
+        assert result.status == "needs_replan"
+        assert "retreated from attacker" in result.reason
+        assert [action[0] for action in actions] == ["move_to", "move_to", "stop_attack"]
+
+    asyncio.run(scenario())
+
+
 def test_matching_visible_spreads_parallel_choices_by_character_guid():
     nearby = [
         {

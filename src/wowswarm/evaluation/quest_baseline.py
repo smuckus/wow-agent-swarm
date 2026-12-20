@@ -1398,6 +1398,8 @@ class QuestBaseline:
                 }
                 if unit.get("can_repair"):
                     sighting["can_repair"] = True
+                if unit.get("is_questgiver"):
+                    sighting["is_questgiver"] = True
                 self.sightings[name.casefold()] = sighting
             label = "dead" if not unit["alive"] else "alive"
             seen.append([name, unit["distance"], label])
