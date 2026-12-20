@@ -108,6 +108,8 @@ Action rules:
 - A quest whose only objective is to "speak with" an NPC is advanced by turn_in there.
 - For kill or item objectives, fill every required count before going to the return NPC
   or calling turn_in. Quest hints name the exact objective creatures to pursue.
+- If task_observations.next_objective is present, immediately use its skill and exact
+  target name; it is derived from the current accepted quest state and counts.
 - Never accept a quest already in quest_log.
 - An NPC who offers no useful quest is not progress; scout toward unseen ground
   to find a new quest giver instead of revisiting the same town NPCs.
@@ -844,6 +846,41 @@ class QuestBaseline:
             }
 
         active_quests = [quest_view(quest, state) for quest, state in snapshot["quest_log"].items()]
+        next_objective = None
+        for quest, state in snapshot["quest_log"].items():
+            observed = snapshot["quests"].get(quest)
+            if not isinstance(observed, Mapping) or not isinstance(state, Mapping):
+                continue
+            targets = quest_summary(snapshot, observed, known_names=self.sightings)
+            kill_targets = targets.get("kill_targets") or []
+            if kill_targets and not objective_requirements_satisfied(snapshot, state, observed):
+                counts = state.get("counts") or []
+                for index, target in enumerate(kill_targets):
+                    if not isinstance(target, Mapping):
+                        continue
+                    count = int(target.get("count") or 0)
+                    have = int(counts[index]) if index < len(counts) else 0
+                    name = target.get("name") or target.get("text_name")
+                    if count > have and name:
+                        next_objective = {
+                            "skill": "goto",
+                            "inputs": {"target": name},
+                            "quest": quest,
+                            "remaining": count - have,
+                            "return_npc": targets.get("speak_with") or [],
+                        }
+                        break
+            if next_objective is not None:
+                break
+            if not kill_targets and targets.get("speak_with_role") == "objective":
+                names = targets.get("speak_with") or []
+                if names:
+                    next_objective = {
+                        "skill": "goto",
+                        "inputs": {"target": names[0]},
+                        "quest": quest,
+                    }
+                    break
         offered_quest = None
         if (
             isinstance(dialog.get("quest_id"), int)
@@ -890,6 +927,7 @@ class QuestBaseline:
                     "next_level_xp": character.get("next_level_xp"),
                     "money": character.get("money"),
                 },
+                "next_objective": next_objective,
                 "reward_confirmations": list(self.rewards.values()),
                 "quests_and_directions": active_quests[:4],
                 "current_dialog": display_dialog,

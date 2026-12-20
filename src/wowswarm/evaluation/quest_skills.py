@@ -290,14 +290,13 @@ class QuestSkills:
         if not known or known["map_id"] != snapshot["character"]["map_id"]:
             return await self.search(ctx)
         moved = await ctx.action("move_to", *coordinates(known["position"]), max_yards=150.0)
-        if moved["result"] in {"arrived", "partial"}:
-            arrived = ctx.snapshot(radius=RADIUS)
-            if visible(arrived, target, alive=True) is None:
-                self.sightings.pop(target.casefold(), None)
-        return SkillResult(
-            "done" if moved["result"] in {"arrived", "partial"} else "needs_replan",
-            moved.get("reason") or moved["result"],
-        )
+        if moved["result"] not in {"arrived", "partial"}:
+            return SkillResult("needs_replan", moved.get("reason") or moved["result"])
+        arrived = ctx.snapshot(radius=RADIUS)
+        if visible(arrived, target, alive=True) is None:
+            self.sightings.pop(target.casefold(), None)
+            return await self.search(ctx)
+        return SkillResult("done", moved.get("reason") or moved["result"])
 
     async def search(self, ctx) -> SkillResult:
         target_text = ctx.inputs["target"]

@@ -368,6 +368,41 @@ def test_goto_skips_a_corpse_and_searches_for_a_living_copy():
     asyncio.run(scenario())
 
 
+def test_goto_searches_after_reaching_a_stale_sighting():
+    async def scenario():
+        moves = []
+
+        class Context:
+            inputs = {"target": "Mindless Zombie"}
+
+            def __init__(self):
+                self.position = {"x": 0.0, "y": 0.0, "z": 0.0}
+
+            def snapshot(self, **_options):
+                return {
+                    "character": {"position": self.position, "map_id": 0},
+                    "nearby": [],
+                }
+
+            async def action(self, name, *args, **_kwargs):
+                moves.append((name, *args))
+                self.position = {"x": args[0], "y": args[1], "z": args[2]}
+                return {"result": "arrived"}
+
+        sightings = {
+            "mindless zombie": {
+                "position": {"x": 10.0, "y": 0.0, "z": 0.0},
+                "map_id": 0,
+            }
+        }
+        result = await QuestSkills(sightings).goto(Context())
+        assert result.status == "progress"
+        assert "mindless zombie" not in sightings
+        assert len(moves) == 4
+
+    asyncio.run(scenario())
+
+
 def test_search_ignores_corpses_until_the_target_is_found_alive():
     async def scenario():
         moves = []
@@ -766,6 +801,22 @@ def test_supplement_separates_offered_and_accepted_quests(tmp_path):
         {"quest_id": 364, "title": quest["title"], "accepted": True}
     ]
     assert "offered_quest" not in accepted
+    assert accepted["next_objective"] == {
+        "skill": "goto",
+        "inputs": {"target": "Mindless Zombie"},
+        "quest": 364,
+        "remaining": 8,
+        "return_npc": ["Shadow Priest Sarvis"],
+    }
+
+    partial = baseline._supplement(
+        {
+            **base,
+            "quest_log": {364: {"complete": False, "counts": [2, 0, 0, 0]}},
+            "dialog": None,
+        }
+    )
+    assert partial["next_objective"]["remaining"] == 6
 
 
 def test_audited_streaming_backend_feeds_runtime_llm_telemetry():
