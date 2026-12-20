@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from wowswarm.client.client import HeadlessClient
 from wowswarm.client.items import PLAYER_INVENTORY_FIELD
 from wowswarm.client.objects import F, Position, WorldObject
+from wowswarm.client.quests import QUEST_LOG_START
 from wowswarm.config import ServerSettings
 from wowswarm.player import PlayerAPI
 
@@ -57,6 +58,51 @@ def test_player_snapshot_and_events_are_detached_from_client_state():
     assert player.snapshot()["auction"]["house"] == "stormwind"
     assert player.snapshot()["flight"]["current_node"] == 2
     assert player.events(("dialog",))[0]["dialog"]["quests"] == [{"quest_id": 783}]
+
+
+def test_quest_snapshot_labels_only_observed_ids_and_keeps_progress_sources_separate():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.guid = 1
+    client.position = Position(0, 0, 0)
+    client.objects.objects[1] = WorldObject(
+        1,
+        "player",
+        {QUEST_LOG_START: 790, QUEST_LOG_START + 1: 2 | (1 << 6)},
+        position=client.position,
+    )
+    item = 0x4000000000000030
+    client.objects.objects[item] = WorldObject(
+        item,
+        "item",
+        {
+            F.OBJECT_ENTRY: 117,
+            F.ITEM_STACK_COUNT: 4,
+        },
+    )
+    client.me.fields[PLAYER_INVENTORY_FIELD + 23 * 2] = item & 0xFFFFFFFF
+    client.me.fields[PLAYER_INVENTORY_FIELD + 23 * 2 + 1] = item >> 32
+    client._creature_names[42] = "Observed creature"
+    client._gameobject_names[24] = "Observed container"
+    client._item_info[117] = {"name": "Observed item"}
+    client.quests[790] = {
+        "objectives": [
+            {"creature_id": 42, "kill_count": 3},
+            {"creature_id": 0x80000018, "kill_count": 2, "required_item_id": 117},
+        ]
+    }
+
+    snapshot = PlayerAPI(client).snapshot()
+    creature, gameobject = snapshot["quests"][790]["objectives"]
+    assert creature["target_name"] == "Observed creature"
+    assert creature["server_count"] == 2
+    assert gameobject["gameobject_id"] == 24
+    assert gameobject["gameobject_count"] == 2
+    assert gameobject["target_name"] == "Observed container"
+    assert gameobject["item_name"] == "Observed item"
+    assert gameobject["inventory_count"] == 4
+    assert gameobject["server_count"] == 1
+    assert snapshot["quest_log"][790]["complete"] is False
+    assert "gameobject_id" not in client.quests[790]["objectives"][1]
 
 
 def test_player_snapshot_resolves_the_current_subzone_on_every_read():

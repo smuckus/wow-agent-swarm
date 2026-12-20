@@ -1,5 +1,6 @@
 """Player-facing observations and controls for a single logged-in character."""
 
+from collections import Counter
 from collections.abc import Callable, Iterable
 from copy import deepcopy
 
@@ -43,6 +44,8 @@ class PlayerAPI:
         # to advance, which would make the two positions describe different
         # instants.
         transport = client.transport_ride_summary()
+        quest_log = client.quest_log
+        inventory = client.carried_inventory
         return {
             "character": character,
             "spellbook": self.spellbook(),
@@ -58,11 +61,11 @@ class PlayerAPI:
             "transports": client.cached_transports(),
             "transport": transport,
             "travel": client.travel_graph(),
-            "quests": deepcopy(client.quests),
-            "quest_log": client.quest_log,
+            "quests": self._observed_quests(quest_log, inventory),
+            "quest_log": quest_log,
             "party": client.party,
             "trade": client.trade,
-            "inventory": client.carried_inventory,
+            "inventory": inventory,
             "equipment": client.equipment,
             "buyback": client.buyback,
             "home": deepcopy(client.home),
@@ -75,6 +78,38 @@ class PlayerAPI:
             "state_version": client.journal.state_version,
             "event_sequence": client.journal.sequence,
         }
+
+    def _observed_quests(self, quest_log: dict, inventory: list[dict]) -> dict:
+        """Attach observed names and progress to the server's objective records."""
+        client = self._client
+        quests = deepcopy(client.quests)
+        carried: Counter[int] = Counter()
+        for item in inventory:
+            carried[item["entry"]] += item["count"]
+        for quest_id, quest in quests.items():
+            counters = quest_log.get(quest_id, {}).get("counts", ())
+            for index, objective in enumerate(quest.get("objectives") or ()):
+                if not isinstance(objective, dict):
+                    continue
+                creature = int(objective.get("creature_id") or 0)
+                if creature & 0x80000000:
+                    gameobject = creature & 0x7FFFFFFF
+                    objective["gameobject_id"] = gameobject
+                    objective["gameobject_count"] = objective.pop("kill_count", 0)
+                    objective.pop("creature_id")
+                    name = client._gameobject_names.get(gameobject)
+                else:
+                    name = client._creature_names.get(creature)
+                if name:
+                    objective.setdefault("target_name", name)
+                if index < len(counters):
+                    objective["server_count"] = counters[index]
+                if item_id := objective.get("required_item_id"):
+                    objective["inventory_count"] = carried[item_id]
+                    item_name = client._item_info.get(item_id, {}).get("name")
+                    if item_name:
+                        objective.setdefault("item_name", item_name)
+        return quests
 
     async def refresh_snapshot(self) -> dict:
         """Read current observations after a world-message round trip."""

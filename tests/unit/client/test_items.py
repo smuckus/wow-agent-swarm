@@ -339,6 +339,31 @@ def test_use_item_resolves_the_observed_guid_and_waits_for_the_spell_launch():
     asyncio.run(scenario())
 
 
+def test_use_item_encodes_the_observed_gameobject_target():
+    async def scenario():
+        client, _, nested, _ = item_client()
+        target = WorldObject(0xF130000002B7AA, "gameobject", position=Position(2, 0, 0))
+        client.objects.objects[target.guid] = target
+
+        async def request(opcode, body, predicate, timeout):
+            assert opcode == packets.CMSG_USE_ITEM
+            # Vanilla bag, slot, spell index and gameobject/locked target mask.
+            assert body[:5] == bytes((19, 2, 0, 0, 0x48))
+            assert body[5:] == packets.pack_guid(target.guid)
+            packet = SimpleNamespace(
+                name="SMSG_SPELL_GO", message=SimpleNamespace(caster=1, spell=20364)
+            )
+            assert predicate(packet)
+            return packet
+
+        client._request = request
+        result = await client.use_item(nested, target.guid)
+        assert result["result"] == "launched"
+        assert result["target"] == "0x00F130000002B7AA"
+
+    asyncio.run(scenario())
+
+
 def test_use_item_preserves_server_reasons_and_rejects_unseen_targets_locally():
     async def scenario():
         client, backpack, _, _ = item_client()

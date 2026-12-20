@@ -333,6 +333,7 @@ class GameplayMixin:
             obj = self.objects.get(guid)
             if obj is None:
                 return self._failure("loot", "not_visible")
+            opening_spell = None
             if obj.kind == "gameobject":
                 if obj.gameobject_type != 3:
                     return self._failure(
@@ -369,11 +370,13 @@ class GameplayMixin:
                     and p.message.guid == guid
                     or (
                         p.name == "SMSG_CAST_RESULT"
+                        and opening_spell is not None
                         and p.message.spell == opening_spell
                         and p.message.result != wm.SimpleSpellCastResult.SUCCESS
                     )
                     or (
                         p.name == "SMSG_SPELL_FAILURE"
+                        and opening_spell is not None
                         and p.message.guid == self.guid
                         and p.message.spell == opening_spell
                     )
