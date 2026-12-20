@@ -51,6 +51,7 @@ from .quest_skills import (
     lootable_visible,
     matching_visible,
     objective_requirements_satisfied,
+    offensive_spell,
     quest_summary,
     remaining_item_objectives,
 )
@@ -75,8 +76,8 @@ Play like a careful, self-directed player:
   objective creatures; if they are unseen, use goto(target) or search(target) for
   their exact names instead of farming unrelated enemies. Use a ready class ability
   when helpful, monitor health/resources, and recover rather than dying.
-- When fighting as a caster with a ready direct-damage spell in spellbook, include its
-  ID as fight.spell so the kill finishes faster; omit spell when unused.
+- When next_objective includes a fight spell ID, copy it exactly into fight.inputs.
+  Otherwise use only an ID shown ready in spellbook; never invent or guess a spell ID.
 - Loot useful drops and objective items. Compare carried gear with what is equipped
   and equip upgrades. Train affordable class abilities at visible trainers. Use a
   carried consumable when it helps and spend only money earned in the game.
@@ -878,6 +879,7 @@ class QuestBaseline:
 
         active_quests = [quest_view(quest, state) for quest, state in snapshot["quest_log"].items()]
         next_objective = None
+        ready_spell = offensive_spell(snapshot)
         now = time.monotonic()
         ignored_corpses = getattr(self, "ignored_corpses", {})
         for key, checked_at in list(ignored_corpses.items()):
@@ -909,9 +911,12 @@ class QuestBaseline:
                             visible_unit is not None
                             and float(visible_unit.get("distance", float("inf"))) <= 4
                         )
+                        inputs = {"target": name}
+                        if in_range and ready_spell is not None:
+                            inputs["spell"] = ready_spell
                         next_objective = {
                             "skill": "fight" if in_range else "goto",
-                            "inputs": {"target": name},
+                            "inputs": inputs,
                             "quest": quest,
                             "remaining": count - have,
                             "return_npc": targets.get("speak_with") or [],
@@ -974,9 +979,12 @@ class QuestBaseline:
                         source, unit = visible_source
                         target_name = unit.get("name") or source
                         in_range = float(unit.get("distance", float("inf"))) <= 4
+                        inputs = {"target": target_name}
+                        if in_range and ready_spell is not None:
+                            inputs["spell"] = ready_spell
                         next_objective = {
                             "skill": "fight" if in_range else "goto",
-                            "inputs": {"target": target_name},
+                            "inputs": inputs,
                             "quest": quest,
                             "remaining": item["remaining"],
                             "item": item["name"],

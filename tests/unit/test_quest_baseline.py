@@ -15,6 +15,7 @@ from wowswarm.evaluation.quest_skills import (
     QuestSkills,
     lootable_visible,
     matching_visible,
+    offensive_spell,
     quest_summary,
 )
 from wowswarm.inference import ModelReply
@@ -1276,9 +1277,23 @@ def test_item_quest_guides_source_creatures_loot_and_turn_in(tmp_path):
         "lootable": False,
         "position": {"x": 3.0, "y": 0.0, "z": 0.0},
     }
-    hunting = baseline._supplement({**base, "nearby": [living]})
+    spellbook = [
+        {"id": 133, "name": "Fireball", "power_cost": 30, "ready": True},
+        {"id": 168, "name": "Frost Armor", "power_cost": 25, "ready": True},
+    ]
+    hunting = baseline._supplement(
+        {
+            **base,
+            "nearby": [living],
+            "character": {**base["character"], "mana": 135},
+            "spellbook": spellbook,
+        }
+    )
     assert hunting["next_objective"]["skill"] == "fight"
-    assert hunting["next_objective"]["inputs"] == {"target": "Young Scavenger"}
+    assert hunting["next_objective"]["inputs"] == {
+        "target": "Young Scavenger",
+        "spell": 133,
+    }
 
     corpse = {**living, "alive": False, "lootable": True}
     looting = baseline._supplement({**base, "nearby": [corpse]})
@@ -1326,6 +1341,22 @@ def test_item_quest_guides_source_creatures_loot_and_turn_in(tmp_path):
     ready = baseline._supplement({**base, "nearby": [npc], "inventory": inventory})
     assert ready["next_objective"]["skill"] == "turn_in"
     assert ready["next_objective"]["inputs"] == {"quest": 376, "target": "Novice Elreth"}
+
+
+def test_offensive_spell_uses_only_ready_affordable_spellbook_entries():
+    snapshot = {
+        "character": {"mana": 130},
+        "spellbook": [
+            {"id": 2050, "name": "Lesser Heal", "power_cost": 30, "ready": True},
+            {"id": 585, "name": "Smite", "power_cost": 20, "ready": True},
+        ],
+    }
+    assert offensive_spell(snapshot) == 585
+    snapshot["character"]["mana"] = 10
+    assert offensive_spell(snapshot) is None
+    snapshot["character"]["mana"] = 130
+    snapshot["spellbook"][1]["ready"] = False
+    assert offensive_spell(snapshot) is None
 
 
 def test_return_npc_guard_blocks_incomplete_item_quest_npc():

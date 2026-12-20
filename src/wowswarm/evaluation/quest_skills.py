@@ -198,6 +198,50 @@ def direction_from_text(text: str) -> str | None:
     return None
 
 
+_OFFENSIVE_SPELL_HINTS = (
+    "arcane missile",
+    "arcane explosion",
+    "chain lightning",
+    "corruption",
+    "earth shock",
+    "fire blast",
+    "fireball",
+    "flame shock",
+    "frostbolt",
+    "holy fire",
+    "immolate",
+    "insect swarm",
+    "lightning bolt",
+    "mind blast",
+    "moonfire",
+    "searing pain",
+    "shadow bolt",
+    "shadow word",
+    "smite",
+    "soul fire",
+    "starfire",
+    "wrath",
+)
+
+
+def offensive_spell(snapshot: dict) -> int | None:
+    """Return a ready, affordable damaging spell copied from the spellbook."""
+    mana = (snapshot.get("character") or {}).get("mana")
+    for spell in snapshot.get("spellbook", ()):
+        if not isinstance(spell, Mapping) or not spell.get("ready"):
+            continue
+        name = str(spell.get("name") or "").casefold()
+        if not any(hint in name for hint in _OFFENSIVE_SPELL_HINTS):
+            continue
+        cost = int(spell.get("power_cost") or 0)
+        if isinstance(mana, int) and mana < cost:
+            continue
+        spell_id = spell.get("id")
+        if isinstance(spell_id, int) and spell_id > 0:
+            return spell_id
+    return None
+
+
 _SERVICE_FLAGS = (
     "is_questgiver",
     "is_vendor",
