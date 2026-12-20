@@ -688,16 +688,30 @@ def likely_source_creatures(
                     pass
         return float("inf")
 
+    observed_text = quest_text(observed).casefold() if isinstance(observed, Mapping) else ""
+
+    def mentioned_in_text(name_key: str) -> bool:
+        if not observed_text:
+            return False
+        variants = {name_key, f"{name_key}s"}
+        words = name_key.split()
+        if words and words[-1].endswith("y"):
+            variants.add(" ".join([*words[:-1], words[-1][:-1] + "ies"]))
+        pattern = "|".join(sorted((re.escape(item) for item in variants), key=len, reverse=True))
+        return bool(re.search(rf"(?<![a-z])(?:{pattern})(?![a-z])", observed_text))
+
     ranked = []
     for key, display in candidates.items():
         tokens = _phrase_tokens(display)
         overlap = item_tokens & tokens
-        if not overlap:
+        mentioned = mentioned_in_text(key)
+        if not overlap and not mentioned:
             continue
         ranked.append(
             (
                 (
                     -len(overlap),
+                    0 if mentioned else 1,
                     len(tokens - item_tokens),
                     observed_distance(key, display),
                     len(tokens),
@@ -707,13 +721,10 @@ def likely_source_creatures(
             )
         )
     ranked.sort(key=lambda entry: entry[0])
-    results = [display for _rank, display in ranked]
-    if isinstance(observed, Mapping):
-        text = quest_text(observed).casefold()
-        mentioned = [display for display in results if display.casefold() in text]
-        if mentioned:
-            return mentioned
-    return results
+    overlapping = [entry for entry in ranked if entry[0][0] < 0]
+    if overlapping:
+        return [display for _rank, display in overlapping]
+    return [display for _rank, display in ranked]
 
 
 def likely_source_gameobjects(

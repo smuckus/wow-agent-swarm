@@ -2934,6 +2934,96 @@ def test_item_named_like_gameobject_is_looted_instead_of_treated_as_creature(tmp
     assert baseline.sightings["gloom weed"]["type"] == "gameobject"
 
 
+def test_item_sources_include_creatures_named_in_the_quest_details(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {
+        "rotting dead": {
+            "position": {"x": 20.0, "y": 0.0, "z": 0.0},
+            "map_id": 0,
+            "type": "creature",
+        },
+        "ravaged corpse": {
+            "position": {"x": 10.0, "y": 0.0, "z": 0.0},
+            "map_id": 0,
+            "type": "creature",
+        },
+    }
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    quest = {
+        "quest_level": 6,
+        "title": "A Putrid Task",
+        "objective_text": "Bring 7 Putrid Claws to Deathguard Dillinger in Brill.",
+        "details": (
+            "Scourge have trickled into Tirisfal Glades and have infested the area west "
+            "of Brill, near the old bridge. Go there and beat back the rotting dead and "
+            "ravaged corpses you find. Scatter their bones and bring back their putrid claws."
+        ),
+        "objectives": [
+            {
+                "creature_id": 0,
+                "kill_count": 0,
+                "required_item_id": 2855,
+                "required_item_count": 7,
+            }
+        ],
+    }
+    base = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "level": 5,
+            "xp": 2577,
+            "next_level_xp": 2800,
+            "money": 0,
+        },
+        "nearby": [],
+        "quest_log": {404: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "quests": {404: quest},
+        "creature_names": {1525: "Rotting Dead", 1526: "Ravaged Corpse"},
+        "item_names": {2855: "Putrid Claw"},
+        "gameobject_names": {},
+        "equipment": [],
+        "inventory": [],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    planned = baseline._supplement(base)
+    assert planned["next_objective"] == {
+        "skill": "goto",
+        "inputs": {"target": "Ravaged Corpse"},
+        "quest": 404,
+        "remaining": 7,
+        "item": "Putrid Claw",
+    }
+
+    corpse = {
+        "guid": "0x10",
+        "name": "Rotting Dead",
+        "type": "creature",
+        "distance": 2.0,
+        "alive": False,
+        "lootable": True,
+        "position": {"x": 2.0, "y": 0.0, "z": 0.0},
+    }
+    looting = baseline._supplement({**base, "nearby": [corpse]})
+    assert looting["next_objective"] == {
+        "skill": "loot",
+        "inputs": {"target": "Rotting Dead", "item": 2855},
+        "quest": 404,
+        "remaining": 7,
+        "item": "Putrid Claw",
+    }
+
+
 def test_named_kill_item_quest_targets_messenger_not_unrelated_containers(tmp_path):
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline.sightings = {
