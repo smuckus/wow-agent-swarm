@@ -129,6 +129,22 @@ def test_openai_compatible_backend_posts_messages_and_returns_content(inference_
     assert request["body"]["response_format"] == {"type": "json_object"}
 
 
+def test_backend_sends_explicit_response_schema(inference_server):
+    schema = {
+        "type": "object",
+        "properties": {"action": {"const": "finish"}},
+        "required": ["action"],
+    }
+    backend = OpenAICompatibleBackend(
+        InferenceSettings(base_url=inference_server), response_schema=schema
+    )
+    asyncio.run(backend.complete([]))
+    assert Handler.requests[0]["body"]["response_format"] == {
+        "type": "json_schema",
+        "json_schema": {"name": "planner_decision", "schema": schema},
+    }
+
+
 def test_backend_accepts_text_parts_and_classifies_http_failures(inference_server):
     Handler.response["choices"][0]["message"]["content"] = [
         {"type": "text", "text": "part one "},

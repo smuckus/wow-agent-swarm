@@ -15,6 +15,7 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     baseline.required_rewards = None
     baseline.sightings = {}
     baseline.described_skill = None
+    baseline.stalled_skills = frozenset()
     baseline.recent = []
     baseline._observe_rewards = lambda: None
     baseline.memory_path = tmp_path / "sightings.json"
@@ -115,7 +116,7 @@ def test_targeted_item_use_requires_a_visible_target():
 
 def test_known_target_keeps_partial_sighting_then_rechecks_and_chases_a_moving_unit():
     async def scenario():
-        character = {"map_id": 0}
+        character = {"map_id": 0, "position": position(0)}
         target = {
             "name": "Scout",
             "guid": "01",
@@ -146,7 +147,7 @@ def test_known_target_keeps_partial_sighting_then_rechecks_and_chases_a_moving_u
             snapshot=lambda **_: {"character": character, "nearby": nearby},
             action=action,
         )
-        assert (await skill.goto(ctx)).status == "progress"
+        assert (await skill.search(ctx)).status == "progress"
         assert "scout" in sightings
         assert (await skill.goto(ctx)).status == "done"
         assert calls == [20, 20, 30, 38]

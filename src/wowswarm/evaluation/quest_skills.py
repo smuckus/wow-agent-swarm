@@ -38,6 +38,12 @@ def visible(snapshot: dict, name: str, *, alive: bool | None = None) -> dict | N
     )
 
 
+def is_loot_target(unit: dict) -> bool:
+    if unit.get("type") == "gameobject":
+        return unit.get("gameobject_type") == 3
+    return unit.get("alive") is False and unit.get("lootable", True)
+
+
 def action_result(result: dict, expected: str) -> SkillResult:
     reason = result.get("reason") or result.get("kind") or result["result"]
     return SkillResult("done" if result["result"] == expected else "needs_replan", reason)
@@ -101,9 +107,10 @@ class QuestSkills:
     async def _approach(ctx, unit: dict, distance: float = 4) -> SkillResult:
         guid = unit["guid"]
         alive = unit.get("alive")
+        label = unit.get("name") or guid
         for _ in range(3):
             if unit["distance"] <= distance:
-                return SkillResult("done")
+                return SkillResult("done", f"within {distance:g} yards of {label}")
             if not unit.get("position"):
                 return SkillResult("needs_replan", "target has no observed position")
             movement = await ctx.action("move_to", *coordinates(unit["position"]))
@@ -113,7 +120,7 @@ class QuestSkills:
             if unit is None:
                 return SkillResult("needs_replan", "target left observation range or changed state")
         if unit["distance"] <= distance:
-            return SkillResult("done")
+            return SkillResult("done", f"within {distance:g} yards of {label}")
         return SkillResult("progress", f"target is still {unit['distance']:.1f} yards away")
 
     async def scout(self, ctx) -> SkillResult:
@@ -160,6 +167,10 @@ class QuestSkills:
         if not character or not character["position"]:
             return SkillResult("needs_replan", "search origin is unavailable")
         key = (character["map_id"], target.casefold())
+        remembered = self.sightings.get(key[1])
+        if remembered is not None and remembered["map_id"] == key[0]:
+            self._search_key = None
+            return await self.goto(ctx)
         if key != self._search_key:
             self._search_key = key
             self._search_center = coordinates(character["position"])
@@ -200,7 +211,10 @@ class QuestSkills:
         moved = await self._approach(ctx, unit)
         if moved.status != "done":
             return moved
-        return action_result(await ctx.action("talk_to", int(unit["guid"], 16)), "opened")
+        result = await ctx.action("talk_to", int(unit["guid"], 16))
+        if result.get("kind") == "request_items" and result.get("completable") == "not_completable":
+            return SkillResult("done", "dialog opened; server reports unmet quest requirements")
+        return action_result(result, "opened")
 
     async def accept(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot()
@@ -501,16 +515,11 @@ class QuestSkills:
     async def loot(self, ctx) -> SkillResult:
         target = ctx.inputs["target"]
         item = ctx.inputs.get("item")
-        candidates = [
-            unit
-            for unit in matches(ctx.snapshot(radius=RADIUS), target)
-            if (
-                unit.get("gameobject_type") == 3
-                if unit.get("type") == "gameobject"
-                else unit.get("alive") is False and unit.get("lootable", True)
-            )
-        ]
+        observed = matches(ctx.snapshot(radius=RADIUS), target)
+        candidates = [unit for unit in observed if is_loot_target(unit)]
         if not candidates:
+            if any(unit.get("alive") and unit.get("type") != "gameobject" for unit in observed):
+                return SkillResult("needs_replan", f"{target} is visible and alive")
             return SkillResult("needs_replan", "no matching corpse or container is visible")
         last_reason = "matching loot is empty or unavailable"
         for unit in candidates[:3]:
@@ -532,7 +541,10 @@ class QuestSkills:
                     if slot is None:
                         last_reason = f"item {item} was not found in matching loot windows"
                         continue
-                    return action_result(await ctx.action("loot_item", slot), "stored")
+                    result = await ctx.action("loot_item", slot)
+                    if result["result"] == "stored":
+                        return SkillResult("done", f"looted item {item} from {target}")
+                    return action_result(result, "stored")
                 if not (opened["items"] or opened.get("gold")):
                     continue
                 stored = 0
@@ -597,6 +609,11 @@ class QuestSkills:
             offered = dialog
         else:
             offered = await ctx.action("complete_quest", guid, quest)
+        if (
+            offered.get("kind") == "request_items"
+            and offered.get("completable") == "not_completable"
+        ):
+            return SkillResult("needs_replan", "server reports unmet quest requirements")
         if offered.get("kind") != "offer_reward":
             return SkillResult(
                 "needs_replan", offered.get("reason") or offered.get("kind") or offered["result"]

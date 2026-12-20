@@ -78,8 +78,14 @@ def _content_text(content) -> str:
 class OpenAICompatibleBackend:
     """One logical model over `/chat/completions`, with no provider-specific types."""
 
-    def __init__(self, settings: InferenceSettings) -> None:
+    def __init__(
+        self,
+        settings: InferenceSettings,
+        *,
+        response_schema: dict | Callable[[], dict] | None = None,
+    ) -> None:
         self.settings = settings
+        self._response_schema = response_schema
         if not settings.base_url.startswith(("http://", "https://")):
             raise ValueError("inference URL must use http or https")
         if not settings.model:
@@ -130,7 +136,19 @@ class OpenAICompatibleBackend:
         if self.settings.reasoning_effort:
             body["reasoning_effort"] = self.settings.reasoning_effort
         if self.settings.json_mode:
-            body["response_format"] = {"type": "json_object"}
+            schema = (
+                self._response_schema()
+                if callable(self._response_schema)
+                else self._response_schema
+            )
+            body["response_format"] = (
+                {"type": "json_object"}
+                if schema is None
+                else {
+                    "type": "json_schema",
+                    "json_schema": {"name": "planner_decision", "schema": schema},
+                }
+            )
         return body
 
     @staticmethod

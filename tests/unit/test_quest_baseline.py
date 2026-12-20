@@ -11,6 +11,9 @@ from wowswarm.evaluation.quest_baseline import (
     PlannerDecision,
     QuestBaseline,
     TrialTracker,
+    _observations_changed,
+    _observed_skill_inputs,
+    _planner_response_schema,
     decision,
 )
 from wowswarm.evaluation.quest_skills import QuestSkills
@@ -93,6 +96,79 @@ def test_skill_results_bind_by_active_step_without_planner_input():
     asyncio.run(scenario())
 
 
+def test_target_becoming_lootable_clears_stall_but_incoming_damage_does_not():
+    actor = {"guid": "agent", "health": 100, "in_combat": True}
+    enemy = {"guid": "enemy", "alive": True, "lootable": False}
+    before = {"character": actor, "nearby": [enemy]}
+    damaged = {"character": {**actor, "health": 80}, "nearby": [enemy]}
+    defeated = {**damaged, "nearby": [{**enemy, "alive": False, "lootable": True}]}
+    assert not _observations_changed(before, damaged, "loot")
+    assert _observations_changed(damaged, defeated, "fight")
+
+
+def test_planner_schema_requires_selected_skill_inputs_without_filling_values():
+    options = {
+        option["properties"]["action"]["const"]: option
+        for option in _planner_response_schema()["anyOf"]
+    }
+    assert options["accept"]["required"] == ["reason", "action", "quest"]
+    assert "target" not in options["accept"]["properties"]
+    assert options["turn_in"]["required"] == ["reason", "action", "target", "quest"]
+    assert options["turn_in"]["properties"]["target"]["type"] == "string"
+    assert options["turn_in"]["additionalProperties"] is False
+    assert options["finish"]["required"] == ["reason", "action"]
+    remaining = _planner_response_schema(frozenset({"turn_in"}))
+    assert {row["properties"]["action"]["const"] for row in remaining["anyOf"]} == (
+        options.keys() - {"turn_in"}
+    )
+
+
+def test_planner_schema_uses_observed_dialog_targets_and_travel_endpoints():
+    snapshot = {
+        "character": {"map_id": 7},
+        "nearby": [
+            {"guid": "0xA", "type": "creature", "name": "Guide", "alive": True, "distance": 3},
+            {"guid": "0xB", "type": "creature", "name": "Corpse", "alive": False},
+            {"guid": "0xC", "type": "gameobject", "name": "Marker"},
+            {
+                "guid": "0xD",
+                "type": "creature",
+                "name": "Empty Corpse",
+                "alive": False,
+                "lootable": False,
+            },
+        ],
+        "dialog": {"guid": 10, "quests": [{"quest_id": 40}, {"quest_id": 41}]},
+        "quest_log": {40: {}},
+        "inventory": [{"entry": 90}, {"entry": 90}, {"entry": 91}],
+        "travel": {
+            "places": [{"name": "Crossroads", "position": [1, 2, 3]}],
+            "connections": [{"destination": {"name": "Unknown"}}],
+        },
+    }
+    sightings = {"merchant": {"map_id": 7}, "sailor": {"map_id": 8}}
+    observed = _observed_skill_inputs(snapshot, sightings)
+    options = {
+        option["properties"]["action"]["const"]: option["properties"]
+        for option in _planner_response_schema(observed_inputs=observed)["anyOf"]
+    }
+    assert options["accept"]["quest"]["enum"] == [41]
+    assert observed["talk"] == ("target", ["Guide"])
+    assert observed["goto"] == ("target", ["Guide", "Marker", "merchant"])
+    assert observed["travel"] == ("destination", ["Crossroads"])
+    assert observed["turn_in"] == ("target", ["Guide"])
+    assert observed["loot"] == ("target", ["Corpse"])
+    assert "enum" not in options["goto"]["target"]
+    assert options["use"]["item"]["enum"] == [90, 91]
+
+    snapshot["nearby"][0]["distance"] = 12
+    observed = _observed_skill_inputs(snapshot, sightings)
+    assert "accept" not in {
+        option["properties"]["action"]["const"]
+        for option in _planner_response_schema(observed_inputs=observed)["anyOf"]
+    }
+
+
 def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
     async def scenario():
         journal = Journal()
@@ -117,7 +193,13 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
             )
         )
         player.snapshot = lambda **_options: {
-            "character": {"guid": "agent", "alive": True, "map_id": 0, "position": None},
+            "character": {
+                "guid": "agent",
+                "alive": True,
+                "map_id": 0,
+                "position": None,
+                "health": 100 - len(quest_reads),
+            },
             "journal_id": journal.id,
             "state_version": journal.state_version,
             "event_sequence": journal.sequence,
@@ -132,10 +214,13 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
         replies = iter(
             (
                 {"action": "describe_skill", "skill": read},
+                {"action": "describe_skill", "skill": "read"},
                 {"skill": {**read, "revision": "missing"}, "inputs": {"quest": 790}},
                 {"skill": read, "inputs": {"quest": 0}},
                 {"skill": "equip", "inputs": {"item": 25, "slot": 19}},
-                {"skill": read, "inputs": {"quest": 790}},
+                {"action": "turn_in", "quest": 790},
+                *[{"skill": read, "inputs": {"quest": 790}}] * 4,
+                {"action": "describe_skill", "skill": read},
                 {"action": "finish"},
             )
         )
@@ -150,9 +235,9 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
             return sum(len(message["content"]) for message in messages) // 4
 
         baseline = QuestBaseline(player, Backend(), count_tokens, tmp_path, "Read a quest")
-        await baseline.run(max_decisions=6)
+        await baseline.run(max_decisions=12)
 
-        assert quest_reads == [790]
+        assert quest_reads == [790, 790, 790]
         cards = {card["name"]: card for card in contexts[0]["available_skills"]}
         assert {
             "search",
@@ -168,9 +253,17 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
         described = contexts[1]["task_observations"]["described_skill"]
         assert described["revision"] == revision
         assert described["inputs"]["quest"]["minimum"] == 1
+        assert "already inspected read@" in contexts[2]["wakeup"]["causes"][0]["reason"]
+        assert "already inspected read@" in contexts[-1]["wakeup"]["causes"][0]["reason"]
+        assert "described_skill" not in contexts[-1]["task_observations"]
         assert contexts[-1]["plan"]["step"] is None
-        assert baseline.library.metrics(SkillRef("read", revision)).successes == 1
-        assert baseline.report()["invalid_actions"] == 3
+        assert baseline.library.metrics(SkillRef("read", revision)).successes == 3
+        assert contexts[-1]["task_observations"]["temporarily_stalled_skills"] == ["read"]
+        assert baseline.report()["invalid_actions"] == 5
+        audit = [json.loads(line) for line in baseline.audit_path.read_text().splitlines()]
+        assert sum(row["kind"] == "skill_described" for row in audit) == 1
+        assert sum(row["kind"] == "skill_description_repeated" for row in audit) == 2
+        assert sum(row["kind"] == "skill_stalled" for row in audit) == 1
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))
 
@@ -201,7 +294,8 @@ def test_turn_in_reuses_an_open_reward_offer_and_honors_reward_choice():
         actions = []
 
         class Context:
-            def __init__(self, choice=None):
+            def __init__(self, choice=None, *, incomplete=False):
+                self.incomplete = incomplete
                 self.inputs = {"target": "Hana'zua", "quest": 790}
                 if choice is not None:
                     self.inputs["choice"] = choice
@@ -217,7 +311,9 @@ def test_turn_in_reuses_an_open_reward_offer_and_honors_reward_choice():
                             "position": {"x": 1.0, "y": 2.0, "z": 3.0},
                         }
                     ],
-                    "dialog": {
+                    "dialog": None
+                    if self.incomplete
+                    else {
                         "kind": "offer_reward",
                         "guid": 16,
                         "quest_id": 790,
@@ -227,6 +323,8 @@ def test_turn_in_reuses_an_open_reward_offer_and_honors_reward_choice():
 
             async def action(self, name, *args):
                 actions.append((name, *args))
+                if name == "complete_quest":
+                    return {"kind": "request_items", "completable": "not_completable"}
                 return {"result": "rewarded", "quest_id": 790}
 
         skill = QuestSkills({})
@@ -237,6 +335,11 @@ def test_turn_in_reuses_an_open_reward_offer_and_honors_reward_choice():
         rewarded = await skill.turn_in(Context(choice=1))
         assert rewarded.status == "done"
         assert actions == [("choose_reward", 16, 790, 1)]
+
+        blocked = await skill.turn_in(Context(incomplete=True))
+        assert blocked.status == "needs_replan"
+        assert blocked.reason == "server reports unmet quest requirements"
+        assert actions[-1] == ("complete_quest", 16, 790)
 
     asyncio.run(scenario())
 
