@@ -48,8 +48,14 @@ read(quest): read an observed quest ID.
 accept(quest): accept an offered quest ID with the current NPC dialog open.
 goto(target): approach a named target at a visible or previously observed position.
 scout(heading,yards): move in N, NE, E, SE, S, SW, W, NW, 10–70 yards.
-fight(target,spell): fight a visible named enemy locally until dead. Spell is an
-optional observed spell ID. Select a damaging ability appropriate for the character.
+fight(target,spell,heal): fight a visible enemy, optionally using an observed damage
+spell ID and a self-heal spell ID.
+cast(spell,target): cast a ready observed spell, optionally on a visible living unit.
+retreat: disengage from observed attackers.
+rest(item): recover outside combat, optionally using one carried item by entry ID.
+equip(item,slot): equip a selected carried item by entry ID, optionally specifying a slot.
+repair(target,slot): repair damaged equipment at a named visible repairer using current
+funds. Optionally repair one equipped slot.
 loot(target,item): take an observed objective item ID from a visible corpse.
 turn_in(target,quest,choice): approach the quest giver and turn in a complete quest;
 the optional field is named "choice" and is a zero-based reward index when options
@@ -85,12 +91,24 @@ ARGUMENTS = {
     "goto": {"target"},
     "scout": {"heading", "yards"},
     "fight": {"target"},
+    "cast": {"spell"},
+    "retreat": set(),
+    "rest": set(),
+    "equip": {"item"},
+    "repair": {"target"},
     "loot": {"target", "item"},
     "turn_in": {"target", "quest"},
     "wait": set(),
     "finish": set(),
 }
-OPTIONAL = {"fight": {"spell"}, "turn_in": {"choice"}}
+OPTIONAL = {
+    "fight": {"spell", "heal"},
+    "cast": {"target"},
+    "rest": {"item"},
+    "equip": {"slot"},
+    "repair": {"slot"},
+    "turn_in": {"choice"},
+}
 GAME_ACTIONS = (
     "move_to",
     "talk_to",
@@ -100,7 +118,11 @@ GAME_ACTIONS = (
     "choose_reward",
     "face",
     "attack",
+    "stop_attack",
     "cast",
+    "use_item",
+    "equip_item",
+    "repair_item",
     "loot",
     "loot_item",
     "release_loot",
@@ -135,9 +157,11 @@ def decision(content: str) -> tuple[str, dict, str]:
         raise ValueError(f"invalid arguments for {action}: {sorted(value)}")
     if "target" in value and (not isinstance(value["target"], str) or not value["target"].strip()):
         raise ValueError("target must be an observed name")
-    for key in {"quest", "item", "spell", "choice"} & value.keys():
-        if type(value[key]) is not int or value[key] < (0 if key == "choice" else 1):
+    for key in {"quest", "item", "spell", "heal", "choice", "slot"} & value.keys():
+        if type(value[key]) is not int or value[key] < (0 if key in {"choice", "slot"} else 1):
             raise ValueError(f"{key} must be a valid integer ID or index")
+    if "slot" in value and value["slot"] > 18:
+        raise ValueError("equipment slot must be 0–18")
     if action == "scout" and (
         not isinstance(value["heading"], str)
         or value["heading"] not in HEADINGS
@@ -449,6 +473,27 @@ class QuestBaseline:
             "current_dialog": display_dialog,
             "dialog_quest_choices": dialog.get("quests", dialog.get("quest_items", [])),
             "visible_creatures_name_distance_state": seen[:48],
+            "visible_repairers": [
+                {"name": unit["name"], "distance": unit["distance"]}
+                for unit in snapshot["nearby"]
+                if unit.get("can_repair") and unit.get("name")
+            ][:8],
+            "equipped_items": [
+                {
+                    key: item[key]
+                    for key in (
+                        "entry",
+                        "slot",
+                        "slot_name",
+                        "name",
+                        "durability",
+                        "max_durability",
+                    )
+                    if key in item
+                }
+                for item in snapshot.get("equipment", ())
+                if item
+            ],
             "recent_actions": self.recent[-7:],
             "previously_seen_names": sorted(self.sightings)[-48:],
             "spellbook": [
