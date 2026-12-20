@@ -3365,6 +3365,84 @@ def test_item_quest_guides_source_creatures_loot_and_turn_in(tmp_path):
     assert ready["next_objective"]["inputs"] == {"quest": 376, "target": "Novice Elreth"}
 
 
+def test_item_objective_with_lowercase_connector_populates_source(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {
+        "apothecary johaan": {
+            "position": {"x": 40.0, "y": 0.0, "z": 0.0},
+            "map_id": 0,
+        },
+        "decrepit darkhound": {
+            "position": {"x": 10.0, "y": 0.0, "z": 0.0},
+            "map_id": 0,
+        },
+        "cursed darkhound": {
+            "position": {"x": 500.0, "y": 0.0, "z": 0.0},
+            "map_id": 0,
+        },
+    }
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    baseline._objective_mismatches = 0
+    quest = {
+        "title": "A New Plague",
+        "objective_text": (
+            "Apothecary Johaan in the town of Brill wants you to collect "
+            "5 Vials of Darkhound Blood."
+        ),
+        "objectives": [
+            {
+                "creature_id": 0,
+                "kill_count": 0,
+                "required_item_id": 2858,
+                "required_item_count": 5,
+            }
+        ],
+    }
+    snapshot = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "level": 6,
+            "xp": 0,
+            "next_level_xp": 3600,
+            "money": 0,
+            "class": "priest",
+            "health": 137,
+            "max_health": 137,
+        },
+        "nearby": [],
+        "quest_log": {367: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "quests": {367: quest},
+        "creature_names": {},
+        "item_names": {},
+        "gameobject_names": {},
+        "equipment": [],
+        "inventory": [],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    planned = baseline._supplement(snapshot)
+
+    targets = planned["quests_and_directions"][0]["targets"]["item_targets"]
+    assert targets[0]["text_name"] == "Vials of Darkhound Blood"
+    assert planned["next_objective"] == {
+        "skill": "goto",
+        "inputs": {"target": "Decrepit Darkhound"},
+        "quest": 367,
+        "remaining": 5,
+        "item": "Vials of Darkhound Blood",
+    }
+
+
 def test_item_source_hint_filters_and_rotates_scarlet_casters(tmp_path):
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline.sightings = {

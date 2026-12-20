@@ -352,6 +352,12 @@ _KILL_PHRASE = re.compile(
     r"(?=\s+(?:and|or|then|before|after|while|to|from)\b|[.,;:]|$)"
 )
 
+_ITEM_PHRASE = re.compile(
+    r"\b(\d+)\s+([A-Z][A-Za-z'’-]*(?:\s+(?:(?:of|the|a|an)\s+)?[A-Z][A-Za-z'’-]*){0,4}?)"
+    r"(?=\s+(?:and|or|then|before|after|while|to|from|for|in|at|near|outside|inside|by|on|"
+    r"beside|within|between|when|once|if)\b|[.,;:]|$)"
+)
+
 _NAMED_KILL = re.compile(
     r"\b(?i:kill|slay|destroy|defeat|eliminate|assassinate)\b\s+(?:the\s+)?"
     r"([A-Z][A-Za-z' -]+?)"
@@ -426,7 +432,7 @@ def _item_target_phrases(text: str) -> list[tuple[int, str]]:
         re.IGNORECASE,
     ):
         return []
-    return [(int(count), phrase.strip()) for count, phrase in _KILL_PHRASE.findall(text)]
+    return [(int(count), phrase.strip()) for count, phrase in _ITEM_PHRASE.findall(text)]
 
 
 _ITEM_NOUNS = {
