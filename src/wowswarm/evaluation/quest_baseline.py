@@ -77,6 +77,10 @@ Play like a careful, self-directed player:
   required items, then turn completed quests in to the named turn-in NPC. Only
   quests in quests_and_directions (accepted=true) are yours; offered_quest is not
   accepted until accept succeeds.
+- quest_log and quests_and_directions are authoritative. Ignore cached quest details
+  from earlier actions when accepted=false. If an accepted quest is complete and its
+  return NPC is visible or remembered, finish that turn-in before collecting more
+  objectives for another quest.
 - Fight only when useful or necessary. For an active kill quest, target the named
   objective creatures; if they are unseen, use goto(target) or search(target) for
   their exact names instead of farming unrelated enemies. Use a ready class ability
@@ -409,6 +413,34 @@ def _normalize_inputs(value: Mapping) -> dict:
     return inputs
 
 
+def _objective_matches(action: str, args: Mapping, objective: Mapping | None) -> bool:
+    """Whether a chosen skill makes direct progress on the derived objective."""
+    if not isinstance(objective, Mapping):
+        return True
+    expected = objective.get("skill")
+    inputs = objective.get("inputs")
+    inputs = inputs if isinstance(inputs, Mapping) else {}
+    target = str(args.get("target") or "").casefold()
+    expected_target = str(inputs.get("target") or "").casefold()
+    if expected in {"goto", "search"}:
+        if action in {"goto", "search"}:
+            return target == expected_target
+        return expected == "goto" and action == "fight" and target == expected_target
+    if expected == "fight":
+        return action in {"fight", "goto", "search"} and target == expected_target
+    if expected == "scout":
+        if action == "scout":
+            return args.get("heading") == inputs.get("heading")
+        return action == "search"
+    if expected in {"turn_in", "accept", "read"}:
+        return action == expected and args.get("quest") == inputs.get("quest")
+    if expected in {"loot", "use", "equip", "train", "talk"}:
+        if action != expected:
+            return False
+        return all(key not in inputs or args.get(key) == inputs[key] for key in ("item", "target"))
+    return action == expected
+
+
 def decision(content: str) -> PlannerDecision:
     value = json.loads(content)
     if not isinstance(value, dict):
@@ -637,6 +669,7 @@ class QuestBaseline:
         self.rewards = self.tracker.rewards
         self.recent = self._recent_actions()
         self.described_skill: dict | None = None
+        self._objective_mismatches = 0
         quest_skills = QuestSkills(self.sightings)
         self.ignored_corpses = quest_skills.ignored_corpses
         implementations = {
@@ -776,6 +809,89 @@ class QuestBaseline:
         if self.rewards != before:
             self.tracker.record_rewards(self.rewards)
 
+    @staticmethod
+    def _completed_turn_in_objective(
+        snapshot: dict,
+        quest: int,
+        state,
+        observed,
+        *,
+        known_names: Mapping | None = None,
+        require_known: bool = False,
+    ) -> dict | None:
+        if not isinstance(observed, Mapping) or not isinstance(state, Mapping):
+            return None
+        targets = quest_summary(snapshot, observed, known_names=known_names)
+        has_requirements = bool(
+            targets.get("kill_targets")
+            or targets.get("item_targets")
+            or targets.get("gameobject_targets")
+        )
+        if has_requirements and not objective_requirements_satisfied(snapshot, state, observed):
+            return None
+        role = targets.get("speak_with_role")
+        names = [str(name).strip() for name in targets.get("speak_with") or [] if str(name).strip()]
+        if not names:
+            return None
+        if has_requirements:
+            if role != "turn_in":
+                return None
+        elif role not in {"objective", "turn_in"}:
+            return None
+
+        visible = []
+        for name in names:
+            unit = matching_visible(snapshot, name, alive=True)
+            if unit is not None:
+                visible.append((float(unit.get("distance", float("inf"))), name, unit))
+        if visible:
+            distance, target_name, _unit = min(visible, key=lambda row: (row[0], row[1].casefold()))
+            in_range = distance <= 4
+        else:
+            known_keys = (
+                {str(key).casefold() for key in known_names}
+                if isinstance(known_names, Mapping)
+                else set()
+            )
+            known = [name for name in names if name.casefold() in known_keys]
+            if require_known and not known:
+                return None
+            target_name = known[0] if known else names[0]
+            in_range = False
+        return {
+            "skill": "turn_in" if in_range else "goto",
+            "inputs": (
+                {"quest": quest, "target": target_name} if in_range else {"target": target_name}
+            ),
+            "quest": quest,
+        }
+
+    @staticmethod
+    def _is_completed_turn_in_priority(snapshot: dict, objective: Mapping | None) -> bool:
+        if not isinstance(objective, Mapping) or objective.get("skill") not in {
+            "goto",
+            "turn_in",
+        }:
+            return False
+        quest = objective.get("quest")
+        if type(quest) is not int:
+            return False
+        state = (snapshot.get("quest_log") or {}).get(quest)
+        observed = (snapshot.get("quests") or {}).get(quest)
+        if not isinstance(state, Mapping) or not isinstance(observed, Mapping):
+            return False
+        if not objective_requirements_satisfied(snapshot, state, observed):
+            return False
+        inputs = objective.get("inputs")
+        target = inputs.get("target") if isinstance(inputs, Mapping) else None
+        targets = quest_summary(snapshot, observed)
+        names = {
+            str(name).strip().casefold()
+            for name in targets.get("speak_with") or []
+            if str(name).strip()
+        }
+        return isinstance(target, str) and target.casefold() in names
+
     def _supplement(self, snapshot):
         seen, names = [], set()
         services, service_names = [], set()
@@ -907,8 +1023,26 @@ class QuestBaseline:
             if now - checked_at >= 300:
                 ignored_corpses.pop(key, None)
         ignored_corpse_keys = set(ignored_corpses)
-        # Incomplete gather/kill objectives take priority over returning to an NPC.
+        known_turn_ins = []
         for quest, state in snapshot["quest_log"].items():
+            objective = self._completed_turn_in_objective(
+                snapshot,
+                quest,
+                state,
+                snapshot["quests"].get(quest),
+                known_names=self.sightings,
+                require_known=True,
+            )
+            if objective is not None:
+                known_turn_ins.append(objective)
+        if known_turn_ins:
+            next_objective = min(
+                known_turn_ins, key=lambda objective: objective["skill"] != "turn_in"
+            )
+        # If no completed quest can be handed in nearby, pursue local objectives first.
+        for quest, state in snapshot["quest_log"].items():
+            if next_objective is not None:
+                break
             observed = snapshot["quests"].get(quest)
             if not isinstance(observed, Mapping) or not isinstance(state, Mapping):
                 continue
@@ -1138,41 +1272,16 @@ class QuestBaseline:
 
         if next_objective is None:
             for quest, state in snapshot["quest_log"].items():
-                observed = snapshot["quests"].get(quest)
-                if not isinstance(observed, Mapping) or not isinstance(state, Mapping):
-                    continue
-                targets = quest_summary(snapshot, observed, known_names=self.sightings)
-                has_requirements = bool(
-                    targets.get("kill_targets")
-                    or targets.get("item_targets")
-                    or targets.get("gameobject_targets")
+                objective = self._completed_turn_in_objective(
+                    snapshot,
+                    quest,
+                    state,
+                    snapshot["quests"].get(quest),
+                    known_names=self.sightings,
                 )
-                if has_requirements and not objective_requirements_satisfied(
-                    snapshot, state, observed
-                ):
-                    continue
-                role = targets.get("speak_with_role")
-                names = [str(name) for name in targets.get("speak_with") or [] if str(name).strip()]
-                if not names:
-                    continue
-                if has_requirements:
-                    if role != "turn_in":
-                        continue
-                elif role not in {"objective", "turn_in"}:
-                    continue
-                visible_npc = matching_visible(snapshot, names[0], alive=True)
-                in_range = (
-                    visible_npc is not None
-                    and float(visible_npc.get("distance", float("inf"))) <= 4
-                )
-                next_objective = {
-                    "skill": "turn_in" if in_range else "goto",
-                    "inputs": (
-                        {"quest": quest, "target": names[0]} if in_range else {"target": names[0]}
-                    ),
-                    "quest": quest,
-                }
-                break
+                if objective is not None:
+                    next_objective = objective
+                    break
         if next_objective is None:
             dialog_kind = dialog.get("kind")
             offered_id = dialog.get("quest_id")
@@ -1281,10 +1390,110 @@ class QuestBaseline:
         return self.library.latest(ref.name) if ref.revision == "latest" else self.library.card(ref)
 
     @staticmethod
-    def _quest_target_hint(snapshot, known_names=None) -> str | None:
-        for quest in snapshot["quest_log"]:
-            state = snapshot["quest_log"].get(quest) or {}
-            observed = snapshot["quests"].get(quest)
+    def _objective_decision(objective: Mapping) -> PlannerDecision:
+        return PlannerDecision(
+            "skill",
+            SkillRef(str(objective["skill"]), BUILTIN_SKILL_REVISION),
+            dict(objective.get("inputs") or {}),
+            reason=f"Follow derived objective for quest {objective.get('quest')}",
+        )
+
+    def _enforce_next_objective(
+        self, snapshot: dict, plan: PlannerDecision, objective: Mapping | None
+    ) -> tuple[PlannerDecision, str | None]:
+        if (
+            plan.kind != "skill"
+            or plan.skill is None
+            or not isinstance(objective, Mapping)
+            or plan.skill.name == "wait"
+        ):
+            self._objective_mismatches = 0
+            return plan, None
+        action = plan.skill.name
+        if _objective_matches(action, plan.inputs, objective):
+            self._objective_mismatches = 0
+            return plan, None
+        in_combat = bool((snapshot.get("character") or {}).get("in_combat"))
+        if action == "fight" and in_combat:
+            self._objective_mismatches = 0
+            return plan, None
+
+        objective_inputs = objective.get("inputs")
+        objective_inputs = objective_inputs if isinstance(objective_inputs, Mapping) else {}
+        if self._is_completed_turn_in_priority(snapshot, objective):
+            self._objective_mismatches = 0
+            return (
+                self._objective_decision(objective),
+                "an accepted quest is ready to turn in",
+            )
+        if (
+            objective.get("skill") == "accept"
+            and action == "read"
+            and plan.inputs.get("quest") == objective_inputs.get("quest")
+        ):
+            self._objective_mismatches = 0
+            return (
+                self._objective_decision(objective),
+                "the offered quest is already read",
+            )
+
+        progress_actions = {
+            "fight",
+            "goto",
+            "loot",
+            "read",
+            "scout",
+            "search",
+            "talk",
+            "turn_in",
+            "use",
+        }
+        if action not in progress_actions:
+            return plan, None
+        self._objective_mismatches += 1
+        if self._objective_mismatches >= 2:
+            self._objective_mismatches = 0
+            return (
+                self._objective_decision(objective),
+                "the previous actions did not advance the derived objective",
+            )
+        return plan, None
+
+    @staticmethod
+    def _quest_target_hint(snapshot, known_names=None, *, preferred_quest=None) -> str | None:
+        log = snapshot.get("quest_log") or {}
+        quests = snapshot.get("quests") or {}
+        order = {quest: index for index, quest in enumerate(log)}
+
+        def priority(quest: int) -> tuple[int, int]:
+            state = log.get(quest) or {}
+            observed = quests.get(quest)
+            if not isinstance(observed, Mapping):
+                return (4, order[quest])
+            known_turn_in = QuestBaseline._completed_turn_in_objective(
+                snapshot,
+                quest,
+                state,
+                observed,
+                known_names=known_names,
+                require_known=True,
+            )
+            if known_turn_in is not None:
+                return (0, order[quest])
+            summary = quest_summary(snapshot, observed, known_names=known_names)
+            has_requirements = bool(
+                summary.get("kill_targets")
+                or summary.get("item_targets")
+                or summary.get("gameobject_targets")
+            )
+            if has_requirements and not objective_requirements_satisfied(snapshot, state, observed):
+                return (1, order[quest])
+            return (2, order[quest])
+
+        quest_ids = [preferred_quest] if preferred_quest in log else sorted(log, key=priority)
+        for quest in quest_ids:
+            state = log.get(quest) or {}
+            observed = quests.get(quest)
             if not observed:
                 continue
             summary = quest_summary(snapshot, observed, known_names=known_names)
@@ -1521,6 +1730,32 @@ class QuestBaseline:
                     feedback = f"Invalid skill or inputs: {exc}"
                     self._audit("invalid_action", reason=str(exc), response=reply.content)
                     continue
+                snapshot = self.player.snapshot()
+                self.tracker.observe(snapshot)
+                next_objective = self._supplement(snapshot).get("next_objective")
+                original_action = ref.name
+                original_args = dict(args)
+                plan, override_reason = self._enforce_next_objective(snapshot, plan, next_objective)
+                if override_reason:
+                    assert plan.skill is not None
+                    try:
+                        card = self._skill_card(plan.skill)
+                        ref = card.ref
+                        args = self.library.validate_inputs(ref, plan.inputs)
+                    except (KeyError, ValueError) as exc:
+                        feedback = f"Invalid derived objective: {exc}"
+                        self._audit(
+                            "invalid_action",
+                            reason=str(exc),
+                            objective=next_objective,
+                        )
+                        continue
+                    self._audit(
+                        "objective_override",
+                        planned={"skill": original_action, "inputs": original_args},
+                        objective=next_objective,
+                        reason=override_reason,
+                    )
                 action = ref.name
                 step_id = f"{snapshot['journal_id'][:8]}-{index}-{action}"
                 current = self.store.load()
@@ -1728,8 +1963,13 @@ class QuestBaseline:
                                 f"scout toward unseen ground to find a quest giver"
                             )
                     hint_applied = True
+                preferred_quest = (
+                    next_objective.get("quest") if isinstance(next_objective, Mapping) else None
+                )
                 if not hint_applied and (
-                    target_hint := self._quest_target_hint(snapshot, self.sightings)
+                    target_hint := self._quest_target_hint(
+                        snapshot, self.sightings, preferred_quest=preferred_quest
+                    )
                 ):
                     if "is INCOMPLETE" in target_hint and action in {"goto", "talk", "turn_in"}:
                         feedback = f"{target_hint}; {feedback}"

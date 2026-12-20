@@ -1212,6 +1212,163 @@ def test_supplement_separates_offered_and_accepted_quests(tmp_path):
     }
 
 
+def test_completed_known_quest_turn_in_precedes_other_objectives(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {}
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    baseline._objective_mismatches = 0
+    quests = {
+        3901: {
+            "title": "Rattling the Rattlecages",
+            "objective_text": (
+                "Kill 12 Rattlecage Skeletons, and then return to Shadow Priest Sarvis "
+                "in Deathknell when you are done."
+            ),
+            "objectives": [{"creature_id": 1890, "kill_count": 12}],
+        },
+        6395: {
+            "title": "Marla's Last Wish",
+            "objective_text": (
+                "Bring Samuel Fipps' Remains to Marla's Grave, then return to Novice Elreth."
+            ),
+            "details": "Samuel Fipps roams at a ruined camp northeast of Deathknell.",
+            "objectives": [
+                {
+                    "creature_id": 0x8002B7AA,
+                    "kill_count": 1,
+                    "required_item_id": 0,
+                    "required_item_count": 0,
+                }
+            ],
+        },
+    }
+    sarvis = {
+        "guid": "0x10",
+        "name": "Shadow Priest Sarvis",
+        "type": "creature",
+        "distance": 2.0,
+        "alive": True,
+        "position": {"x": 1.0, "y": 1.0, "z": 0.0},
+    }
+    base = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "level": 3,
+            "xp": 0,
+            "next_level_xp": 1000,
+            "money": 0,
+        },
+        "nearby": [],
+        "quest_log": {
+            3901: {"complete": True, "counts": [12, 0, 0, 0]},
+            6395: {"complete": False, "counts": [0, 0, 0, 0]},
+        },
+        "quests": quests,
+        "creature_names": {1890: "Rattlecage Skeleton"},
+        "item_names": {},
+        "gameobject_names": {178090: "Marla's Grave"},
+        "equipment": [],
+        "inventory": [],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    ready = baseline._supplement({**base, "nearby": [sarvis]})
+    assert ready["next_objective"] == {
+        "skill": "turn_in",
+        "inputs": {"quest": 3901, "target": "Shadow Priest Sarvis"},
+        "quest": 3901,
+    }
+    hint = QuestBaseline._quest_target_hint({**base, "nearby": [sarvis]}, baseline.sightings)
+    assert "quest 3901 objectives are COMPLETE" in hint
+    assert "turn in to Shadow Priest Sarvis" in hint
+
+    baseline.sightings = {
+        "shadow priest sarvis": {"position": {"x": 10.0, "y": 0.0, "z": 0.0}, "map_id": 0}
+    }
+    returning = baseline._supplement(base)
+    assert returning["next_objective"] == {
+        "skill": "goto",
+        "inputs": {"target": "Shadow Priest Sarvis"},
+        "quest": 3901,
+    }
+    hint = QuestBaseline._quest_target_hint(base, baseline.sightings)
+    assert "quest 3901 objectives are COMPLETE" in hint
+    assert hint == QuestBaseline._quest_target_hint(base, baseline.sightings, preferred_quest=3901)
+
+    baseline.sightings = {}
+    unknown = baseline._supplement(base)
+    assert unknown["next_objective"]["quest"] == 6395
+    hint = QuestBaseline._quest_target_hint(base, baseline.sightings)
+    assert "quest 6395 is INCOMPLETE" in hint
+
+
+def test_objective_guard_overrides_stale_or_repeated_plans():
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline._objective_mismatches = 0
+    snapshot = {
+        "character": {"in_combat": False},
+        "quest_log": {3901: {"complete": True, "counts": [12, 0, 0, 0]}},
+        "quests": {
+            3901: {
+                "objective_text": (
+                    "Kill 12 Rattlecage Skeletons and return to Shadow Priest Sarvis."
+                ),
+                "objectives": [{"creature_id": 1890, "kill_count": 12}],
+            }
+        },
+    }
+    objective = {
+        "skill": "turn_in",
+        "inputs": {"quest": 3901, "target": "Shadow Priest Sarvis"},
+        "quest": 3901,
+    }
+    stale = PlannerDecision(
+        "skill",
+        SkillRef("scout", "10"),
+        {"heading": "NE", "yards": 30},
+        "find Rattlecage Skeletons",
+    )
+    overridden, reason = baseline._enforce_next_objective(snapshot, stale, objective)
+    assert overridden.skill == SkillRef("turn_in", "10")
+    assert overridden.inputs == objective["inputs"]
+    assert reason == "an accepted quest is ready to turn in"
+
+    incomplete = {
+        "skill": "goto",
+        "inputs": {"target": "Mindless Zombie"},
+        "quest": 364,
+    }
+    first, first_reason = baseline._enforce_next_objective(
+        {"character": {"in_combat": False}, "quest_log": {}, "quests": {}}, stale, incomplete
+    )
+    assert first is stale and first_reason is None
+    second, second_reason = baseline._enforce_next_objective(
+        {"character": {"in_combat": False}, "quest_log": {}, "quests": {}}, stale, incomplete
+    )
+    assert second.skill == SkillRef("goto", "10")
+    assert second.inputs == incomplete["inputs"]
+    assert "did not advance" in second_reason
+
+    read = PlannerDecision("skill", SkillRef("read", "10"), {"quest": 3098}, "read again")
+    accept = {"skill": "accept", "inputs": {"quest": 3098}, "quest": 3098}
+    accepted, accept_reason = baseline._enforce_next_objective(
+        {"character": {}, "quest_log": {}, "quests": {}}, read, accept
+    )
+    assert accepted.skill == SkillRef("accept", "10")
+    assert accepted.inputs == {"quest": 3098}
+    assert accept_reason == "the offered quest is already read"
+
+
 def test_item_quest_guides_source_creatures_loot_and_turn_in(tmp_path):
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline.sightings = {
