@@ -2439,6 +2439,17 @@ class QuestBaseline:
             reason=reason,
         )
 
+    def _derived_override_for(self, snapshot: Mapping, plan: PlannerDecision):
+        """Return a safe derived plan when a malformed planner action opposes current state."""
+        if plan.kind != "skill" or plan.skill is None:
+            return None, None
+        objective = self._supplement(dict(snapshot)).get("next_objective")
+        if not isinstance(objective, Mapping):
+            return None, None
+        if _objective_matches(plan.skill.name, plan.inputs, objective):
+            return None, None
+        return self._objective_decision(objective), objective
+
     @staticmethod
     def _combat_fight_target(snapshot: Mapping, requested: object) -> str | None:
         if "nearby" not in snapshot:
@@ -2977,14 +2988,40 @@ class QuestBaseline:
                     self.tracker.finish(plan.reason)
                     return
                 assert plan.kind == "skill" and plan.skill is not None
+                planned = {"skill": plan.skill.name, "inputs": dict(plan.inputs)}
                 try:
                     card, corrected = self._resolve_planner_skill(plan.skill)
                     ref = card.ref
                     args = self.library.validate_inputs(ref, plan.inputs)
                 except (KeyError, ValueError) as exc:
-                    feedback = f"Invalid skill or inputs: {exc}"
-                    self._audit("invalid_action", reason=str(exc), response=reply.content)
-                    continue
+                    fallback_snapshot = self.player.snapshot(radius=RADIUS)
+                    fallback, objective = self._derived_override_for(fallback_snapshot, plan)
+                    if fallback is None or fallback.skill is None:
+                        feedback = f"Invalid skill or inputs: {exc}"
+                        self._audit("invalid_action", reason=str(exc), response=reply.content)
+                        continue
+                    try:
+                        card, corrected = self._resolve_planner_skill(fallback.skill)
+                        ref = card.ref
+                        args = self.library.validate_inputs(ref, fallback.inputs)
+                    except (KeyError, ValueError) as derived_exc:
+                        feedback = f"Invalid skill or inputs: {exc}"
+                        self._audit(
+                            "invalid_action",
+                            reason=str(exc),
+                            response=reply.content,
+                            derived_objective_error=str(derived_exc),
+                        )
+                        continue
+                    self._audit(
+                        "objective_override",
+                        planned=planned,
+                        objective=objective,
+                        reason=(
+                            f"planner inputs were invalid ({exc}); follow the derived objective"
+                        ),
+                    )
+                    plan = fallback
                 if corrected:
                     self._audit(
                         "skill_revision_corrected",

@@ -123,6 +123,66 @@ def test_planner_skill_revision_falls_back_to_the_catalog_revision(tmp_path):
         baseline._resolve_planner_skill(SkillRef("missing", "15"))
 
 
+def test_invalid_planner_input_falls_back_to_the_derived_objective():
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline._supplement = lambda _snapshot: {
+        "next_objective": {
+            "skill": "goto",
+            "inputs": {"target": "Rot Hide Graverobber"},
+            "quest": 358,
+        }
+    }
+    malformed = decision(
+        '{"skill":{"name":"turn_in","revision":"1.0"},'
+        '"inputs":{"quest_id":358},"reason":"finish the quest"}'
+    )
+    fallback, objective = baseline._derived_override_for({}, malformed)
+    assert fallback is not None and fallback.skill is not None
+    assert fallback.skill == SkillRef("goto", BUILTIN_SKILL_REVISION)
+    assert fallback.inputs == {"target": "Rot Hide Graverobber"}
+    assert objective["quest"] == 358
+
+    aligned = decision(
+        '{"skill":{"name":"goto","revision":"15"},'
+        '"inputs":{"target":"Rot Hide Graverobber"},"reason":"go"}'
+    )
+    assert baseline._derived_override_for({}, aligned) == (None, None)
+
+
+def test_quest_summary_parses_bring_target_after_paragraph_markup():
+    quest = {
+        "title": "Graverobbers",
+        "objective_text": (
+            "Kill Rot Hide Graverobbers and Rot Hide Mongrels.  "
+            "$B$BBring 8 Embalming Ichors to Magistrate Sevren in Brill."
+        ),
+        "objectives": [
+            {
+                "creature_id": 1941,
+                "kill_count": 8,
+                "required_item_id": 2834,
+                "required_item_count": 8,
+            },
+            {"creature_id": 1675, "kill_count": 5},
+        ],
+    }
+    snapshot = {
+        "character": {"position": {"x": 2265, "y": 251, "z": 41}},
+        "nearby": [],
+        "creature_names": {1941: "Rot Hide Graverobber", 1675: "Rot Hide Mongrel"},
+        "item_names": {2834: "Embalming Ichor"},
+        "inventory": [],
+        "quest_log": {358: {"complete": False, "failed": False, "counts": [0, 0, 0, 0]}},
+        "quests": {358: quest},
+    }
+
+    summary = quest_summary(snapshot, quest)
+    assert summary["speak_with"] == ["Magistrate Sevren"]
+    assert summary["speak_with_role"] == "turn_in"
+    blocked = return_npc_guard(snapshot, "Magistrate Sevren")
+    assert blocked is not None and "return NPC" in blocked
+
+
 def test_trial_metrics_survive_a_process_restart(tmp_path):
     first = TrialTracker(tmp_path)
     assert first.begin() == 1

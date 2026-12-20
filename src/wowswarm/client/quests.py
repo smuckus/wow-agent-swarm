@@ -89,6 +89,11 @@ _IN_LOCATION = re.compile(r"\b(?i:in|at|near)\s+([A-Z][A-Za-z'\" .-]+?)" + _LOCA
 _NESTED_LOCATION = re.compile(r"\s(?i:in|at|near)\s+[A-Z]")
 
 
+def _normalize_quest_text(value: object) -> str:
+    text = str(value or "").replace("$B", " ").replace("$b", " ")
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def quest_target_summary(
     info: dict,
     creature_names: Mapping[int, str] | None = None,
@@ -96,13 +101,15 @@ def quest_target_summary(
     gameobject_names: Mapping[int, str] | None = None,
 ) -> dict:
     """Extract actionable targets only from quest data this client received."""
-    text = str(info.get("objective_text", ""))
-    details = str(info.get("details", "") or "")
+    text = _normalize_quest_text(info.get("objective_text", ""))
+    details = _normalize_quest_text(info.get("details", ""))
     names = creature_names or {}
     item_labels = item_names or {}
     object_labels = gameobject_names or {}
     objective_lines = [
-        str(line).strip() for line in info.get("objective_texts", []) if str(line).strip()
+        normalized
+        for line in info.get("objective_texts", [])
+        if (normalized := _normalize_quest_text(line))
     ]
     text_parts = [part for part in [text, *objective_lines] if part]
     location_parts = [part for part in [text, details, *objective_lines] if part]
