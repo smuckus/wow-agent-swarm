@@ -80,7 +80,8 @@ Play like a careful, self-directed player:
   useful quests, pursue objectives from the quest text and observations, loot
   required items, then turn completed quests in to the named turn-in NPC. Only
   quests in quests_and_directions (accepted=true) are yours; offered_quest is not
-  accepted until accept succeeds.
+  accepted until accept succeeds. Never claim to have, complete, or turn in a
+  quest that is not accepted in quests_and_directions.
 - quest_log and quests_and_directions are authoritative. Ignore cached quest details
   from earlier actions when accepted=false. If an accepted quest is complete and its
   return NPC is visible or remembered, finish that turn-in before collecting more
@@ -116,10 +117,12 @@ JSON object per turn:
   {"action":"finish","reason":"..."}
 
 Action rules:
-- visible_questgivers comes from the server's questgiver status. yellow_exclamation
-  means a new quest, gray_question_mark/incomplete means an accepted quest is unfinished
-  (never ready to turn in), and blue/yellow question marks mean a turn-in or reward.
-  status=none means that NPC currently has no quest for you.
+- visible_questgivers comes from the server's questgiver status and omits NPCs with no
+  quest for you. yellow_exclamation means a new quest, gray_question_mark/incomplete
+  means an accepted quest is unfinished (never ready to turn in), and blue/yellow
+  question marks mean a turn-in or reward. visible_services lists vendors, trainers,
+  innkeepers, flightmasters and repairers; a service NPC is not a quest giver unless
+  it also appears in visible_questgivers.
 - Prefer visible_questgivers whose marker is a yellow exclamation or question mark;
   check their status again after accepting or completing a quest.
 - talk only opens a dialog; it never turns in a quest.
@@ -139,6 +142,10 @@ Action rules:
   the carried quest item nearby.
 - If task_observations.next_objective is present, immediately use its skill and copy
   its exact inputs; it is derived from the current accepted quest state and counts.
+  When next_objective includes a reason, use that reason instead of inventing a quest
+  or turn-in explanation for a repair, travel, or exploration objective.
+- reward_confirmations, when present, only tracks already-earned rewards for a
+  reward-count goal; it never makes a quest active.
 - Never accept a quest already in quest_log.
 - An NPC who offers no useful quest is not progress; scout toward unseen ground
   to find a new quest giver instead of revisiting the same town NPCs.
@@ -155,6 +162,18 @@ Action rules:
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
 BUILTIN_SKILL_REVISION = "15"
 QUEST_AREA_TRAVEL_YARDS = 120.0
+RECENT_STEP_MEMORY = 32
+ACTIVE_QUESTGIVER_STATUSES = frozenset(
+    {"available", "incomplete", "reward_rep", "reward_old", "reward2", "chat"}
+)
+REPAIR_QUALITY_FACTORS = {
+    "poor": 0.6,
+    "normal": 0.8,
+    "uncommon": 1.0,
+    "rare": 1.25,
+    "epic": 2.5,
+    "legendary": 3.0,
+}
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -504,6 +523,14 @@ def _objective_matches(action: str, args: Mapping, objective: Mapping | None) ->
         if action == "scout":
             return args.get("heading") == inputs.get("heading")
         return action == "search"
+    if expected == "travel":
+        return (
+            action == "travel"
+            and str(args.get("destination") or "").strip().casefold()
+            == str(inputs.get("destination") or "").strip().casefold()
+        )
+    if expected == "repair":
+        return action == "repair" and target == expected_target
     if expected in {"turn_in", "accept", "read"}:
         return action == expected and args.get("quest") == inputs.get("quest")
     if expected in {"loot", "use", "equip", "train", "talk"}:
@@ -820,16 +847,17 @@ class QuestBaseline:
                 args = record.get("args")
                 if isinstance(args, dict):
                     args = {key: value for key, value in args.items() if key != "_step"}
-                recent.append(
-                    {
-                        "action": record["action"],
-                        "revision": record.get("revision"),
-                        "args": args,
-                        "result": record["result"],
-                        "position": record["position"],
-                    }
-                )
-        return recent[-7:]
+                entry = {
+                    "action": record["action"],
+                    "revision": record.get("revision"),
+                    "args": args,
+                    "result": record["result"],
+                    "position": record["position"],
+                }
+                if "money" in record:
+                    entry["money"] = record["money"]
+                recent.append(entry)
+        return recent[-RECENT_STEP_MEMORY:]
 
     def _bind(self, action, function):
         def factory(_inputs):
@@ -1266,13 +1294,43 @@ class QuestBaseline:
                 return True
         return False
 
-    def _repair_recently_incomplete(self) -> bool:
-        recent = tuple(getattr(self, "recent", ()) or ())[-3:]
-        for entry in reversed(recent):
+    @staticmethod
+    def _repair_cost_floor(snapshot: Mapping) -> int | None:
+        """Conservative copper estimate for the cheapest damaged item.
+
+        The 1.12 durability-cost table always multiplies missing durability by at
+        least ``max(1, item_level // 6)`` and by a quality factor of at least 0.6.
+        Rounding down keeps this an affordability floor rather than a price quote.
+        """
+        estimates = []
+        for item in snapshot.get("equipment", ()) or ():
+            if not isinstance(item, Mapping):
+                continue
+            maximum = int(item.get("max_durability") or 0)
+            current = int(item.get("durability") or 0)
+            if maximum <= 0 or current >= maximum:
+                continue
+            level = int(item.get("item_level") or 0)
+            quality = str(item.get("quality") or "").strip().casefold()
+            factor = REPAIR_QUALITY_FACTORS.get(quality)
+            if level <= 0 or factor is None:
+                continue
+            multiplier = max(1, level // 6)
+            estimates.append(max(1, int((maximum - current) * factor * multiplier)))
+        return min(estimates) if estimates else None
+
+    def _repair_recently_incomplete(self, snapshot: Mapping | None = None) -> bool:
+        recent = tuple(getattr(self, "recent", ()) or ())
+        current_money = None
+        if isinstance(snapshot, Mapping):
+            money = (snapshot.get("character") or {}).get("money")
+            if isinstance(money, (int, float)) and not isinstance(money, bool):
+                current_money = float(money)
+        for position, entry in enumerate(reversed(recent)):
             if not isinstance(entry, Mapping) or entry.get("action") != "repair":
                 continue
             result = str(entry.get("result") or "").casefold()
-            return any(
+            failed = any(
                 marker in result
                 for marker in (
                     "no_repair_update",
@@ -1281,14 +1339,31 @@ class QuestBaseline:
                     "still damaged",
                 )
             )
+            if not failed:
+                return False
+            failed_money = entry.get("money")
+            if (
+                current_money is None
+                or not isinstance(failed_money, (int, float))
+                or isinstance(failed_money, bool)
+            ):
+                return position < 3
+            # An unaffordable repair should wait for a material income increase
+            # instead of sending the character back after a few unrelated steps.
+            retry_money = float(failed_money) + max(10.0, float(failed_money) * 0.5)
+            return current_money < retry_money
         return False
 
     def _repair_objective(self, snapshot: Mapping) -> dict | None:
-        if self._repair_recently_incomplete() or not self._needs_equipment_repair(snapshot):
+        if self._repair_recently_incomplete(snapshot) or not self._needs_equipment_repair(snapshot):
             return None
         money = (snapshot.get("character") or {}).get("money")
-        if isinstance(money, (int, float)) and not isinstance(money, bool) and money <= 0:
-            return None
+        if isinstance(money, (int, float)) and not isinstance(money, bool):
+            if money <= 0:
+                return None
+            cost_floor = self._repair_cost_floor(snapshot)
+            if cost_floor is not None and money < cost_floor:
+                return None
         nearby_vendors = [
             unit
             for unit in snapshot.get("nearby", ())
@@ -1301,7 +1376,11 @@ class QuestBaseline:
         ]
         if nearby_vendors:
             vendor = min(nearby_vendors, key=lambda unit: float(unit.get("distance", float("inf"))))
-            return {"skill": "repair", "inputs": {"target": vendor["name"]}}
+            return {
+                "skill": "repair",
+                "inputs": {"target": vendor["name"]},
+                "reason": f"equipment is damaged; repair it with {vendor['name']}",
+            }
 
         character = snapshot.get("character") or {}
         map_id = character.get("map_id")
@@ -1324,7 +1403,11 @@ class QuestBaseline:
             )
         known_vendors.sort(key=lambda row: (row[0], row[1].casefold()))
         if known_vendors and known_vendors[0][0] <= 150.0:
-            return {"skill": "goto", "inputs": {"target": known_vendors[0][1]}}
+            return {
+                "skill": "goto",
+                "inputs": {"target": known_vendors[0][1]},
+                "reason": f"equipment is damaged; travel to repair vendor {known_vendors[0][1]}",
+            }
 
         current_locations = self._character_locations(snapshot)
         quest_log = snapshot.get("quest_log") or {}
@@ -1349,14 +1432,26 @@ class QuestBaseline:
             if self._travel_recently_failed(hub):
                 continue
             if self._can_travel_to(hub):
-                return {"skill": "travel", "inputs": {"destination": hub}}
+                return {
+                    "skill": "travel",
+                    "inputs": {"destination": hub},
+                    "reason": f"equipment is damaged; travel to {hub} for repairs",
+                }
         if known_vendors:
-            return {"skill": "goto", "inputs": {"target": known_vendors[0][1]}}
+            return {
+                "skill": "goto",
+                "inputs": {"target": known_vendors[0][1]},
+                "reason": f"equipment is damaged; travel to repair vendor {known_vendors[0][1]}",
+            }
         fallback = self._fallback_hub_sighting(snapshot, exclude=return_names)
         if fallback is not None:
             distance = self._sighting_distance(snapshot, fallback)
             if distance is None or distance > 15.0:
-                return {"skill": "goto", "inputs": {"target": fallback, "waypoint": True}}
+                return {
+                    "skill": "goto",
+                    "inputs": {"target": fallback, "waypoint": True},
+                    "reason": "equipment is damaged; travel toward a repair vendor",
+                }
         return None
 
     def _supplement(self, snapshot):
@@ -1378,13 +1473,18 @@ class QuestBaseline:
             name = unit.get("name")
             if unit["type"] != "creature" or not name:
                 continue
-            if unit.get("is_questgiver") and name.casefold() not in questgiver_names:
+            quest_status = unit.get("quest_status")
+            if (
+                unit.get("is_questgiver")
+                and quest_status in ACTIVE_QUESTGIVER_STATUSES
+                and name.casefold() not in questgiver_names
+            ):
                 questgiver_names.add(name.casefold())
                 questgivers.append(
                     {
                         "name": name,
                         "distance": unit["distance"],
-                        "status": unit.get("quest_status", "unknown"),
+                        "status": quest_status,
                         "marker": unit.get("quest_marker", "unknown"),
                     }
                 )
@@ -1953,7 +2053,6 @@ class QuestBaseline:
                     "money": character.get("money"),
                 },
                 "next_objective": next_objective,
-                "reward_confirmations": list(self.rewards.values()),
                 "quests_and_directions": active_quests[:4],
                 "current_dialog": display_dialog,
                 "dialog_quest_choices": dialog_quest_choices,
@@ -1969,6 +2068,8 @@ class QuestBaseline:
                 "previously_seen_names": sorted(self.sightings)[-48:],
             }
         )
+        if self.required_rewards is not None:
+            payload["reward_confirmations"] = list(self.rewards.values())
         if offered_quest is not None:
             payload["offered_quest"] = offered_quest
         return payload
@@ -1999,11 +2100,19 @@ class QuestBaseline:
 
     @staticmethod
     def _objective_decision(objective: Mapping) -> PlannerDecision:
+        reason = objective.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            quest = objective.get("quest")
+            reason = (
+                f"Follow derived objective for quest {quest}"
+                if quest is not None
+                else "Follow derived objective"
+            )
         return PlannerDecision(
             "skill",
             SkillRef(str(objective["skill"]), BUILTIN_SKILL_REVISION),
             dict(objective.get("inputs") or {}),
-            reason=f"Follow derived objective for quest {objective.get('quest')}",
+            reason=reason,
         )
 
     @staticmethod
@@ -2052,6 +2161,62 @@ class QuestBaseline:
             return best["name"].strip()
         return None
 
+    def _objective_target_related(self, snapshot: Mapping, target: str, objective: Mapping) -> bool:
+        """Whether a navigation target belongs to active work or a useful NPC."""
+        key = str(target or "").strip().casefold()
+        if not key:
+            return True
+        inputs = objective.get("inputs")
+        inputs = inputs if isinstance(inputs, Mapping) else {}
+        if key == str(inputs.get("target") or "").strip().casefold():
+            return True
+        for unit in snapshot.get("nearby", ()) or ():
+            if not isinstance(unit, Mapping) or not unit.get("alive", True):
+                continue
+            if str(unit.get("name") or "").strip().casefold() != key:
+                continue
+            if unit.get("is_trainer"):
+                return True
+            if unit.get("is_questgiver") and unit.get("quest_status") == "available":
+                return True
+
+        quest_log = snapshot.get("quest_log") or {}
+        quests = snapshot.get("quests") or {}
+        known = getattr(self, "sightings", None)
+        related = set()
+        for quest_id in quest_log:
+            observed = quests.get(quest_id)
+            if not isinstance(observed, Mapping):
+                continue
+            summary = quest_summary(snapshot, observed, known_names=known)
+            for group in ("kill_targets", "item_targets", "gameobject_targets"):
+                for row in summary.get(group) or ():
+                    if not isinstance(row, Mapping):
+                        continue
+                    for field_name in ("name", "text_name"):
+                        value = row.get(field_name)
+                        if isinstance(value, str) and value.strip():
+                            related.add(value.strip().casefold())
+            for group in ("speak_with",):
+                for value in summary.get(group) or ():
+                    if isinstance(value, str) and value.strip():
+                        related.add(value.strip().casefold())
+            for row in summary.get("item_targets") or ():
+                if not isinstance(row, Mapping):
+                    continue
+                item_name = row.get("name") or row.get("text_name")
+                if not isinstance(item_name, str) or not item_name.strip():
+                    continue
+                for source in likely_source_creatures(
+                    snapshot, item_name, observed=observed, known_names=known
+                ):
+                    related.add(source.casefold())
+                for container in likely_source_gameobjects(
+                    snapshot, item_name, observed, known_names=known
+                ):
+                    related.add(container.casefold())
+        return key in related
+
     def _enforce_next_objective(
         self, snapshot: dict, plan: PlannerDecision, objective: Mapping | None
     ) -> tuple[PlannerDecision, str | None]:
@@ -2092,7 +2257,7 @@ class QuestBaseline:
                 self._objective_decision(objective),
                 "health is low; resting before combat",
             )
-        if objective.get("skill") == "travel" and action != "travel":
+        if objective.get("skill") == "travel":
             self._objective_mismatches = 0
             return (
                 self._objective_decision(objective),
@@ -2126,6 +2291,19 @@ class QuestBaseline:
             return (
                 self._objective_decision(objective),
                 "the offered quest is already read",
+            )
+        navigation_target = (
+            plan.inputs.get("destination") if action == "travel" else plan.inputs.get("target")
+        )
+        if (
+            action in {"goto", "talk", "travel"}
+            and isinstance(navigation_target, str)
+            and not self._objective_target_related(snapshot, navigation_target, objective)
+        ):
+            self._objective_mismatches = 0
+            return (
+                self._objective_decision(objective),
+                "the planned target is not part of the current derived objective",
             )
 
         progress_actions = {
@@ -2694,6 +2872,7 @@ class QuestBaseline:
                     "args": args,
                     "result": feedback,
                     "position": [round(p["x"]), round(p["y"])] if p else None,
+                    "money": latest.get("money"),
                 }
                 self.recent.append(recent)
                 self._audit("step", **recent)

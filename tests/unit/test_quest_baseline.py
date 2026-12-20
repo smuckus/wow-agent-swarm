@@ -2312,6 +2312,113 @@ def test_objective_guard_overrides_stale_or_repeated_plans():
     assert accept_reason == "the offered quest is already read"
 
 
+def test_objective_guard_rejects_unrelated_navigation_targets():
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline._objective_mismatches = 0
+    baseline.sightings = {}
+    snapshot = {
+        "character": {"in_combat": False},
+        "quest_log": {404: {"complete": False, "counts": [0, 0, 0, 0]}},
+        "quests": {
+            404: {
+                "title": "A Putrid Task",
+                "objective_text": "Bring 7 Putrid Claws to Deathguard Dillinger in Brill.",
+                "details": "Beat back the rotting dead and ravaged corpses west of Brill.",
+                "objectives": [
+                    {
+                        "creature_id": 0,
+                        "kill_count": 0,
+                        "required_item_id": 2855,
+                        "required_item_count": 7,
+                    }
+                ],
+            }
+        },
+        "creature_names": {1525: "Rotting Dead", 1526: "Ravaged Corpse"},
+        "item_names": {2855: "Putrid Claw"},
+        "gameobject_names": {},
+        "inventory": [],
+        "nearby": [
+            {
+                "guid": "0x10",
+                "name": "Eliza Callen",
+                "type": "creature",
+                "alive": True,
+                "can_repair": True,
+                "is_questgiver": False,
+                "quest_status": "none",
+            },
+            {
+                "guid": "0x11",
+                "name": "Apothecary Johaan",
+                "type": "creature",
+                "alive": True,
+                "is_questgiver": True,
+                "quest_status": "available",
+            },
+            {
+                "guid": "0x12",
+                "name": "Caretaker Caice",
+                "type": "creature",
+                "alive": True,
+                "is_trainer": True,
+                "is_questgiver": False,
+                "quest_status": "none",
+            },
+        ],
+    }
+    objective = {
+        "skill": "goto",
+        "inputs": {"target": "Ravaged Corpse"},
+        "quest": 404,
+        "remaining": 7,
+        "item": "Putrid Claw",
+    }
+    invented = PlannerDecision(
+        "skill",
+        SkillRef("goto", BUILTIN_SKILL_REVISION),
+        {"target": "Eliza Callen"},
+        "turn in the completed quest",
+    )
+    overridden, reason = baseline._enforce_next_objective(snapshot, invented, objective)
+    assert overridden.skill == SkillRef("goto", BUILTIN_SKILL_REVISION)
+    assert overridden.inputs == {"target": "Ravaged Corpse"}
+    assert reason == "the planned target is not part of the current derived objective"
+
+    wrong_trip = PlannerDecision(
+        "skill",
+        SkillRef("travel", BUILTIN_SKILL_REVISION),
+        {"destination": "Brill"},
+        "turn in the completed quest",
+    )
+    redirected, redirected_reason = baseline._enforce_next_objective(
+        snapshot, wrong_trip, objective
+    )
+    assert redirected.skill == SkillRef("goto", BUILTIN_SKILL_REVISION)
+    assert redirected.inputs == {"target": "Ravaged Corpse"}
+    assert redirected_reason == "the planned target is not part of the current derived objective"
+
+    other_source = PlannerDecision(
+        "skill",
+        SkillRef("goto", BUILTIN_SKILL_REVISION),
+        {"target": "Rotting Dead"},
+        "try another likely Putrid Claw source",
+    )
+    assert baseline._enforce_next_objective(snapshot, other_source, objective) == (
+        other_source,
+        None,
+    )
+    for target in ("Apothecary Johaan", "Caretaker Caice"):
+        choice = PlannerDecision(
+            "skill",
+            SkillRef("goto", BUILTIN_SKILL_REVISION),
+            {"target": target},
+            "talk to a useful NPC",
+        )
+        baseline._objective_mismatches = 0
+        assert baseline._enforce_next_objective(snapshot, choice, objective) == (choice, None)
+
+
 def test_in_combat_fight_retargets_a_gameobject_to_the_living_attacker():
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline._objective_mismatches = 0
@@ -2435,6 +2542,18 @@ def test_travel_objective_overrides_local_goto_without_waiting_for_a_second_mism
     assert overridden.skill == SkillRef("travel", BUILTIN_SKILL_REVISION)
     assert overridden.inputs == {"destination": "Solliden Farmstead"}
     assert reason == "use area travel to reach the derived quest destination"
+
+    wrong_town = PlannerDecision(
+        "skill",
+        SkillRef("travel", BUILTIN_SKILL_REVISION),
+        {"destination": "Brill"},
+        "travel to Brill first",
+    )
+    redirected, redirected_reason = baseline._enforce_next_objective(
+        {"character": {"in_combat": False}}, wrong_town, objective
+    )
+    assert redirected.inputs == {"destination": "Solliden Farmstead"}
+    assert redirected_reason == "use area travel to reach the derived quest destination"
 
     fight = PlannerDecision(
         "skill",
@@ -3236,6 +3355,7 @@ def test_broken_equipment_routes_to_a_repair_vendor_before_questing(tmp_path):
     assert away["next_objective"] == {
         "skill": "travel",
         "inputs": {"destination": "Brill"},
+        "reason": "equipment is damaged; travel to Brill for repairs",
     }
 
     brill_snapshot = {
@@ -3250,6 +3370,7 @@ def test_broken_equipment_routes_to_a_repair_vendor_before_questing(tmp_path):
     assert in_brill["next_objective"] == {
         "skill": "goto",
         "inputs": {"target": "Abe Winters"},
+        "reason": "equipment is damaged; travel to repair vendor Abe Winters",
     }
 
     vendor = {
@@ -3265,6 +3386,7 @@ def test_broken_equipment_routes_to_a_repair_vendor_before_questing(tmp_path):
     assert at_vendor["next_objective"] == {
         "skill": "repair",
         "inputs": {"target": "Abe Winters"},
+        "reason": "equipment is damaged; repair it with Abe Winters",
     }
 
     baseline.recent = [
@@ -3276,6 +3398,222 @@ def test_broken_equipment_routes_to_a_repair_vendor_before_questing(tmp_path):
     ]
     after_attempt = baseline._supplement({**brill_snapshot, "nearby": [vendor]})
     assert after_attempt["next_objective"]["skill"] != "repair"
+
+
+def test_repair_objective_waits_for_affordable_copper_and_material_income(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {}
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(
+        events=lambda _kinds: [], plan_travel=lambda _dest: {"result": "routes"}
+    )
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    baseline._objective_mismatches = 0
+    vendor = {
+        "guid": "0x20",
+        "name": "Eliza Callen",
+        "type": "creature",
+        "distance": 4.0,
+        "alive": True,
+        "can_repair": True,
+        "is_questgiver": False,
+        "quest_status": "none",
+    }
+    quest = {
+        "quest_level": 6,
+        "title": "A Putrid Task",
+        "objective_text": "Bring 7 Putrid Claws to Deathguard Dillinger in Brill.",
+        "details": "Beat back the rotting dead and ravaged corpses west of Brill.",
+        "objectives": [
+            {
+                "creature_id": 0,
+                "kill_count": 0,
+                "required_item_id": 2855,
+                "required_item_count": 7,
+            }
+        ],
+    }
+    snapshot = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "location": {"zone": "Tirisfal Glades", "subzone": "Brill"},
+            "level": 6,
+            "xp": 292,
+            "next_level_xp": 3600,
+            "money": 6,
+            "health": 100,
+            "max_health": 137,
+            "in_combat": False,
+        },
+        "nearby": [vendor],
+        "quest_log": {404: {"complete": False, "counts": [3, 0, 0, 0]}},
+        "quests": {404: quest},
+        "creature_names": {1525: "Rotting Dead", 1526: "Ravaged Corpse"},
+        "item_names": {2855: "Putrid Claw"},
+        "gameobject_names": {},
+        "equipment": [
+            {
+                "slot_name": "main_hand",
+                "guid": "0x100",
+                "entry": 35,
+                "max_durability": 25,
+                "durability": 1,
+                "item_level": 2,
+                "quality": "normal",
+            },
+            {
+                "slot_name": "chest",
+                "guid": "0x101",
+                "entry": 6140,
+                "max_durability": 35,
+                "durability": 0,
+                "broken": True,
+                "item_level": 1,
+                "quality": "poor",
+            },
+        ],
+        "inventory": [{"guid": "0x200", "entry": 2855, "name": "Putrid Claw", "count": 3}],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    poor = baseline._supplement(snapshot)
+    assert poor["next_objective"]["skill"] == "goto"
+    assert poor["next_objective"]["quest"] == 404
+    assert "reason" not in poor["next_objective"]
+
+    affordable = baseline._supplement(
+        {**snapshot, "character": {**snapshot["character"], "money": 25}}
+    )
+    assert affordable["next_objective"] == {
+        "skill": "repair",
+        "inputs": {"target": "Eliza Callen"},
+        "reason": "equipment is damaged; repair it with Eliza Callen",
+    }
+
+    cheap_damage = {
+        **snapshot,
+        "equipment": [
+            {
+                "slot_name": "main_hand",
+                "guid": "0x100",
+                "entry": 35,
+                "max_durability": 4,
+                "durability": 1,
+                "item_level": 1,
+                "quality": "poor",
+            }
+        ],
+    }
+    baseline.recent = [
+        {"action": "repair", "result": "no_repair_update", "money": 6},
+        *[{"action": "goto", "result": "moved", "money": 6} for _ in range(8)],
+    ]
+    waiting = baseline._supplement(
+        {**cheap_damage, "character": {**cheap_damage["character"], "money": 15}}
+    )
+    assert waiting["next_objective"]["skill"] == "goto"
+    assert waiting["next_objective"]["quest"] == 404
+    retried = baseline._supplement(
+        {**cheap_damage, "character": {**cheap_damage["character"], "money": 16}}
+    )
+    assert retried["next_objective"]["skill"] == "repair"
+
+
+def test_planner_omits_inactive_questgivers_and_historical_rewards(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {}
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {3901: {"quest": 3901, "xp": 250}}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    baseline._objective_mismatches = 0
+    snapshot = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "location": {"zone": "Tirisfal Glades", "subzone": "Brill"},
+            "level": 6,
+            "xp": 292,
+            "next_level_xp": 3600,
+            "money": 6,
+            "health": 137,
+            "max_health": 137,
+            "in_combat": False,
+        },
+        "nearby": [
+            {
+                "guid": "0x10",
+                "name": "Eliza Callen",
+                "type": "creature",
+                "distance": 5.0,
+                "alive": True,
+                "can_repair": True,
+                "is_vendor": True,
+                "is_questgiver": False,
+                "quest_status": "none",
+            },
+            {
+                "guid": "0x11",
+                "name": "Carolai Anise",
+                "type": "creature",
+                "distance": 10.0,
+                "alive": True,
+                "is_questgiver": True,
+                "quest_status": "none",
+                "quest_marker": "none",
+            },
+            {
+                "guid": "0x12",
+                "name": "Deathguard Dillinger",
+                "type": "creature",
+                "distance": 15.0,
+                "alive": True,
+                "is_questgiver": True,
+                "quest_status": "incomplete",
+                "quest_marker": "gray_question_mark",
+            },
+            {
+                "guid": "0x13",
+                "name": "Apothecary Johaan",
+                "type": "creature",
+                "distance": 20.0,
+                "alive": True,
+                "is_questgiver": True,
+                "quest_status": "available",
+                "quest_marker": "yellow_exclamation",
+            },
+        ],
+        "quest_log": {},
+        "quests": {},
+        "equipment": [],
+        "inventory": [],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    supplement = baseline._supplement(snapshot)
+    assert [row["name"] for row in supplement["visible_questgivers"]] == [
+        "Deathguard Dillinger",
+        "Apothecary Johaan",
+    ]
+    assert "reward_confirmations" not in supplement
+
+    baseline.required_rewards = 1
+    reward_goal = baseline._supplement(snapshot)
+    assert reward_goal["reward_confirmations"] == [{"quest": 3901, "xp": 250}]
 
 
 def test_no_active_quest_targets_nearest_available_questgiver(tmp_path):
