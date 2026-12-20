@@ -1062,9 +1062,9 @@ class HeadlessClient(
         """
         assert self.conn is not None and self.guid is not None
         self._pending_queries.discard(("player", self.guid))
-        self.conn.send(packets.CMSG_NAME_QUERY, packets.guid_body(self.guid))
-        await self.conn.drain()
-        await self._wait_for(
+        await self._request(
+            packets.CMSG_NAME_QUERY,
+            packets.guid_body(self.guid),
             lambda p: p.name == "SMSG_NAME_QUERY_RESPONSE" and p.message.guid == self.guid,
             timeout,
         )
@@ -1663,17 +1663,18 @@ class HeadlessClient(
         )
         self._sync_area_triggers()
         self.position = at(0.0)
-        self.conn.send(packets.MSG_MOVE_START_FORWARD, self._movement(packets.MOVEFLAG_FORWARD))
-        await self.conn.drain()
-        self._sync_area_triggers()
-
         began = time.monotonic()
         progress = {"distance": 0.0, "time": began, "speed": self.run_speed}
         try:
+            self.conn.send(packets.MSG_MOVE_START_FORWARD, self._movement(packets.MOVEFLAG_FORWARD))
+            await self.conn.drain()
+            self._sync_area_triggers()
+            began = time.monotonic()
+            progress["time"] = began
             return await self._run_route(legs, total, at, began, progress)
         except asyncio.CancelledError:
             # A cancelled caller must not leave the character running on the server.
-            if not self.closed.is_set():
+            if not self.closed.is_set() and self._movement_flags & packets.MOVEFLAG_FORWARD:
                 now = time.monotonic()
                 distance = min(
                     total,

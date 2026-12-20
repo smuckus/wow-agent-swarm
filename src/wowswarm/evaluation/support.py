@@ -41,10 +41,11 @@ class MeteredBackend:
         self.total_tokens = 0
         self.tokens_reported_calls = 0
 
-    async def complete(self, messages: list[dict]) -> ModelReply:
+    async def complete(self, messages: list[dict], *, max_tokens: int | None = None) -> ModelReply:
         started = time.monotonic()
         try:
-            reply = await self.backend.complete(messages)
+            options = {} if max_tokens is None else {"max_tokens": max_tokens}
+            reply = await self.backend.complete(messages, **options)
         except InferenceUnavailable as exc:
             # Bounded evaluations record a failed trial instead of waiting in
             # an unbounded outage-retry loop.

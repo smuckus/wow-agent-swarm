@@ -548,6 +548,37 @@ def test_forced_speed_change_while_running_keeps_movement_continuous(monkeypatch
     asyncio.run(scenario())
 
 
+def test_move_to_cancelled_during_initial_drain_sends_stop():
+    async def scenario():
+        client = client_with_unit()
+        client.map_id = 0
+        draining = asyncio.Event()
+        sent = []
+
+        class Connection:
+            def send(self, opcode, body):
+                sent.append((opcode, body))
+
+            async def drain(self):
+                draining.set()
+                await asyncio.Future()
+
+        client.conn = Connection()
+        moving = asyncio.create_task(client.move_to(10, 0, 0, pathfind=False))
+        await asyncio.wait_for(draining.wait(), timeout=1.0)
+        moving.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await moving
+
+        assert [opcode for opcode, _ in sent] == [
+            packets.MSG_MOVE_START_FORWARD,
+            packets.MSG_MOVE_STOP,
+        ]
+        assert client.journal.query(("move_cancelled",))
+
+    asyncio.run(scenario())
+
+
 def test_move_to_waits_for_unroot_and_stops_promptly_when_rooted_mid_route(monkeypatch):
     async def scenario():
         client = client_with_unit()

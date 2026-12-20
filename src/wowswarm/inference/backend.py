@@ -58,7 +58,9 @@ class ModelReply:
 
 
 class ModelBackend(Protocol):
-    async def complete(self, messages: list[dict]) -> ModelReply: ...
+    async def complete(
+        self, messages: list[dict], *, max_tokens: int | None = None
+    ) -> ModelReply: ...
 
 
 def _content_text(content) -> str:
@@ -85,10 +87,12 @@ class OpenAICompatibleBackend:
         if settings.timeout <= 0 or settings.max_tokens <= 0:
             raise ValueError("inference timeout and token limit must be positive")
 
-    def _request(self, messages: list[dict]) -> ModelReply:
+    def _request(self, messages: list[dict], max_tokens: int | None = None) -> ModelReply:
         request = urllib.request.Request(
             f"{self.settings.base_url}/chat/completions",
-            data=json.dumps(self._request_body(messages, stream=False)).encode(),
+            data=json.dumps(
+                self._request_body(messages, stream=False, max_tokens=max_tokens)
+            ).encode(),
             headers=self._headers(),
             method="POST",
         )
@@ -109,12 +113,18 @@ class OpenAICompatibleBackend:
             headers["Authorization"] = f"Bearer {self.settings.api_key}"
         return headers
 
-    def _request_body(self, messages: list[dict], *, stream: bool) -> dict:
+    def _request_body(
+        self, messages: list[dict], *, stream: bool, max_tokens: int | None = None
+    ) -> dict:
+        if max_tokens is not None and max_tokens < 1:
+            raise ValueError("max_tokens must be positive")
         body = {
             "model": self.settings.model,
             "messages": messages,
             "temperature": self.settings.temperature,
-            "max_tokens": self.settings.max_tokens,
+            "max_tokens": min(max_tokens, self.settings.max_tokens)
+            if max_tokens is not None
+            else self.settings.max_tokens,
             "stream": stream,
         }
         if self.settings.reasoning_effort:
@@ -152,11 +162,16 @@ class OpenAICompatibleBackend:
         )
 
     def _request_stream(
-        self, messages: list[dict], on_delta: Callable[[str], None] | None
+        self,
+        messages: list[dict],
+        on_delta: Callable[[str], None] | None,
+        max_tokens: int | None = None,
     ) -> ModelReply:
         request = urllib.request.Request(
             f"{self.settings.base_url}/chat/completions",
-            data=json.dumps(self._request_body(messages, stream=True)).encode(),
+            data=json.dumps(
+                self._request_body(messages, stream=True, max_tokens=max_tokens)
+            ).encode(),
             headers=self._headers(),
             method="POST",
         )
@@ -224,10 +239,14 @@ class OpenAICompatibleBackend:
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise InferenceError(f"the inference server returned invalid JSON: {exc}") from exc
 
-    async def complete(self, messages: list[dict]) -> ModelReply:
-        return await asyncio.to_thread(self._request, messages)
+    async def complete(self, messages: list[dict], *, max_tokens: int | None = None) -> ModelReply:
+        return await asyncio.to_thread(self._request, messages, max_tokens)
 
     async def complete_stream(
-        self, messages: list[dict], on_delta: Callable[[str], None] | None = None
+        self,
+        messages: list[dict],
+        on_delta: Callable[[str], None] | None = None,
+        *,
+        max_tokens: int | None = None,
     ) -> ModelReply:
-        return await asyncio.to_thread(self._request_stream, messages, on_delta)
+        return await asyncio.to_thread(self._request_stream, messages, on_delta, max_tokens)

@@ -1,0 +1,377 @@
+import asyncio
+import sqlite3
+from contextlib import closing
+
+import pytest
+
+from wowswarm.client.events import ObservationStream
+from wowswarm.client.journal import Journal
+from wowswarm.runtime import (
+    Reaction,
+    ReactionScheduler,
+    Skill,
+    SkillLibrary,
+    SkillMetrics,
+    SkillRef,
+    SkillResult,
+)
+
+
+class ObservedPlayer:
+    def __init__(self):
+        self.journal = Journal()
+        self.eligible = True
+
+    def snapshot(self):
+        return {
+            "state_version": self.journal.state_version,
+            "event_sequence": self.journal.sequence,
+            "eligible": self.eligible,
+        }
+
+    def observe_events(self, kinds, *, after=None, max_pending):
+        return ObservationStream(self.journal, kinds, after, max_pending)
+
+
+def test_two_scripts_reuse_saved_revisions_and_handle_child_interruption(tmp_path):
+    async def scenario():
+        player = ObservedPlayer()
+        effects = []
+        started = asyncio.Event()
+        original = SkillRef("rotation", "1")
+        revised = SkillRef("rotation", "2")
+
+        async def swing(move, target):
+            effects.append((move, target))
+
+        async def wait_for_target():
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                effects.append("child movement stopped")
+
+        async def questing(context):
+            ref = context.inputs["rotation"]
+            assert context.can_call(ref, target=context.inputs["target"])
+            result = await context.call(ref, target=context.inputs["target"])
+            if result.reason == "precondition_invalidated":
+                await context.action("report", "return to quest area")
+                return SkillResult("done")
+            await context.action("report", "check quest progress")
+            return result
+
+        async def gathering(context):
+            result = await context.call(context.inputs["rotation"], target=context.inputs["target"])
+            if result.reason == "precondition_invalidated":
+                await context.action("report", "look for another node")
+                return SkillResult("done")
+            await context.action("report", "gather")
+            return result
+
+        async def report(message):
+            effects.append(message)
+
+        async def strike(context):
+            await context.action("swing", "strike", context.inputs["target"])
+            return SkillResult("done")
+
+        async def guard(context):
+            await context.action("swing", context.inputs["move"], context.inputs["target"])
+            await context.action("wait_for_target")
+            return SkillResult("done")
+
+        def bind_guard(inputs):
+            target = inputs["target"]
+            return Skill(
+                "rotation",
+                guard,
+                precondition=lambda snapshot, _event: bool(target) and snapshot["eligible"],
+                recheck_on=("target_changed",),
+            )
+
+        path = tmp_path / "skills.sqlite"
+        implementations = {
+            "strike-v1": lambda _: Skill("rotation", strike),
+            "guard-v1": bind_guard,
+        }
+        library = SkillLibrary(path, implementations)
+        library.save(original, "strike-v1")
+        library.save(revised, "guard-v1", defaults={"move": "guard"})
+        # Reopen the saved catalog before either script uses it.
+        scheduler = ReactionScheduler(
+            player,
+            {"swing": swing, "wait_for_target": wait_for_target, "report": report},
+            library=SkillLibrary(path, implementations),
+        )
+        parents = (
+            (
+                Skill("questing", questing),
+                "quest target",
+                "check quest progress",
+                "return to quest area",
+            ),
+            (Skill("gathering", gathering), "node guard", "gather", "look for another node"),
+        )
+        for parent, target, after_success, _ in parents:
+            assert await scheduler.run(parent, rotation=original, target=target) == SkillResult(
+                "done"
+            )
+            assert effects[-2:] == [("strike", target), after_success]
+        for parent, target, _, fallback in parents:
+            started.clear()
+            player.eligible = True
+            async with asyncio.TaskGroup() as tasks:
+                work = tasks.create_task(scheduler.run(parent, rotation=revised, target=target))
+                await started.wait()
+                player.eligible = False
+                event = player.journal.record("target_changed")
+            assert work.result() == SkillResult("done")
+            assert effects[-3:] == [("guard", target), "child movement stopped", fallback]
+            assert any(
+                record["kind"] == "skill_interrupted"
+                and record["skill"] == revised.name
+                and record["revision"] == revised.revision
+                and record["trigger_sequence"] == event["sequence"]
+                and record["reason"] == "precondition_invalidated"
+                for record in scheduler.trace
+            )
+
+        outcomes = [
+            record
+            for record in scheduler.trace
+            if record["skill"] == "rotation"
+            and record["kind"] in {"skill_completed", "skill_interrupted"}
+        ]
+        parent_names = {
+            record["invocation"]: record["skill"]
+            for record in scheduler.trace
+            if record["kind"] == "skill_started" and record["parent_invocation"] is None
+        }
+        assert [
+            (parent_names[record["parent_invocation"]], record["revision"], record["kind"])
+            for record in outcomes
+        ] == [
+            ("questing", "1", "skill_completed"),
+            ("gathering", "1", "skill_completed"),
+            ("questing", "2", "skill_interrupted"),
+            ("gathering", "2", "skill_interrupted"),
+        ]
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_parent_preemption_drains_a_running_child_before_the_reaction(tmp_path):
+    async def scenario():
+        player = ObservedPlayer()
+        effects = []
+        started = asyncio.Event()
+        original = SkillRef("movement", "1")
+
+        async def move():
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                await asyncio.sleep(0)
+                effects.append("child stopped")
+
+        async def child(context):
+            await context.action("move")
+            return SkillResult("done")
+
+        async def parent(context):
+            return await context.call(context.inputs["movement"])
+
+        async def react(_context):
+            effects.append("reaction started")
+            return SkillResult("done")
+
+        library = SkillLibrary(
+            tmp_path / "skills.sqlite", {"move-v1": lambda _: Skill("move", child)}
+        )
+        library.save(original, "move-v1")
+        scheduler = ReactionScheduler(
+            player,
+            {"move": move},
+            (Reaction("danger", ("attacked",), lambda *_: True, Skill("react", react)),),
+            library=library,
+        )
+        async with asyncio.TaskGroup() as tasks:
+            work = tasks.create_task(
+                scheduler.run(Skill("parent", parent, interruptible=True), movement=original)
+            )
+            await started.wait()
+            player.journal.record("attacked")
+        assert work.result() == SkillResult("needs_replan", "cannot_resume")
+        assert effects == ["child stopped", "reaction started"]
+        assert any(
+            record["kind"] == "skill_interrupted"
+            and record["skill"] == "movement"
+            and record["reason"] == "parent_stopped"
+            for record in scheduler.trace
+        )
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_saved_revision_cannot_be_redefined(tmp_path):
+    async def local(context):
+        return SkillResult("done", context.inputs["reason"])
+
+    library = SkillLibrary(
+        tmp_path / "skills.sqlite", {"local-v1": lambda _: Skill("local", local)}
+    )
+    ref = SkillRef("saved", "1")
+    library.save(ref, "local-v1", defaults={"reason": "original"})
+    library.save(ref, "local-v1", defaults={"reason": "original"})
+    with pytest.raises(ValueError, match="already saved"):
+        library.save(ref, "local-v1", defaults={"reason": "changed"})
+    with pytest.raises(KeyError, match="unknown skill revision"):
+        library.resolve(SkillRef("saved", "2"), {})
+    skill, defaults = library.resolve(ref, {})
+    assert (skill.name, skill.revision) == (ref.name, ref.revision)
+    assert defaults == {"reason": "original"}
+
+
+def test_legacy_catalog_keeps_its_bindings_and_starts_with_empty_metrics(tmp_path):
+    async def local(_context):
+        return SkillResult("done")
+
+    path = tmp_path / "skills.sqlite"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("""
+            CREATE TABLE skill_revision (
+                name TEXT NOT NULL,
+                revision TEXT NOT NULL,
+                implementation TEXT NOT NULL,
+                defaults TEXT NOT NULL,
+                PRIMARY KEY (name, revision)
+            )
+        """)
+        db.execute("INSERT INTO skill_revision VALUES ('saved', '1', 'local-v1', '{}')")
+
+    ref = SkillRef("saved", "1")
+    library = SkillLibrary(path, {"local-v1": lambda _: Skill("local", local)})
+    assert library.describe(ref).expected_effects == ()
+    assert library.resolve(ref, {})[0].run is local
+    assert library.metrics(ref) == SkillMetrics()
+    library.save(ref, "local-v1")
+    with pytest.raises(ValueError, match="already saved"):
+        library.save(ref, "local-v1", expected_effects=("Change the old revision",))
+    newer = SkillRef("saved", "2")
+    library.save(newer, "local-v1", expected_effects=("Reach the goal",))
+    assert library.resolve(newer, {})[0].expected_effects == ("Reach the goal",)
+
+
+def test_saved_attempt_statuses_are_classified_without_counting_unstarted_skills(tmp_path):
+    async def scenario():
+        player = ObservedPlayer()
+        saved = SkillRef("probe", "1")
+        second = SkillRef("probe", "2")
+
+        async def probe(context):
+            mode = context.inputs.get("mode", "done")
+            if mode == "raise":
+                raise ValueError("bad skill input")
+            if mode == "hang":
+                await asyncio.Future()
+            return SkillResult(mode)
+
+        def bind(inputs):
+            return Skill(
+                "probe",
+                probe,
+                precondition=lambda snapshot, _: snapshot["eligible"],
+                timeout=0.01 if inputs.get("mode") == "hang" else None,
+            )
+
+        path = tmp_path / "skills.sqlite"
+        library = SkillLibrary(path, {"probe-v1": bind})
+        for ref in (saved, second):
+            library.save(ref, "probe-v1")
+        scheduler = ReactionScheduler(player, {}, library=library)
+        for mode in ("done", "progress", "needs_replan", "raise", "hang"):
+            await scheduler.run(saved, mode=mode)
+
+        player.eligible = False
+        assert await scheduler.run(second) == SkillResult("needs_replan", "precondition")
+        assert library.metrics(second) == SkillMetrics()
+        player.eligible = True
+        assert await scheduler.run(Skill("probe", probe, revision="2")) == SkillResult("done")
+        assert library.metrics(second) == SkillMetrics()
+        bound, inputs = library.resolve(second, {})
+        assert await scheduler.run(bound, **inputs) == SkillResult("done")
+
+        reopened = SkillLibrary(path, {})
+        assert reopened.metrics(saved) == SkillMetrics(successes=1, failures=3, progress=1)
+        assert reopened.metrics(second) == SkillMetrics(successes=1)
+        assert [(row.outcome, row.reason) for row in reopened.history(saved, limit=2)] == [
+            ("failure", "skill_timeout"),
+            ("failure", "bad skill input"),
+        ]
+        [recorded] = reopened.history(second)
+        reopened.record_outcome(
+            second,
+            recorded.attempt_id,
+            recorded.outcome,
+            reason=recorded.reason,
+            duration_seconds=recorded.duration_seconds,
+        )
+        assert reopened.metrics(second) == SkillMetrics(successes=1)
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_preemption_and_resumption_record_distinct_attempts(tmp_path):
+    async def scenario():
+        player = ObservedPlayer()
+        started = asyncio.Event()
+        ref = SkillRef("travel", "1")
+        attempts = 0
+
+        async def travel(_context):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                started.set()
+                try:
+                    await asyncio.Future()
+                except asyncio.CancelledError:
+                    raise RuntimeError("cleanup after revocation") from None
+            return SkillResult("done")
+
+        async def defend(_context):
+            return SkillResult("done")
+
+        library = SkillLibrary(
+            tmp_path / "skills.sqlite",
+            {
+                "travel-v1": lambda _: Skill(
+                    "travel", travel, interruptible=True, restart_on_interrupt=True
+                )
+            },
+        )
+        library.save(ref, "travel-v1")
+        scheduler = ReactionScheduler(
+            player,
+            {},
+            (Reaction("danger", ("attacked",), lambda *_: True, Skill("defense", defend)),),
+            library=library,
+        )
+        async with asyncio.TaskGroup() as tasks:
+            run = tasks.create_task(scheduler.run(ref))
+            await started.wait()
+            player.journal.record("attacked")
+        assert run.result() == SkillResult("done")
+        assert library.metrics(ref) == SkillMetrics(successes=1, interruptions=1)
+        success, interruption = library.history(ref)
+        assert interruption.reason == "preempted"
+        assert interruption.attempt_id != success.attempt_id
+        assert {
+            row["attempt_id"]
+            for row in scheduler.trace
+            if row.get("skill") == "travel" and "attempt_id" in row
+        } == {success.attempt_id, interruption.attempt_id}
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))

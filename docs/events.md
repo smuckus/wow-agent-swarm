@@ -145,3 +145,185 @@ flow is `damage_received` as a client fact, `player_attacked` as a derived
 condition, selection of a defensive reaction, interruption of lower-priority
 work, and an action request. The resulting controller records explain the
 decision. They do not start another defensive reaction.
+
+## Reaction scheduler
+
+`ReactionScheduler` consumes `PlayerAPI.observe_events()` while a foreground
+skill runs. Each reaction supplies event kinds, a condition, a skill, a
+priority, and an optional cooldown. The scheduler evaluates conditions with
+the triggering fact and a fresh snapshot. A higher-priority reaction can
+interrupt a skill that opts into interruption. Reactions of equal priority
+are considered in registration order.
+
+Give the scheduler the player actions that skills may call. The current skill
+attempt calls them through `await context.action(...)` from its own coroutine.
+The scheduler revokes ownership and waits for the interrupted action's cleanup
+before handing control over. Use actions with cancellation behavior suited to
+interruption. A successful reaction can restart a suspended skill from current
+observations when that skill enables `restart_on_interrupt` and its precondition
+still holds. The restart uses the same invocation ID and a new attempt number.
+An observation gap cancels local work and returns `needs_replan`.
+
+The bounded `scheduler.trace` links observation sequences, invocation IDs,
+skill revisions, and action request sequences. The scheduler currently
+accepts trusted async callables. The
+[live combat scenario](../tests/server/test_m2_live_events.py) keeps a planner
+stub pending while a defense skill stops travel and the travel skill resumes.
+
+### Saved skill calls
+
+`SkillLibrary` saves immutable `SkillRef(name, revision)` entries and their
+default inputs in SQLite. Each entry points to a registered local skill
+factory. Keep the factory's implementation ID stable for that implementation
+and use a new ID when its code changes. The calling script can select a
+different saved revision by changing its inputs.
+
+Pass references to a foreground skill with `scheduler.run(skill, rotation=ref)`.
+Inside the skill, `context.can_call(ref, target=guid)` checks the bound child
+against a fresh snapshot. Use `await context.call(ref, target=guid)` to run
+it with those arguments. The child can read merged inputs in `context.inputs`.
+Its action ownership ends before the call returns. If an observation
+invalidates its precondition, the child stops and the parent receives
+`SkillResult("needs_replan", "precondition_invalidated")`. The parent can
+issue a fallback action in the same invocation. Set `Skill.recheck_on` to the
+relevant observation kinds or leave it unset to reevaluate on every player
+observation during the child call.
+
+Child trace records identify the selected revision and the parent invocation
+and attempt. Cancelling the parent also drains an active child before the
+scheduler hands ownership to another skill.
+
+Save `expected_effects` as descriptions of what a revision should accomplish
+and read them through `library.describe(ref)`. Effects are immutable revision
+metadata. Catalogs created before this field get empty effect lists, and a
+new revision can declare its effects alongside updated code or defaults.
+
+`library.metrics(ref)` counts outcomes for the exact saved revision.
+`library.history(ref)` returns recent records with attempt IDs, reasons, and
+durations. A started attempt that returns `done` counts as a success. A
+started attempt that returns `needs_replan`, raises an error, or times out
+counts as a failure. Interruptions and `progress` each have their own counts.
+Rejected preconditions before dispatch leave the counts alone. Resuming
+interrupted work starts a new attempt, so the interruption and the resumed
+outcome remain visible separately. The attempt ID also appears in the
+controller trace.
+
+### Offline skill debugger
+
+Register a `SkillSource` alongside trusted skill factories and save it as an
+immutable revision with the normal library API. A source-backed skill is a
+standalone Python module with `async def run(context)` and an optional
+`precondition(snapshot, cause)`. The runtime supplies `SkillResult` and
+`SkillRef`. Approve source before registering it for live execution. The
+library pins the exact source for the revision and checks it against the
+registered source before resolving it for live play.
+
+For failures returned by a source-backed skill or exceptions raised during
+its run, the runtime saves a bounded tape beside the outcome. The tape
+includes inputs, the triggering observation, snapshots the skill read,
+action requests and outcomes, nested call results, and `context.log` output.
+The attempt ID in `library.history(ref)` also appears in the controller trace.
+Factory-only revisions retain their ordinary trace and metrics. Replay
+requires a source-backed revision with a complete failure recording.
+
+```sh
+wowswarm replay-skill /path/to/skills.sqlite ATTEMPT_ID
+```
+
+Replay runs the pinned source in a Linux Bubblewrap subprocess with a private
+network namespace, an empty environment, a read-only filesystem view, and
+resource limits. The worker uses libseccomp to restrict process creation and
+socket syscalls. Its action interface consumes only recorded calls and
+returns their recorded results. A different call, an unconsumed tape, or a
+different terminal result reports divergence. Each nested skill with its own
+failure recording can be replayed by its own attempt ID.
+
+## Durable work plans
+
+Install a `WorkPlan` with `WorkPlanStore.install(character_guid, plan)`. Keep
+one store file per character and realm. Each step names an exact saved skill
+revision, inputs, and a registered observation check. A step can also supply
+fallback guidance for replanning and an attempt limit.
+
+`WorkPlanRunner.advance()` restores the current step, refreshes observations
+through the scheduler's logged-in client, and calls the step's check. The
+check supplies the decision based on player-visible evidence.
+
+- `satisfied` advances the checkpoint without dispatching the step again.
+- `ready` authorizes an attempt. After an uncertain outcome, return this only
+  when the current evidence establishes that retrying is safe.
+- `unknown` or `blocked` returns `needs_replan` with the current step and its
+  fallback guidance. An unavailable connection leaves the step on hold.
+
+The store commits the step and attempt as outcome-unknown before executing
+the skill. After execution, the runner refreshes observations and checks
+the outcome again before advancing. Give each potentially irreversible game
+operation its own step with a check that can reconcile that operation.
+Movement evidence may require a separate confirmation because the server
+processes movement in a separate queue.
+
+Each checkpoint identifies the journal instance, observation sequence, and
+step evaluated. After a restart, the runner uses the new client's
+observations and keeps the previous checkpoint as evidence. A dispatch lock
+serializes runners across processes and is released on process exit. To
+replace a reconciled plan, pass the loaded checkpoint version as
+`replace_after`. A pending unknown outcome keeps the current plan in place
+until a check resolves it.
+
+The [live restart tests](../tests/server/test_m3_work_plans.py) exercise quest
+acceptance that reached the server before interruption and an attempt that
+stopped before the request was sent.
+
+## Planner wakeups
+
+Run one `PlannerWakeups` coordinator per character as an async context.
+Supply the model backend, a function that assembles messages from a wakeup,
+and an async reply handler. The handler can apply a plan against the
+checkpoint version in the wakeup evidence.
+
+Pass the coordinator to `WorkPlanRunner` to submit blocked steps and finished
+plans after checkpointing. Rechecking an unchanged block keeps the checkpoint
+version stable and avoids duplicate wakeups. A standalone `ReactionScheduler`
+can submit terminal skill outcomes through the same interface. Set
+`observation_kinds` and a policy-supplied filter to select additional reasons
+from the player's live observation stream. Each observation reason includes
+the journal ID and sequence for looking up the original evidence.
+
+The coordinator starts one planner call at a time. It batches the initial
+burst over a short fixed window and collects arrivals during a call into one
+follow-up batch. Each batch counts all requests and keeps a bounded set of
+recent causes, with one entry per kind. Current work outcomes take precedence
+over observation causes when the buffer fills. The default minimum spacing
+between call starts is 30 seconds. Temporary inference outages retain pending
+evidence for a delayed retry. The local scheduler can continue executing
+skills throughout inference.
+
+The [live wakeup test](../tests/server/test_m3_planner_wakeups.py) starts a
+planner call from a blocked checkpoint, holds the backend response open
+while the server verifies movement, and sends a burst of in-game speech to
+exercise the follow-up batch.
+
+### Planner context budget
+
+Pass a `PlannerContext(player, plan_store, count_tokens)` as the coordinator's
+message builder. It reads the current checkpoint and player observations for
+each call. The prompt includes the goal and current step, character and
+dialog state, and the reasons for the wakeup. Journal evidence resolves by
+journal ID and sequence through the player API. Older or filtered entries
+keep their references and have no expanded event payload.
+
+The builder keeps relevant attackers, targets, quests, and inventory details
+ahead of routine nearby observations. It counts each candidate as a rendered
+chat prompt, preserves complete JSON, and fits what it can within a default
+4,000 input tokens. The request reserves 350 output tokens and also respects
+the configured context window. When the required content cannot fit, the
+coordinator records a failure before calling the backend. It also checks
+provider-reported usage before handing the reply to the planner.
+
+For the reference Qwen 2.5 text model, supply
+`QwenChatTokens("/path/to/tokenizer.json")` using the tokenizer for the
+deployed model. This counter includes the system and user chat framing and
+assistant generation prefix. When changing models or chat templates, supply
+the counter for that deployment. The OpenAI-compatible backend passes the
+completion cap as `max_tokens`. [Qwen tokenizer files](https://huggingface.co/Qwen/Qwen2.5-14B-Instruct/tree/main)
+and [Ollama chat completion fields](https://docs.ollama.com/api/openai-compatibility).

@@ -1,0 +1,600 @@
+"""Schedule trusted async skills using live player observations."""
+
+from __future__ import annotations
+
+import asyncio
+import sqlite3
+import time
+from collections import deque
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from copy import deepcopy
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Any
+from uuid import uuid4
+
+from wowswarm.client.events import ObservationEvent, ObservationGap
+from wowswarm.player import PlayerAPI
+
+from .library import Outcome, SkillLibrary
+from .planner import PlannerWakeups, WakeupCause
+from .replay_capture import ReplayCapture
+from .replay_protocol import SkillRef, SkillResult, Status
+
+type Action = Callable[..., Awaitable[Any]]
+type Condition = Callable[[ObservationEvent, dict], bool]
+type Precondition = Callable[[dict, ObservationEvent | None], bool]
+
+
+@dataclass(frozen=True, slots=True)
+class Skill:
+    name: str
+    run: Callable[[SkillContext], Awaitable[SkillResult]]
+    revision: str = "1"
+    precondition: Precondition | None = None
+    interruptible: bool = False
+    restart_on_interrupt: bool = False
+    timeout: float | None = None
+    recheck_on: tuple[str, ...] | None = None
+    expected_effects: tuple[str, ...] = ()
+    _library: SkillLibrary | None = field(default=None, repr=False, compare=False)
+    _source_digest: str | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass(frozen=True, slots=True)
+class Reaction:
+    name: str
+    kinds: tuple[str, ...]
+    condition: Condition
+    skill: Skill
+    priority: int = 1
+    cooldown: float = 0.0
+
+
+class SkillContext:
+    """One attempt's handle to snapshots and scheduler-owned actions."""
+
+    def __init__(self, scheduler: ReactionScheduler, invocation: _Invocation) -> None:
+        self.cause = invocation.cause
+        self.inputs = MappingProxyType(invocation.inputs)
+        self._scheduler = scheduler
+        self._invocation = invocation
+        self._owner: asyncio.Task | None = None
+        self._delegating = False
+
+    def _capture(self, operation: str, *values: Any) -> None:
+        if self._invocation.capture is not None:
+            self._invocation.capture.add(operation, *values)
+
+    def snapshot(self, **options: Any) -> dict:
+        snapshot = self._scheduler._player.snapshot(**options)
+        self._capture("snapshot", options, snapshot)
+        return snapshot
+
+    def log(self, message: str) -> None:
+        self._check_owner()
+        self._record("skill_log", message=message)
+        self._capture("log", message)
+
+    def _check_owner(self) -> None:
+        if self._owner is None or self._owner is not asyncio.current_task() or self._delegating:
+            raise RuntimeError("this skill attempt does not own player actions")
+
+    def can_call(self, ref: SkillRef, **inputs: Any) -> bool:
+        """Check a saved revision against current observations."""
+        self._check_owner()
+        try:
+            skill, _ = self._scheduler._resolve(ref, inputs)
+        except (KeyError, ValueError):
+            eligible = False
+        else:
+            eligible = skill.precondition is None or skill.precondition(
+                self._scheduler._player.snapshot(), self.cause
+            )
+        self._capture("can_call", ref, inputs, eligible)
+        return eligible
+
+    async def call(self, ref: SkillRef, **inputs: Any) -> SkillResult:
+        """Give a saved child skill control until it returns or is interrupted."""
+        self._check_owner()
+        self._delegating = True
+        self._capture("call", ref, inputs)
+        try:
+            result = await self._scheduler._call_child(self._invocation, ref, inputs)
+            self._capture("return", result)
+            return result
+        except Exception as exc:
+            self._capture("raise", type(exc).__name__, exc.args)
+            raise
+        finally:
+            self._delegating = False
+
+    def _record(self, kind: str, **data: Any) -> int:
+        return self._scheduler._record_skill(kind, self._invocation, **data)
+
+    async def action(self, name: str, *args: Any, **kwargs: Any) -> Any:
+        self._check_owner()
+        self._capture("action", name, args, kwargs)
+        if name not in self._scheduler._actions:
+            self._capture("raise", "ValueError", (f"action is unavailable: {name}",))
+            raise ValueError(f"action is unavailable: {name}")
+        request = self._record("action_requested", action=name)
+        try:
+            result = await self._scheduler._actions[name](*args, **kwargs)
+        except asyncio.CancelledError:
+            self._record("action_interrupted", action=name, request=request)
+            raise
+        except Exception as exc:
+            self._capture("raise", type(exc).__name__, exc.args)
+            self._record("action_failed", action=name, request=request, reason=str(exc))
+            raise
+        kind = (
+            "action_failed"
+            if isinstance(result, dict) and result.get("result") == "failed"
+            else "action_returned"
+        )
+        self._record(kind, action=name, request=request, result=deepcopy(result))
+        self._capture("return", result)
+        return result
+
+
+@dataclass(slots=True)
+class _Invocation:
+    id: int
+    skill: Skill
+    priority: int
+    cause: ObservationEvent | None
+    attempt: int = 0
+    inputs: dict[str, Any] = field(default_factory=dict)
+    parent: _Invocation | None = None
+    depth: int = 0
+    started_at: float = 0.0
+    finished: bool = False
+    capture: ReplayCapture | None = None
+
+
+@dataclass(slots=True)
+class _Running:
+    invocation: _Invocation
+    context: SkillContext
+    task: asyncio.Task[SkillResult]
+
+
+class ReactionScheduler:
+    """Run a foreground skill with higher-priority, observation-driven reactions."""
+
+    def __init__(
+        self,
+        player: PlayerAPI,
+        actions: Mapping[str, Action],
+        reactions: Iterable[Reaction] = (),
+        *,
+        library: SkillLibrary | None = None,
+        wakeups: PlannerWakeups | None = None,
+        max_nesting: int = 8,
+        max_pending: int = 256,
+        trace_limit: int = 1024,
+    ) -> None:
+        if max_pending < 1 or trace_limit < 1 or max_nesting < 1:
+            raise ValueError("queue, trace and nesting limits must be positive")
+        self._player = player
+        self._actions = dict(actions)
+        self._library = library
+        self._wakeups = wakeups
+        self._max_nesting = max_nesting
+        self._reactions = sorted(reactions, key=lambda reaction: -reaction.priority)
+        names = {reaction.name for reaction in self._reactions}
+        if len(names) != len(self._reactions):
+            raise ValueError("reaction names must be unique")
+        if any(reaction.priority <= 0 or reaction.cooldown < 0 for reaction in self._reactions):
+            raise ValueError("reaction priority must be positive and cooldown non-negative")
+        self._kinds = frozenset(kind for reaction in self._reactions for kind in reaction.kinds)
+        self._max_pending = max_pending
+        self._trace: deque[dict] = deque(maxlen=trace_limit)
+        self._last_selected: dict[str, float] = {}
+        self._next_invocation = 0
+        self._sequence = 0
+        self._run_id = uuid4().hex
+        self._running = False
+
+    @property
+    def trace(self) -> list[dict]:
+        return deepcopy(list(self._trace))
+
+    async def refresh_snapshot(self) -> dict:
+        return await self._player.refresh_snapshot()
+
+    def _record(self, kind: str, **data: Any) -> int:
+        self._sequence += 1
+        self._trace.append(
+            {"kind": kind, "sequence": self._sequence, "monotonic": time.monotonic(), **data}
+        )
+        return self._sequence
+
+    def _new_invocation(
+        self,
+        skill: Skill,
+        priority: int = 0,
+        cause: ObservationEvent | None = None,
+        *,
+        inputs: dict[str, Any] | None = None,
+        parent: _Invocation | None = None,
+    ) -> _Invocation:
+        self._next_invocation += 1
+        return _Invocation(
+            self._next_invocation,
+            skill,
+            priority,
+            cause,
+            inputs=inputs if inputs is not None else {},
+            parent=parent,
+            depth=parent.depth + 1 if parent is not None else 0,
+        )
+
+    def _record_skill(self, kind: str, invocation: _Invocation, **data: Any) -> int:
+        return self._record(
+            kind,
+            invocation=invocation.id,
+            attempt=invocation.attempt,
+            skill=invocation.skill.name,
+            revision=invocation.skill.revision,
+            parent_invocation=invocation.parent.id if invocation.parent is not None else None,
+            parent_attempt=invocation.parent.attempt if invocation.parent is not None else None,
+            cause_sequence=invocation.cause.sequence if invocation.cause is not None else None,
+            **data,
+        )
+
+    def _start(self, invocation: _Invocation) -> _Running | None:
+        snapshot = self._player.snapshot()
+        if invocation.skill.precondition and not invocation.skill.precondition(
+            snapshot, invocation.cause
+        ):
+            self._record_skill(
+                "skill_needs_replan",
+                invocation,
+                reason="precondition",
+                state_version=snapshot["state_version"],
+            )
+            return None
+
+        def record(kind: str, **data: Any) -> int:
+            return self._record_skill(kind, invocation, **data)
+
+        async def execute() -> SkillResult:
+            context._owner = asyncio.current_task()
+            try:
+                async with asyncio.timeout(invocation.skill.timeout):
+                    result = await invocation.skill.run(context)
+                if context._owner is None:
+                    raise asyncio.CancelledError
+                if not isinstance(result, SkillResult):
+                    raise TypeError("skills must return a SkillResult")
+                outcomes: dict[Status, tuple[str, Outcome]] = {
+                    "done": ("skill_completed", "success"),
+                    "progress": ("skill_progress", "progress"),
+                    "needs_replan": ("skill_needs_replan", "failure"),
+                }
+                kind, outcome = outcomes[result.status]
+                observed = self._player.snapshot()
+                self._finish_attempt(
+                    invocation,
+                    kind,
+                    outcome,
+                    reason=result.reason,
+                    state_version=observed["state_version"],
+                    event_sequence=observed["event_sequence"],
+                )
+                return result
+            except TimeoutError:
+                if context._owner is None:
+                    raise asyncio.CancelledError from None
+                self._finish_attempt(
+                    invocation, "skill_timed_out", "failure", reason="skill_timeout"
+                )
+                return SkillResult("needs_replan", "skill_timeout")
+            except Exception as exc:
+                if context._owner is None:
+                    raise asyncio.CancelledError from None
+                self._finish_attempt(
+                    invocation, "skill_failed", "failure", reason=str(exc), error=type(exc).__name__
+                )
+                return SkillResult("needs_replan", "skill_error")
+            finally:
+                context._owner = None
+
+        context = SkillContext(self, invocation)
+        invocation.attempt += 1
+        invocation.started_at = time.monotonic()
+        invocation.finished = False
+        if invocation.skill._source_digest is not None:
+            invocation.capture = ReplayCapture()
+            invocation.capture.start(invocation.inputs, invocation.cause, snapshot)
+        record(
+            "skill_started" if invocation.attempt == 1 else "skill_resumed",
+            state_version=snapshot["state_version"],
+            event_sequence=snapshot["event_sequence"],
+        )
+        return _Running(invocation, context, asyncio.create_task(execute()))
+
+    def _finish_attempt(
+        self,
+        invocation: _Invocation,
+        kind: str,
+        outcome: Outcome,
+        *,
+        reason: str | None = None,
+        **data: Any,
+    ) -> None:
+        if invocation.finished:
+            return
+        invocation.finished = True
+        attempt_id = f"{self._run_id}:{invocation.id}:{invocation.attempt}"
+        self._record_skill(kind, invocation, attempt_id=attempt_id, reason=reason, **data)
+        skill = invocation.skill
+        if skill._library is not None:
+            replay = None
+            if invocation.capture is not None and kind in {"skill_failed", "skill_needs_replan"}:
+                replay = invocation.capture.finish(
+                    {"kind": kind, "reason": reason, "error": data.get("error")}
+                )
+                if replay is None:
+                    self._record_skill(
+                        "skill_replay_unavailable",
+                        invocation,
+                        attempt_id=attempt_id,
+                        reason=invocation.capture.unavailable,
+                    )
+            try:
+                skill._library.record_outcome(
+                    SkillRef(skill.name, skill.revision),
+                    attempt_id,
+                    outcome,
+                    reason=reason,
+                    duration_seconds=time.monotonic() - invocation.started_at,
+                    source_digest=skill._source_digest,
+                    replay=replay,
+                )
+            except sqlite3.Error as exc:
+                self._record_skill(
+                    "skill_metrics_failed", invocation, attempt_id=attempt_id, reason=str(exc)
+                )
+
+    def _resolve(self, ref: SkillRef, inputs: Mapping[str, Any]) -> tuple[Skill, dict[str, Any]]:
+        if self._library is None:
+            raise KeyError("no skill library configured")
+        return self._library.resolve(ref, inputs)
+
+    async def _call_child(
+        self, parent: _Invocation, ref: SkillRef, inputs: dict[str, Any]
+    ) -> SkillResult:
+        try:
+            if parent.depth >= self._max_nesting:
+                raise ValueError("maximum skill nesting reached")
+            skill, arguments = self._resolve(ref, inputs)
+        except (KeyError, ValueError) as exc:
+            self._record_skill(
+                "skill_call_rejected",
+                parent,
+                child=ref.name,
+                child_revision=ref.revision,
+                reason=str(exc),
+            )
+            return SkillResult("needs_replan", "child_unavailable")
+
+        invocation = self._new_invocation(
+            skill, parent.priority, parent.cause, inputs=arguments, parent=parent
+        )
+        cursor = self._player.snapshot()["event_sequence"]
+        child = self._start(invocation)
+        if child is None:
+            return SkillResult("needs_replan", "precondition")
+        try:
+            if skill.precondition is None:
+                await asyncio.wait((child.task,))
+            else:
+                interrupted = await self._watch_child(child, cursor, skill.precondition)
+                if interrupted is not None:
+                    return interrupted
+            if child.task.cancelled():
+                self._finish_attempt(
+                    invocation, "skill_interrupted", "interrupted", reason="skill_cancelled"
+                )
+                return SkillResult("needs_replan", "skill_cancelled")
+            return child.task.result()
+        finally:
+            if not child.task.done():
+                await self._interrupt(child, "parent_stopped")
+
+    async def _watch_child(
+        self, child: _Running, cursor: int, precondition: Precondition
+    ) -> SkillResult | None:
+        invocation = child.invocation
+        pending = None
+        try:
+            async with self._player.observe_events(
+                invocation.skill.recheck_on, after=cursor, max_pending=self._max_pending
+            ) as events:
+                while not child.task.done():
+                    pending = asyncio.create_task(anext(events))
+                    await asyncio.wait((child.task, pending), return_when=asyncio.FIRST_COMPLETED)
+                    if child.task.done():
+                        return None
+                    event = pending.result()
+                    snapshot = self._player.snapshot()
+                    if not precondition(snapshot, invocation.cause):
+                        await self._interrupt(
+                            child,
+                            "precondition_invalidated",
+                            trigger_sequence=event.sequence,
+                            state_version=snapshot["state_version"],
+                        )
+                        return SkillResult("needs_replan", "precondition_invalidated")
+        except ObservationGap as exc:
+            self._record_skill("observation_stale", invocation, after=exc.after)
+            await self._interrupt(child, "observation_gap")
+            return SkillResult("needs_replan", "observation_gap")
+        finally:
+            if pending is not None:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+
+    def _select(self, event: ObservationEvent, current: _Invocation) -> tuple[Reaction, int] | None:
+        snapshot = self._player.snapshot()
+        now = asyncio.get_running_loop().time()
+        selected = None
+        for reaction in self._reactions:
+            if event.kind not in reaction.kinds or not reaction.condition(event, snapshot):
+                continue
+            evidence = {
+                "reaction": reaction.name,
+                "cause_sequence": event.sequence,
+                "state_version": snapshot["state_version"],
+            }
+            self._record("trigger_matched", **evidence)
+            if selected is not None or reaction.priority <= current.priority:
+                reason = "priority"
+            elif not current.skill.interruptible:
+                reason = "not_interruptible"
+            elif now - self._last_selected.get(reaction.name, -float("inf")) < reaction.cooldown:
+                reason = "cooldown"
+            elif reaction.skill.precondition and not reaction.skill.precondition(snapshot, event):
+                reason = "precondition"
+            else:
+                selected = reaction, snapshot["state_version"]
+                continue
+            self._record("reaction_suppressed", reason=reason, **evidence)
+        return selected
+
+    async def _interrupt(self, running: _Running, reason: str, **data: Any) -> None:
+        # Cancel once and let the action finish its cancellation cleanup before
+        # giving control to another attempt. A second cancellation would cut it off.
+        running.context._owner = None
+        running.task.cancel()
+        settled = asyncio.gather(running.task, return_exceptions=True)
+        cancelled = False
+        while not settled.done():
+            try:
+                await asyncio.shield(settled)
+            except asyncio.CancelledError:
+                cancelled = True
+        self._finish_attempt(
+            running.invocation, "skill_interrupted", "interrupted", reason=reason, **data
+        )
+        if cancelled:
+            raise asyncio.CancelledError
+
+    def _resume(self, invocation: _Invocation) -> _Running | None:
+        if invocation.skill.restart_on_interrupt:
+            return self._start(invocation)
+        self._record_skill("skill_needs_replan", invocation, reason="restart_not_enabled")
+        return None
+
+    async def run(self, foreground: Skill | SkillRef, /, **inputs: Any) -> SkillResult:
+        """Run one unit of work. A preempted skill may restart from a fresh snapshot."""
+        if self._running:
+            raise RuntimeError("a foreground skill is already scheduled")
+        self._running = True
+        try:
+            ref = SkillRef(foreground.name, foreground.revision)
+            if isinstance(foreground, SkillRef):
+                try:
+                    foreground, inputs = self._resolve(ref, inputs)
+                except (KeyError, ValueError) as exc:
+                    self._record(
+                        "skill_call_rejected",
+                        skill=ref.name,
+                        revision=ref.revision,
+                        reason=str(exc),
+                    )
+                    result = SkillResult("needs_replan", "skill_unavailable")
+                else:
+                    result = await self._run(foreground, inputs)
+            else:
+                result = await self._run(foreground, inputs)
+            if self._wakeups is not None and result.status in {"done", "needs_replan"}:
+                self._wakeups.request(
+                    WakeupCause(
+                        "skill_finished" if result.status == "done" else "skill_needs_replan",
+                        result.reason,
+                        {
+                            "skill": ref.name,
+                            "revision": ref.revision,
+                            "trace_sequence": self._sequence,
+                        },
+                    )
+                )
+            return result
+        finally:
+            self._running = False
+
+    async def _run(self, foreground: Skill, inputs: dict[str, Any]) -> SkillResult:
+        active = None
+        pending_event = None
+        suspended: list[_Invocation] = []
+        async with self._player.observe_events(
+            self._kinds, max_pending=self._max_pending
+        ) as events:
+            try:
+                active = self._start(self._new_invocation(foreground, inputs=inputs))
+                pending_event = asyncio.create_task(anext(events))
+                while active is not None:
+                    await asyncio.wait(
+                        (active.task, pending_event), return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if active.task.done():
+                        if active.task.cancelled():
+                            self._finish_attempt(
+                                active.invocation,
+                                "skill_interrupted",
+                                "interrupted",
+                                reason="skill_cancelled",
+                            )
+                            return SkillResult("needs_replan", "skill_cancelled")
+                        result = active.task.result()
+                        active = None
+                        if not suspended or result.status != "done":
+                            return result
+                        active = self._resume(suspended.pop())
+                        if active is None:
+                            return SkillResult("needs_replan", "cannot_resume")
+
+                    if pending_event.done():
+                        event = pending_event.result()
+                        pending_event = asyncio.create_task(anext(events))
+                        match = self._select(event, active.invocation)
+                        if match is None:
+                            continue
+                        reaction, state_version = match
+                        previous, active = active, None
+                        invocation = self._new_invocation(reaction.skill, reaction.priority, event)
+                        self._record_skill(
+                            "reaction_selected",
+                            invocation,
+                            reaction=reaction.name,
+                            state_version=state_version,
+                            preempts=previous.invocation.id,
+                        )
+                        await self._interrupt(
+                            previous, "preempted", by=invocation.id, trigger_sequence=event.sequence
+                        )
+                        active = self._start(invocation)
+                        if active is None:
+                            active = self._resume(previous.invocation)
+                            if active is None:
+                                return SkillResult("needs_replan", "cannot_resume")
+                        else:
+                            suspended.append(previous.invocation)
+                            self._last_selected[reaction.name] = asyncio.get_running_loop().time()
+                return SkillResult("needs_replan", "precondition")
+            except ObservationGap as exc:
+                self._record("observation_stale", after=exc.after)
+                return SkillResult("needs_replan", "observation_gap")
+            finally:
+                if pending_event is not None:
+                    pending_event.cancel()
+                try:
+                    if active is not None and not active.task.done():
+                        await self._interrupt(active, "scheduler_stopped")
+                finally:
+                    if pending_event is not None:
+                        await asyncio.gather(pending_event, return_exceptions=True)

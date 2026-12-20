@@ -35,13 +35,14 @@ class ObservationEvent:
     t: float
     data: Mapping[str, Any]
     schema_version: int = 1
+    journal_id: str | None = None
 
     @classmethod
     def from_entry(cls, entry: dict) -> ObservationEvent:
         data = {
             key: value
             for key, value in entry.items()
-            if key not in {"kind", "sequence", "state_version", "event_source", "t"}
+            if key not in {"kind", "sequence", "state_version", "event_source", "t", "journal_id"}
         }
         return cls(
             entry["kind"],
@@ -50,6 +51,7 @@ class ObservationEvent:
             entry["event_source"],
             entry["t"],
             _freeze(data),
+            journal_id=entry.get("journal_id"),
         )
 
 

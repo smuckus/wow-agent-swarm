@@ -1,0 +1,200 @@
+import asyncio
+
+import pytest
+
+from wowswarm.client.events import ObservationStream
+from wowswarm.client.journal import Journal
+from wowswarm.runtime import Reaction, ReactionScheduler, Skill, SkillResult
+
+
+class ObservedPlayer:
+    def __init__(self):
+        self.journal = Journal()
+        self.can_travel = True
+
+    def snapshot(self):
+        return {
+            "state_version": self.journal.state_version,
+            "event_sequence": self.journal.sequence,
+            "can_travel": self.can_travel,
+        }
+
+    def observe_events(self, kinds, *, max_pending):
+        return ObservationStream(self.journal, kinds, after=None, max_pending=max_pending)
+
+
+def always(_event, _snapshot):
+    return True
+
+
+def test_hostile_observation_preempts_and_cooldown_suppresses_a_repeat():
+    async def scenario():
+        player = ObservedPlayer()
+        first_action = asyncio.Event()
+        resumed_action = asyncio.Event()
+        finished = asyncio.Event()
+        stopped = asyncio.Event()
+        release_stop = asyncio.Event()
+        effects = []
+        attempts = 0
+
+        async def move():
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                first_action.set()
+                try:
+                    await asyncio.Future()
+                finally:
+                    stopped.set()
+                    await release_stop.wait()
+                    effects.append("stop movement")
+            else:
+                resumed_action.set()
+                await finished.wait()
+            return {"result": "arrived"}
+
+        async def respond():
+            effects.append("defend")
+            return {"result": "started"}
+
+        async def travel(context):
+            await context.action("move")
+            return SkillResult("done")
+
+        async def defend(context):
+            with pytest.raises(RuntimeError, match="does not own"):
+                await asyncio.create_task(context.action("respond"))
+            await context.action("respond")
+            return SkillResult("done")
+
+        async def lower(_context):
+            pytest.fail("the lower-priority reaction should be suppressed")
+
+        scheduler = ReactionScheduler(
+            player,
+            {"move": move, "respond": respond},
+            (
+                Reaction(
+                    "lower",
+                    ("attacked",),
+                    lambda event, _snapshot: event.sequence == 1,
+                    Skill("lower", lower),
+                ),
+                Reaction(
+                    "defend",
+                    ("attacked",),
+                    always,
+                    Skill("defend", defend, revision="2"),
+                    priority=10,
+                    cooldown=60,
+                ),
+            ),
+        )
+        async with asyncio.TaskGroup() as tasks:
+            run = tasks.create_task(
+                scheduler.run(
+                    Skill("travel", travel, interruptible=True, restart_on_interrupt=True)
+                )
+            )
+            await first_action.wait()
+            player.journal.record("attacked")
+            await stopped.wait()
+            assert effects == []
+            release_stop.set()
+            await resumed_action.wait()
+            player.journal.record("attacked")
+            while not any(record.get("reason") == "cooldown" for record in scheduler.trace):
+                await asyncio.sleep(0)
+            finished.set()
+        assert run.result() == SkillResult("done")
+        assert effects == ["stop movement", "defend"]
+        assert any(
+            record["kind"] == "skill_completed"
+            and record["skill"] == "defend"
+            and record["revision"] == "2"
+            for record in scheduler.trace
+        )
+        assert any(
+            record["kind"] == "reaction_suppressed"
+            and record["reaction"] == "lower"
+            and record["reason"] == "priority"
+            for record in scheduler.trace
+        )
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=3))
+
+
+def test_resume_rechecks_preconditions():
+    async def scenario():
+        player = ObservedPlayer()
+        traveling = asyncio.Event()
+        starts = 0
+
+        async def travel(_context):
+            nonlocal starts
+            starts += 1
+            traveling.set()
+            await asyncio.Future()
+
+        async def defend(_context):
+            player.can_travel = False
+            return SkillResult("done")
+
+        scheduler = ReactionScheduler(
+            player, {}, (Reaction("defend", ("attacked",), always, Skill("defend", defend)),)
+        )
+        async with asyncio.TaskGroup() as tasks:
+            run = tasks.create_task(
+                scheduler.run(
+                    Skill(
+                        "travel",
+                        travel,
+                        precondition=lambda snapshot, _event: snapshot["can_travel"],
+                        interruptible=True,
+                        restart_on_interrupt=True,
+                    )
+                )
+            )
+            await traveling.wait()
+            player.journal.record("attacked")
+        assert run.result() == SkillResult("needs_replan", "cannot_resume")
+        assert starts == 1
+        assert scheduler.trace[-1]["reason"] == "precondition"
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=3))
+
+
+def test_observation_gap_interrupts_foreground():
+    async def scenario():
+        player = ObservedPlayer()
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def travel(_context):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                stopped.set()
+
+        scheduler = ReactionScheduler(
+            player,
+            {},
+            (Reaction("unused", ("attacked",), lambda *_: False, Skill("unused", travel)),),
+            max_pending=1,
+        )
+        async with asyncio.TaskGroup() as tasks:
+            run = tasks.create_task(scheduler.run(Skill("travel", travel)))
+            await started.wait()
+            player.journal.record("attacked")
+            player.journal.record("attacked")
+        assert run.result() == SkillResult("needs_replan", "observation_gap")
+        assert stopped.is_set()
+        assert [record["kind"] for record in scheduler.trace] == [
+            "skill_started",
+            "observation_stale",
+            "skill_interrupted",
+        ]
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=3))

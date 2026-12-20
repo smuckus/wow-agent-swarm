@@ -3,7 +3,7 @@
 from collections.abc import Callable, Iterable
 from copy import deepcopy
 
-from wowswarm.client.client import HeadlessClient
+from wowswarm.client.client import ClientError, HeadlessClient
 from wowswarm.client.events import (
     Callback,
     CallbackSubscription,
@@ -71,9 +71,20 @@ class PlayerAPI:
             "auction": deepcopy(client.auction_house),
             "flight": deepcopy(client.flight),
             "roads": client.nearby_roads(radius),
+            "journal_id": client.journal.id,
             "state_version": client.journal.state_version,
             "event_sequence": client.journal.sequence,
         }
+
+    async def refresh_snapshot(self) -> dict:
+        """Read current observations after a world-message round trip."""
+        client = self._client
+        if client.closed.is_set() or client.conn is None or client.me is None:
+            raise ClientError("a logged-in character is required for fresh observations")
+        await client.sync()
+        if client.closed.is_set() or client.conn is None or client.me is None:
+            raise ClientError("the character disconnected during observation refresh")
+        return self.snapshot()
 
     def events(
         self,
@@ -96,6 +107,12 @@ class PlayerAPI:
     ) -> ObservationStream:
         """Subscribe now, optionally replaying retained observations after a cursor."""
         return ObservationStream(self._client.journal, kinds, after, max_pending)
+
+    def event_at(self, journal_id: str, sequence: int) -> dict | None:
+        """Read one player-visible event from this client's retained journal."""
+        journal = self._client.journal
+        entry = journal.get(sequence) if journal.id == journal_id else None
+        return deepcopy(entry) if entry is not None and player_visible(entry) else None
 
     def on_event(
         self,

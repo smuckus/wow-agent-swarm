@@ -147,6 +147,15 @@ def test_backend_accepts_text_parts_and_classifies_http_failures(inference_serve
     assert not isinstance(caught.value, InferenceUnavailable)
 
 
+def test_per_call_output_budget_respects_backend_cap(inference_server):
+    backend = OpenAICompatibleBackend(
+        InferenceSettings(base_url=inference_server, model="local", max_tokens=500)
+    )
+    asyncio.run(backend.complete([], max_tokens=350))
+    asyncio.run(backend.complete([], max_tokens=700))
+    assert [request["body"]["max_tokens"] for request in Handler.requests] == [350, 500]
+
+
 def test_inference_settings_are_environment_swappable():
     settings = InferenceSettings.from_env(
         {

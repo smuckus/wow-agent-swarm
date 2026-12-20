@@ -5,9 +5,9 @@ import math
 
 import pytest
 
-from wowswarm.client.objects import F
 from wowswarm.navigation import Navigator
 from wowswarm.player import PlayerAPI
+from wowswarm.runtime import Reaction, ReactionScheduler, Skill, SkillContext, SkillResult
 
 pytestmark = pytest.mark.server
 
@@ -102,18 +102,20 @@ def test_party_and_chat_callbacks_deliver_live_while_script_keeps_working(
     world(scenario)
 
 
-def test_combat_callback_interrupts_travel_and_then_resumes(
+def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
     world, settings, query, eventually, saveall
 ):
     navigator = Navigator(settings.navigation_url or "http://127.0.0.1:8090")
-    start = navigator.nearest(0, (-9130.0, -182.0, 74.6), search=(12.0, 30.0, 12.0))
-    assert start is not None
+    start = navigator.nearest(0, (-9079.0, -201.0, 72.0), search=(8.0, 10.0, 8.0))
+    destination = navigator.nearest(0, (-9059.38, -277.53, 73.47))
+    assert start is not None and destination is not None
+    goal = dict(zip(("x", "y", "z"), destination, strict=True))
 
     def prepare(name):
         eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
         query(
             "characters",
-            "UPDATE characters SET level = 3, health = 65535, power1 = 65535, map = 0, "
+            "UPDATE characters SET level = 8, health = 65535, power1 = 65535, map = 0, "
             "position_x = %s, position_y = %s, position_z = %s, orientation = 0 "
             "WHERE name = %s",
             start[0],
@@ -126,7 +128,7 @@ def test_combat_callback_interrupts_travel_and_then_resumes(
         return math.hypot(a["x"] - b["x"], a["y"] - b["y"])
 
     async def scenario(new_client):
-        client = await new_client(class_="warrior", before_login=prepare)
+        client = await new_client(class_="mage", before_login=prepare)
         player = PlayerAPI(client)
         initial = player.snapshot()["character"]
         assert initial is not None
@@ -136,139 +138,163 @@ def test_combat_callback_interrupts_travel_and_then_resumes(
         )
         own_guid = int(own_guid_text, 16)
         initial_position = initial["position"]
-        start_xyz = (start[0], start[1], start[2])
+        fireball = 133  # Rank 1 is supplied to the starting mage by the server.
 
-        def live_hostiles():
-            return [
-                unit
-                for unit in player.snapshot(radius=120)["nearby"]
-                if unit.get("faction_template") == 17 and unit.get("alive")
-            ]
-
-        assert await client.wait_until(lambda: bool(live_hostiles()))
-        routes = []
-        for unit in live_hostiles():
-            unit_position = unit["position"]
-            dx = unit_position["x"] - start_xyz[0]
-            dy = unit_position["y"] - start_xyz[1]
-            separation = math.hypot(dx, dy)
-            if separation < 25.0:
-                continue
-            approach = (
-                unit_position["x"] + 35.0 * dx / separation,
-                unit_position["y"] + 35.0 * dy / separation,
-                unit_position["z"],
-            )
-            destination = await navigator.anearest(0, approach, search=(10.0, 20.0, 10.0))
-            if destination is None:
-                continue
-            path = await navigator.apath(0, start_xyz, destination)
-            if not path.found or path.status != "complete":
-                continue
-            progress = 0.0
-            closest_distance = math.inf
-            closest_progress = 0.0
-            previous = None
-            for point in path.points:
-                if previous is not None:
-                    progress += math.hypot(point[0] - previous[0], point[1] - previous[1])
-                to_unit = math.hypot(point[0] - unit_position["x"], point[1] - unit_position["y"])
-                if to_unit < closest_distance:
-                    closest_distance = to_unit
-                    closest_progress = progress
-                previous = point
-            remaining = path.length - closest_progress
-            if closest_distance <= 15.0 and closest_progress >= 20.0 and remaining >= 20.0:
-                routes.append((min(closest_progress, remaining), destination))
-        assert routes, "no live hostile lies safely along a complete route from the start"
-        destination = max(routes, key=lambda item: item[0])[1]
-        goal = {"x": destination[0], "y": destination[1], "z": destination[2]}
-
-        travel_paused = asyncio.Event()
-        combat_finished = asyncio.Event()
-        travel_attempts = []
-        combat = {}
-        travel_task = None
-        handling_attack = False
-
-        async def travel_script():
-            while True:
-                travel_attempts.append(player.snapshot()["character"]["position"])
-                try:
-                    result = await player.move_to(*destination)
-                except asyncio.CancelledError:
-                    travel_paused.set()
-                    await combat_finished.wait()
-                    continue
-                if result["result"] == "interrupted":
-                    travel_paused.set()
-                    await combat_finished.wait()
-                    continue
-                assert result["result"] == "arrived", result
-                return result
-
-        def attacked(event, snapshot):
-            return (
-                event.data.get("target") == own_guid_text
-                and event.data.get("attacker") != own_guid_text
+        def nearby_thug():
+            return min(
+                (
+                    unit
+                    for unit in player.snapshot(radius=100)["nearby"]
+                    if unit.get("entry") == 38 and unit["health"] > 50 and unit["distance"] > 15
+                ),
+                key=lambda unit: unit["distance"],
+                default=None,
             )
 
-        async def combat_routine(event):
-            nonlocal handling_attack
-            if handling_attack:
-                return
-            handling_attack = True
-            attacker_guid = int(event.cause.data["attacker"], 16)
-            snapshot = player.snapshot(radius=75)
-            attacker = next(
-                (unit for unit in snapshot["nearby"] if int(unit["guid"], 16) == attacker_guid),
+        # A previous run can leave the closest thug awaiting its normal respawn.
+        for _ in range(3):
+            assert await client.wait_until(nearby_thug)
+            target = nearby_thug()
+            assert target is not None
+            if target["distance"] < 31:
+                break
+            position = target["position"]
+            approach = await player.move_to(
+                position["x"],
+                position["y"],
+                position["z"],
+                max_yards=target["distance"] - 23,
+            )
+            assert approach["result"] in {"arrived", "partial"}, approach
+        else:
+            pytest.fail("could not approach a live thug within fireball range")
+        target_guid = int(target["guid"], 16)
+
+        planner_started = asyncio.Event()
+        planner_reply = asyncio.Event()
+        travel_starts = []
+        pulling = True
+
+        async def planner_call():
+            planner_started.set()
+            await planner_reply.wait()
+
+        async def travel(context: SkillContext) -> SkillResult:
+            nonlocal pulling
+            assert not planner.done()
+            if pulling:
+                assert (await context.action("face", target_guid))["result"] == "sent"
+                result = await context.action("cast", fireball, target_guid)
+                assert result["result"] == "launched", result
+                pulling = False
+            travel_starts.append(context.snapshot()["character"]["position"])
+            result = await context.action("move_to", *destination)
+            if result["result"] == "arrived":
+                return SkillResult("done")
+            return SkillResult("needs_replan", result["result"])
+
+        def attacker(snapshot, event):
+            assert event is not None
+            guid = int(event.data["attacker"], 16)
+            return next(
+                (unit for unit in snapshot["nearby"] if int(unit["guid"], 16) == guid),
                 None,
             )
-            assert attacker is not None and attacker["alive"]
-            assert travel_task is not None and not travel_task.done()
-            combat["attacker_guid"] = attacker_guid
-            combat["attacker_name"] = attacker.get("name")
-            combat["interrupted_at"] = snapshot["character"]["position"]
-            travel_task.cancel()
+
+        def attacked(event, _snapshot):
+            return (
+                not pulling
+                and event.data.get("target") == own_guid_text
+                and event.data.get("attacker") == target["guid"]
+            )
+
+        def can_defend(snapshot, event):
+            unit = attacker(snapshot, event)
+            return unit is not None and unit["alive"]
+
+        async def defend(context: SkillContext) -> SkillResult:
+            assert not planner.done()
+            assert context.cause is not None
+            guid = int(context.cause.data["attacker"], 16)
+            stopped = context.snapshot()["character"]["position"]
+            assert distance(travel_starts[0], stopped) > 1.0
+            assert distance(goal, stopped) > 10.0
+            assert (await context.action("face", guid))["result"] == "sent"
+            assert (await context.action("target", guid))["result"] == "sent"
+            if (result := await context.action("attack", guid))["result"] != "started":
+                return SkillResult("needs_replan", result.get("reason", result["result"]))
             try:
-                await asyncio.wait_for(travel_paused.wait(), timeout=5)
-                interrupted = player.snapshot()["character"]["position"]
-                combat["stopped_at"] = interrupted
-                assert distance(initial_position, interrupted) > 15.0
-                assert distance(goal, interrupted) > 10.0
-                await player.face(attacker_guid)
-                await player.target(attacker_guid)
-                result = await player.attack(attacker_guid)
-                assert result["result"] == "started", result
-
-                def attacker_dead():
-                    target = client.objects.get(attacker_guid)
-                    return target is None or int(target.fields.get(F.UNIT_HEALTH, 0)) == 0
-
-                await client.wait_until(attacker_dead, timeout=30.0)
-                await player.stop_attack()
-                after_combat = player.snapshot()["character"]
-                assert after_combat is not None and after_combat["alive"]
-                combat["health_after"] = after_combat["health"]
-                combat["attacker_dead"] = True
+                while True:
+                    snapshot = context.snapshot(radius=75)
+                    unit = attacker(snapshot, context.cause)
+                    if not snapshot["character"]["alive"] or unit is None:
+                        return SkillResult("needs_replan", "combat_state_lost")
+                    if unit["health"] == 0:
+                        break
+                    await context.action("face", guid)
+                    cast = await context.action("cast", fireball, guid)
+                    if cast["result"] != "launched":
+                        await asyncio.sleep(0.25)
             finally:
-                combat_finished.set()
+                await context.action("stop_attack")
+            assert not planner.done()
+            return SkillResult("done")
 
-        async with player.on_condition(
-            "player_attacked", attacked, combat_routine, ("attack_started", "melee")
-        ):
-            travel_task = asyncio.create_task(travel_script())
-            travel_result = await asyncio.wait_for(travel_task, timeout=90.0)
+        scheduler = ReactionScheduler(
+            player,
+            {
+                "move_to": player.move_to,
+                "cast": player.cast,
+                "face": player.face,
+                "target": player.target,
+                "attack": player.attack,
+                "stop_attack": player.stop_attack,
+            },
+            (
+                Reaction(
+                    "attacked",
+                    ("melee",),
+                    attacked,
+                    Skill("defend", defend, precondition=can_defend, timeout=50),
+                    priority=10,
+                ),
+            ),
+        )
+        planner = asyncio.create_task(planner_call())
+        try:
+            await planner_started.wait()
+            async with asyncio.timeout(90):
+                result = await scheduler.run(
+                    Skill("travel", travel, interruptible=True, restart_on_interrupt=True)
+                )
+            assert result.status == "done", (result, scheduler.trace)
+            assert not planner.done()
+        finally:
+            planner.cancel()
+            await asyncio.gather(planner, return_exceptions=True)
 
-        assert travel_result["result"] == "arrived", travel_result
-        assert len(travel_attempts) >= 2, travel_attempts
-        assert combat["attacker_dead"] is True
-        assert combat["health_after"] > 0
-        assert distance(initial_position, combat["stopped_at"]) > 15.0
-        assert distance(combat["stopped_at"], goal) > 10.0
+        assert len(travel_starts) == 2, (scheduler.trace, player.events(("melee", "spell_damage")))
+        traces = scheduler.trace
+        selected = next(record for record in traces if record["kind"] == "reaction_selected")
+        interrupted = next(record for record in traces if record["kind"] == "skill_interrupted")
+        defended = next(
+            record
+            for record in traces
+            if record["kind"] == "skill_completed" and record["skill"] == "defend"
+        )
+        resumed = next(record for record in traces if record["kind"] == "skill_resumed")
+        assert selected["sequence"] < interrupted["sequence"] < defended["sequence"]
+        assert defended["sequence"] < resumed["sequence"]
+        assert selected["cause_sequence"] == interrupted["trigger_sequence"]
+        assert selected["invocation"] == interrupted["by"] == defended["invocation"]
+        assert interrupted["invocation"] == resumed["invocation"]
+        assert resumed["attempt"] == 2
+        assert any(event["sequence"] == selected["cause_sequence"] for event in player.events())
+        [cancelled_move] = player.events(("move_cancelled",))
+        assert distance(cancelled_move["position"], travel_starts[1]) < 2.0
         final = player.snapshot()["character"]["position"]
         assert distance(final, goal) < 2.0
-        assert distance(final, goal) < distance(combat["stopped_at"], goal)
+        assert distance(final, goal) < distance(travel_starts[1], goal)
         assert distance(initial_position, final) > 50.0
         assert player.snapshot()["character"]["alive"]
 

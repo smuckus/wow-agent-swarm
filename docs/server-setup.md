@@ -327,7 +327,9 @@ The Sarkoth baseline plays both quest steps, from Hana'zua's offer through
 the scorpion fight to the report at the Den. Both verify saved server state.
 
 The live event tests use callbacks for nearby-player discovery, speech and
-invitation, attack reactions, and learned travel connections. Portal and
+invitation. The combat scenario uses the reaction scheduler to stop and
+resume travel during a pending planner call. The travel discovery tests
+observe learned connections. Portal and
 tram scenarios consume live transition and arrival observations. The aura
 scenario maintains Frost Armor and uses Escape Artist in response to a
 Defias Trapper's Net. The exchange tests exercise visible equipment, trade,
@@ -339,3 +341,34 @@ so the scenario can run with the realm's ordinary delivery setting.
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_{live_events,auras,trade,mail,hearthstone,quests}.py
 WOWSWARM_REQUIRE_SERVER=1 uv run pytest --long-scenarios -n 0 tests/server/test_m2_{combat_recovery,road_travel,portals,deeprun_tram}.py
 ```
+
+### Phase 2 single-agent baseline
+
+The Sarkoth single-agent baseline runs one real OpenAI-compatible planner over
+player-visible observations and a bounded set of player-equivalent skills. The
+test launches the agent in a fresh worker process, terminates that process
+immediately after Sarkoth quest 790 is accepted, and resumes the same character
+from the durable plan and skill library in a second process. The replacement
+must reconcile the unknown outcome from its new client journal before planning
+again. The test then verifies in the server database that quests 790 and 804
+were both rewarded; the agent cannot pass by calling `finish`.
+
+Start the local 14B backend, then run the opt-in trial with the matching Qwen
+tokenizer:
+
+```sh
+scripts/inference start
+WOWSWARM_REQUIRE_SERVER=1 \
+WOWSWARM_INFERENCE_URL=http://127.0.0.1:11434/v1 \
+WOWSWARM_MODEL=qwen2.5:14b \
+WOWSWARM_BENCHMARK_TOKENIZER=/path/to/tokenizer.json \
+WOWSWARM_BENCHMARK_REPORT=/tmp/wowswarm-sarkoth-baseline.json \
+uv run --locked pytest --long-scenarios -n 0 -s tests/server/test_m3_quest_baseline.py
+```
+
+The report records elapsed wall time across both worker processes, deaths,
+planner calls and endpoint time, token use, invalid actions, confirmed rewards,
+the restart reconciliation evidence, and the server-verified quest rows. Set
+`WOWSWARM_SARKOTH_TIME_BUDGET_SECONDS` or
+`WOWSWARM_SARKOTH_DEATH_BUDGET` to enforce provisional gate budgets; when
+unset, the test records the measurements without inventing a threshold.

@@ -124,3 +124,100 @@ Workload: ~5,750 input tokens, 600-token output cap.
   the full 350-token cost separately.
 - No long-duration steady-state run. Queue behavior under sustained multi-minute
   load still needs validation once the new runtime exists.
+
+## Five live agents on one 4090
+
+Give each character its own planner wakeup coordinator and share a single
+`ParallelBackend(OpenAICompatibleBackend(settings))` between them. The shared
+backend admits five concurrent HTTP requests by default. Ollama batches four
+8K slots and queues the fifth request until a slot opens. The client also
+allows five additional queued requests. A full queue returns a temporary
+inference outage so the wakeup coordinator can retain the evidence and retry.
+Cancelling a caller leaves its admission slot occupied until the underlying
+request ends.
+
+The live benchmark uses five disposable game characters and eight bursts of
+five planner requests. Each character assembles its own bounded planning
+context and runs a short movement skill through its local scheduler. A
+different character observes the server's movement packet before the moving
+character's own planner reply. The benchmark also checks that all five HTTP
+requests overlap in every burst.
+
+Run the benchmark on the 4090 host with the game server reachable and Ollama
+started with the four-slot settings above. The tokenizer must match the served
+Qwen 2.5 model.
+
+```sh
+scripts/inference start
+WOWSWARM_REQUIRE_SERVER=1 \
+WOWSWARM_BENCHMARK_TOKENIZER=/path/to/tokenizer.json \
+WOWSWARM_BENCHMARK_REPORT=/tmp/wowswarm-4090-serving.json \
+uv run --locked pytest --long-scenarios -n 0 -s tests/server/test_m3_parallel_serving.py
+```
+
+The benchmark samples GPU 0 by default. Set `WOWSWARM_BENCHMARK_GPU` to
+select another device. Planner latency runs from wakeup submission through
+reply delivery and includes context assembly and queueing. Backend latency
+runs from HTTP submission through response. The report uses the median for
+p50, nearest rank for p95, and GPU-wide utilization and memory samples taken
+while requests are outstanding. It includes the prompt and completion sizes
+so the live measurements can be compared with the earlier synthetic workloads.
+
+### Measured live run
+
+On 2026-12-20, five agents shared Qwen 2.5 14B Q4_K_M on one RTX 4090
+using Ollama 0.40.6. The runner reported four 8,192-token slots and all model
+layers on the GPU. All 40 requests completed, all eight bursts had five
+overlapping HTTP requests, and peer clients observed all 40 moves before
+their respective planner replies.
+
+| Measurement | p50 | p95 |
+| --- | ---: | ---: |
+| Wakeup to planner reply | 4.416 s | 6.122 s |
+| Backend request to response | 4.330 s | 6.016 s |
+| First dispatch to last response per burst | 5.614 s | 6.629 s |
+| Backend dispatch to peer-observed movement | 0.846 s | 0.889 s |
+
+Across 149 samples taken while requests were outstanding, GPU utilization
+averaged 76.9% and peaked at 99%. Mean memory usage was 17,470 MiB and peak
+usage was 17,516 MiB of 24,564 MiB. The pre-warmup samples showed 2,498 MiB
+in use and 32.5% mean utilization, so the measurements include background
+GPU activity.
+
+The live prompts averaged 1,435 input and 89 completion tokens. These
+measurements describe back-to-back bursts with this live workload. The
+earlier synthetic benchmark covers prompts near the 4,000-token input
+budget.
+
+## Single-agent Sarkoth baseline
+
+The gameplay baseline uses the same Qwen 2.5 14B Q4_K_M model as the sole
+planner and local player-equivalent skills for movement, combat, looting and
+quest interactions. The evaluation process forces a restart immediately after
+quest 790 is accepted and starts a second agent process from the durable work
+plan. It reconciles the interrupted acceptance against its fresh quest log
+before issuing another action. The server database is the final authority for
+both quest rewards.
+
+Run `tests/server/test_m3_quest_baseline.py` with the command in
+[server setup](server-setup.md#phase-2-single-agent-baseline). The benchmark
+uses temperature zero unless `WOWSWARM_MODEL_TEMPERATURE` is set, and writes
+the full report to `WOWSWARM_BENCHMARK_REPORT`.
+
+On 2026-12-20, the clean run used Ollama 0.40.6 and Qwen 2.5 14B Q4_K_M on one
+RTX 4090. The first worker accepted quest 790 and exited with status 75. The
+resumed worker reconciled the acceptance against a different client journal,
+killed and looted Sarkoth, completed both turn-ins, and stopped when the
+two-reward success condition was confirmed. The server database showed quests
+790 and 804 rewarded. The report contained:
+
+| Measurement | Result |
+| --- | ---: |
+| Wall time across both processes | 155.922 s |
+| Deaths | 0 |
+| Planner calls | 19 |
+| Total planner time | 29.936 s |
+| Prompt tokens | 59,134 |
+| Completion tokens | 720 |
+| Invalid actions | 0 |
+| Server-confirmed rewards | 790, 804 |

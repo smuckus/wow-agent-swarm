@@ -302,6 +302,7 @@ def test_taxi_node_status_is_journaled(tmp_path):
     assert client.journal.query(["taxi_node_status"])[-1] == {
         "t": client.journal.events[-1]["t"],
         "kind": "taxi_node_status",
+        "journal_id": client.journal.id,
         "sequence": 1,
         "state_version": 1,
         "event_source": "client",

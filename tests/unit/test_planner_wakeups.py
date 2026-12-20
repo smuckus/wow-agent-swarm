@@ -1,0 +1,89 @@
+import asyncio
+
+from wowswarm.inference import InferenceUnavailable, ModelReply
+from wowswarm.runtime import PlannerWakeups, WakeupCause
+
+
+def test_planner_coalesces_a_burst_before_and_during_a_call():
+    async def scenario():
+        first_started = asyncio.Event()
+        release = asyncio.Event()
+        delivered = asyncio.Queue()
+        calls = []
+
+        class Backend:
+            async def complete(self, messages):
+                calls.append(messages)
+                if len(calls) == 1:
+                    first_started.set()
+                    await release.wait()
+                return ModelReply("reply")
+
+        async def on_reply(wakeup, _reply):
+            delivered.put_nowait(wakeup)
+
+        planner = PlannerWakeups(
+            Backend(),
+            lambda wakeup: [{"role": "user", "content": str(wakeup.count)}],
+            on_reply,
+            coalesce_for=0,
+            min_interval=0,
+            max_causes=2,
+        )
+        async with planner:
+            planner.request(WakeupCause("step_blocked", "path obstructed"))
+            for sequence in range(20):
+                planner.request(
+                    WakeupCause("observation:chat", evidence={"event_sequence": sequence})
+                )
+            await first_started.wait()
+            for kind in ("chat", "party_invite", "transport_arrived", "chat"):
+                planner.request(WakeupCause(f"observation:{kind}"))
+            assert len(calls) == 1
+            release.set()
+            first, second = await delivered.get(), await delivered.get()
+
+        assert [first.count, second.count] == [21, 4]
+        assert [cause.kind for cause in first.causes] == ["step_blocked", "observation:chat"]
+        assert first.causes[-1].evidence["event_sequence"] == 19
+        assert [cause.kind for cause in second.causes] == [
+            "observation:transport_arrived",
+            "observation:chat",
+        ]
+        assert len(calls) == 2
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=3))
+
+
+def test_inference_outage_retries_with_pending_evidence():
+    async def scenario():
+        delivered = asyncio.Future()
+        attempts = 0
+
+        class Backend:
+            async def complete(self, _messages):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    planner.request(WakeupCause("observation:mail_arrived"))
+                    raise InferenceUnavailable("offline")
+                return ModelReply("recovered")
+
+        async def reply(wakeup, _reply):
+            delivered.set_result(wakeup)
+
+        planner = PlannerWakeups(
+            Backend(), lambda _: [], reply, coalesce_for=0, min_interval=0, retry_after=0.01
+        )
+        async with planner:
+            planner.request(WakeupCause("step_blocked"))
+            wakeup = await delivered
+        assert attempts == 2
+        assert wakeup.count == 2
+        assert [cause.kind for cause in wakeup.causes] == [
+            "step_blocked",
+            "observation:mail_arrived",
+        ]
+        assert any(record["kind"] == "planner_unavailable" for record in planner.trace)
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=3))

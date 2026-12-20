@@ -104,7 +104,7 @@ class InferenceStreamBackend:
         del recent[:-MAX_RECENT_CALLS]
         self._publish()
 
-    async def complete(self, messages: list[dict]) -> ModelReply:
+    async def complete(self, messages: list[dict], *, max_tokens: int | None = None) -> ModelReply:
         state = self._state
         call_id = self._next_id
         self._next_id += 1
@@ -141,11 +141,12 @@ class InferenceStreamBackend:
                 loop.call_soon_threadsafe(self._update_active, call_id, clipped, duration)
 
         stream = getattr(self.backend, "complete_stream", None)
+        options = {} if max_tokens is None else {"max_tokens": max_tokens}
         try:
             if callable(stream):
-                reply = await stream(messages, on_delta)
+                reply = await stream(messages, on_delta, **options)
             else:
-                reply = await self.backend.complete(messages)
+                reply = await self.backend.complete(messages, **options)
                 self._update_active(
                     call_id,
                     _clip_tail(reply.content, MAX_ACTIVE_TEXT),

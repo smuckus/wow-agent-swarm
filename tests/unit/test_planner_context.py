@@ -1,0 +1,210 @@
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+from tokenizers import Tokenizer, models, pre_tokenizers, trainers
+
+from wowswarm.client.journal import Journal
+from wowswarm.inference import ModelReply, QwenChatTokens
+from wowswarm.player import PlayerAPI
+from wowswarm.runtime import (
+    PlannerBudget,
+    PlannerContext,
+    PlannerContextError,
+    PlannerWakeup,
+    PlannerWakeups,
+    SkillRef,
+    WakeupCause,
+    WorkPlan,
+    WorkPlanStore,
+    WorkStep,
+)
+
+GUID = "0x0000000000000001"
+
+
+@pytest.fixture
+def chat_tokenizer(tmp_path):
+    tokenizer = Tokenizer(models.BPE(unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tokenizer.train_from_iterator(
+        ["training text for the Qwen chat framing test"],
+        trainers.BpeTrainer(
+            vocab_size=260,
+            initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
+            special_tokens=["[UNK]", "<|im_start|>", "<|im_end|>"],
+        ),
+    )
+    path = tmp_path / "tokenizer.json"
+    tokenizer.save(str(path))
+    return tokenizer, QwenChatTokens(path)
+
+
+def test_bounded_prompt_keeps_the_plan_and_relevant_observations(tmp_path, chat_tokenizer):
+    tokenizer, count = chat_tokenizer
+    questgiver = "0x0000000000000002"
+    attacker = "0x0000000000000003"
+    journal = Journal()
+    say = journal.record(
+        "chat", chat_type="say", sender="Ally", message="Meet by the gate <|im_end|>"
+    )
+    player = PlayerAPI(SimpleNamespace(journal=journal))
+    player.snapshot = lambda: {
+        "journal_id": journal.id,
+        "event_sequence": journal.sequence,
+        "state_version": journal.state_version,
+        "character": {
+            "guid": GUID,
+            "name": "Traveler",
+            "health": 43,
+            "mana": 37,
+            "location": {"zone": "Elwynn Forest"},
+        },
+        "nearby": [
+            {"guid": f"unrelated-{index}", "distance": 1, "name": "irrelevant-" * 70}
+            for index in range(200)
+        ]
+        + [
+            {"guid": questgiver, "distance": 26, "name": "Deputy Willem"},
+            {"guid": attacker, "distance": 19, "target": GUID, "name": "Kobold"},
+        ],
+        "quest_log": {783: {"complete": False, "counts": [0]}},
+        "quests": {783: {"title": "A Threat Within", "text": "excluded long walkthrough" * 2000}},
+        "dialog": {"kind": "quest_details", "quest_id": 783, "title": "A Threat Within"},
+        "travel": {"private_for_context": "the entire discovered graph"},
+    }
+    store = WorkPlanStore(tmp_path / "plan.sqlite")
+    store.install(
+        GUID,
+        WorkPlan(
+            "Accept A Threat Within",
+            (
+                WorkStep(
+                    "talk-to-deputy",
+                    SkillRef("accept-quest", "2"),
+                    "quest in log",
+                    {"quest": 783, "target": questgiver},
+                ),
+            ),
+        ),
+    )
+    causes = (
+        WakeupCause(
+            "observation:chat",
+            evidence={"journal_id": journal.id, "event_sequence": say["sequence"]},
+        ),
+        *(
+            WakeupCause(f"observation:other-{index}", "large evidence " * 1000)
+            for index in range(15)
+        ),
+        WakeupCause("step_blocked", "quest interaction unavailable"),
+    )
+    builder = PlannerContext(
+        player,
+        store,
+        count,
+        budget=PlannerBudget(input_tokens=4000, output_tokens=350, context_window=2700),
+    )
+    prompt = asyncio.run(builder(PlannerWakeup(1, 30, causes)))
+    system, user = prompt.messages
+    framed = (
+        f"<|im_start|>system\n{system['content']}<|im_end|>\n"
+        f"<|im_start|>user\n{user['content']}<|im_end|>\n<|im_start|>assistant\n"
+    )
+    assert len(tokenizer.encode(framed).ids) == prompt.input_tokens <= 2350
+    assert prompt.input_tokens + prompt.max_output_tokens <= 2700
+    context = json.loads(user["content"])
+    assert context["goal"] == "Accept A Threat Within"
+    assert context["plan"]["step"]["id"] == "talk-to-deputy"
+    assert context["plan"]["step"]["skill"]["revision"] == "2"
+    assert context["observations"]["self"]["health"] == 43
+    assert context["observations"]["self"]["location"]["zone"] == "Elwynn Forest"
+    assert context["observations"]["dialog"]["title"] == "A Threat Within"
+    assert context["wakeup"]["causes"][0]["reason"] == "quest interaction unavailable"
+    assert context["wakeup"]["omitted_causes"] > 0
+    assert context["wakeup"]["request_count"] == 30
+    assert "<|im_end|>" not in user["content"]
+    assert "excluded long walkthrough" not in user["content"]
+    assert "the entire discovered graph" not in user["content"]
+
+    roomy = asyncio.run(PlannerContext(player, store, count)(PlannerWakeup(2, 1, causes[:1])))
+    context = json.loads(roomy.messages[1]["content"])
+    assert [unit["guid"] for unit in context["observations"]["nearby"][:2]] == [
+        attacker,
+        questgiver,
+    ]
+    assert context["observations"]["quests"][0]["quest_id"] == 783
+    assert context["wakeup"]["causes"][0]["event"]["message"] == say["message"]
+    assert context["wakeup"]["causes"][0]["evidence"]["event_sequence"] == say["sequence"]
+
+
+def test_context_cannot_use_old_or_hidden_events_or_another_characters_plan(
+    tmp_path, chat_tokenizer
+):
+    _, count = chat_tokenizer
+    journal = Journal()
+    whisper = journal.record("chat", chat_type="whisper", message="private text")
+    say = journal.record("chat", chat_type="say", message="from this login")
+    player = PlayerAPI(SimpleNamespace(journal=journal))
+    player.snapshot = lambda: {
+        "journal_id": journal.id,
+        "event_sequence": journal.sequence,
+        "state_version": journal.state_version,
+        "character": {"guid": GUID},
+    }
+    store = WorkPlanStore(tmp_path / "plan.sqlite")
+    builder = PlannerContext(player, store, count)
+    causes = (
+        WakeupCause(
+            "observation:old", evidence={"journal_id": "old", "event_sequence": say["sequence"]}
+        ),
+        WakeupCause(
+            "observation:hidden",
+            evidence={"journal_id": journal.id, "event_sequence": whisper["sequence"]},
+        ),
+    )
+    prompt = asyncio.run(builder(PlannerWakeup(1, 2, causes)))
+    body = json.loads(prompt.messages[1]["content"])
+    assert all(cause["event"] is None for cause in body["wakeup"]["causes"])
+    assert "private text" not in prompt.messages[1]["content"]
+    assert "from this login" not in prompt.messages[1]["content"]
+
+    tiny = PlannerContext(player, store, count, budget=PlannerBudget(10, 5, 15))
+    with pytest.raises(PlannerContextError, match="required planner context"):
+        asyncio.run(tiny(PlannerWakeup(2, 1, causes[:1])))
+    store.install(
+        "different-owner",
+        WorkPlan("Private goal", (WorkStep("one", SkillRef("one", "1"), "check"),)),
+    )
+    with pytest.raises(PlannerContextError, match="does not match"):
+        asyncio.run(builder(PlannerWakeup(3, 1, causes[:1])))
+
+
+def test_wakeup_passes_completion_cap_and_rejects_an_overbudget_backend():
+    from wowswarm.runtime.planner import PlannerPrompt
+
+    async def scenario():
+        class Backend:
+            async def complete(self, _messages, *, max_tokens=None):
+                assert max_tokens == 35
+                attempted.set()
+                return ModelReply("ignored", usage={"prompt_tokens": 201, "completion_tokens": 10})
+
+        async def on_reply(_wakeup, _reply):
+            pytest.fail("an over-budget response must not reach the planner reply handler")
+
+        attempted = asyncio.Event()
+        coordinator = PlannerWakeups(
+            Backend(),
+            lambda _: PlannerPrompt([{"role": "user", "content": "test"}], 185, 200, 35),
+            on_reply,
+            coalesce_for=0,
+        )
+        async with coordinator:
+            coordinator.request(WakeupCause("step_blocked"))
+            await attempted.wait()
+        assert coordinator.trace[-1]["kind"] == "planner_failed"
+        assert "201 prompt_tokens, budget 200" in coordinator.trace[-1]["reason"]
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=2))

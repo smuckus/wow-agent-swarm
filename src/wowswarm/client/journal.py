@@ -15,11 +15,13 @@ from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 
 class Journal:
     def __init__(self, path: str | Path | None = None, keep: int = 10_000) -> None:
         self.path = Path(path) if path else None
+        self.id = uuid4().hex
         self.events: deque[dict[str, Any]] = deque(maxlen=keep)
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
         self._file = None
@@ -53,6 +55,7 @@ class Journal:
             **data,
             "t": round(time.time(), 3),
             "kind": kind,
+            "journal_id": self.id,
             "sequence": self.sequence,
             "state_version": self.state_version,
             "event_source": self._source or "client",
@@ -73,6 +76,11 @@ class Journal:
                 self._listeners.remove(listener)
 
         return unsubscribe
+
+    def get(self, sequence: int) -> dict[str, Any] | None:
+        """Get an exact retained entry by sequence."""
+        offset = sequence - self.oldest_sequence
+        return self.events[offset] if 0 <= offset < len(self.events) else None
 
     def query(
         self,

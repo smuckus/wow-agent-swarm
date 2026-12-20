@@ -8,7 +8,9 @@ from wowswarm.inference.backend import (
     ModelReply,
     OpenAICompatibleBackend,
 )
+from wowswarm.inference.parallel import ParallelBackend
 from wowswarm.inference.stream import InferenceStreamBackend
+from wowswarm.inference.tokens import QwenChatTokens
 
 __all__ = [
     "InferenceError",
@@ -18,4 +20,6 @@ __all__ = [
     "ModelBackend",
     "ModelReply",
     "OpenAICompatibleBackend",
+    "ParallelBackend",
+    "QwenChatTokens",
 ]

@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import secrets
+import sqlite3
 import sys
 import time
-from dataclasses import replace
+from dataclasses import asdict, replace
+from pathlib import Path
 
 from wowswarm.config import ServerSettings, load_env
 from wowswarm.gm import GMCommandError, GMError, SoapGM
 from wowswarm.inference import InferenceError, InferenceSettings, OpenAICompatibleBackend
+from wowswarm.runtime import SandboxError, SkillDebugger, SkillLibrary
 from wowswarm.server.console import send_console_line
 from wowswarm.viewer import ViewerConfigError, run_viewer
 
@@ -128,6 +132,19 @@ def _wait_for_soap(gm: SoapGM, timeout: float = 30) -> bool:
             time.sleep(2)
 
 
+def cmd_replay_skill(args: argparse.Namespace) -> int:
+    if not args.library.is_file():
+        print(f"Skill library does not exist at {args.library}", file=sys.stderr)
+        return 2
+    try:
+        report = SkillDebugger(SkillLibrary(args.library, {})).replay(args.attempt_id)
+    except (KeyError, SandboxError, ValueError, sqlite3.Error) as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    print(json.dumps(asdict(report), indent=2))
+    return 0 if report.matched else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="wowswarm")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -151,6 +168,11 @@ def main(argv: list[str] | None = None) -> int:
     viewer_sub = p_viewer.add_subparsers(dest="viewer_command", required=True)
     p_viewer_run = viewer_sub.add_parser("run", help="listen for view requests and control it")
     p_viewer_run.set_defaults(func=cmd_viewer_run)
+
+    p_replay = sub.add_parser("replay-skill", help="replay a recorded skill failure offline")
+    p_replay.add_argument("library", type=Path, help="path to the SQLite skill library")
+    p_replay.add_argument("attempt_id", help="attempt ID from the skill outcome history")
+    p_replay.set_defaults(func=cmd_replay_skill)
 
     args = parser.parse_args(argv)
     return args.func(args)
