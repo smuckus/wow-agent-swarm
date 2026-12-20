@@ -371,7 +371,9 @@ def _skill_ref(value, fallback_revision: str | None = None) -> SkillRef:
 
 
 def _normalize_inputs(value: Mapping) -> dict:
-    inputs = dict(value)
+    # Models often send null for unused optional fields. Treat that as omitted so
+    # saved input schemas validate the actual value, not a placeholder null.
+    inputs = {key: item for key, item in value.items() if item is not None}
     # Step IDs are runtime bindings, never planner inputs. Older prompts exposed
     # them, so strip any echoed value before schema validation.
     inputs.pop("_step", None)

@@ -70,6 +70,11 @@ def test_decision_uses_skill_refs_and_accepts_legacy_action_shape():
         '"inputs":{"heading":"N","yards":30,"_step":"runtime-only"},"reason":"explore"}'
     )
     assert stripped.inputs == {"heading": "N", "yards": 30}
+    omitted = decision(
+        '{"skill":{"name":"fight","revision":"6"},'
+        '"inputs":{"target":"Mindless Zombie","spell":null},"reason":"attack"}'
+    )
+    assert omitted.inputs == {"target": "Mindless Zombie"}
 
 
 def test_skill_results_bind_by_active_step_without_planner_input():
