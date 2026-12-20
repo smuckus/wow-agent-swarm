@@ -1,6 +1,7 @@
 """Player-facing observations and controls for a single logged-in character."""
 
 import asyncio
+import math
 import time
 from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
@@ -320,7 +321,54 @@ class PlayerAPI:
     async def spirit_heal(self, guid: int) -> dict:
         return await self._client.spirit_heal(guid)
 
-    async def recover(self, *, path_segments: int = 4) -> dict:
+    @staticmethod
+    def _spirit_healer(snapshot: dict) -> dict | None:
+        return next(
+            (
+                unit
+                for unit in snapshot.get("nearby", ())
+                if isinstance(unit, Mapping) and int(unit.get("npc_flags") or 0) & 0x20
+            ),
+            None,
+        )
+
+    @staticmethod
+    def _valid_position(value) -> tuple[float, float, float] | None:
+        if not isinstance(value, Mapping):
+            return None
+        try:
+            return (float(value["x"]), float(value["y"]), float(value["z"]))
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    async def _recover_at_safe_point(self, safe_position: Mapping, *, path_segments: int) -> dict:
+        target = self._valid_position(safe_position)
+        if target is None:
+            return {"result": "failed", "reason": "invalid_safe_position"}
+        for _ in range(max(1, path_segments)):
+            snapshot = self.snapshot()
+            character = snapshot.get("character") or {}
+            if character_alive(character):
+                return {"result": "alive"}
+            if healer := self._spirit_healer(snapshot):
+                return await self.spirit_heal(int(healer["guid"], 16))
+            moved = await self.move_to(*target, max_yards=150.0)
+            if moved.get("result") not in {"arrived", "partial"}:
+                break
+        snapshot = self.snapshot()
+        character = snapshot.get("character") or {}
+        if character_alive(character):
+            return {"result": "alive"}
+        if healer := self._spirit_healer(snapshot):
+            return await self.spirit_heal(int(healer["guid"], 16))
+        return {"result": "failed", "reason": "no_spirit_healer"}
+
+    async def recover(
+        self,
+        *,
+        path_segments: int = 4,
+        safe_position: Mapping | None = None,
+    ) -> dict:
         """Release spirit, reclaim the corpse, or fall back to a visible spirit healer."""
         if type(path_segments) is not int or path_segments < 0:
             raise ValueError("path_segments must be a non-negative integer")
@@ -341,6 +389,24 @@ class PlayerAPI:
                     return {"result": "alive"}
                 if character.get("ghost"):
                     break
+        safe_target = self._valid_position(safe_position)
+        corpse = snapshot.get("corpse")
+        prefer_safe_point = safe_target is not None and character.get("ghost")
+        if prefer_safe_point and isinstance(corpse, dict) and corpse.get("result") == "found":
+            try:
+                corpse_distance = math.dist(
+                    (float(corpse["x"]), float(corpse["y"]), float(corpse["z"])),
+                    safe_target,
+                )
+                prefer_safe_point = corpse_distance >= 80.0
+            except (KeyError, TypeError, ValueError):
+                pass
+        if prefer_safe_point:
+            recovered = await self._recover_at_safe_point(
+                safe_position, path_segments=path_segments
+            )
+            if recovered.get("result") in {"alive", "resurrected"}:
+                return recovered
         for _ in range(path_segments):
             snapshot = self.snapshot()
             character = snapshot.get("character") or {}
@@ -368,10 +434,7 @@ class PlayerAPI:
         character = snapshot.get("character") or {}
         if character_alive(character):
             return {"result": "alive"}
-        healer = next(
-            (unit for unit in snapshot.get("nearby", ()) if int(unit.get("npc_flags") or 0) & 0x20),
-            None,
-        )
+        healer = self._spirit_healer(snapshot)
         if healer is not None:
             healed = await self.spirit_heal(int(healer["guid"], 16))
             if healed.get("result") == "resurrected":

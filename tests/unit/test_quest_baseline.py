@@ -2549,6 +2549,116 @@ def test_return_npc_guard_blocks_incomplete_gameobject_quest():
     asyncio.run(scenario())
 
 
+def test_rest_uses_carried_food_and_waits_for_health():
+    async def scenario():
+        state = {"used": False, "health": 30}
+        calls = []
+
+        class Context:
+            inputs = {}
+
+            def snapshot(self, **_options):
+                if state["used"] and state["health"] < 85:
+                    state["health"] = 85
+                return {
+                    "character": {
+                        "alive": True,
+                        "ghost": False,
+                        "health": state["health"],
+                        "max_health": 100,
+                        "in_combat": False,
+                        "auras": [],
+                    },
+                    "inventory": [
+                        {
+                            "guid": "0x99",
+                            "entry": 159,
+                            "count": 3,
+                            "name": "Refreshing Spring Water",
+                            "category": "Consumable",
+                            "item_spells": [(430, 0, -1, 0, 0, 0)],
+                        },
+                        {
+                            "guid": "0x100",
+                            "entry": 4604,
+                            "count": 4,
+                            "name": "Forest Mushroom Cap",
+                            "category": "Consumable",
+                            "item_spells": [(433, 0, -1, 0, 0, 0)],
+                        },
+                    ],
+                }
+
+            async def action(self, name, *args, **_kwargs):
+                assert name == "use_item"
+                calls.append(args)
+                state["used"] = True
+                return {"result": "started"}
+
+        result = await QuestSkills({}).rest(Context())
+        assert result.status == "done"
+        assert "recovered to 85/100 health" in result.reason
+        assert calls == [(0x100,)]
+
+    asyncio.run(scenario())
+
+
+def test_low_health_rest_objective_overrides_combat(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.sightings = {}
+    baseline.memory_path = tmp_path / "sightings.json"
+    baseline.rewards = {}
+    baseline.player = SimpleNamespace(events=lambda _kinds: [])
+    baseline.tracker = SimpleNamespace(record_rewards=lambda _rewards: None)
+    baseline.described_skill = None
+    baseline.required_rewards = None
+    baseline.recent = []
+    baseline.ignored_corpses = {}
+    snapshot = {
+        "character": {
+            "guid": "0x1",
+            "map_id": 0,
+            "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "level": 4,
+            "xp": 0,
+            "next_level_xp": 1000,
+            "money": 0,
+            "health": 20,
+            "max_health": 100,
+            "in_combat": False,
+        },
+        "nearby": [],
+        "quest_log": {},
+        "quests": {},
+        "equipment": [],
+        "inventory": [
+            {
+                "guid": "0x100",
+                "entry": 4604,
+                "count": 4,
+                "name": "Forest Mushroom Cap",
+                "category": "Consumable",
+                "item_spells": [(433, 0, -1, 0, 0, 0)],
+            }
+        ],
+        "spellbook": [],
+        "dialog": None,
+    }
+
+    planned = baseline._supplement(snapshot)
+    assert planned["next_objective"] == {"skill": "rest", "inputs": {}}
+    plan = PlannerDecision(
+        "skill",
+        SkillRef("fight", BUILTIN_SKILL_REVISION),
+        {"target": "Night Web Spider"},
+        "keep fighting",
+    )
+    overridden, reason = baseline._enforce_next_objective(snapshot, plan, planned["next_objective"])
+    assert overridden.skill == SkillRef("rest", BUILTIN_SKILL_REVISION)
+    assert overridden.inputs == {}
+    assert reason == "health is low; resting before combat"
+
+
 def test_audited_streaming_backend_feeds_runtime_llm_telemetry():
     async def scenario():
         records = []

@@ -48,6 +48,7 @@ from .quest_skills import (
     QuestSkills,
     direction_from_text,
     format_objective_targets,
+    healing_consumable,
     likely_source_creatures,
     likely_source_gameobjects,
     lootable_visible,
@@ -87,7 +88,8 @@ Play like a careful, self-directed player:
 - Fight only when useful or necessary. For an active kill quest, target the named
   objective creatures; if they are unseen, use goto(target) or search(target) for
   their exact names instead of farming unrelated enemies. Use a ready class ability
-  when helpful, monitor health/resources, and recover rather than dying.
+  when helpful, monitor health/resources, and recover rather than dying. When
+  next_objective is rest, call rest and wait for health to recover before fighting.
 - When next_objective includes a fight spell ID, copy it exactly into fight.inputs.
   Otherwise use only an ID shown ready in spellbook; never invent or guess a spell ID.
 - Loot useful drops and objective items. Compare carried gear with what is equipped
@@ -151,7 +153,7 @@ Action rules:
   direction when a new objective is unseen."""
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "13"
+BUILTIN_SKILL_REVISION = "14"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -318,6 +320,15 @@ SKILL_SPECS = {
         },
         "expected_effects": ("item use starts or completes",),
         "tags": ("inventory", "item"),
+    },
+    "rest": {
+        "description": (
+            "While out of combat, eat carried food or use a healing potion and wait until "
+            "health recovers before fighting again."
+        ),
+        "input_schema": {},
+        "expected_effects": ("health recovers to a safer level",),
+        "tags": ("recovery", "health", "inventory"),
     },
     "train": {
         "description": "Visit a visible trainer and buy the cheapest affordable available ability.",
@@ -1184,6 +1195,16 @@ class QuestBaseline:
 
         active_quests = [quest_view(quest, state) for quest, state in snapshot["quest_log"].items()]
         next_objective = None
+        character = snapshot["character"]
+        health = int(character.get("health") or 0)
+        max_health = int(character.get("max_health") or 0)
+        if (
+            not character.get("in_combat")
+            and max_health > 0
+            and health < max_health * 0.55
+            and healing_consumable(snapshot) is not None
+        ):
+            next_objective = {"skill": "rest", "inputs": {}}
         ready_spell = offensive_spell(snapshot)
         now = time.monotonic()
         ignored_corpses = getattr(self, "ignored_corpses", {})
@@ -1191,22 +1212,23 @@ class QuestBaseline:
             if now - checked_at >= 300:
                 ignored_corpses.pop(key, None)
         ignored_corpse_keys = set(ignored_corpses)
-        known_turn_ins = []
-        for quest, state in snapshot["quest_log"].items():
-            objective = self._completed_turn_in_objective(
-                snapshot,
-                quest,
-                state,
-                snapshot["quests"].get(quest),
-                known_names=self.sightings,
-                require_known=True,
-            )
-            if objective is not None:
-                known_turn_ins.append(objective)
-        if known_turn_ins:
-            next_objective = min(
-                known_turn_ins, key=lambda objective: objective["skill"] != "turn_in"
-            )
+        if next_objective is None:
+            known_turn_ins = []
+            for quest, state in snapshot["quest_log"].items():
+                objective = self._completed_turn_in_objective(
+                    snapshot,
+                    quest,
+                    state,
+                    snapshot["quests"].get(quest),
+                    known_names=self.sightings,
+                    require_known=True,
+                )
+                if objective is not None:
+                    known_turn_ins.append(objective)
+            if known_turn_ins:
+                next_objective = min(
+                    known_turn_ins, key=lambda objective: objective["skill"] != "turn_in"
+                )
         # If no completed quest can be handed in nearby, pursue local objectives first.
         for quest, state in snapshot["quest_log"].items():
             if next_objective is not None:
@@ -1623,6 +1645,12 @@ class QuestBaseline:
         if action == "fight" and in_combat:
             self._objective_mismatches = 0
             return plan, None
+        if objective.get("skill") == "rest" and not in_combat:
+            self._objective_mismatches = 0
+            return (
+                self._objective_decision(objective),
+                "health is low; resting before combat",
+            )
 
         objective_inputs = objective.get("inputs")
         objective_inputs = objective_inputs if isinstance(objective_inputs, Mapping) else {}

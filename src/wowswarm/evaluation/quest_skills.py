@@ -206,6 +206,34 @@ _CONTAINER_NOUNS = {
     "supplies",
     "supply",
 }
+_HEALING_FOOD_WORDS = (
+    "apple",
+    "banana",
+    "berry",
+    "berries",
+    "biscuit",
+    "bread",
+    "cake",
+    "cap",
+    "cheese",
+    "chowder",
+    "corn",
+    "egg",
+    "fillet",
+    "fish",
+    "fruit",
+    "haunch",
+    "jerky",
+    "loaf",
+    "meat",
+    "mushroom",
+    "pie",
+    "potato",
+    "ribs",
+    "roast",
+    "soup",
+    "stew",
+)
 _PHRASE_STOPWORDS = {"a", "an", "and", "of", "the"}
 _DIRECTION_WORDS = {
     "north": "N",
@@ -226,6 +254,39 @@ def _phrase_tokens(phrase: str) -> set[str]:
             continue
         tokens.update(_singular_candidates(word))
     return tokens
+
+
+def healing_consumable(snapshot: dict) -> dict | None:
+    """Choose a carried healing potion or food item for recovery."""
+    best = None
+    for item in snapshot.get("inventory", ()):
+        if not isinstance(item, Mapping):
+            continue
+        if str(item.get("category") or "").casefold() != "consumable":
+            continue
+        if int(item.get("count") or 0) <= 0:
+            continue
+        name = str(item.get("name") or "").casefold()
+        spell_ids = set()
+        for effect in item.get("item_spells") or ():
+            if isinstance(effect, Mapping):
+                spell_id = effect.get("spell") or effect.get("spell_id") or effect.get("id")
+            elif isinstance(effect, (list, tuple)) and effect:
+                spell_id = effect[0]
+            else:
+                spell_id = None
+            if isinstance(spell_id, int) and spell_id > 0:
+                spell_ids.add(spell_id)
+        if 439 in spell_ids or ("healing" in name and "potion" in name):
+            rank = 0
+        elif 433 in spell_ids or any(word in name for word in _HEALING_FOOD_WORDS):
+            rank = 1
+        else:
+            continue
+        candidate = (rank, -int(item.get("count") or 0), item)
+        if best is None or candidate[:2] < best[:2]:
+            best = candidate
+    return best[2] if best is not None else None
 
 
 def direction_from_text(text: str) -> str | None:
@@ -1371,6 +1432,49 @@ class QuestSkills:
         if result["result"] in {"started", "launched"}:
             return SkillResult("done", result["result"])
         return action_result(result, "started")
+
+    async def rest(self, ctx) -> SkillResult:
+        deadline = time.monotonic() + 35.0
+        while time.monotonic() < deadline:
+            snapshot = ctx.snapshot(radius=RADIUS)
+            character = snapshot.get("character") or {}
+            health = int(character.get("health") or 0)
+            max_health = int(character.get("max_health") or 0)
+            if character.get("ghost") or not character.get("alive") or health <= 0:
+                return SkillResult("needs_replan", "character died while resting")
+            if character.get("in_combat"):
+                return SkillResult("needs_replan", "entered combat while resting")
+            if max_health <= 0:
+                return SkillResult("needs_replan", "maximum health is not observed")
+            target_health = max(1, int(max_health * 0.8))
+            if health >= target_health:
+                return SkillResult("done", f"recovered to {health}/{max_health} health")
+            food_active = any(
+                isinstance(aura, Mapping)
+                and (
+                    int(aura.get("spell") or 0) == 433
+                    or str(aura.get("name") or "").casefold() == "food"
+                )
+                for aura in character.get("auras") or ()
+            )
+            if not food_active:
+                item = healing_consumable(snapshot)
+                if item is None:
+                    return SkillResult(
+                        "needs_replan",
+                        f"health is {health}/{max_health} and no healing consumable is carried",
+                    )
+                used = await ctx.action("use_item", int(item["guid"], 16))
+                if used.get("result") not in {"started", "launched"}:
+                    return action_result(used, "started")
+            await asyncio.sleep(0.5)
+        snapshot = ctx.snapshot(radius=RADIUS)
+        character = snapshot.get("character") or {}
+        return SkillResult(
+            "progress",
+            f"health is {int(character.get('health') or 0)}/"
+            f"{int(character.get('max_health') or 0)}; continue resting",
+        )
 
     async def train(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
