@@ -1907,6 +1907,88 @@ def test_loot_opens_a_visible_equipment_box():
     asyncio.run(scenario())
 
 
+def test_loot_retries_the_next_container_when_one_is_in_use():
+    async def scenario():
+        actions = []
+        first_guid = 0x20
+        second_guid = 0x21
+        third_guid = 0x22
+        sightings = {
+            "equipment boxes": {
+                "position": {"x": 3.0, "y": 0.0, "z": 0.0},
+                "map_id": 0,
+            }
+        }
+
+        class Context:
+            inputs = {"target": "Equipment Boxes", "item": 11127}
+
+            def snapshot(self, **_options):
+                container = {
+                    "name": "Equipment Boxes",
+                    "type": "gameobject",
+                    "entry": 164662,
+                    "gameobject_type": 3,
+                    "position": {"x": 2.0, "y": 0.0, "z": 0.0},
+                }
+                return {
+                    "character": {"guid": "0x0"},
+                    "nearby": [
+                        {
+                            **container,
+                            "guid": hex(first_guid),
+                            "distance": 1.0,
+                        },
+                        {
+                            **container,
+                            "guid": hex(second_guid),
+                            "distance": 1.5,
+                        },
+                        {
+                            **container,
+                            "guid": hex(third_guid),
+                            "distance": 2.0,
+                        },
+                    ],
+                    "inventory": [],
+                }
+
+            async def action(self, name, *args):
+                actions.append((name, *args))
+                if name == "loot" and args == (first_guid,):
+                    return {"result": "failed", "reason": "out_of_range"}
+                if name == "loot" and args == (second_guid,):
+                    return {"result": "failed", "reason": "chest_in_use"}
+                if name == "loot" and args == (third_guid,):
+                    return {
+                        "result": "opened",
+                        "items": [{"slot": 0, "item": 11127, "count": 1}],
+                        "gold": 0,
+                    }
+                if name == "loot_item":
+                    return {"result": "stored"}
+                if name == "release_loot":
+                    return {"result": "released"}
+                raise AssertionError((name, args))
+
+        skill = QuestSkills(sightings)
+        result = await skill.loot(Context())
+        assert result.status == "done"
+        assert "looted item 11127 x1" in result.reason
+        assert actions == [
+            ("loot", first_guid),
+            ("loot", second_guid),
+            ("loot", third_guid),
+            ("loot_item", 0),
+            ("release_loot",),
+        ]
+        assert (hex(first_guid), 11127) in skill.ignored_corpses
+        assert (hex(second_guid), 11127) in skill.ignored_corpses
+        assert "equipment boxes" not in sightings
+
+    asyncio.run(scenario())
+
+
 def test_offensive_spell_uses_only_ready_affordable_spellbook_entries():
     snapshot = {
         "character": {"mana": 130},

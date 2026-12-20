@@ -1181,26 +1181,84 @@ class QuestSkills:
             ):
                 continue
             candidates.append(unit)
-        loot_target = (
-            min(candidates, key=lambda unit: unit.get("distance", float("inf")))
-            if candidates
-            else None
+        candidates.sort(
+            key=lambda unit: (
+                float(unit.get("distance", float("inf"))),
+                str(unit.get("guid", "")),
+            )
         )
+        if candidates:
+            nearest = float(candidates[0].get("distance", float("inf")))
+            close = [
+                unit
+                for unit in candidates
+                if float(unit.get("distance", float("inf"))) <= nearest + 30.0
+            ]
+            far = [unit for unit in candidates if unit not in close]
+            character_guid = str((snapshot.get("character") or {}).get("guid") or "")
+            try:
+                offset = int(character_guid, 16) % len(close)
+            except ValueError:
+                offset = 0
+            candidates = close[offset:] + close[:offset] + far
         container_names = {name.casefold() for name in _gameobject_names(snapshot).values() if name}
         target_kind = "container" if target_key in container_names else "corpse"
-        if loot_target is None:
+        if not candidates:
             return SkillResult(
                 "needs_replan",
                 f"no unchecked {target} {target_kind} is visible; use goto/search for another "
                 f"source creature",
             )
-        moved = await self._approach(ctx, loot_target)
-        if moved.status != "done":
-            return moved
+
+        loot_target = None
+        result = None
+        last_failure = None
+        retryable = {
+            "bad_targets",
+            "chest_in_use",
+            "not_visible",
+            "out_of_range",
+            "target_left_observation",
+            "timeout",
+        }
+        for candidate in candidates[:3]:
+            candidate_guid = str(candidate.get("guid", ""))
+            moved = await self._approach(
+                ctx, candidate, distance=2 if target_kind == "container" else 4
+            )
+            if moved.status != "done":
+                last_failure = moved
+                if candidate_guid:
+                    self.ignored_corpses[(candidate_guid, 0 if item is None else item)] = (
+                        time.monotonic()
+                    )
+                continue
+            opened = await ctx.action("loot", int(candidate["guid"], 16))
+            if opened["result"] == "opened":
+                loot_target = candidate
+                result = opened
+                break
+            reason = opened.get("reason") or opened.get("kind") or opened["result"]
+            if reason not in retryable:
+                return action_result(opened, "opened")
+            last_failure = opened
+            if candidate_guid:
+                self.ignored_corpses[(candidate_guid, 0 if item is None else item)] = (
+                    time.monotonic()
+                )
+        if target_kind == "container":
+            self.sightings.pop(target_key, None)
+        if loot_target is None or result is None:
+            if last_failure is not None:
+                if isinstance(last_failure, dict):
+                    return action_result(last_failure, "opened")
+                return last_failure
+            return SkillResult(
+                "needs_replan",
+                f"no unchecked {target} {target_kind} is visible; use goto/search for another "
+                f"source creature",
+            )
         target_guid_text = str(loot_target.get("guid", ""))
-        result = await ctx.action("loot", int(loot_target["guid"], 16))
-        if result["result"] != "opened":
-            return action_result(result, "opened")
         try:
             if item is None:
                 stored = []
