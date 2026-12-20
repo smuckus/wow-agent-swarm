@@ -576,8 +576,15 @@ class PlayerAPI:
     async def destroy_item(self, item: int, count: int | None = None) -> dict:
         return await self._client.destroy_item(item, count)
 
-    async def use_item(self, item: int, target: int | None = None, spell_index: int = 0) -> dict:
-        return await self._client.use_item(item, target, spell_index)
+    async def use_item(
+        self,
+        item: int,
+        target: int | None = None,
+        spell_index: int = 0,
+        *,
+        target_flags: int | None = None,
+    ) -> dict:
+        return await self._client.use_item(item, target, spell_index, target_flags=target_flags)
 
     def cooldown(self, spell: int) -> dict:
         return self._client.cooldown(spell)

@@ -4,7 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from wowswarm.client import packets
 from wowswarm.evaluation.quest_baseline import (
+    BUILTIN_SKILL_REVISION,
     AuditedBackend,
     PlannerDecision,
     QuestBaseline,
@@ -1334,12 +1336,12 @@ def test_objective_guard_overrides_stale_or_repeated_plans():
     }
     stale = PlannerDecision(
         "skill",
-        SkillRef("scout", "10"),
+        SkillRef("scout", BUILTIN_SKILL_REVISION),
         {"heading": "NE", "yards": 30},
         "find Rattlecage Skeletons",
     )
     overridden, reason = baseline._enforce_next_objective(snapshot, stale, objective)
-    assert overridden.skill == SkillRef("turn_in", "10")
+    assert overridden.skill == SkillRef("turn_in", BUILTIN_SKILL_REVISION)
     assert overridden.inputs == objective["inputs"]
     assert reason == "an accepted quest is ready to turn in"
 
@@ -1355,16 +1357,18 @@ def test_objective_guard_overrides_stale_or_repeated_plans():
     second, second_reason = baseline._enforce_next_objective(
         {"character": {"in_combat": False}, "quest_log": {}, "quests": {}}, stale, incomplete
     )
-    assert second.skill == SkillRef("goto", "10")
+    assert second.skill == SkillRef("goto", BUILTIN_SKILL_REVISION)
     assert second.inputs == incomplete["inputs"]
     assert "did not advance" in second_reason
 
-    read = PlannerDecision("skill", SkillRef("read", "10"), {"quest": 3098}, "read again")
+    read = PlannerDecision(
+        "skill", SkillRef("read", BUILTIN_SKILL_REVISION), {"quest": 3098}, "read again"
+    )
     accept = {"skill": "accept", "inputs": {"quest": 3098}, "quest": 3098}
     accepted, accept_reason = baseline._enforce_next_objective(
         {"character": {}, "quest_log": {}, "quests": {}}, read, accept
     )
-    assert accepted.skill == SkillRef("accept", "10")
+    assert accepted.skill == SkillRef("accept", BUILTIN_SKILL_REVISION)
     assert accepted.inputs == {"quest": 3098}
     assert accept_reason == "the offered quest is already read"
 
@@ -1848,7 +1852,10 @@ def test_gameobject_quest_guides_named_creature_loot_grave_and_turn_in(tmp_path)
     }
     burying = baseline._supplement({**base, "nearby": [grave], "inventory": inventory})
     assert burying["next_objective"]["skill"] == "use"
-    assert burying["next_objective"]["inputs"] == {"item": 16333}
+    assert burying["next_objective"]["inputs"] == {
+        "item": 16333,
+        "target": "Marla's Grave",
+    }
     assert "marla's grave" in baseline.sightings
 
     remembered = baseline._supplement({**base, "inventory": inventory})
@@ -1881,6 +1888,55 @@ def test_gameobject_quest_guides_named_creature_loot_grave_and_turn_in(tmp_path)
     assert ready["next_objective"]["skill"] == "turn_in"
     assert ready["next_objective"]["inputs"] == {"quest": 6395, "target": "Novice Elreth"}
     assert "COMPLETE; turn in to Novice Elreth" in QuestBaseline._quest_target_hint(done)
+
+
+def test_use_quest_item_targets_visible_gameobject():
+    async def scenario():
+        actions = []
+        item_guid = 0x4000000000000100
+        grave_guid = 0xF130000002B7AA
+
+        class Context:
+            inputs = {"item": 16333, "target": "Marla's Grave"}
+
+            def snapshot(self, **_options):
+                return {
+                    "nearby": [
+                        {
+                            "guid": hex(grave_guid),
+                            "entry": 178090,
+                            "name": "Marla's Grave",
+                            "type": "gameobject",
+                            "distance": 2.0,
+                            "position": {"x": 2.0, "y": 0.0, "z": 0.0},
+                        }
+                    ],
+                    "inventory": [
+                        {
+                            "guid": hex(item_guid),
+                            "entry": 16333,
+                            "count": 1,
+                            "name": "Samuel's Remains",
+                            "category": "Quest item",
+                        }
+                    ],
+                }
+
+            async def action(self, name, *args, **kwargs):
+                actions.append((name, args, kwargs))
+                return {"result": "started"}
+
+        result = await QuestSkills({}).use(Context())
+        assert result.status == "done"
+        assert actions == [
+            (
+                "use_item",
+                (item_guid, grave_guid, 0),
+                {"target_flags": (packets.TARGET_FLAG_GAMEOBJECT | packets.TARGET_FLAG_LOCKED)},
+            )
+        ]
+
+    asyncio.run(scenario())
 
 
 def test_return_npc_guard_blocks_incomplete_gameobject_quest():

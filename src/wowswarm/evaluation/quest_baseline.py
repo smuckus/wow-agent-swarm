@@ -148,7 +148,7 @@ Action rules:
   direction when a new objective is unseen."""
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "10"
+BUILTIN_SKILL_REVISION = "11"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -287,14 +287,22 @@ SKILL_SPECS = {
         "tags": ("gear", "inventory"),
     },
     "use": {
-        "description": "Use a carried item such as food, a potion or a usable quest item.",
+        "description": (
+            "Use a carried item such as food, a potion or a usable quest item, optionally "
+            "targeting a visible unit or gameobject by name."
+        ),
         "input_schema": {
             "item": {
                 "type": "integer",
                 "required": True,
                 "minimum": 1,
                 "description": "Carried item entry ID.",
-            }
+            },
+            "target": {
+                "type": "string",
+                "required": False,
+                "description": "Optional visible unit or gameobject name.",
+            },
         },
         "expected_effects": ("item use starts or completes",),
         "tags": ("inventory", "item"),
@@ -1230,7 +1238,10 @@ class QuestBaseline:
                         ):
                             next_objective = {
                                 "skill": "use",
-                                "inputs": {"item": int(quest_item["entry"])},
+                                "inputs": {
+                                    "item": int(quest_item["entry"]),
+                                    "target": go_name,
+                                },
                                 "quest": quest,
                                 "target": go_name,
                             }

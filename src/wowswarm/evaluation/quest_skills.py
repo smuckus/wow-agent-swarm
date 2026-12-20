@@ -6,6 +6,7 @@ import re
 import time
 from collections.abc import Mapping
 
+from wowswarm.client import packets
 from wowswarm.client.quests import (
     observed_quest_counts,
     quest_objectives_satisfied,
@@ -1142,13 +1143,35 @@ class QuestSkills:
         )
 
     async def use(self, ctx) -> SkillResult:
+        snapshot = ctx.snapshot(radius=RADIUS)
         item = next(
-            (row for row in ctx.snapshot()["inventory"] if row["entry"] == ctx.inputs["item"]),
+            (row for row in snapshot["inventory"] if row["entry"] == ctx.inputs["item"]),
             None,
         )
         if item is None:
             return SkillResult("needs_replan", "that item is not in the carried inventory")
-        result = await ctx.action("use_item", int(item["guid"], 16))
+        item_guid = int(item["guid"], 16)
+        target = ctx.inputs.get("target")
+        if isinstance(target, str) and target.strip():
+            gameobject = visible_gameobject(snapshot, target)
+            if gameobject is not None:
+                # VMaNGOS reads the GO GUID on GAMEOBJECT; LOCKED matches the spell data.
+                result = await ctx.action(
+                    "use_item",
+                    item_guid,
+                    int(gameobject["guid"], 16),
+                    0,
+                    target_flags=(packets.TARGET_FLAG_GAMEOBJECT | packets.TARGET_FLAG_LOCKED),
+                )
+            else:
+                unit = matching_visible(snapshot, target, alive=None)
+                if unit is None:
+                    return SkillResult(
+                        "needs_replan", f"{target} is not visible; travel there first"
+                    )
+                result = await ctx.action("use_item", item_guid, int(unit["guid"], 16))
+        else:
+            result = await ctx.action("use_item", item_guid)
         if result["result"] in {"started", "launched"}:
             return SkillResult("done", result["result"])
         return action_result(result, "started")

@@ -537,8 +537,15 @@ class ItemMixin:
             reason=SELL_RESULT_REASONS.get(result, "unknown_sell_error"),
         )
 
-    async def use_item(self, item: int, target: int | None = None, spell_index: int = 0) -> dict:
-        """Use an observed inventory item, optionally on a visible unit.
+    async def use_item(
+        self,
+        item: int,
+        target: int | None = None,
+        spell_index: int = 0,
+        *,
+        target_flags: int | None = None,
+    ) -> dict:
+        """Use an observed inventory item, optionally on a visible unit or gameobject.
 
         Waits until the server starts/launches the item spell or gives a concrete
         inventory or spell failure. Item charges and stacks change through normal
@@ -558,19 +565,63 @@ class ItemMixin:
                     item=guid_text(item),
                     spell_index=spell_index,
                 )
-            if target is not None and not self._visible_unit(target):
+            if target is None and target_flags is not None:
                 return self._failure(
                     "use_item",
-                    "not_visible",
+                    "target_required",
                     item=guid_text(item),
-                    target=guid_text(target),
                 )
+            resolved_flags = None
+            if target is not None:
+                resolved_flags = packets.TARGET_FLAG_UNIT if target_flags is None else target_flags
+                if type(resolved_flags) is not int:
+                    return self._failure(
+                        "use_item",
+                        "invalid_target_flags",
+                        item=guid_text(item),
+                        target=guid_text(target),
+                    )
+                allowed_flags = (
+                    packets.TARGET_FLAG_UNIT
+                    | packets.TARGET_FLAG_GAMEOBJECT
+                    | packets.TARGET_FLAG_LOCKED
+                )
+                is_unit_target = resolved_flags == packets.TARGET_FLAG_UNIT
+                is_gameobject_target = bool(
+                    resolved_flags & packets.TARGET_FLAG_GAMEOBJECT
+                ) and not bool(resolved_flags & ~allowed_flags)
+                if not (is_unit_target or is_gameobject_target):
+                    return self._failure(
+                        "use_item",
+                        "invalid_target_flags",
+                        item=guid_text(item),
+                        target=guid_text(target),
+                    )
+                target_object = self.objects.get(target)
+                is_visible = (
+                    self._visible_unit(target)
+                    if is_unit_target
+                    else target_object is not None and target_object.kind == "gameobject"
+                )
+                if not is_visible:
+                    return self._failure(
+                        "use_item",
+                        "not_visible",
+                        item=guid_text(item),
+                        target=guid_text(target),
+                    )
 
             bag_index, bag_slot = position
             p = await self._game_request(
                 "use_item",
                 packets.CMSG_USE_ITEM,
-                packets.use_item(bag_index, bag_slot, spell_index, target),
+                packets.use_item(
+                    bag_index,
+                    bag_slot,
+                    spell_index,
+                    target,
+                    target_flags=resolved_flags,
+                ),
                 lambda p: (
                     (
                         p.name == "SMSG_INVENTORY_CHANGE_FAILURE"

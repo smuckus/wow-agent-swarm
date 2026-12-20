@@ -1,4 +1,5 @@
 import asyncio
+import struct
 from types import SimpleNamespace
 
 import wow_world_messages.vanilla as wm
@@ -57,6 +58,16 @@ def test_use_item_packet_round_trips_without_and_with_a_unit_target():
             assert use.bag_index == 255 and use.bag_slot == 24
             assert use.spell_index == 0 and use.targets.unit_target == target
             assert reader.at_eof()
+
+        target = 0x0000000000000020
+        body = packets.use_item(
+            255,
+            24,
+            0,
+            target,
+            target_flags=packets.TARGET_FLAG_GAMEOBJECT | packets.TARGET_FLAG_LOCKED,
+        )
+        assert body == struct.pack("<BBBH", 255, 24, 0, 0x4800) + packets.pack_guid(target)
 
     asyncio.run(scenario())
 
@@ -335,6 +346,72 @@ def test_use_item_resolves_the_observed_guid_and_waits_for_the_spell_launch():
         event = client.journal.query(["item_use_result"])[-1]
         assert event["item"] == "0x4000000000000012"
         assert event["spell"] == 430 and event["result"] == "launched"
+
+    asyncio.run(scenario())
+
+
+def test_use_item_targets_a_gameobject_with_the_item_spell_flag():
+    async def scenario():
+        client, _, nested, equipment = item_client()
+        grave = WorldObject(
+            0xF130000002B7AA,
+            "gameobject",
+            position=Position(2, 0, 0),
+            name="Marla's Grave",
+        )
+        client.objects.objects[grave.guid] = grave
+        requested = {}
+
+        async def request(opcode, body, predicate, timeout):
+            requested.update(opcode=opcode, body=body)
+            packet = SimpleNamespace(
+                name="SMSG_SPELL_GO", message=SimpleNamespace(caster=1, spell=20364)
+            )
+            assert predicate(packet)
+            return packet
+
+        client._request = request
+        result = await client.use_item(
+            nested,
+            target=grave.guid,
+            target_flags=packets.TARGET_FLAG_GAMEOBJECT | packets.TARGET_FLAG_LOCKED,
+        )
+        assert result == {
+            "result": "launched",
+            "spell": 20364,
+            "item": "0x4000000000000012",
+            "target": "0x00F130000002B7AA",
+        }
+        assert requested == {
+            "opcode": 0x0AB,
+            "body": packets.use_item(
+                19,
+                2,
+                0,
+                grave.guid,
+                target_flags=packets.TARGET_FLAG_GAMEOBJECT | packets.TARGET_FLAG_LOCKED,
+            ),
+        }
+
+        equipment_target = await client.use_item(
+            nested,
+            target=equipment,
+            target_flags=packets.TARGET_FLAG_GAMEOBJECT | packets.TARGET_FLAG_LOCKED,
+        )
+        assert equipment_target["reason"] == "not_visible"
+        missing_flags = await client.use_item(nested, target=grave.guid)
+        assert missing_flags["reason"] == "not_visible"
+        flags_without_target = await client.use_item(
+            nested,
+            target_flags=packets.TARGET_FLAG_GAMEOBJECT | packets.TARGET_FLAG_LOCKED,
+        )
+        assert flags_without_target["reason"] == "target_required"
+        locked_without_gameobject = await client.use_item(
+            nested,
+            target=grave.guid,
+            target_flags=packets.TARGET_FLAG_LOCKED,
+        )
+        assert locked_without_gameobject["reason"] == "invalid_target_flags"
 
     asyncio.run(scenario())
 
