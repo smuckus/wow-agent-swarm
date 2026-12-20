@@ -10,7 +10,7 @@ from wowswarm.evaluation.quest_baseline import (
     TrialTracker,
     decision,
 )
-from wowswarm.evaluation.quest_skills import QuestSkills
+from wowswarm.evaluation.quest_skills import QuestSkills, quest_summary
 from wowswarm.inference import ModelReply
 from wowswarm.runtime import AgentTelemetry, SkillRef, SkillResult
 
@@ -343,6 +343,24 @@ def test_quest_hint_distinguishes_incomplete_kill_objectives_from_turn_in():
     assert "Mindless Zombie x8" in hint and "Wretched Zombie x8" in hint
     assert "do not go to or talk to return NPC Shadow Priest Sarvis" in hint
     assert "only after objectives complete" in hint
+
+    unlabelled = {**snapshot, "creature_names": {}}
+    text_hint = QuestBaseline._quest_target_hint(unlabelled)
+    assert "Mindless Zombies x8" in text_hint and "Wretched Zombies x8" in text_hint
+
+    reconnected = QuestBaseline._quest_target_hint(
+        unlabelled, {"mindless zombie": {}, "wretched zombie": {}}
+    )
+    assert "Mindless Zombie x8" in reconnected and "Wretched Zombie x8" in reconnected
+    summary = quest_summary(
+        unlabelled,
+        snapshot["quests"][364],
+        known_names={"mindless zombie": {}, "wretched zombie": {}},
+    )
+    assert [target["name"] for target in summary["kill_targets"]] == [
+        "Mindless Zombie",
+        "Wretched Zombie",
+    ]
 
 
 def test_turn_in_refuses_missing_or_incomplete_quest_without_actions():

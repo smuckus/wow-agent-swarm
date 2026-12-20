@@ -2,6 +2,7 @@
 
 import asyncio
 import math
+import re
 from collections.abc import Mapping
 
 from wowswarm.client.quests import quest_objectives_satisfied, quest_target_summary
@@ -52,9 +53,75 @@ def _creature_names(snapshot: dict) -> dict[int, str]:
     return names
 
 
-def quest_summary(snapshot: dict, observed: Mapping) -> dict:
+_KILL_PHRASE = re.compile(
+    r"\b(\d+)\s+([A-Z][A-Za-z'’-]*(?:\s+[A-Z][A-Za-z'’-]*){0,3}?)"
+    r"(?=\s+(?:and|or|then|before|after|while)\b|[.,;:]|$)"
+)
+
+
+def _singular_candidates(phrase: str) -> list[str]:
+    normalized = " ".join(phrase.split()).strip(" .,;:").casefold()
+    if not normalized:
+        return []
+    candidates = [normalized]
+    words = normalized.split()
+    last = words[-1]
+    endings: list[str] = []
+    if last.endswith("ies") and len(last) > 3:
+        endings.extend((last[:-1], last[:-3] + "y"))
+    elif last.endswith("es") and len(last) > 2:
+        endings.extend((last[:-1], last[:-2]))
+    elif last.endswith("s") and not last.endswith("ss"):
+        endings.append(last[:-1])
+    for ending in endings:
+        candidate = " ".join([*words[:-1], ending])
+        if candidate not in candidates:
+            candidates.append(candidate)
+    return candidates
+
+
+def _kill_target_phrases(text: str) -> list[tuple[int, str]]:
+    if not re.search(r"\b(?:kill|slay|destroy|defeat|eliminate)\b", text, re.IGNORECASE):
+        return []
+    return [(int(count), phrase.strip()) for count, phrase in _KILL_PHRASE.findall(text)]
+
+
+def quest_summary(snapshot: dict, observed: Mapping, *, known_names: Mapping | None = None) -> dict:
     """Return quest targets with every observed creature name filled in."""
-    return quest_target_summary(dict(observed), _creature_names(snapshot))
+    summary = quest_target_summary(dict(observed), _creature_names(snapshot))
+    kill_targets = summary.get("kill_targets") or []
+    if not kill_targets:
+        return summary
+    known: dict[str, str] = {}
+    for unit in snapshot.get("nearby", ()):
+        if isinstance(unit, Mapping) and isinstance(unit.get("name"), str):
+            known.setdefault(unit["name"].casefold(), unit["name"])
+    raw = snapshot.get("creature_names")
+    if isinstance(raw, Mapping):
+        for name in raw.values():
+            if isinstance(name, str) and name.strip():
+                known.setdefault(name.casefold(), name)
+    if isinstance(known_names, Mapping):
+        for name in known_names:
+            if isinstance(name, str) and name.strip():
+                display = name if any(character.isupper() for character in name) else name.title()
+                known.setdefault(name.casefold(), display)
+    phrases = _kill_target_phrases(str(summary.get("objective_text") or ""))
+    for index, target in enumerate(kill_targets):
+        if not isinstance(target, dict) or target.get("name") or index >= len(phrases):
+            continue
+        count, phrase = phrases[index]
+        if target.get("count") and count != target["count"]:
+            continue
+        match = next(
+            (known[candidate] for candidate in _singular_candidates(phrase) if candidate in known),
+            None,
+        )
+        if match:
+            target["name"] = match
+        else:
+            target["text_name"] = phrase
+    return summary
 
 
 def format_objective_targets(summary: Mapping) -> str:
@@ -62,7 +129,9 @@ def format_objective_targets(summary: Mapping) -> str:
     for target in summary.get("kill_targets") or []:
         if not isinstance(target, Mapping):
             continue
-        name = target.get("name") or f"creature {target.get('creature_id')}"
+        name = (
+            target.get("name") or target.get("text_name") or f"creature {target.get('creature_id')}"
+        )
         parts.append(f"{name} x{target.get('count', 0)}")
     for target in summary.get("item_targets") or []:
         if not isinstance(target, Mapping):
@@ -82,7 +151,11 @@ def objective_requirements_satisfied(snapshot: dict, state: Mapping, observed: M
 
 
 def incomplete_objective_reason(
-    snapshot: dict, *, quest: int | None = None, target: str | None = None
+    snapshot: dict,
+    *,
+    quest: int | None = None,
+    target: str | None = None,
+    known_names: Mapping | None = None,
 ) -> str | None:
     """Explain why an incomplete kill/item quest cannot be advanced at an NPC."""
     log = snapshot.get("quest_log") or {}
@@ -96,7 +169,7 @@ def incomplete_objective_reason(
         observed = quests.get(quest_id)
         if not isinstance(observed, Mapping):
             continue
-        summary = quest_summary(snapshot, observed)
+        summary = quest_summary(snapshot, observed, known_names=known_names)
         kill_targets = summary.get("kill_targets") or []
         item_targets = summary.get("item_targets") or []
         if not kill_targets and not item_targets:
@@ -130,7 +203,9 @@ def incomplete_objective_reason(
     return "; ".join(reasons) if reasons else None
 
 
-def return_npc_guard(snapshot: dict, target: str) -> str | None:
+def return_npc_guard(
+    snapshot: dict, target: str, *, known_names: Mapping | None = None
+) -> str | None:
     """Block travel to a return-only NPC while its quest still needs objectives."""
     if not isinstance(target, str) or not target.strip():
         return None
@@ -152,7 +227,7 @@ def return_npc_guard(snapshot: dict, target: str) -> str | None:
         observed = quests.get(quest_id)
         if not isinstance(observed, Mapping):
             continue
-        summary = quest_summary(snapshot, observed)
+        summary = quest_summary(snapshot, observed, known_names=known_names)
         speaks = {str(name).casefold() for name in summary.get("speak_with") or []}
         if key not in speaks:
             continue
@@ -164,7 +239,11 @@ def return_npc_guard(snapshot: dict, target: str) -> str | None:
         if objective_requirements_satisfied(snapshot, state, observed):
             return None
         blocked = True
-    return incomplete_objective_reason(snapshot, target=target) if blocked else None
+    return (
+        incomplete_objective_reason(snapshot, target=target, known_names=known_names)
+        if blocked
+        else None
+    )
 
 
 class QuestSkills:
@@ -194,7 +273,7 @@ class QuestSkills:
     async def goto(self, ctx) -> SkillResult:
         target = ctx.inputs["target"]
         snapshot = ctx.snapshot(radius=RADIUS)
-        if blocked := return_npc_guard(snapshot, target):
+        if blocked := return_npc_guard(snapshot, target, known_names=self.sightings):
             return SkillResult("needs_replan", blocked)
         if unit := visible(snapshot, target):
             if unit["distance"] <= 4:
@@ -215,7 +294,7 @@ class QuestSkills:
     async def search(self, ctx) -> SkillResult:
         target_text = ctx.inputs["target"]
         snapshot = ctx.snapshot(radius=RADIUS)
-        if blocked := return_npc_guard(snapshot, target_text):
+        if blocked := return_npc_guard(snapshot, target_text, known_names=self.sightings):
             return SkillResult("needs_replan", blocked)
         if unit := visible(snapshot, target_text):
             return await self._approach(ctx, unit)
@@ -264,7 +343,7 @@ class QuestSkills:
 
     async def talk(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
-        if blocked := return_npc_guard(snapshot, ctx.inputs["target"]):
+        if blocked := return_npc_guard(snapshot, ctx.inputs["target"], known_names=self.sightings):
             return SkillResult("needs_replan", blocked)
         unit = visible(snapshot, ctx.inputs["target"])
         if unit is None:
@@ -419,7 +498,9 @@ class QuestSkills:
                 f"quest {quest} is not in your quest_log; you do not have it accepted. "
                 f"Check quest_log or accept it before calling turn_in",
             )
-        if blocked := incomplete_objective_reason(snapshot, quest=quest):
+        if blocked := incomplete_objective_reason(
+            snapshot, quest=quest, known_names=self.sightings
+        ):
             return SkillResult("needs_replan", blocked)
         unit = visible(snapshot, ctx.inputs["target"])
         if unit is None:

@@ -836,7 +836,11 @@ class QuestBaseline:
                 )[:600],
                 "details": (details or "")[:900],
                 "requirements": observed.get("objectives"),
-                "targets": quest_summary(snapshot, observed) if observed else None,
+                "targets": (
+                    quest_summary(snapshot, observed, known_names=self.sightings)
+                    if observed
+                    else None
+                ),
             }
 
         active_quests = [quest_view(quest, state) for quest, state in snapshot["quest_log"].items()]
@@ -913,13 +917,13 @@ class QuestBaseline:
         return self.library.latest(ref.name) if ref.revision == "latest" else self.library.card(ref)
 
     @staticmethod
-    def _quest_target_hint(snapshot) -> str | None:
+    def _quest_target_hint(snapshot, known_names=None) -> str | None:
         for quest in snapshot["quest_log"]:
             state = snapshot["quest_log"].get(quest) or {}
             observed = snapshot["quests"].get(quest)
             if not observed:
                 continue
-            summary = quest_summary(snapshot, observed)
+            summary = quest_summary(snapshot, observed, known_names=known_names)
             parts = []
             kill_targets = summary.get("kill_targets") or []
             item_targets = summary.get("item_targets") or []
@@ -955,7 +959,7 @@ class QuestBaseline:
         return None
 
     @staticmethod
-    def _fight_feedback(snapshot, target: str) -> str | None:
+    def _fight_feedback(snapshot, target: str, known_names=None) -> str | None:
         if not isinstance(target, str) or not target.strip():
             return None
         target_key = target.casefold()
@@ -963,7 +967,7 @@ class QuestBaseline:
             observed = snapshot["quests"].get(quest)
             if not isinstance(observed, Mapping):
                 continue
-            summary = quest_summary(snapshot, observed)
+            summary = quest_summary(snapshot, observed, known_names=known_names)
             kill_targets = summary.get("kill_targets") or []
             if not kill_targets or objective_requirements_satisfied(snapshot, state, observed):
                 continue
@@ -1292,7 +1296,7 @@ class QuestBaseline:
                         if quest not in snapshot["quest_log"]:
                             continue
                         observed = snapshot["quests"].get(quest) or {}
-                        summary = quest_summary(snapshot, observed)
+                        summary = quest_summary(snapshot, observed, known_names=self.sightings)
                         if (
                             summary.get("speak_with_role") == "objective"
                             and not summary.get("kill_targets")
@@ -1348,7 +1352,9 @@ class QuestBaseline:
                                 f"scout toward unseen ground to find a quest giver"
                             )
                     hint_applied = True
-                if not hint_applied and (target_hint := self._quest_target_hint(snapshot)):
+                if not hint_applied and (
+                    target_hint := self._quest_target_hint(snapshot, self.sightings)
+                ):
                     if "is INCOMPLETE" in target_hint and action in {"goto", "talk", "turn_in"}:
                         feedback = f"{target_hint}; {feedback}"
                     else:
@@ -1357,7 +1363,9 @@ class QuestBaseline:
                     action == "fight"
                     and settled
                     and isinstance(args.get("target"), str)
-                    and (fight_hint := self._fight_feedback(snapshot, args["target"]))
+                    and (
+                        fight_hint := self._fight_feedback(snapshot, args["target"], self.sightings)
+                    )
                 ):
                     feedback += f"; {fight_hint}"
                 repeated = 0
