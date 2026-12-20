@@ -275,3 +275,40 @@ def test_planner_context_includes_the_searched_skill_catalog(tmp_path, chat_toke
     assert card["inputs"]["target"]["required"] is True
     assert card["expected_effects"] == ["enemy interrupted"]
     assert card["metrics"]["successes"] == 1
+
+
+def test_planner_context_hides_internal_step_bindings(tmp_path, chat_tokenizer):
+    _, count = chat_tokenizer
+    journal = Journal()
+    player = PlayerAPI(SimpleNamespace(journal=journal))
+    player.snapshot = lambda: {
+        "journal_id": journal.id,
+        "event_sequence": journal.sequence,
+        "state_version": journal.state_version,
+        "character": {"guid": GUID, "name": "Observer", "level": 1},
+        "nearby": [],
+        "quests": {},
+        "quest_log": {},
+    }
+    store = WorkPlanStore(tmp_path / "plan.sqlite")
+    store.install(
+        GUID,
+        WorkPlan(
+            "Explore",
+            (
+                WorkStep(
+                    "internal-step-id",
+                    SkillRef("goto", "3"),
+                    "observe",
+                    {"target": "Mindless Zombie", "_step": "internal-step-id"},
+                ),
+            ),
+        ),
+    )
+
+    prompt = asyncio.run(
+        PlannerContext(player, store, count)(PlannerWakeup(1, 1, (WakeupCause("step_ready"),)))
+    )
+    context = json.loads(prompt.messages[1]["content"])
+    assert context["plan"]["step"]["inputs"] == {"target": "Mindless Zombie"}
+    assert "_step" not in prompt.messages[1]["content"]

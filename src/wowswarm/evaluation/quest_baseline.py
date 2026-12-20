@@ -355,6 +355,9 @@ def _skill_ref(value, fallback_revision: str | None = None) -> SkillRef:
 
 def _normalize_inputs(value: Mapping) -> dict:
     inputs = dict(value)
+    # Step IDs are runtime bindings, never planner inputs. Older prompts exposed
+    # them, so strip any echoed value before schema validation.
+    inputs.pop("_step", None)
     if "reward_index" in inputs:
         if "choice" in inputs:
             raise ValueError("provide only one reward index")
@@ -586,6 +589,7 @@ class QuestBaseline:
         self.tracker.observe(snapshot)
         self.character = character["guid"]
         self.results: dict[str, SkillResult] = {}
+        self._active_step_id: str | None = None
         self.rewards = self.tracker.rewards
         self.recent = self._recent_actions()
         self.described_skill: dict | None = None
@@ -662,11 +666,14 @@ class QuestBaseline:
             except json.JSONDecodeError:
                 continue
             if record.get("kind") == "step":
+                args = record.get("args")
+                if isinstance(args, dict):
+                    args = {key: value for key, value in args.items() if key != "_step"}
                 recent.append(
                     {
                         "action": record["action"],
                         "revision": record.get("revision"),
-                        "args": record["args"],
+                        "args": args,
                         "result": record["result"],
                         "position": record["position"],
                     }
@@ -680,7 +687,8 @@ class QuestBaseline:
                     result = await function(context)
                 except TimeoutError:
                     result = SkillResult("needs_replan", "local skill timed out")
-                self.results[context.inputs["_step"]] = result
+                if self._active_step_id is not None:
+                    self.results[self._active_step_id] = result
                 return result
 
             return Skill(action, execute)
@@ -1100,13 +1108,17 @@ class QuestBaseline:
                                 step_id,
                                 ref,
                                 "observe",
-                                {**args, "_step": step_id},
+                                args,
                             ),
                         ),
                     ),
                     replace_after=current.version,
                 )
-                result = await self.runner.advance()
+                self._active_step_id = step_id
+                try:
+                    result = await self.runner.advance()
+                finally:
+                    self._active_step_id = None
                 snapshot = self.player.snapshot()
                 self.tracker.observe(snapshot)
                 skill_result = result.last_result

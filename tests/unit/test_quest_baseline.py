@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -63,6 +64,29 @@ def test_decision_uses_skill_refs_and_accepts_legacy_action_shape():
     ):
         with pytest.raises(ValueError):
             decision(content)
+
+    stripped = decision(
+        '{"skill":{"name":"scout","revision":"3"},'
+        '"inputs":{"heading":"N","yards":30,"_step":"runtime-only"},"reason":"explore"}'
+    )
+    assert stripped.inputs == {"heading": "N", "yards": 30}
+
+
+def test_skill_results_bind_by_active_step_without_planner_input():
+    async def scenario():
+        baseline = QuestBaseline.__new__(QuestBaseline)
+        baseline.results = {}
+        baseline._active_step_id = "current-step"
+
+        async def run(_context):
+            return SkillResult("done", "finished")
+
+        skill = baseline._bind("scout", run)({"heading": "N", "yards": 30})
+        result = await skill.run(SimpleNamespace(inputs={"heading": "N", "yards": 30}))
+        assert result == SkillResult("done", "finished")
+        assert baseline.results == {"current-step": result}
+
+    asyncio.run(scenario())
 
 
 def test_trial_metrics_survive_a_process_restart(tmp_path):

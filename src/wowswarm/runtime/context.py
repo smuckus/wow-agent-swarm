@@ -83,6 +83,11 @@ def _references(value: Any) -> set[str | int]:
     return set()
 
 
+def _public_inputs(inputs: Mapping[str, Any]) -> dict[str, Any]:
+    """Drop runtime-only bindings that a planner must neither see nor echo."""
+    return {key: value for key, value in inputs.items() if key != "_step"}
+
+
 def _cause(cause: WakeupCause, event: dict | None) -> dict:
     result = {
         "kind": _brief(cause.kind),
@@ -182,6 +187,7 @@ class PlannerContext:
         skill_cards: list[SkillCard],
     ) -> PlannerPrompt:
         step = state.current_step if state is not None else None
+        public_inputs = _public_inputs(step.inputs) if step is not None else {}
         plan = None
         if state is not None:
             plan = {
@@ -259,7 +265,7 @@ class PlannerContext:
 
         if step is not None:
             for key, value in (
-                ("inputs", _brief(step.inputs)),
+                ("inputs", _brief(public_inputs)),
                 ("check", _brief(step.check)),
                 ("fallback", _brief(step.fallback)),
                 (
@@ -277,7 +283,7 @@ class PlannerContext:
                     if not keep():
                         del plan["step"][key]
 
-        refs = _references(_brief(step.inputs)) if step is not None else set()
+        refs = _references(_brief(public_inputs)) if step is not None else set()
         for cause in evidence:
             refs.update(_references(cause.get("event")))
 
