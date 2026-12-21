@@ -359,7 +359,8 @@ class ScenarioSkills(ProfessionSkills):
         local = self._local_transports(ctx.snapshot(), matches)
         if not local:
             return None
-        return next(row for row in matches if row["transport"] == local[0]["transport"])
+        selected = next((row for row in local if row["local_stop"].get("docked")), local[0])
+        return next(row for row in matches if row["transport"] == selected["transport"])
 
     async def board(self, ctx):
         row = await self._observe_transport(ctx)
@@ -370,8 +371,15 @@ class ScenarioSkills(ProfessionSkills):
         if stop and position:
             dock = coordinates(stop["position"])
             if math.dist(coordinates(position), dock) > TRANSPORT_PASSENGER_RANGE:
+                x, y, z = dock[0], dock[1], dock[2] + 6
+                if row.get("transport_type") == "elevator":
+                    # These vehicles' path origins can sit above the platform floor.
+                    # Use the near side of the stop on the player's current floor.
+                    dx, dy = position["x"] - x, position["y"] - y
+                    offset = 8.0 / max(8.0, math.hypot(dx, dy))
+                    x, y, z = x + offset * dx, y + offset * dy, position["z"]
                 point = await ctx.action(
-                    "project_walkable", dock[0], dock[1], dock[2] + 6, search=(20.0, 20.0, 15.0)
+                    "project_walkable", x, y, z, search=(20.0, 20.0, 15.0)
                 )
                 if point is None or math.dist(point, dock) > TRANSPORT_PASSENGER_RANGE:
                     return SkillResult("needs_replan", "no walkable point near the observed dock")

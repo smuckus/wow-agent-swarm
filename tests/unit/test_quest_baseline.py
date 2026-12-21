@@ -311,12 +311,17 @@ def test_boarding_choices_prioritize_scheduled_local_stops():
     )
 
 
-def test_board_approaches_the_observed_dock_on_walkable_ground():
+@pytest.mark.parametrize(
+    ("transport_type", "projection", "ground"),
+    [("ship", (125, 0, 6), (120, 3, 6)), ("elevator", (117, 0, 0), (118, 3, 0))],
+)
+def test_board_approaches_the_observed_dock_on_walkable_ground(transport_type, projection, ground):
     async def scenario():
         skills = ScenarioSkills({}, None, ("board",), None)
         ship = {
             "transport": "0x3",
             "name": "Local Boat",
+            "transport_type": transport_type,
             "next_local_stop": {"position": {"x": 125, "y": 0, "z": 0}},
         }
         calls = []
@@ -326,7 +331,7 @@ def test_board_approaches_the_observed_dock_on_walkable_ground():
             if name == "transports":
                 return [ship]
             if name == "project_walkable":
-                return (120.0, 3.0, 6.0)
+                return ground
             return {"result": "arrived" if name == "move_to" else "boarded"}
 
         ctx = SimpleNamespace(
@@ -337,8 +342,8 @@ def test_board_approaches_the_observed_dock_on_walkable_ground():
         assert (await skills.board(ctx)).status == "done"
         assert calls == [
             ("transports", (), {}),
-            ("project_walkable", (125, 0, 6), {"search": (20.0, 20.0, 15.0)}),
-            ("move_to", (120.0, 3.0, 6.0), {"max_yards": 350.0}),
+            ("project_walkable", projection, {"search": (20.0, 20.0, 15.0)}),
+            ("move_to", ground, {"max_yards": 350.0}),
             ("board_transport", (3,), {}),
         ]
 
