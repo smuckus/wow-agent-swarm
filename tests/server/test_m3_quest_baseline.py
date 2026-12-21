@@ -15,10 +15,9 @@ from wowswarm.runtime import WorkPlanStore
 
 pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 GOAL = (
-    "Complete both rewards in Hana'zua's Sarkoth chain: accept the Sarkoth bounty, "
-    "kill Sarkoth, loot the required claw, turn it in to Hana'zua, accept her report "
-    "quest, deliver it to Gornek, and choose a reward. Finish after both quests are "
-    "rewarded."
+    "Earn both quest rewards in Hana'zua's Sarkoth chain. Bring Sarkoth's claw to "
+    "Hana'zua for the first reward, then deliver her report to Gornek and choose a "
+    "reward for the second."
 )
 
 
@@ -100,7 +99,9 @@ def test_sarkoth_quest_chain_with_real_model_and_restart(world, tmp_path, db, ev
             "--goal",
             GOAL,
             "--goal-hint",
-            "Gornek is in the Den, roughly 220 yards southwest of Hana'zua.",
+            "The claw comes from Sarkoth's corpse. When he is alive, fight with a ready class "
+            "ability from the spellbook. Gornek is in the Den, roughly 220 yards southwest "
+            "of Hana'zua.",
             "--tokenizer",
             tokenizer,
             "--max-decisions",

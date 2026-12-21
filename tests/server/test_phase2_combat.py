@@ -167,13 +167,13 @@ def test_c1_combat_and_interrupted_travel(
             client,
             settings,
             tmp_path / "agent",
-            "Defeat and loot a single hostile, disengage from a later unsafe pull, and recover. "
-            "Use the supplied potion in combat and food while resting.",
+            "Defeat and loot one hostile. Use the Minor Healing Potion while that hostile "
+            "is attacking you. Then disengage from a later pull and recover with food.",
             verify,
             goal_hint=(
-                "Loot the first defeated enemy. Use engage to start the later pull while "
-                "keeping control. Check in_combat before using the potion, then retreat "
-                "and eat after combat clears."
+                "Engage starts a pull and returns control while the enemy is alive. Once "
+                "in_combat, use the potion before finishing the first fight. For a later "
+                "pull, retreat while in_combat and rest with Clara's Fresh Apple when safe."
             ),
             scenario_skills=(*RECOVERY, "engage"),
             observe_step=observe,
