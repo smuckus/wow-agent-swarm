@@ -63,7 +63,10 @@ SCENARIO_SKILLS = {
         heading={"type": "string", "enum": list(HEADINGS), "required": True},
         yards=ID,
     ),
-    "open_flight_map": _spec("Open a flight map at a visible flight master.", target=TARGET),
+    "open_flight_map": _spec(
+        "Use a visible flight master's NPC name to discover the node and inspect its routes.",
+        target=TARGET,
+    ),
     "fly": _spec("Take a flight from the open flight map to an observed node.", node=ID),
     "board": _spec("Board the visible transport by its name or GUID.", target=TARGET),
     "disembark": _spec("Leave the transport currently being ridden."),
@@ -143,7 +146,6 @@ class ScenarioSkills(ProfessionSkills):
         self.player = player
         self.skills = frozenset(skills)
         self.manual_result = None
-        self.flight = None
         self.counterpart = counterpart
         self.mailbox = None
         self.inbox = []
@@ -285,18 +287,16 @@ class ScenarioSkills(ProfessionSkills):
             return move
         result = await ctx.action("flight_map", guid)
         if "current_node" in result:
-            self.flight = (guid, result)
-            return SkillResult("done", "flight map opened")
+            count = len(result["destinations"])
+            return SkillResult("done", f"Flight map opened with {count} known destinations")
         return action_result(result, "opened")
 
     async def fly(self, ctx):
         node = ctx.inputs["node"]
-        if not self.flight or not any(
-            row["node"] == node for row in self.flight[1]["destinations"]
-        ):
-            return SkillResult("needs_replan", "destination is not on an open flight map")
-        guid, _ = self.flight
-        return action_result(await ctx.action("fly_to", guid, node), "arrived")
+        flight = ctx.snapshot().get("flight")
+        if not flight or not any(row["node"] == node for row in flight["destinations"]):
+            return SkillResult("needs_replan", "destination is not on the current flight map")
+        return action_result(await ctx.action("fly_to", flight["guid"], node), "arrived")
 
     async def board(self, ctx):
         target = ctx.inputs["target"].casefold()
@@ -440,8 +440,23 @@ class ScenarioSkills(ProfessionSkills):
             return SkillResult("done", f"Bid {price} copper on {auction['name']}")
         return action_result(result, "bid_placed")
 
-    def observed_inputs(self):
+    @staticmethod
+    def _visible_flightmasters(snapshot):
+        return [
+            unit for unit in snapshot["nearby"] if unit.get("is_flightmaster") and unit.get("name")
+        ]
+
+    def observed_inputs(self, snapshot):
         inputs = {}
+        if "open_flight_map" in self.skills:
+            inputs["open_flight_map"] = (
+                "target",
+                list(dict.fromkeys(unit["name"] for unit in self._visible_flightmasters(snapshot))),
+            )
+        if "fly" in self.skills:
+            flight = snapshot.get("flight") or {}
+            destinations = flight.get("destinations", ())
+            inputs["fly"] = ("node", [row["node"] for row in destinations])
         if "bid" in self.skills:
             inputs["bid"] = ("auction", [row["auction_id"] for row in self.auctions])
         if "buyout" in self.skills:
@@ -496,7 +511,15 @@ class ScenarioSkills(ProfessionSkills):
         if "follow_road" in self.skills:
             facts["road_headings"] = self._road_headings(snapshot)
         if "open_flight_map" in self.skills:
-            facts["flight_map"] = self.flight[1] if self.flight else None
+            facts["visible_flightmasters"] = [
+                {"name": unit["name"], "distance": unit["distance"]}
+                for unit in self._visible_flightmasters(snapshot)
+            ][:8]
+            facts["flight_map"] = snapshot.get("flight")
+            facts["confirmed_flights"] = [
+                {key: row[key] for key in ("from_node", "to_node", "cost")}
+                for row in self.player.events(("flight_arrived",))[-6:]
+            ]
         if "board" in self.skills:
             facts["observed_transports"] = snapshot["transports"][:6]
             facts["transport_ride"] = snapshot["transport"]

@@ -89,7 +89,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "15"
+BUILTIN_SKILL_REVISION = "16"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -1486,7 +1486,7 @@ class QuestBaseline:
                                 [name for name in names if name.casefold() not in exhausted],
                             )
                 if self.scenario_skills:
-                    observed_inputs.update(self.scenario_skills.observed_inputs())
+                    observed_inputs.update(self.scenario_skills.observed_inputs(snapshot))
                 self.response_schema = _planner_response_schema(
                     self.stalled_skills
                     | (

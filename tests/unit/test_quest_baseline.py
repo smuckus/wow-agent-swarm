@@ -130,24 +130,45 @@ def test_buyout_uses_listed_price_and_attachment_uses_observed_letter():
         skills = ScenarioSkills(
             {}, None, ("bid", "buyout", "collect_attachment"), ("Seller", "0xB")
         )
-        assert skills.observed_inputs() == {
+        assert skills.observed_inputs({}) == {
             "bid": ("auction", []),
             "buyout": ("auction", []),
             "collect_attachment": ("mail", []),
         }
         skills.auctioneer = 10
         skills.auctions = [{"auction_id": 7, "owner": "0xB", "name": "Sword", "buyout": 100}]
-        assert skills.observed_inputs()["buyout"] == ("auction", [7])
+        assert skills.observed_inputs({})["buyout"] == ("auction", [7])
         assert await skills.buyout(ctx) == SkillResult("done", "Bought out Sword for 100 copper")
-        assert skills.observed_inputs()["buyout"] == ("auction", [])
+        assert skills.observed_inputs({})["buyout"] == ("auction", [])
         skills.inbox = [{"id": 12, "item": 25}, {"id": 13, "item": 0}]
-        assert skills.observed_inputs()["collect_attachment"] == ("mail", [12])
+        assert skills.observed_inputs({})["collect_attachment"] == ("mail", [12])
         ctx.inputs = {"mail": 12}
         assert (await skills.collect_attachment(ctx)).status == "done"
-        assert skills.observed_inputs()["collect_attachment"] == ("mail", [])
+        assert skills.observed_inputs({})["collect_attachment"] == ("mail", [])
         assert calls == [("bid_auction", (10, 7, 100)), ("take_mail_item", (12,))]
 
     asyncio.run(scenario())
+
+
+def test_flight_choices_follow_current_map_and_keep_landing_evidence():
+    player = SimpleNamespace(events=lambda _: [{"from_node": 2, "to_node": 4, "cost": 110}])
+    skills = ScenarioSkills({}, player, ("open_flight_map", "fly"), None)
+    snapshot = {
+        "nearby": [
+            {"name": "Dungar Longdrink", "distance": 12, "is_flightmaster": True},
+            {"name": "Stormwind City Guard", "distance": 3},
+        ],
+        "flight": {"guid": 7, "destinations": [{"node": 4}]},
+    }
+    assert skills.observed_inputs(snapshot) == {
+        "open_flight_map": ("target", ["Dungar Longdrink"]),
+        "fly": ("node", [4]),
+    }
+    snapshot["flight"] = None
+    assert skills.observed_inputs(snapshot)["fly"] == ("node", [])
+    facts = skills.benchmark_observations(snapshot)
+    assert facts["flight_map"] is None
+    assert facts["confirmed_flights"] == [{"from_node": 2, "to_node": 4, "cost": 110}]
 
 
 def test_engage_returns_control_after_the_server_starts_melee():

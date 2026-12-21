@@ -265,6 +265,12 @@ def test_t3_taxi_round_trip(
             tmp_path / "agent",
             "Discover and fly the route between Stormwind and Sentinel Hill in both directions.",
             verify,
+            goal_hint=(
+                "Open the map at each flight master to discover their node. Dungar Longdrink "
+                "handles Stormwind flights from the Trade District. The other flight master "
+                "is at Sentinel Hill in Westfall, southwest of Elwynn Forest. Reach an "
+                "undiscovered destination overland if it is missing from the flight map."
+            ),
             scenario_skills=("open_flight_map", "fly", "follow_road"),
             observe_step=observe,
             completion_check=complete,
