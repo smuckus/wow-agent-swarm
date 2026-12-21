@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from live_gear import MAGE_ARCANE_EXPLOSION
 from test_m2_item_repair import repair_fixture as repair_fixture
 from test_m2_professions import (
     ALCHEMY_SKILL,
@@ -18,6 +19,7 @@ from test_m2_professions import (
     MINOR_HEALING_POTION_ITEM,
     PEACEBLOOM,
     SILVERLEAF,
+    STARTER_FIREBALL,
     verify_saved_professions,
     wait_skill,
 )
@@ -262,6 +264,7 @@ def test_planner_learns_gathers_and_crafts(
 
         assert 6.8 <= client.run_speed <= 7.2, client.run_speed
         assert await client.wait_until(ready, timeout=15), "mage did not enter at full health"
+        assert MAGE_ARCANE_EXPLOSION in client.spells and STARTER_FIREBALL not in client.spells
         await run_planner_fixture(
             client,
             settings,
@@ -271,7 +274,8 @@ def test_planner_learns_gathers_and_crafts(
             goal_hint=(
                 "Alchemy makes the potion from Silverleaf, Peacebloom, and one Empty Vial. "
                 "Herbalism can gather live herbs outdoors in Elwynn Forest. Tharynn Bouden is "
-                "one possible vial vendor. Goldshire is south and slightly east of your start."
+                "one possible vial vendor. Goldshire is south and slightly east of your start. "
+                "Arcane Explosion hits nearby enemies and can be cast without a target."
             ),
             max_decisions=192,
             profession_skills=True,

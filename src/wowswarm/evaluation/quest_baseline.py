@@ -1121,7 +1121,9 @@ class QuestBaseline:
                 "visible_creatures": seen[:20],
                 "visible_gameobjects": gameobjects[:12],
                 "known_travel_destinations": _known_destinations(snapshot)[:12],
-                "spellbook": snapshot["spellbook"][:8],
+                "spellbook": sorted(
+                    snapshot["spellbook"], key=lambda spell: not spell.get("direct_damage")
+                )[:8],
                 "recent_actions": self.recent[-5:],
                 "temporarily_stalled_skills": sorted(self.stalled_skills),
             }
