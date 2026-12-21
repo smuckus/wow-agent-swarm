@@ -38,7 +38,7 @@ from test_m2_professions import profession_setup as profession_setup
 from test_m2_professions import (
     test_professions_learn_gather_and_craft_with_server_verified_state as professions,
 )
-from test_m2_quest_objectives import test_use_quest_item_near_live_enemy as gnogaine
+from test_m2_quest_objectives import test_use_targeted_quest_item_on_live_creature as taming
 from test_m2_quests import test_sarkoth_single_kill_baseline as sarkoth
 from test_m2_road_travel import test_follow_an_unknown_road_to_a_settlement as road
 from test_m2_talents import test_warrior_spends_a_talent_point as talent
@@ -59,7 +59,7 @@ COMPARATORS = {
     "Q1": sarkoth,
     "C1": (partial(combat, scored=True), partial(reaction, scored=True)),
     "C2": partial(auras, scored=True),
-    "Q2": partial(gnogaine, scored=True),
+    "Q2": partial(taming, scored=True),
     "T1": partial(road, scored=True),
     "T2": guard_and_sign,
     "T3": unseeded_taxi_round_trip,
