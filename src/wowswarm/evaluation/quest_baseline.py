@@ -1696,7 +1696,13 @@ class QuestBaseline:
                 try:
                     with self.scheduler.armed(reaction) if reaction else nullcontext():
                         result = await self._advance(step_id)
-                        while result.status == "progress" and not result.outcome_unknown:
+                        # Search returns after a short waypoint batch so the planner can
+                        # reconsider the bearing or act on newly observed targets.
+                        while (
+                            action != "search"
+                            and result.status == "progress"
+                            and not result.outcome_unknown
+                        ):
                             if (
                                 result.last_result is None
                                 or result.last_result.status != "progress"
