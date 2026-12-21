@@ -380,17 +380,33 @@ class ScenarioSkills(ProfessionSkills):
             )
         if result["result"] == "stopped":
             name = result.get("name") or target
-            location = "at a new stop" if ride else "on the current map"
-            return SkillResult("done", f"{name} is stopped {location}")
+            if ride:
+                return SkillResult("done", f"You are aboard {name} at a new stop")
+            return SkillResult("done", f"{name} is docked. Use board to approach and board it.")
         if result.get("reason") in {"timeout", "no_transports"}:
             destination = "its next stop" if ride else "this map"
             return SkillResult("progress", f"Still waiting for {target} to reach {destination}")
         return action_result(result, "stopped")
 
+    @staticmethod
+    def _disembark_blocker(ride):
+        if ride is None:
+            return "Disembark becomes available after boarding and riding to a different stop."
+        if not ride["stopped"] or ride.get("boarded_at_node") == ride["node_index"]:
+            return "Wait for the transport to reach a different stop."
+        return None
+
+    def unavailable_actions(self, snapshot):
+        if "disembark" in self.skills:
+            reason = self._disembark_blocker(snapshot.get("transport"))
+            if reason:
+                return {"disembark": reason}
+        return {}
+
     async def disembark(self, ctx):
         ride = ctx.snapshot().get("transport")
-        if ride and ride.get("boarded_at_node") == ride["node_index"]:
-            return SkillResult("needs_replan", "wait for the transport to reach a different stop")
+        if reason := self._disembark_blocker(ride):
+            return SkillResult("needs_replan", reason)
         pier = None
         if ride and ride["stopped"] and ride.get("transport_type") == "ship":
             deck = coordinates(ride["position"])
@@ -697,6 +713,7 @@ class ScenarioSkills(ProfessionSkills):
             ]
         if "board" in self.skills:
             facts["transport_ride"] = snapshot["transport"]
+            facts["transport_passenger_state"] = "aboard" if snapshot["transport"] else "ashore"
             events = (
                 "transport_boarded", "transport_map_changed", "transport_stopped", "transport_left",
             )

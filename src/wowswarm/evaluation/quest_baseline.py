@@ -89,7 +89,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "30"
+BUILTIN_SKILL_REVISION = "31"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -1494,10 +1494,12 @@ class QuestBaseline:
                                 key,
                                 [name for name in names if name.casefold() not in exhausted],
                             )
+                unavailable_actions = {}
                 if self.scenario_skills:
                     observed_inputs.update(self.scenario_skills.observed_inputs(snapshot))
+                    unavailable_actions = self.scenario_skills.unavailable_actions(snapshot)
                 self.response_schema = _planner_response_schema(
-                    self.stalled_skills
+                    self.stalled_skills | unavailable_actions.keys()
                     | (
                         {"inspect_state"}
                         if inspection_blocked or len(state_queries) >= 2
@@ -1656,6 +1658,11 @@ class QuestBaseline:
                         self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                         self._audit("invalid_action", reason=feedback, response=reply.content)
                         continue
+                if action in unavailable_actions:
+                    feedback = unavailable_actions[action]
+                    self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
+                    self._audit("invalid_action", reason=feedback, response=reply.content)
+                    continue
                 if action in self.stalled_skills:
                     feedback = (
                         f"Repeated {action} left observations unchanged. Choose another skill."

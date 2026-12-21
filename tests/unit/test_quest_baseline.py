@@ -275,7 +275,7 @@ def test_boarding_choices_prioritize_scheduled_local_stops():
         inputs={"target": "Local Boat"}, action=action, snapshot=lambda: snapshot
     )
     assert asyncio.run(skills.wait_for_transport(ctx)) == SkillResult(
-        "done", "Local Boat is stopped on the current map"
+        "done", "Local Boat is docked. Use board to approach and board it."
     )
 
 
@@ -341,8 +341,11 @@ def test_passenger_waits_for_next_stop_before_disembarking():
         )
         skills = ScenarioSkills({}, None, ("board", "wait_for_transport", "disembark"), None)
         assert skills.observed_inputs(ctx.snapshot())["board"] == ("target", [])
+        assert "disembark" in skills.unavailable_actions({})
+        assert "disembark" in skills.unavailable_actions(ctx.snapshot())
         assert (await skills.disembark(ctx)).status == "needs_replan"
         await skills.wait_for_transport(ctx)
+        assert "disembark" not in skills.unavailable_actions(ctx.snapshot())
         assert (await skills.disembark(ctx)).status == "done"
         assert calls == [
             ("wait_for_transport_stop", ("0x3",), {"after_node": 7, "timeout": 30.0}),
