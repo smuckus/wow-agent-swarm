@@ -722,6 +722,8 @@ class ScenarioSkills(ProfessionSkills):
         if "open_mail" in self.skills:
             boxes = self._visible_mailboxes(snapshot)
             inputs["open_mail"] = ("target", list(dict.fromkeys(box["name"] for box in boxes)))
+        for skill in self.skills & {"read_letter", "delete_letter"}:
+            inputs[skill] = ("mail", [row["id"] for row in self.inbox])
         if "collect_attachment" in self.skills:
             inputs["collect_attachment"] = (
                 "mail", [row["id"] for row in self.inbox if row.get("item")]
