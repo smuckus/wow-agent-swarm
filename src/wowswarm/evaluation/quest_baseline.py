@@ -425,6 +425,7 @@ OBSERVED_TARGET_ACTIONS = frozenset(
         "open_trainer",
         "bind_home",
         "loot",
+        "talk",
     }
 )
 
