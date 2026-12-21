@@ -1512,6 +1512,11 @@ class QuestBaseline:
                 except TimeoutError as exc:
                     raise RuntimeError(f"planner did not reply: {self.wakeups.trace[-4:]}") from exc
                 self._audit("planner", model=reply.model, usage=reply.usage, response=reply.content)
+                if self._finish_if_satisfied():
+                    self.telemetry.record_action_result(
+                        reply.call_id, "superseded", "Goal verified while the planner was pending"
+                    )
+                    return
                 try:
                     plan = decision(reply.content)
                 except ValueError as exc:

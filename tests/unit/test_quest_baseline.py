@@ -612,10 +612,12 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))
 
 
-def test_planner_cannot_finish_before_the_completion_check(tmp_path):
+@pytest.mark.parametrize("completes_during_reply", [False, True])
+def test_planner_completion_requires_observed_evidence(tmp_path, completes_during_reply):
     async def scenario():
         journal = Journal()
         read = False
+        reads = []
 
         async def sync():
             pass
@@ -623,6 +625,7 @@ def test_planner_cannot_finish_before_the_completion_check(tmp_path):
         async def quest_info(quest):
             nonlocal read
             assert quest == 790
+            reads.append(quest)
             read = True
             return {"result": "read"}
 
@@ -655,12 +658,16 @@ def test_planner_cannot_finish_before_the_completion_check(tmp_path):
 
         class Backend:
             async def complete(self, messages, **_options):
+                nonlocal read
                 available = {
                     row["properties"]["action"]["const"]
                     for row in baseline.response_schema["anyOf"]
                 }
                 assert "finish" not in available
                 assert "read" in available
+                if completes_during_reply:
+                    read = True
+                    return ModelReply(json.dumps({"action": "read", "quest": 790}))
                 return ModelReply(json.dumps(next(replies)))
 
         baseline = QuestBaseline(
@@ -673,7 +680,8 @@ def test_planner_cannot_finish_before_the_completion_check(tmp_path):
         )
         await baseline.run(max_decisions=6)
         assert read
-        assert baseline.report()["invalid_actions"] == 4
+        assert reads == ([] if completes_during_reply else [790])
+        assert baseline.report()["invalid_actions"] == (0 if completes_during_reply else 4)
         assert baseline.report()["completed"] is True
         assert baseline.report()["finish_reason"] == "quest was read"
 
