@@ -1094,6 +1094,7 @@ class TransportMixin:
             "stopped": state.stopped,
             "node_index": state.node_index,
             "next_stop": schedule.next_stop(state.phase_ms),
+            "next_local_stop": schedule.next_stop(state.phase_ms, self.map_id),
         }
 
     async def observe_transports(self) -> list[dict]:
@@ -1118,7 +1119,11 @@ class TransportMixin:
                 self._observed_transports.add(key)
                 self.journal.record(
                     "transport_observed",
-                    **{k: v for k, v in payload.items() if k != "next_stop"},
+                    **{
+                        key: value
+                        for key, value in payload.items()
+                        if key not in ("next_stop", "next_local_stop")
+                    },
                     source="gameobject_update",
                 )
             self._travel_on_transport_observed(payload)

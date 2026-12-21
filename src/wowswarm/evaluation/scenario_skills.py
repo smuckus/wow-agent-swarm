@@ -1,5 +1,7 @@
 """Player-facing controls shared by the live benchmark adapters."""
 
+import math
+
 from wowswarm.client.mail import MAILBOX
 from wowswarm.reference import load_manual
 from wowswarm.runtime import SkillResult
@@ -12,6 +14,7 @@ from .quest_skills import (
     action_result,
     carried_item,
     combat_target,
+    coordinates,
     observed_reference,
     visible,
 )
@@ -69,9 +72,14 @@ SCENARIO_SKILLS = {
         target=TARGET,
     ),
     "fly": _spec("Take a flight from the open flight map to an observed node.", node=ID),
-    "board": _spec("Board the visible transport by its name or GUID.", target=TARGET),
+    "board": _spec(
+        "Board a stopped transport by its observed game name or GUID when close to the dock.",
+        target=TARGET,
+    ),
     "disembark": _spec("Leave the transport currently being ridden."),
-    "observe_transports": _spec("Observe nearby ships, zeppelins, trams and platforms."),
+    "observe_transports": _spec(
+        "Refresh transport names, stops, and times in observed_transports."
+    ),
     "enter_portal": _spec("Walk into a nearby observed portal trigger.", trigger=ID),
     "open_mail": _spec("Open the inbox using a name from visible_mailboxes.", target=TARGET),
     "send_letter": _spec(
@@ -315,7 +323,12 @@ class ScenarioSkills(ProfessionSkills):
 
     async def observe_transports(self, ctx):
         rows = await ctx.action("transports")
-        return SkillResult("done", f"observed {len(rows)} nearby transports")
+        local = self._local_transports(ctx.snapshot(), rows)
+        labels = ", ".join(row["name"] or row["transport"] for row in local[:4])
+        return SkillResult(
+            "done",
+            f"Nearby scheduled transports: {labels}" if local else "No local stops observed",
+        )
 
     async def enter_portal(self, ctx):
         trigger = next(
@@ -468,6 +481,26 @@ class ScenarioSkills(ProfessionSkills):
             if unit.get("gameobject_type") == MAILBOX and unit.get("name")
         ]
 
+    @staticmethod
+    def _local_transports(snapshot, transports):
+        character = snapshot.get("character") or {}
+        position = character.get("position")
+        if not position:
+            return []
+        local = []
+        for row in transports:
+            stop = row.get("next_local_stop")
+            if not stop or stop["map_id"] != character.get("map_id"):
+                continue
+            yards = math.dist(coordinates(position), coordinates(stop["position"]))
+            local.append({
+                "transport": row["transport"],
+                "name": row["name"],
+                "dock_distance_yards": round(yards, 1),
+                "local_stop": stop,
+            })
+        return sorted(local, key=lambda row: row["dock_distance_yards"])
+
     def observed_inputs(self, snapshot):
         inputs = {}
         for action, flag in (
@@ -492,6 +525,10 @@ class ScenarioSkills(ProfessionSkills):
             inputs["buyout"] = (
                 "auction", [row["auction_id"] for row in self.auctions if row.get("buyout")]
             )
+        if "board" in self.skills:
+            local = self._local_transports(snapshot, snapshot.get("transports", ()))[:8]
+            targets = [key for row in local for key in (row["name"], row["transport"]) if key]
+            inputs["board"] = ("target", list(dict.fromkeys(targets)))
         if "open_mail" in self.skills:
             boxes = self._visible_mailboxes(snapshot)
             inputs["open_mail"] = ("target", list(dict.fromkeys(box["name"] for box in boxes)))
@@ -553,7 +590,8 @@ class ScenarioSkills(ProfessionSkills):
                 for row in self.player.events(("flight_arrived",))[-6:]
             ]
         if "board" in self.skills:
-            facts["observed_transports"] = snapshot["transports"][:6]
+            local = self._local_transports(snapshot, snapshot["transports"])
+            facts["observed_transports"] = local[:8]
             facts["transport_ride"] = snapshot["transport"]
         if "enter_portal" in self.skills:
             facts["nearby_portals"] = self.player.nearby_portals()[:8]

@@ -223,6 +223,38 @@ def test_flight_choices_follow_current_map_and_keep_landing_evidence():
     assert facts["confirmed_flights"] == [{"from_node": 2, "to_node": 4, "cost": 110}]
 
 
+def test_boarding_choices_prioritize_scheduled_local_stops():
+    def offer(guid, name, x, map_id=0):
+        return {
+            "transport": guid,
+            "name": name,
+            "map_id": 1,
+            "next_local_stop": {
+                "position": {"x": x, "y": 0, "z": 0},
+                "map_id": map_id,
+                "wait_ms": 5000,
+                "docked": False,
+            },
+        }
+
+    skills = ScenarioSkills({}, None, ("board",), None)
+    snapshot = {
+        "character": {"position": {"x": 0, "y": 0, "z": 0}, "map_id": 0},
+        "transport": None,
+        "transports": [
+            offer("0x1", "Far Boat", 550),
+            offer("0x2", "Other Map Boat", 1, map_id=1),
+            offer("0x3", "Local Boat", 40),
+        ],
+    }
+    assert skills.observed_inputs(snapshot)["board"] == (
+        "target", ["Local Boat", "0x3", "Far Boat", "0x1"],
+    )
+    observed = skills.benchmark_observations(snapshot)["observed_transports"]
+    assert observed[0]["dock_distance_yards"] == 40
+    assert observed[0]["local_stop"]["wait_ms"] == 5000
+
+
 def test_engage_returns_control_after_the_server_starts_melee():
     async def scenario():
         unit = {"name": "Trapper", "guid": "0x0F", "type": "creature", "alive": True, "distance": 2}
