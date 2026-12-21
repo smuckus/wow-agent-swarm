@@ -85,6 +85,7 @@ class ProfessionSkills(QuestSkills):
         self._rejected_training = {}
         self.vendor = None
         self.vendors = {}
+        self.purchases = {}
 
     @staticmethod
     def _training_state(snapshot):
@@ -288,9 +289,17 @@ class ProfessionSkills(QuestSkills):
             return SkillResult("needs_replan", "item is not affordable in the open vendor's stock")
         result = await ctx.action("buy_item", int(vendor["guid"], 16), item)
         if result["result"] == "bought":
-            next(row for row in vendor["items"] if row["entry"] == item)["available"] = result[
-                "available"
-            ]
+            stock = next(row for row in vendor["items"] if row["entry"] == item)
+            stock["available"] = result["available"]
+            key = vendor["guid"], item
+            previous = self.purchases.pop(key, None)
+            self.purchases[key] = {
+                "vendor": vendor["target"],
+                "name": stock["name"],
+                "item": item,
+                "quantity_bought": result["count"]
+                + (previous["quantity_bought"] if previous else 0),
+            }
         return action_result(result, "bought")
 
     @staticmethod
@@ -487,6 +496,14 @@ class ProfessionSkills(QuestSkills):
             for entry in sorted(counts, key=lambda entry: entry not in recipe_items)
             if counts[entry] > 0
         ]
+        purchases = sorted(
+            reversed(self.purchases.values()),
+            key=lambda row: row["item"] not in recipe_items,
+        )
+        vendor_in_range = self.vendor and any(
+            unit["guid"] == self.vendor["guid"] and unit["distance"] <= 6
+            for unit in snapshot["nearby"]
+        )
         return {
             "current_profession_state": {
                 "learned_professions": [
@@ -494,6 +511,9 @@ class ProfessionSkills(QuestSkills):
                     for row in snapshot["professions"]
                 ],
                 "carried_items": carried[:12],
+                "confirmed_purchases": [
+                    {**row, "quantity_carried": counts[row["item"]]} for row in purchases[:6]
+                ],
                 "recipes": [
                     {
                         "name": recipe["name"],
@@ -527,7 +547,7 @@ class ProfessionSkills(QuestSkills):
             }
             if self.trainer and inputs["train"][1]
             else None,
-            "open_vendor": self.vendor["target"] if self.vendor else None,
+            "open_vendor": self.vendor["target"] if vendor_in_range else None,
             "observed_vendor_catalogues": [
                 {
                     "vendor": vendor["target"],

@@ -720,7 +720,8 @@ def test_vendor_catalogues_are_remembered_and_reopened_only_for_new_options():
                 }
             assert args == (3371,)
             snapshot["character"]["money"] -= 20
-            return {"result": "bought", "available": 0}
+            snapshot["inventory"].append({"entry": 3371, "count": 5, "name": "Empty Vial"})
+            return {"result": "bought", "available": 0, "count": 5}
 
         ctx = SimpleNamespace(snapshot=lambda **_: snapshot, action=action, inputs={})
         for name in vendors.values():
@@ -749,6 +750,19 @@ def test_vendor_catalogues_are_remembered_and_reopened_only_for_new_options():
         assert (await skills.buy(ctx)).status == "needs_replan"
         assert skills.observed_inputs(snapshot)["buy"] == ("item", [])
         assert skills.vendors["0xA"]["items"][0]["available"] == 0
+        snapshot["nearby"][0]["distance"] = 20
+        observed = skills.observations(snapshot)
+        assert observed["open_vendor"] is None
+        assert observed["current_profession_state"]["confirmed_purchases"] == [
+            {
+                "vendor": "First vendor",
+                "name": "Empty Vial",
+                "item": 3371,
+                "quantity_bought": 5,
+                "quantity_carried": 5,
+            }
+        ]
+        snapshot["nearby"][0]["distance"] = 3
 
         snapshot["character"]["money"] = 50
         assert skills.observed_inputs(snapshot)["open_vendor"] == ("target", ["First vendor"])

@@ -344,8 +344,10 @@ Include the required inputs from the skill signature. A question mark marks an
 optional input. Use exact observed names and IDs.
 
 Read current_profession_state before choosing an action. It groups learned
-professions, carried items, and the remaining reagents of each known recipe.
-Use current carried counts even if the goal still names an item to acquire.
+professions, carried items, confirmed purchases and remaining recipe reagents.
+Match purchase requests against confirmed_purchases. A matching receipt proves
+who sold the item. Use carried counts and missing reagents to decide whether
+you need more. Move on once a purchase requirement is satisfied.
 Learning a profession once completes its training requirement unless the goal
 asks for a higher rank. Choose trainers and vendors from the observed options.
 An empty trainer list means there is no new training to pursue nearby.
