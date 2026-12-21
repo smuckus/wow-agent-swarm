@@ -80,6 +80,8 @@ wait in place if the spell serves the goal. Moving or starting another action ca
 Talk opens a dialog. Opening the same dialog again does not make progress.
 A map pin in observations.learned_directions confirms that an NPC gave directions.
 If that satisfies the current part of the goal, move on to the next part.
+An accepted quest with state.complete true has finished its objectives. Use turn_in
+with its quest ID and the named reward giver when the goal requires its reward.
 If a request_items dialog says not_completable, check the remaining requirements in
 quests_and_directions and the observed inventory before attempting a turn-in.
 A living target still needs to be defeated before it can be looted. Fight can use
