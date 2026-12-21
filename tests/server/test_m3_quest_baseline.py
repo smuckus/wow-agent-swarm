@@ -99,6 +99,8 @@ def test_sarkoth_quest_chain_with_real_model_and_restart(world, tmp_path, db, ev
             str(journal_path),
             "--goal",
             GOAL,
+            "--goal-hint",
+            "Gornek is in the Den, roughly 220 yards southwest of Hana'zua.",
             "--tokenizer",
             tokenizer,
             "--max-decisions",

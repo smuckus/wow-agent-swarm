@@ -1832,6 +1832,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--character", required=True)
     parser.add_argument("--state-dir", required=True, type=Path)
     parser.add_argument("--goal", required=True)
+    parser.add_argument("--goal-hint")
     parser.add_argument("--tokenizer", default=os.environ.get("WOWSWARM_BENCHMARK_TOKENIZER"))
     parser.add_argument("--journal", type=Path)
     parser.add_argument("--password-env", default="WOWSWARM_EVAL_PASSWORD")
@@ -1859,6 +1860,7 @@ def main(argv: list[str] | None = None) -> int:
             args.character,
             args.state_dir,
             args.goal,
+            goal_hint=args.goal_hint,
             journal_path=args.journal,
             interrupt_after_accept=args.interrupt_after_accept,
             required_rewards=args.required_rewards,

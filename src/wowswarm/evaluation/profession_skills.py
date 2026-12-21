@@ -348,6 +348,10 @@ class ProfessionSkills(QuestSkills):
         result = await ctx.action("follow_road", heading, max_yards=ctx.inputs["yards"])
         if result["result"] in {"arrived", "partial"} and result.get("road_distance", 0) > 0:
             return SkillResult("done", f"followed the road for {result['road_distance']:g} yards")
+        if result.get("reason") == "no_nearby_road":
+            return SkillResult(
+                "needs_replan", "no_nearby_road. Scout toward the destination to find a road."
+            )
         return SkillResult("needs_replan", result.get("reason") or "road movement made no progress")
 
     @staticmethod
