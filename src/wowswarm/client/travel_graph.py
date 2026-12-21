@@ -1669,6 +1669,9 @@ class TravelKnowledgeMixin:
                     position=place.get("position"),
                     area_id=place.get("area_id"),
                     place_id=place.get("id"),
+                    coordinate_precision=(
+                        "map_pin_xy" if "npc_gossip_poi" in place.get("sources", ()) else None
+                    ),
                 )
             )
         targets.extend(copy.deepcopy(full_destinations))
@@ -1855,14 +1858,13 @@ class TravelKnowledgeMixin:
             "routes": routes,
         }
 
-    async def _travel_resolve_step_z(self, step: dict) -> float:
-        destination = step.get("destination") or {}
-        position = destination.get("position") or {}
-        if (
-            position.get("z") is not None
-            and destination.get("coordinate_precision") != "map_pin_xy"
-        ):
-            return float(position["z"])
+    async def _travel_ground_target(self, step: dict) -> tuple[float, float, float]:
+        destination = step["destination"]
+        position = destination["position"]
+        x, y = float(position["x"]), float(position["y"])
+        is_map_pin = destination.get("coordinate_precision") == "map_pin_xy"
+        if position.get("z") is not None and not is_map_pin:
+            return x, y, float(position["z"])
         reference = float(self.position.z) if self.position is not None else 0.0
         navigator = getattr(self, "navigator", None)
         map_id = step.get("map_id")
@@ -1870,14 +1872,16 @@ class TravelKnowledgeMixin:
             try:
                 found = await navigator.anearest(
                     int(map_id),
-                    (float(position["x"]), float(position["y"]), reference),
+                    (x, y, reference),
                     search=(5.0, 5.0, 300.0),
                 )
             except Exception:
                 found = None
             if found is not None:
-                return float(found[2])
-        return reference
+                if is_map_pin:
+                    return float(found[0]), float(found[1]), float(found[2])
+                return x, y, float(found[2])
+        return x, y, reference
 
     async def _travel_execute_flight(self, step: dict) -> dict:
         flightmaster = step.get("flightmaster")
@@ -1988,22 +1992,23 @@ class TravelKnowledgeMixin:
             if mode in {"road", "overland"}:
                 target = step["destination"]
                 position = target["position"]
-                z = await self._travel_resolve_step_z(step)
+                is_map_pin = target.get("coordinate_precision") == "map_pin_xy"
+                x, y, z = await self._travel_ground_target(step)
                 if mode == "road":
                     outcome = await self.travel_road_to(
                         float(position["x"]),
                         float(position["y"]),
-                        None if target.get("coordinate_precision") == "map_pin_xy" else z,
+                        None if is_map_pin else z,
                     )
                 else:
-                    outcome = await self.move_to(float(position["x"]), float(position["y"]), z)
-                ground_ok = outcome.get("result") == "arrived" or (
-                    mode == "overland"
-                    and outcome.get("result") == "partial"
-                    and self.position is not None
-                    and _position_distance(self.position.rounded(), position) <= 3.0
-                )
-                if not ground_ok:
+                    outcome = await self.move_to(x, y, z)
+                    if outcome.get("result") == "partial" and self.position is not None:
+                        delta = (self.position.x - x, self.position.y - y)
+                        if not is_map_pin:
+                            delta = (*delta, self.position.z - z)
+                        if math.hypot(*delta) <= 3.0:
+                            outcome = {**outcome, "result": "arrived"}
+                if outcome.get("result") != "arrived":
                     return {
                         "result": "failed",
                         "reason": outcome.get("reason", "ground_route_failed"),

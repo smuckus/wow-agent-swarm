@@ -566,6 +566,22 @@ def test_gossip_poi_records_exact_map_pin_and_resolves_selected_connection(tmp_p
         for place in client.travel_graph()["places"]
     )
 
+    async def nearest(map_id, point, *, search):
+        assert map_id == 0 and point == (-8885.39, 640.05, 97.0)
+        return (-8885.0, 641.0, 100.0)
+
+    async def move_to(x, y, z):
+        assert (x, y, z) == (-8885.0, 641.0, 100.0)
+        client.position = Position(-8885.0, 642.0, 103.0)
+        return {"result": "partial"}
+
+    client.road_book = None
+    client.navigator = SimpleNamespace(anearest=nearest)
+    client.move_to = move_to
+    arrived = asyncio.run(client.travel_to("Stormwind Bank"))
+    assert arrived["result"] == "arrived"
+    assert arrived["plan"]["routes"][0]["target"]["coordinate_precision"] == "map_pin_xy"
+
 
 def test_area_discovery_creates_overland_edge_and_resolves_name_only_sign(tmp_path):
     client = make_client(tmp_path)
