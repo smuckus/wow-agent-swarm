@@ -25,14 +25,8 @@ def distance(a: dict, b: dict) -> float:
 
 
 @pytest.fixture
-def combat_recovery_setup(query, db, gm, eventually, settings):
-    navigator = Navigator(settings.navigation_url or "http://127.0.0.1:8090")
-    start_floor = navigator.nearest(0, (-8790.0, -145.0, 84.5), search=(10.0, 10.0, 10.0))
-    assert start_floor is not None
-    start = {"x": start_floor[0], "y": start_floor[1], "z": start_floor[2]}
-    retreat_floor = navigator.nearest(0, (-8940.0, -135.0, 84.5), search=(10.0, 10.0, 10.0))
-    assert retreat_floor is not None
-    retreat = {"x": retreat_floor[0], "y": retreat_floor[1], "z": retreat_floor[2]}
+def attach_fixture_item(query, db, gm, eventually):
+    """Put one temporary item in the bags of a disposable offline character."""
 
     def attach_item(name: str, guid: int, entry: int, slot: int) -> None:
         before = query(
@@ -40,7 +34,7 @@ def combat_recovery_setup(query, db, gm, eventually, settings):
             "SELECT mail_id, item_guid FROM mail_items WHERE receiver_guid = %s",
             guid,
         )
-        gm.execute(f'send items {name} "Recovery test item" "Temporary test item" {entry}')
+        gm.execute(f'send items {name} "Fixture test item" "Temporary test item" {entry}')
         rows = eventually(
             "characters",
             "SELECT mail_id, item_guid, item_id FROM mail_items WHERE receiver_guid = %s",
@@ -81,6 +75,19 @@ def combat_recovery_setup(query, db, gm, eventually, settings):
             connection.rollback()
             raise
 
+    return attach_item
+
+
+@pytest.fixture
+def combat_recovery_setup(query, eventually, settings, attach_fixture_item):
+    navigator = Navigator(settings.navigation_url or "http://127.0.0.1:8090")
+    start_floor = navigator.nearest(0, (-8790.0, -145.0, 84.5), search=(10.0, 10.0, 10.0))
+    assert start_floor is not None
+    start = {"x": start_floor[0], "y": start_floor[1], "z": start_floor[2]}
+    retreat_floor = navigator.nearest(0, (-8940.0, -135.0, 84.5), search=(10.0, 10.0, 10.0))
+    assert retreat_floor is not None
+    retreat = {"x": retreat_floor[0], "y": retreat_floor[1], "z": retreat_floor[2]}
+
     def prepare(name: str) -> None:
         character = eventually(
             "characters",
@@ -88,8 +95,8 @@ def combat_recovery_setup(query, db, gm, eventually, settings):
             name,
         )[0]
         guid = int(character["guid"])
-        attach_item(name, guid, HEALING_POTION, 37)
-        attach_item(name, guid, QUEST_FOOD_ITEM, 38)
+        attach_fixture_item(name, guid, HEALING_POTION, 37)
+        attach_fixture_item(name, guid, QUEST_FOOD_ITEM, 38)
         query(
             "characters",
             "UPDATE characters SET level = 1, money = 0, health = 25, map = 0, "

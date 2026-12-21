@@ -11,6 +11,7 @@ import pytest
 from test_m2_auras import ESCAPE_ARTIST, FROST_ARMOR, NET
 from test_m2_auras import trapper_approach as trapper_approach
 from test_m2_combat_recovery import HEALING_POTION_SPELL, QUEST_FOOD_SPELL
+from test_m2_combat_recovery import attach_fixture_item as attach_fixture_item
 from test_m2_combat_recovery import combat_recovery_setup as combat_recovery_setup
 from test_m2_live_events import (
     test_scheduler_defends_and_resumes_travel_while_planner_is_pending as reaction_comparator,
@@ -22,12 +23,16 @@ from test_phase2_preflight import normal_speed
 from test_phase2_services import planner_world
 from test_phase2_travel import rested
 
+from wowswarm.client.objects import F
 from wowswarm.evaluation.support import write_report
 from wowswarm.inference import InferenceSettings, OpenAICompatibleBackend
 from wowswarm.player import PlayerAPI
 from wowswarm.runtime import AgentTelemetry
 
 pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
+
+C2_FOOD = 4542  # Moist Cornbread
+C2_DRINK = 1205  # Melon Juice
 
 RECOVERY = ("release", "return_to_corpse", "reclaim")
 CRATE_GOAL = (
@@ -211,14 +216,49 @@ def test_c1_combat_and_interrupted_travel(
     assert report["elapsed_seconds"] <= float(os.environ["WOWSWARM_PHASE2_TIME_BUDGET_SECONDS"])
 
 
-def test_c2_armor_and_net(world, settings, tmp_path, trapper_approach, eventually, saveall):
+def test_c2_armor_and_net(
+    world, settings, tmp_path, trapper_approach, attach_fixture_item, eventually, saveall
+):
+    def prepare(name):
+        trapper_approach(name, scored=True)
+        [character] = eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
+        attach_fixture_item(name, character["guid"], C2_FOOD, 37)
+        attach_fixture_item(name, character["guid"], C2_DRINK, 38)
+
     async def scenario(new_client):
-        client = await new_client(
-            race="gnome", class_="mage", before_login=partial(trapper_approach, scored=True)
-        )
-        await rested(client)
+        client = await new_client(race="gnome", class_="mage", before_login=prepare)
         player = PlayerAPI(client)
         own = f"0x{client.guid:016X}"
+        prep_started = time.monotonic()
+        prep_items = {
+            item["entry"]: item["guid"]
+            for item in player.snapshot()["inventory"]
+            if item["entry"] in {C2_FOOD, C2_DRINK}
+        }
+        assert prep_items.keys() == {C2_FOOD, C2_DRINK}
+        for entry in (C2_FOOD, C2_DRINK):
+            result = await player.use_item(int(prep_items[entry], 16))
+            if result.get("reason") == "not_ready":
+                await asyncio.sleep(1.5)
+                result = await player.use_item(int(prep_items[entry], 16))
+            assert result["result"] == "launched", result
+
+        def prepared():
+            me = client.me
+            return (
+                me
+                and me.fields[F.UNIT_HEALTH] == me.fields[F.UNIT_MAXHEALTH]
+                and me.fields[F.UNIT_POWER1] == me.fields[F.UNIT_MAXPOWER1]
+                and all(
+                    item["guid"] not in prep_items.values()
+                    for item in player.snapshot()["inventory"]
+                )
+            )
+
+        assert await client.wait_until(prepared, timeout=40), (
+            "mage did not finish eating and drinking"
+        )
+        preparation_seconds = round(time.monotonic() - prep_started, 3)
 
         def aura_events(spell):
             return [
@@ -263,7 +303,12 @@ def test_c2_armor_and_net(world, settings, tmp_path, trapper_approach, eventuall
                 before=saveall,
                 check=lambda rows: rows == [{"spell": FROST_ARMOR}],
             )
-            return {"armor": armor, "net": [applied, removed], "escape": escape}
+            return {
+                "armor": armor,
+                "net": [applied, removed],
+                "escape": escape,
+                "preparation_seconds": preparation_seconds,
+            }
 
         await run_planner_fixture(
             client,
