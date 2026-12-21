@@ -104,21 +104,16 @@ class SkillCard:
 
 def _validate_input_value(skill: str, name: str, spec: Mapping[str, Any], value: Any) -> None:
     expected = spec.get("type")
-    if expected == "string":
-        valid = isinstance(value, str)
-    elif expected == "integer":
-        valid = type(value) is int
-    elif expected == "number":
-        valid = type(value) is int or (type(value) is float and math.isfinite(value))
-    elif expected == "boolean":
-        valid = isinstance(value, bool)
-    elif expected == "array":
-        valid = isinstance(value, list)
-    elif expected == "object":
-        valid = isinstance(value, Mapping)
-    else:
-        valid = True
-    if not valid:
+    types = expected if isinstance(expected, list) else [expected]
+    checks = {
+        "string": isinstance(value, str),
+        "integer": type(value) is int,
+        "number": type(value) is int or (type(value) is float and math.isfinite(value)),
+        "boolean": isinstance(value, bool),
+        "array": isinstance(value, list),
+        "object": isinstance(value, Mapping),
+    }
+    if not any(checks.get(kind, True) if isinstance(kind, str) else True for kind in types):
         raise ValueError(f"invalid {name} for {skill}: expected {expected}")
     if "enum" in spec and value not in spec["enum"]:
         raise ValueError(f"invalid {name} for {skill}: choose one of {list(spec['enum'])}")

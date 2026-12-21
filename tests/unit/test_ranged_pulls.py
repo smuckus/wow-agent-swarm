@@ -56,6 +56,7 @@ def test_caster_pulls_at_range_and_only_starts_melee_when_target_closes(close_af
                 "spellbook": [
                     {
                         "id": 2050,
+                        "name": "Lesser Heal",
                         "ready": True,
                         "direct_damage": False,
                         "min_range_yards": 0.0,
@@ -63,6 +64,7 @@ def test_caster_pulls_at_range_and_only_starts_melee_when_target_closes(close_af
                     },
                     {
                         "id": 133,
+                        "name": "Fireball",
                         "ready": True,
                         "direct_damage": True,
                         "min_range_yards": 0.0,
@@ -104,7 +106,11 @@ def test_caster_pulls_at_range_and_only_starts_melee_when_target_closes(close_af
             state["alive"] = False
             return {"result": "started"}
 
-        inputs = {"target": "Wolf", "heal": 2050} if close_after_cast else {"target": "Wolf"}
+        inputs = (
+            {"target": "Wolf", "spell": "Fireball", "heal": "Lesser Heal"}
+            if close_after_cast
+            else {"target": "Wolf"}
+        )
         ctx = SimpleNamespace(inputs=inputs, snapshot=snapshot, action=action)
         result = await QuestSkills({}).fight(ctx)
         assert result.status == "done"

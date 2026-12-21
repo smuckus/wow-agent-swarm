@@ -79,7 +79,8 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "6"
+BUILTIN_SKILL_REVISION = "7"
+NAME_OR_ID = {"type": ["integer", "string"], "minimum": 1, "minLength": 1}
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -180,25 +181,16 @@ SKILL_SPECS = {
                 "minLength": 1,
                 "description": "Visible enemy name.",
             },
-            "spell": {
-                "type": "integer",
-                "required": False,
-                "minimum": 1,
-                "description": "Optional observed spell ID.",
-            },
-            "heal": {
-                "type": "integer",
-                "minimum": 1,
-                "description": "Optional self-heal spell ID.",
-            },
+            "spell": {**NAME_OR_ID, "description": "Optional known damage spell name or ID."},
+            "heal": {**NAME_OR_ID, "description": "Optional known self-heal name or ID."},
         },
         "expected_effects": ("enemy defeated or fight ends with feedback",),
         "tags": ("combat",),
     },
     "cast": {
-        "description": "Cast a ready spell, optionally on a visible living unit.",
+        "description": "Cast a ready spell by name or ID, optionally on a visible living unit.",
         "input_schema": {
-            "spell": {"type": "integer", "required": True, "minimum": 1},
+            "spell": {**NAME_OR_ID, "required": True},
             "target": {"type": "string", "minLength": 1},
         },
         "expected_effects": ("selected spell launches",),
@@ -211,8 +203,8 @@ SKILL_SPECS = {
         "tags": ("combat", "survival"),
     },
     "rest": {
-        "description": "Recover outside combat, optionally using one selected carried item.",
-        "input_schema": {"item": {"type": "integer", "minimum": 1}},
+        "description": "Recover outside combat, optionally using one carried item by name or ID.",
+        "input_schema": {"item": NAME_OR_ID},
         "expected_effects": ("character recovers health",),
         "tags": ("combat", "recovery"),
     },
@@ -244,9 +236,9 @@ SKILL_SPECS = {
         "tags": ("loot", "gear", "quest"),
     },
     "use": {
-        "description": "Use a carried item, optionally on a visible unit or gameobject.",
+        "description": "Use a carried item by name or ID, optionally on a visible target.",
         "input_schema": {
-            "item": {"type": "integer", "required": True, "minimum": 1},
+            "item": {**NAME_OR_ID, "required": True},
             "target": {"type": "string", "minLength": 1},
         },
         "expected_effects": ("item use starts or launches",),
@@ -489,6 +481,7 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
         int(unit["guid"], 16) == dialog["guid"] and unit["distance"] <= 6 for unit in nearby
     ):
         quest_ids = []
+    inventory = snapshot.get("inventory", ())
     return {
         "accept": ("quest", sorted(set(quest_ids) - snapshot["quest_log"].keys())),
         "talk": ("target", npcs),
@@ -503,7 +496,11 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
                 )
             ),
         ),
-        "use": ("item", sorted({item["entry"] for item in snapshot.get("inventory", ())})),
+        "use": (
+            "item",
+            sorted({item["entry"] for item in inventory})
+            + sorted({item["name"] for item in inventory if item.get("name")}),
+        ),
     }
 
 
@@ -1521,7 +1518,10 @@ class QuestBaseline:
                     key, allowed = observed_inputs[action]
                     value = args.get(key)
                     matches_observation = (
-                        any(value.casefold() == name.casefold() for name in allowed)
+                        any(
+                            isinstance(name, str) and value.strip().casefold() == name.casefold()
+                            for name in allowed
+                        )
                         if isinstance(value, str)
                         else value in allowed
                     )

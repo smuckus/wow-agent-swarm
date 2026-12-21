@@ -1,8 +1,17 @@
 import asyncio
 from types import SimpleNamespace
 
-from wowswarm.evaluation.quest_baseline import QuestBaseline, decision
+import pytest
+
+from wowswarm.evaluation.quest_baseline import (
+    SKILL_SPECS,
+    QuestBaseline,
+    _observed_skill_inputs,
+    _planner_response_schema,
+    decision,
+)
 from wowswarm.evaluation.quest_skills import QuestSkills
+from wowswarm.runtime import SkillLibrary, SkillRef
 
 
 def position(x):
@@ -115,6 +124,77 @@ def test_targeted_item_use_requires_a_visible_target():
         assert actions == [("use_item", (3, 2))]
 
     asyncio.run(scenario())
+
+
+def test_named_items_and_spells_reach_existing_id_actions():
+    async def scenario():
+        health = 25
+        calls = []
+        inventory = [{"entry": 117, "name": "Tough Jerky", "guid": "0x07"}]
+        spells = [
+            {"id": 133, "name": "Fireball", "rank": "Rank 1", "ready": True},
+            {"id": 143, "name": "Fireball", "rank": "Rank 2", "ready": True},
+            {"id": 145, "name": "Fireball", "rank": "Rank 3", "ready": False},
+        ]
+
+        def snapshot(**_options):
+            return {
+                "character": {"alive": True, "health": health, "max_health": 100},
+                "inventory": inventory,
+                "spellbook": spells,
+            }
+
+        async def action(name, *args):
+            nonlocal health
+            calls.append((name, args))
+            if name == "use_item":
+                health = 100
+            return {"result": "launched"}
+
+        context = SimpleNamespace(snapshot=snapshot, action=action, inputs={})
+        skill = QuestSkills({})
+        context.inputs = {"spell": " fireBall "}
+        assert (await skill.cast(context)).status == "done"
+        context.inputs = {"spell": 133}
+        assert (await skill.cast(context)).status == "done"
+        context.inputs = {"item": "Tough Jerky"}
+        assert (await skill.rest(context)).status == "done"
+        assert (await skill.use(context)).status == "done"
+        inventory.append({"entry": 999, "name": "Tough Jerky", "guid": "0x08"})
+        assert (await skill.use(context)).status == "needs_replan"
+        assert calls == [
+            ("cast", (143, None)),
+            ("cast", (133, None)),
+            ("use_item", (7,)),
+            ("use_item", (7, None)),
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_named_item_inputs_are_advertised_and_validated(tmp_path):
+    ref = SkillRef("use", "1")
+    library = SkillLibrary(tmp_path / "skills.sqlite", {"use": lambda _: None})
+    library.save(ref, "use", input_schema=SKILL_SPECS["use"]["input_schema"])
+    snapshot = {
+        "character": {"map_id": 0},
+        "nearby": [],
+        "quest_log": {},
+        "inventory": [{"entry": 117, "name": "Tough Jerky"}],
+    }
+    observed = _observed_skill_inputs(snapshot, {})
+    schema = _planner_response_schema(observed_inputs=observed)
+    properties = next(
+        row["properties"]
+        for row in schema["anyOf"]
+        if row["properties"]["action"]["const"] == "use"
+    )
+    assert properties["item"]["enum"] == [117, "Tough Jerky"]
+    for value in properties["item"]["enum"]:
+        assert library.validate_inputs(ref, {"item": value}) == {"item": value}
+    for invalid in ("", 0, True, {"id": 117}):
+        with pytest.raises(ValueError):
+            library.validate_inputs(ref, {"item": invalid})
 
 
 def test_known_target_keeps_partial_sighting_then_rechecks_and_chases_a_moving_unit():

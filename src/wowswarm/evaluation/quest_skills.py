@@ -40,6 +40,32 @@ def visible(snapshot: dict, name: str, *, alive: bool | None = None) -> dict | N
     )
 
 
+def carried_item(rows: list[dict], reference: int | str) -> dict | None:
+    if isinstance(reference, str):
+        name = reference.strip().casefold()
+        matches = [row for row in rows if (row.get("name") or "").casefold() == name]
+        return matches[0] if name and len({row["entry"] for row in matches}) == 1 else None
+    return next((row for row in rows if row["entry"] == reference), None)
+
+
+def known_spell(rows: list[dict], reference: int | str | None) -> dict | None:
+    if not isinstance(reference, str):
+        return next((row for row in rows if row["id"] == reference), None)
+    name = reference.strip().casefold()
+    if not name:
+        return None
+
+    def priority(row):
+        rank = (row.get("rank") or "").rsplit(maxsplit=1)
+        return bool(row.get("ready")), int(rank[-1]) if rank and rank[-1].isdigit() else 0
+
+    matching = [row for row in rows if (row.get("name") or "").casefold() == name]
+    best = max(matching, key=priority, default=None)
+    if best is None or sum(priority(row) == priority(best) for row in matching) > 1:
+        return None
+    return best
+
+
 def is_loot_target(unit: dict) -> bool:
     if unit.get("type") == "gameobject":
         return unit.get("gameobject_type") == 3
@@ -274,8 +300,10 @@ class QuestSkills:
 
     async def cast(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
-        spell = ctx.inputs["spell"]
-        if not any(row["id"] == spell and row.get("ready") for row in snapshot["spellbook"]):
+        spell = known_spell(snapshot["spellbook"], ctx.inputs["spell"])
+        if spell is None:
+            return SkillResult("needs_replan", "requested spell is unknown or ambiguous")
+        if not spell.get("ready"):
             return SkillResult("needs_replan", "requested spell is not ready")
         guid = None
         if name := ctx.inputs.get("target"):
@@ -283,7 +311,7 @@ class QuestSkills:
             if target is None:
                 return SkillResult("needs_replan", "living spell target is not visible")
             guid = int(target["guid"], 16)
-        result = await ctx.action("cast", spell, guid)
+        result = await ctx.action("cast", spell["id"], guid)
         if result["result"] in {"started", "launched"}:
             return SkillResult("done", result["result"])
         return action_result(result, "launched")
@@ -345,12 +373,13 @@ class QuestSkills:
             return SkillResult("needs_replan", "living fight target is not visible")
         target_guid = target["guid"]
         guid = int(target_guid, 16)
-        attack_spell = ctx.inputs.get("spell")
-        heal_spell = ctx.inputs.get("heal")
         spellbook = snapshot["spellbook"]
-        known = {entry["id"] for entry in spellbook}
-        if any(spell is not None and spell not in known for spell in (attack_spell, heal_spell)):
-            return SkillResult("needs_replan", "requested spell is not in the spellbook")
+        attack = known_spell(spellbook, ctx.inputs.get("spell"))
+        heal = known_spell(spellbook, ctx.inputs.get("heal"))
+        if (attack is None and "spell" in ctx.inputs) or (heal is None and "heal" in ctx.inputs):
+            return SkillResult("needs_replan", "requested spell is unknown or ambiguous")
+        attack_spell = attack["id"] if attack else None
+        heal_spell = heal["id"] if heal else None
         ranged = next(
             (
                 entry
@@ -462,7 +491,7 @@ class QuestSkills:
             return SkillResult("needs_replan", "fight timed out")
 
     async def rest(self, ctx) -> SkillResult:
-        item_id = ctx.inputs.get("item")
+        requested = ctx.inputs.get("item")
         used_item = False
         for _ in range(40):
             snapshot = ctx.snapshot(radius=RADIUS)
@@ -477,10 +506,10 @@ class QuestSkills:
                 return SkillResult("needs_replan", "maximum health is not observed")
             if health >= maximum * 0.8:
                 return SkillResult("done", f"recovered to {health}/{maximum} health")
-            if item_id is not None and not used_item:
-                item = next((row for row in snapshot["inventory"] if row["entry"] == item_id), None)
+            if requested is not None and not used_item:
+                item = carried_item(snapshot["inventory"], requested)
                 if item is None:
-                    return SkillResult("needs_replan", "requested rest item is not carried")
+                    return SkillResult("needs_replan", "requested rest item is absent or ambiguous")
                 result = await ctx.action("use_item", int(item["guid"], 16))
                 if result["result"] not in {"started", "launched"}:
                     return action_result(result, "launched")
@@ -615,12 +644,9 @@ class QuestSkills:
 
     async def use(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
-        item = next(
-            (item for item in snapshot["inventory"] if item["entry"] == ctx.inputs["item"]),
-            None,
-        )
+        item = carried_item(snapshot["inventory"], ctx.inputs["item"])
         if item is None:
-            return SkillResult("needs_replan", "that item is not in the carried inventory")
+            return SkillResult("needs_replan", "requested item is absent or ambiguous")
         target_name = ctx.inputs.get("target")
         target = None
         if target_name is not None:
