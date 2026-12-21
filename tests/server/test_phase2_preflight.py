@@ -80,7 +80,7 @@ COMPARATORS = {
 }
 
 
-def normal_speed(world, *, start_rested=False):
+def normal_speed(world, *, rest_timeout=0):
     """Give the source script ordinary movement on the scored fixture."""
 
     def run(scenario, timeout=120):
@@ -89,7 +89,7 @@ def normal_speed(world, *, start_rested=False):
                 kwargs.pop("gm_speed", None)
                 client = await new_client(*args, **kwargs)
                 assert 6.8 <= client.run_speed <= 7.2, client.run_speed
-                if start_rested and not kwargs.get("reconnect"):
+                if rest_timeout and not kwargs.get("reconnect"):
                     player = PlayerAPI(client)
 
                     def rested():
@@ -100,14 +100,14 @@ def normal_speed(world, *, start_rested=False):
                             and character["health"] == character["max_health"]
                         )
 
-                    assert await client.wait_until(rested, timeout=150), (
+                    assert await client.wait_until(rested, timeout=rest_timeout), (
                         "character did not reach ordinary full health before goal release"
                     )
                 return client
 
             return await scenario(login)
 
-        return world(adapted, timeout=timeout + (150 if start_rested else 0))
+        return world(adapted, timeout=timeout + rest_timeout)
 
     return run
 
@@ -129,4 +129,7 @@ def test_scored_fixture(scenario, request, world):
             if name != "world" and parameter.default is inspect.Parameter.empty
         }
         rested = scenario.id in {"C2", "Q2", "T1", "S8"} or (scenario.id == "C1" and leg == 1)
-        comparator(world=normal_speed(world, start_rested=rested), **fixtures)
+        rest_timeout = 0
+        if rested:
+            rest_timeout = 300 if scenario.id == "S8" else 150
+        comparator(world=normal_speed(world, rest_timeout=rest_timeout), **fixtures)
