@@ -391,6 +391,32 @@ def test_use_item_encodes_the_observed_gameobject_target():
     asyncio.run(scenario())
 
 
+def test_use_item_rejects_external_targets_for_food_and_keeps_self_implicit(monkeypatch):
+    async def scenario():
+        client, backpack, _, _ = item_client()
+        client._item_info[117] = {"item_spells": [(433, 0, -1, 0, 0, 0)]}
+        monkeypatch.setattr(
+            "wowswarm.client.items.load_spell_catalog",
+            lambda _: {433: SimpleNamespace(caster_only=True, around_caster=False)},
+        )
+        calls = []
+
+        async def request(opcode, body, predicate, timeout):
+            calls.append((opcode, body))
+            return SimpleNamespace(
+                name="SMSG_SPELL_GO", message=SimpleNamespace(caster=1, spell=433)
+            )
+
+        client._request = request
+        result = await client.use_item(backpack, target=9)
+        assert result["reason"] == "item_requires_implicit_target"
+        assert not calls
+        assert (await client.use_item(backpack, target=client.guid))["result"] == "launched"
+        assert calls == [(packets.CMSG_USE_ITEM, packets.use_item(255, 24, 0, None))]
+
+    asyncio.run(scenario())
+
+
 def test_use_item_preserves_server_reasons_and_rejects_unseen_targets_locally():
     async def scenario():
         client, backpack, _, _ = item_client()

@@ -270,6 +270,33 @@ def test_forced_movement_flag_ack_reports_whether_the_client_applied_it():
     ]
 
 
+def test_channel_state_follows_server_updates_and_clears(monkeypatch):
+    async def scenario():
+        clock = [100.0]
+        monkeypatch.setattr(
+            "wowswarm.client.gameplay.time",
+            SimpleNamespace(monotonic=lambda: clock[0]),
+        )
+        client = HeadlessClient(ServerSettings(), "account", "password")
+        started = await parse_body(0x0139, struct.pack("<II", 19688, 20000))
+        assert started.error is None
+        client._dispatch_observation(started)
+        assert client.channel_state() == {"spell": 19688, "remaining_ms": 20000}
+        clock[0] += 5
+        assert client.channel_state()["remaining_ms"] == 15000
+
+        updated = await parse_body(0x013A, struct.pack("<I", 4000))
+        client._dispatch_observation(updated)
+        assert client.channel_state()["remaining_ms"] == 4000
+
+        ended = await parse_body(0x013A, struct.pack("<I", 0))
+        client._dispatch_observation(ended)
+        assert client.channel_state() is None
+        assert [row["spell"] for row in client.journal.query(["channel_ended"])] == [19688]
+
+    asyncio.run(scenario())
+
+
 def test_spell_launch_journals_misses_and_learned_spells():
     client = client_with_unit()
     client._on_SMSG_LEARNED_SPELL(wm.SMSG_LEARNED_SPELL(id=133))

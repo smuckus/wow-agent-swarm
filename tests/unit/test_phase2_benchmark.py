@@ -1,5 +1,6 @@
 import json
 import re
+from pathlib import Path
 
 from wowswarm.evaluation import phase2
 from wowswarm.evaluation.phase2 import (
@@ -93,3 +94,17 @@ def test_baseline_resumes_only_unfinished_arms(tmp_path, monkeypatch):
     assert q1["planner"]["source_revision"] == "old-revision"
     assert c1["scripted"]["source_report"] == str(partial)
     assert "source_report" not in c1["planner"]
+
+
+def test_pytest_call_and_teardown_records_describe_one_scenario(tmp_path, monkeypatch):
+    def run(command, **kwargs):
+        Path(command[command.index("--junitxml") + 1]).write_text(
+            '<testsuite><testcase classname="tests" name="test_case"><failure/></testcase>'
+            '<testcase classname="tests" name="test_case"><error/></testcase></testsuite>'
+        )
+        return phase2.subprocess.CompletedProcess(command, 1)
+
+    monkeypatch.setattr(phase2.subprocess, "run", run)
+    status, reason = phase2._run_test("tests::test_case", tmp_path / "test", {})
+    assert status == "failed"
+    assert "both a test failure and an error" in reason

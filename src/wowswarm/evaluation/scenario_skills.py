@@ -80,7 +80,9 @@ SCENARIO_SKILLS = {
     "delete_letter": _spec("Delete a read letter from the inbox.", mail=ID),
     "collect_attachment": _spec("Collect the item attachment of an observed letter.", mail=ID),
     "find_auction": _spec(
-        "Search for an item by name at a visible auctioneer.", target=TARGET, name=TARGET
+        "Search a visible auctioneer using the item's name. Seller is matched separately.",
+        target=TARGET,
+        name=TARGET,
     ),
     "bid": _spec(
         "Bid or buy out an observed auction at the specified price.", auction=ID, price=ID
@@ -381,11 +383,25 @@ class ScenarioSkills(ProfessionSkills):
         opened = await ctx.action("open_auction", guid)
         if opened["result"] != "opened":
             return action_result(opened, "opened")
-        result = await ctx.action("list_auctions", guid, ctx.inputs["name"])
-        if result["result"] == "found":
-            self.auctioneer = guid
-            self.auctions = result["auctions"]
-        return action_result(result, "found")
+        name = ctx.inputs["name"].strip()
+        if self.counterpart:
+            seller = self.counterpart[0]
+            for prefix in (f"{seller}'s ", f"{seller}’s "):
+                if name.casefold().startswith(prefix.casefold()):
+                    name = name[len(prefix) :].strip()
+                    break
+        result = await ctx.action("list_auctions", guid, name)
+        if result["result"] != "found":
+            return action_result(result, "found")
+        self.auctioneer = guid
+        self.auctions = [
+            row
+            for row in result["auctions"]
+            if self.counterpart and row["owner"] == self.counterpart[1]
+        ]
+        if not self.auctions:
+            return SkillResult("needs_replan", f"No matching listings for {name!r} from the seller")
+        return SkillResult("done", f"Found {len(self.auctions)} matching listings for {name!r}")
 
     async def bid(self, ctx):
         auction = next(
@@ -396,8 +412,14 @@ class ScenarioSkills(ProfessionSkills):
         result = await ctx.action(
             "bid_auction", self.auctioneer, auction["auction_id"], ctx.inputs["price"]
         )
-        if result["result"] in {"bid_placed", "bought_out"}:
-            return SkillResult("done", result["result"])
+        if result["result"] == "bought_out":
+            self.auctions = [row for row in self.auctions if row is not auction]
+            return SkillResult("done", "bought_out")
+        if result["result"] == "bid_placed":
+            auction["current_bid"] = result["price"]
+            auction["highest_bidder"] = ctx.snapshot()["character"]["guid"]
+            auction.pop("next_bid", None)
+            return SkillResult("done", "bid_placed")
         return action_result(result, "bid_placed")
 
     def benchmark_observations(self, snapshot):
@@ -473,11 +495,11 @@ class ScenarioSkills(ProfessionSkills):
             facts["mail_inbox"] = self.inbox[:8]
             facts["read_letter"] = self.letter
         if "find_auction" in self.skills:
-            facts["auctions"] = [
-                row
-                for row in self.auctions
-                if self.counterpart and row["owner"] == self.counterpart[1]
-            ][:8]
+            facts["auctions"] = self.auctions[:8]
+            facts["confirmed_auction_activity"] = [
+                {key: row[key] for key in ("kind", "auction_id", "price", "money_spent")}
+                for row in self.player.events(("auction_bid_placed", "auction_bought_out"))[-6:]
+            ]
         if self.manual_result:
             facts["manual_result"] = self.manual_result
         return facts

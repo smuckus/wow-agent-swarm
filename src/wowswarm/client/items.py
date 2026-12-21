@@ -17,6 +17,9 @@ import wow_world_messages.vanilla as wm
 from wowswarm.client import packets
 from wowswarm.client.gameplay import guid_text, reason_name
 from wowswarm.client.objects import UNIT_NPC_FLAG_REPAIR, UNIT_NPC_FLAG_VENDOR, F
+from wowswarm.client.spells import load_spell_catalog
+
+ITEM_SPELL_ON_USE = 0
 
 MAIN_BAG = 255
 PLAYER_INVENTORY_FIELD = int(F.PLAYER_FIELD_INV_HEAD)  # GUID pairs through slot 38
@@ -566,6 +569,24 @@ class ItemMixin:
                     item=guid_text(item),
                     spell_index=spell_index,
                 )
+            if target is not None:
+                spells = self._item_info.get(obj.entry, {}).get("item_spells", ())
+                on_use = [effect[0] for effect in spells if effect[1] == ITEM_SPELL_ON_USE]
+                if on_use:
+                    catalog = load_spell_catalog(self.settings.data_dir)
+                    if all(
+                        (spell := catalog.get(ident)) is not None
+                        and (spell.caster_only or spell.around_caster)
+                        for ident in on_use
+                    ):
+                        if target != self.guid:
+                            return self._failure(
+                                "use_item",
+                                "item_requires_implicit_target",
+                                item=guid_text(item),
+                                target=guid_text(target),
+                            )
+                        target = None
             target_flags = None
             if target is not None:
                 observed = self.objects.get(target)

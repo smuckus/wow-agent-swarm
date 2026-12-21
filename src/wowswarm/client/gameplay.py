@@ -34,6 +34,7 @@ class GameplayMixin:
         self.corpse_reclaim_ready_at = 0.0
         self._corpse_query_requested = False
         self.attacking: int | None = None
+        self._channel: tuple[int, float] | None = None
         self._actions = asyncio.Lock()
 
     def _reset_gameplay_observations(self) -> None:
@@ -43,6 +44,7 @@ class GameplayMixin:
         self.corpse_reclaim_ready_at = 0.0
         self._corpse_query_requested = False
         self.attacking = None
+        self._channel = None
 
     @property
     def ghost(self) -> bool:
@@ -588,6 +590,27 @@ class GameplayMixin:
         if m.guid == self.guid:
             self._casting_spell = None
             self._failure("cast", reason_name(m.result), spell=m.spell)
+
+    def channel_state(self) -> dict | None:
+        if self._channel is None:
+            return None
+        spell, deadline = self._channel
+        remaining = math.ceil((deadline - time.monotonic()) * 1000)
+        return {"spell": spell, "remaining_ms": remaining} if remaining > 0 else None
+
+    def _on_MSG_CHANNEL_START_Server(self, message) -> None:
+        self._channel = (message.spell, time.monotonic() + message.duration / 1000)
+        self.journal.record("channel_started", spell=message.spell, remaining_ms=message.duration)
+
+    def _on_MSG_CHANNEL_UPDATE_Server(self, message) -> None:
+        if self._channel is None:
+            return
+        spell, _ = self._channel
+        if message.time:
+            self._channel = (spell, time.monotonic() + message.time / 1000)
+        else:
+            self._channel = None
+            self.journal.record("channel_ended", spell=spell)
 
     def _on_SMSG_SPELL_START(self, m):
         if m.caster == self.guid:

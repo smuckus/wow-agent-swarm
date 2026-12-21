@@ -140,14 +140,20 @@ def _run_test(node: str, directory: Path, env: dict[str, str]) -> tuple[str, str
         records = list(ET.parse(xml).iter("testcase"))
     except ET.ParseError:
         return "failed", "pytest produced an incomplete test report"
-    if len(records) != 1:
-        return "failed", f"expected one test case, got {len(records)}"
-    record = records[0]
-    skipped = record.find("skipped")
+    cases = {(row.get("classname"), row.get("name")) for row in records}
+    if len(cases) != 1:
+        return "failed", f"expected one test case, got {len(cases)}"
+    failures = any(row.find("failure") is not None for row in records)
+    errors = any(row.find("error") is not None for row in records)
+    if failures and errors:
+        return "failed", "pytest reported both a test failure and an error; see pytest.log"
+    if failures or errors:
+        return "failed", "see pytest.log for the comparator, observer or teardown failure"
+    skipped = records[0].find("skipped")
     if skipped is not None:
         return "blocked", skipped.get("message", "test skipped")
-    if result.returncode or record.find("failure") is not None or record.find("error") is not None:
-        return "failed", "see pytest.log for the comparator, observer or teardown failure"
+    if result.returncode:
+        return "failed", f"pytest exited {result.returncode}; see pytest.log"
     return "passed", None
 
 

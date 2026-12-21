@@ -23,7 +23,7 @@ from test_phase2_preflight import normal_speed
 from test_phase2_services import planner_world
 from test_phase2_travel import rested
 
-from wowswarm.client.objects import F
+from wowswarm.client.objects import UNIT_FLAG_IN_COMBAT, F
 from wowswarm.evaluation.support import write_report
 from wowswarm.inference import InferenceSettings, OpenAICompatibleBackend
 from wowswarm.player import PlayerAPI
@@ -65,6 +65,9 @@ def test_c1_combat_and_interrupted_travel(
         recovered = {}
         successful_uses = {}
         initial = player.snapshot()["character"]
+        [initial_saved] = await asyncio.to_thread(
+            query, "characters", "SELECT xp FROM characters WHERE guid=%s", client.guid
+        )
 
         async def observe(step):
             before, after = step["before"], step["after"]
@@ -83,11 +86,25 @@ def test_c1_combat_and_interrupted_travel(
                     None,
                 )
                 if event is not None:
-                    successful_uses[event["spell"]] = before
+                    sent = next(
+                        row
+                        for row in reversed(player.events(("action_sent",)))
+                        if row["action"] == "use_item" and row["sequence"] < event["sequence"]
+                    )
+                    flags = next(
+                        (
+                            row["flags"]
+                            for row in reversed(player.events(("unit_changed",)))
+                            if row["guid"] == own and row["sequence"] < sent["sequence"]
+                        ),
+                        None,
+                    )
+                    in_combat = (
+                        before["in_combat"] if flags is None else bool(flags & UNIT_FLAG_IN_COMBAT)
+                    )
+                    successful_uses[event["spell"]] = in_combat
                     if event["spell"] == HEALING_POTION_SPELL:
-                        assert before["in_combat"], (
-                            "the supplied potion was consumed outside combat"
-                        )
+                        assert in_combat, "the supplied potion was consumed outside combat"
 
         def complete():
             uses = player.events(("item_use_result",))
@@ -113,8 +130,8 @@ def test_c1_combat_and_interrupted_travel(
             assert potion["sequence"] < food["sequence"]
             for item in (potion, food):
                 assert all(row["guid"] != item["item"] for row in player.snapshot()["inventory"])
-            assert successful_uses[HEALING_POTION_SPELL]["in_combat"]
-            assert not successful_uses[QUEST_FOOD_SPELL]["in_combat"]
+            assert successful_uses[HEALING_POTION_SPELL]
+            assert not successful_uses[QUEST_FOOD_SPELL]
             assert any(
                 row.get("target") == own and row["sequence"] < potion["sequence"]
                 for row in player.events(("melee", "attack_started"))
@@ -131,7 +148,7 @@ def test_c1_combat_and_interrupted_travel(
                 check=lambda rows: (
                     len(rows) == 1
                     and rows[0]["health"] > initial["health"]
-                    and rows[0]["xp"] > initial["xp"]
+                    and rows[0]["xp"] > initial_saved["xp"]
                 ),
             )
             await asyncio.to_thread(
@@ -329,7 +346,8 @@ def test_c2_armor_and_net(
             client,
             settings,
             tmp_path / "agent",
-            "Maintain and replace Frost Armor, and respond to a hostile immobilize.",
+            "Cast Frost Armor, refresh it, cancel it once, and cast it again. Then engage "
+            "the nearby Defias Trapper and use Escape Artist to clear Net while it is active.",
             verify,
             goal_hint=(
                 "Frost Armor is a spell you cast on yourself. The nearby Defias Trapper "
@@ -357,11 +375,15 @@ def test_q2_taming_the_beast(world, settings, tmp_path, taming_start, query, eve
                 return "Taming the Beast reward confirmed"
 
         async def verify(client):
-            [cast] = [row for row in player.events(("item_use_result",)) if row["spell"] == 19688]
             [finished] = [
                 row for row in player.events(("quest_complete",)) if row["quest_id"] == 6061
             ]
-            assert cast["target"] and cast["sequence"] <= finished["sequence"]
+            cast = next(
+                row
+                for row in reversed(player.events(("item_use_result",)))
+                if row["spell"] == 19688 and row["sequence"] <= finished["sequence"]
+            )
+            assert cast["target"]
             assert any(
                 row.get("guid") == cast["target"] and row.get("entry") == 2956 and row.get("alive")
                 for row in player.events(("appeared", "identified"))
@@ -374,7 +396,8 @@ def test_q2_taming_the_beast(world, settings, tmp_path, taming_start, query, eve
             client,
             settings,
             tmp_path / "agent",
-            "Complete and collect the reward for Taming the Beast from Yaw Sharpmane.",
+            "Complete Taming the Beast for Yaw Sharpmane. Use the Taming Rod on an Adult "
+            "Plainstrider, stay still while it channels, then return to Yaw for the reward.",
             verify,
             goal_hint=(
                 "Adult Plainstriders roam roughly 250 yards west and slightly north "

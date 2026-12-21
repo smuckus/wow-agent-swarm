@@ -192,17 +192,25 @@ def test_s7_auction(world, settings, tmp_path, at_auctioneer, eventually, saveal
 
         existing_sword = carried_item(buyer, SWORD_ENTRY)
         assert existing_sword is None or existing_sword["guid"] != sword["guid"]
-        await run_planner_fixture(
-            buyer_client,
-            settings,
-            tmp_path / "agent",
-            f"Find {seller_name}'s Worn Shortsword listing, place the opening bid, buy it out "
-            "and collect it from mail.",
-            verify,
-            scenario_skills=("find_auction", "bid", "open_mail", "collect_attachment"),
-            scenario_counterpart=identity(seller_client),
-            completion_check=complete,
-        )
+        try:
+            await run_planner_fixture(
+                buyer_client,
+                settings,
+                tmp_path / "agent",
+                f"Find {seller_name}'s Worn Shortsword listing, place the opening bid, buy it out "
+                "and collect it from mail.",
+                verify,
+                scenario_skills=("find_auction", "bid", "open_mail", "collect_attachment"),
+                scenario_counterpart=identity(seller_client),
+                completion_check=complete,
+            )
+        finally:
+            # Remove an unsold test listing before the seller account is deleted.
+            if not any(
+                row["auction_id"] == auction_id for row in buyer.events(("auction_bought_out",))
+            ):
+                cancelled = await seller.cancel_auction(npc, auction_id)
+                assert cancelled["result"] == "removed", cancelled
 
     planner_world(world, scenario)
 

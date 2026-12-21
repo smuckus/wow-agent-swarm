@@ -82,6 +82,42 @@ def test_decision_uses_skill_refs_and_accepts_legacy_action_shape():
     assert stripped.inputs == {"heading": "N", "yards": 30}
 
 
+def test_auction_search_uses_item_text_and_an_observed_counterpart():
+    async def scenario():
+        unit = {
+            "guid": "0x0A",
+            "name": "Auctioneer",
+            "alive": True,
+            "distance": 2,
+            "type": "creature",
+            "is_auctioneer": True,
+        }
+        listing = {"auction_id": 7, "owner": "0x0B", "name": "Worn Shortsword"}
+        rows = [listing, {**listing, "auction_id": 8, "owner": "0x0C"}]
+        calls = []
+
+        async def action(name, *args):
+            calls.append((name, args))
+            if name == "open_auction":
+                return {"result": "opened"}
+            return {"result": "found", "auctions": rows}
+
+        ctx = SimpleNamespace(
+            inputs={"target": "Auctioneer", "name": "Seller's Worn Shortsword"},
+            snapshot=lambda **_: {"nearby": [unit]},
+            action=action,
+        )
+        skills = ScenarioSkills({}, None, ("find_auction",), ("Seller", "0x0B"))
+        assert (await skills.find_auction(ctx)).status == "done"
+        assert calls == [("open_auction", (10,)), ("list_auctions", (10, "Worn Shortsword"))]
+        assert skills.auctions == [listing]
+        rows.clear()
+        assert (await skills.find_auction(ctx)).status == "needs_replan"
+        assert skills.auctions == []
+
+    asyncio.run(scenario())
+
+
 def test_engage_returns_control_after_the_server_starts_melee():
     async def scenario():
         unit = {"name": "Trapper", "guid": "0x0F", "type": "creature", "alive": True, "distance": 2}
@@ -243,6 +279,37 @@ def test_target_becoming_lootable_clears_stall_but_incoming_damage_does_not():
     assert _observations_changed(damaged, defeated, "fight")
 
 
+def test_planner_limits_contextual_actions_to_current_game_state():
+    snapshot = {
+        "character": {
+            "map_id": 0,
+            "auras": [
+                {"spell": 168, "cancelable": True},
+                {"spell": 99, "cancelable": False},
+            ],
+        },
+        "nearby": [
+            {"guid": "0xC", "name": "Smith", "type": "creature", "alive": True, "can_repair": True},
+            {"guid": "0xD", "name": "Witness", "type": "creature", "alive": True},
+        ],
+        "quest_log": {42: {}},
+        "quests": {43: {}},
+        "inventory": [
+            {"guid": "0x1", "entry": 117, "name": "Food"},
+            {"guid": "0x2", "entry": 25, "name": "Spare Sword", "inventory_type": 13},
+            {"guid": "0x3", "entry": 26, "name": "Equipped Sword", "inventory_type": 13},
+        ],
+        "equipment": [{"guid": "0x3"}],
+    }
+    observed = _observed_skill_inputs(snapshot, {})
+    assert observed["repair"] == ("target", ["Smith"])
+    assert observed["equip"] == ("item", [25, "Spare Sword"])
+    assert observed["read"] == ("quest", [42, 43])
+    assert observed["cancel_aura"] == ("spell", [168])
+    snapshot["character"]["auras"].clear()
+    assert _observed_skill_inputs(snapshot, {})["cancel_aura"] == ("spell", [])
+
+
 def test_planner_schema_requires_selected_skill_inputs_without_filling_values():
     options = {
         option["properties"]["action"]["const"]: option
@@ -341,7 +408,7 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
             "state_version": journal.state_version,
             "event_sequence": journal.sequence,
             "quest_log": {},
-            "quests": {},
+            "quests": {790: {"title": "Sarkoth"}},
             "dialog": None,
             "nearby": [],
             "spellbook": [],

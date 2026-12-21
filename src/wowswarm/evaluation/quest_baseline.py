@@ -69,6 +69,8 @@ change. Example:
 Include all required inputs from the signatures; a question mark marks an optional
 input. Use exact observed names and IDs.
 
+When observations.channel is active, wait in place for the spell to finish if
+it serves the goal. Moving or starting another action can interrupt a channel.
 Talk opens a dialog. Opening the same dialog again does not make progress.
 A map pin in observations.learned_directions confirms that an NPC gave directions.
 If that satisfies the current part of the goal, move on to the next part.
@@ -89,7 +91,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "12"
+BUILTIN_SKILL_REVISION = "13"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -515,7 +517,33 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
                 npcs = [name for name in npcs if name != finished_npc]
 
     inventory = snapshot.get("inventory", ())
+    equipped = {row["guid"] for row in snapshot.get("equipment", ()) if row}
+    auras = (snapshot.get("character") or {}).get("auras", ())
     return {
+        "read": ("quest", sorted({*snapshot.get("quests", {}), *snapshot["quest_log"]})),
+        "equip": (
+            "item",
+            reference_options(
+                (
+                    row
+                    for row in inventory
+                    if row.get("inventory_type") and row.get("guid") not in equipped
+                ),
+                key="entry",
+            ),
+        ),
+        "repair": (
+            "target",
+            list(
+                dict.fromkeys(
+                    unit["name"] for unit in nearby if unit.get("name") and unit.get("can_repair")
+                )
+            ),
+        ),
+        "cancel_aura": (
+            "spell",
+            sorted({row["spell"] for row in auras if row.get("cancelable")}),
+        ),
         "accept": ("quest", sorted(set(quest_ids) - snapshot["quest_log"].keys())),
         "talk": ("target", npcs),
         "gossip": ("option", reference_options(options, key="id")),
