@@ -387,10 +387,22 @@ class ScenarioSkills(ProfessionSkills):
         ride = ctx.snapshot().get("transport")
         if ride and ride.get("boarded_at_node") == ride["node_index"]:
             return SkillResult("needs_replan", "wait for the transport to reach a different stop")
+        pier = None
+        if ride and ride["stopped"] and ride.get("transport_type") == "ship":
+            deck = coordinates(ride["position"])
+            point = await ctx.action("project_walkable", *deck, search=(30.0, 30.0, 3.0))
+            if point is not None and 2 < math.dist(deck, point) <= 30:
+                pier = point
         result = await ctx.action("leave_transport")
-        if result["result"] == "left":
-            return SkillResult("done", f"Disembarked from {result.get('name') or 'the transport'}")
-        return action_result(result, "left")
+        if result["result"] != "left":
+            return action_result(result, "left")
+        if pier is not None:
+            # Deck tiles are outside the terrain mesh. Step off at deck height
+            # to the nearby known pier, then use ground navigation from there.
+            moved = await ctx.action("move_to", *pier, pathfind=False)
+            if moved["result"] != "arrived":
+                return action_result(moved, "arrived")
+        return SkillResult("done", f"Disembarked from {result.get('name') or 'the transport'}")
 
     async def observe_transports(self, ctx):
         rows = await ctx.action("transports")

@@ -321,6 +321,9 @@ def test_passenger_waits_for_next_stop_before_disembarking():
             "node_index": 7,
             "boarded_at_node": 7,
             "last_stop_node": 7,
+            "stopped": True,
+            "transport_type": "ship",
+            "position": {"x": 0.0, "y": 0.0, "z": 6.0},
         }
         calls = []
 
@@ -329,7 +332,9 @@ def test_passenger_waits_for_next_stop_before_disembarking():
             if name == "wait_for_transport_stop":
                 ride.update(node_index=8, last_stop_node=8)
                 return {"result": "stopped", "name": "Local Boat"}
-            return {"result": "left"}
+            if name == "project_walkable":
+                return (27.0, 0.0, 6.2)
+            return {"result": "arrived" if name == "move_to" else "left"}
 
         ctx = SimpleNamespace(
             inputs={"target": "Local Boat"}, snapshot=lambda: {"transport": ride}, action=action
@@ -341,7 +346,9 @@ def test_passenger_waits_for_next_stop_before_disembarking():
         assert (await skills.disembark(ctx)).status == "done"
         assert calls == [
             ("wait_for_transport_stop", ("0x3",), {"after_node": 7, "timeout": 30.0}),
+            ("project_walkable", (0.0, 0.0, 6.0), {"search": (30.0, 30.0, 3.0)}),
             ("leave_transport", (), {}),
+            ("move_to", (27.0, 0.0, 6.2), {"pathfind": False}),
         ]
 
     asyncio.run(scenario())
