@@ -469,6 +469,11 @@ def test_board_and_leave_transport_preserve_position_and_wire_transport_data(tmp
             "0x800000000002B067"
         )
 
+        sent = len(client.sent)
+        movement_result = await client.move_to(stop.x + 90.0, stop.y, stop.z)
+        assert movement_result["reason"] == "on_transport"
+        assert len(client.sent) == sent
+
         left = await client.leave_transport()
         assert left["result"] == "left"
         assert client._transport is None

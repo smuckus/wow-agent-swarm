@@ -1184,6 +1184,8 @@ class HeadlessClient(
             goal = Position(x, y, z)
             if self.dead and not self.ghost:
                 return self._move_failed(goal, "failed", "dead")
+            if self._transport is not None:
+                return self._move_failed(goal, "failed", "on_transport")
             assert self.conn is not None and self.position is not None and self.map_id is not None
             if self._forced_movement_flags & packets.MOVEFLAG_ROOT and not await self.wait_until(
                 lambda: not (self._forced_movement_flags & packets.MOVEFLAG_ROOT),
