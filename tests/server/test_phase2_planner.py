@@ -41,6 +41,7 @@ async def run_planner_fixture(
     verify,
     *,
     goal_hint=None,
+    max_decisions=64,
     profession_skills=False,
     completion_check=None,
 ):
@@ -66,6 +67,7 @@ async def run_planner_fixture(
             goal_hint=goal_hint,
             journal_path=client.journal.path,
             client_factory=already_connected,
+            max_decisions=max_decisions,
             profession_skills=profession_skills,
             completion_check=completion_check,
         )
@@ -271,6 +273,7 @@ def test_planner_learns_gathers_and_crafts(
                 "Herbalism can gather live herbs outdoors in Elwynn Forest. Tharynn Bouden is "
                 "one possible vial vendor. Goldshire is south and slightly east of your start."
             ),
+            max_decisions=192,
             profession_skills=True,
         )
 
