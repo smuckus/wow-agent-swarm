@@ -112,3 +112,31 @@ set, comparator sources and server checks, and proposes time and death
 budgets. The full exit gate remains open pending budget approval, fixture
 preflight and two real-planner sweeps. Fresh-versus-experienced trials are
 part of the [Phase 3 exit gate](../REQUIREMENTS.md#phase-3-structured-memory-and-measured-learning).
+
+## Run the live scripted preflight
+
+From a checkout with the existing live-server test environment configured,
+run the manifest’s comparators in order. Supply a new private directory for
+each invocation.
+
+```sh
+run_dir=$(mktemp -d)
+uv run --locked python -m wowswarm.evaluation.phase2 preflight --output "$run_dir/results"
+```
+
+The runner retains each test log, JUnit report and fixture journal. Its
+aggregate report is written to `preflight.json`. A skipped test or a teardown
+failure cannot pass a row. Pass `--isolated-realm` only on a realm where mail
+and auctions cannot expose disposable funds or items to persistent accounts.
+The two economic rows are blocked without an isolated realm.
+
+The scoring command requires a complete passing preflight report for the
+same code revision and manifest. It also checks for a real-planner adapter
+for every row. Sarkoth has one today. The other rows still need real-planner
+adapters that drive the same fixtures with the broader skill interface.
+
+```sh
+uv run --locked python -m wowswarm.evaluation.phase2 score \
+  --preflight-report "$run_dir/results/preflight.json" \
+  --output "$run_dir/score"
+```

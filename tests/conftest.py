@@ -225,22 +225,34 @@ def _check_movement_referee(
 
 
 @pytest.fixture
-def temp_account(gm: SoapGM, eventually, settings) -> Iterator[Callable[..., str]]:
+def temp_account(gm: SoapGM, eventually, settings, query) -> Iterator[Callable[..., str]]:
     """Create throwaway accounts (in the database by the time this returns); they are
     deleted after the test. The test fails if the server's movement checks flagged
     any of them (_check_movement_referee)."""
     created: list[str] = []
+    account_ids: list[int] = []
+    audit = os.environ.get("WOWSWARM_PHASE2_AUDIT") == "1"
     log_start = _anticheat_log_size(settings)
 
     def create(password: str = "testpass") -> str:
         name = "T" + secrets.token_hex(6).upper()  # 13 characters; the limit is 16
         gm.execute(f"account create {name} {password}")
         created.append(name)
-        eventually("realmd", "SELECT id FROM account WHERE username = %s", name)
+        [row] = eventually("realmd", "SELECT id FROM account WHERE username = %s", name)
+        account_ids.append(row["id"])
         return name
 
     yield create
+    character_guids = []
     try:
+        if audit:
+            for account_id in account_ids:
+                character_guids.extend(
+                    row["guid"]
+                    for row in query(
+                        "characters", "SELECT guid FROM characters WHERE account = %s", account_id
+                    )
+                )
         _check_movement_referee(settings, created, log_start)
     finally:
         # R28: a referee failure must not prevent disposal of test money/items.
@@ -259,6 +271,27 @@ def temp_account(gm: SoapGM, eventually, settings) -> Iterator[Callable[..., str
                     time.sleep(1)
         if failed:
             pytest.fail(f"could not remove temporary accounts: {', '.join(failed)}")
+        if audit:
+            for account in created:
+                eventually(
+                    "realmd",
+                    "SELECT id FROM account WHERE username = %s",
+                    account,
+                    check=lambda rows: not rows,
+                )
+            for guid in character_guids:
+                for table, predicate, params in (
+                    ("characters", "guid = %s", (guid,)),
+                    ("item_instance", "owner_guid = %s", (guid,)),
+                    ("mail", "sender_guid = %s OR receiver_guid = %s", (guid, guid)),
+                    ("auction", "seller_guid = %s OR buyer_guid = %s", (guid, guid)),
+                ):
+                    eventually(
+                        "characters",
+                        f"SELECT 1 FROM {table} WHERE {predicate}",
+                        *params,
+                        check=lambda rows: not rows,
+                    )
 
 
 _SYLLABLES = ["ka", "lo", "mi", "ra", "te", "vu", "zo", "ne", "si", "da", "fe", "go"]

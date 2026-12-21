@@ -38,12 +38,12 @@ SCENARIOS = (
         preflight("Q1"),
         "tests/server/test_m3_quest_baseline.py::test_sarkoth_quest_chain_with_real_model_and_restart",
     ),
-    Scenario("C1", 420, 1, blocker="combine the two combat legs and instrument peer movement"),
+    Scenario("C1", 420, 1, preflight("C1")),
     Scenario("C2", 300, 0, preflight("C2")),
     Scenario("Q2", 480, 0, preflight("Q2")),
     Scenario("T1", 1200, 1, preflight("T1")),
-    Scenario("T2", 600, 0, blocker="join the guard and sign legs on one character at normal speed"),
-    Scenario("T3", 1800, 0, blocker="extract the standalone unseeded round-trip taxi leg"),
+    Scenario("T2", 600, 0, preflight("T2")),
+    Scenario("T3", 1800, 0, preflight("T3")),
     Scenario("T4", 900, 0, preflight("T4")),
     Scenario("T5", 1100, 0, preflight("T5")),
     Scenario("T6", 900, 0, preflight("T6")),
@@ -56,8 +56,8 @@ SCENARIOS = (
     Scenario("S5", 180, 0, preflight("S5")),
     Scenario("S6", 300, 0, preflight("S6"), isolated_realm=True),
     Scenario("S7", 480, 0, preflight("S7"), isolated_realm=True),
-    Scenario("S8", 900, 0, blocker="replace the boosted gathering fixture and helper buff"),
-    Scenario("P1", 360, 0, blocker="verify rendezvous and pending-planner events in one fixture"),
+    Scenario("S8", 900, 0, preflight("S8")),
+    Scenario("P1", 360, 0, preflight("P1")),
 )
 
 SUITE_TIME_BUDGET = 12_050
@@ -109,6 +109,12 @@ def _run_test(node: str, directory: Path, env: dict[str, str]) -> tuple[str, str
     return "passed", None
 
 
+def _checkpoint(report: dict, path: Path) -> None:
+    pending = path.with_suffix(".pending")
+    write_report(report, pending)
+    pending.replace(path)
+
+
 def run_preflight(output: Path, *, isolated_realm: bool) -> dict:
     report = {
         "mode": "preflight",
@@ -119,8 +125,13 @@ def run_preflight(output: Path, *, isolated_realm: bool) -> dict:
         "rows": [],
     }
     report_path = output / "preflight.json"
-    write_report(report, report_path)
-    env = {**os.environ, "WOWSWARM_REQUIRE_SERVER": "1", "WOWSWARM_PHASE2_PREFLIGHT": "1"}
+    _checkpoint(report, report_path)
+    env = {
+        **os.environ,
+        "WOWSWARM_REQUIRE_SERVER": "1",
+        "WOWSWARM_PHASE2_PREFLIGHT": "1",
+        "WOWSWARM_PHASE2_AUDIT": "1",
+    }
     if isolated_realm:
         env["WOWSWARM_PHASE2_ISOLATED_REALM"] = "1"
     for scenario in SCENARIOS:
@@ -135,9 +146,9 @@ def run_preflight(output: Path, *, isolated_realm: bool) -> dict:
             log = str(directory / "pytest.log")
         report["rows"].append({"id": scenario.id, "status": status, "reason": reason, "log": log})
         print(f"{scenario.id} {status}" + (f" — {reason}" if reason else ""), flush=True)
-        write_report(report, report_path)
+        _checkpoint(report, report_path)
     report["complete"] = True
-    write_report(report, report_path)
+    _checkpoint(report, report_path)
     return report
 
 
@@ -166,6 +177,7 @@ def _score_row(scenario: Scenario, output: Path) -> dict:
     env = {
         **os.environ,
         "WOWSWARM_REQUIRE_SERVER": "1",
+        "WOWSWARM_PHASE2_AUDIT": "1",
         "WOWSWARM_MODEL_TEMPERATURE": "0",
         "WOWSWARM_BENCHMARK_REPORT": str(benchmark),
         "WOWSWARM_SARKOTH_TIME_BUDGET_SECONDS": str(scenario.time_budget),
@@ -205,6 +217,8 @@ def main() -> int:
     args = parser.parse_args()
     if not MANIFEST.is_file():
         parser.error("run from the repository root")
+    if subprocess.run(("git", "diff", "--quiet", "HEAD", "--"), check=False).returncode:
+        parser.error("commit tracked benchmark changes before running the gate")
     if args.mode == "score":
         if args.preflight_report is None:
             parser.error("score requires --preflight-report")
@@ -226,7 +240,7 @@ def main() -> int:
         "complete": False,
     }
     report_path = output / "exit-gate.json"
-    write_report(report, report_path)
+    _checkpoint(report, report_path)
     for number in (1, 2):
         sweep = output / f"sweep-{number}"
         sweep.mkdir()
@@ -234,7 +248,7 @@ def main() -> int:
         report["sweeps"].append(current)
         for scenario in SCENARIOS:
             current["rows"].append(_score_row(scenario, sweep / scenario.id))
-            write_report(report, report_path)
+            _checkpoint(report, report_path)
         current["elapsed_seconds"] = sum(row.get("elapsed_seconds", 0) for row in current["rows"])
         current["deaths"] = sum(row.get("deaths", 0) for row in current["rows"])
         current["passed"] = (
@@ -242,9 +256,9 @@ def main() -> int:
             and current["elapsed_seconds"] <= SUITE_TIME_BUDGET
             and current["deaths"] <= SUITE_DEATH_BUDGET
         )
-        write_report(report, report_path)
+        _checkpoint(report, report_path)
     report["complete"] = True
-    write_report(report, report_path)
+    _checkpoint(report, report_path)
     return int(not all(sweep["passed"] for sweep in report["sweeps"]))
 
 

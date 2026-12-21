@@ -2,6 +2,7 @@
 
 import asyncio
 import math
+import time
 
 import pytest
 
@@ -103,19 +104,28 @@ def test_party_and_chat_callbacks_deliver_live_while_script_keeps_working(
 
 
 def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
-    world, settings, query, eventually, saveall
+    world, settings, query, eventually, saveall, *, scored=False
 ):
     navigator = Navigator(settings.navigation_url or "http://127.0.0.1:8090")
     start = navigator.nearest(0, (-9079.0, -201.0, 72.0), search=(8.0, 10.0, 8.0))
-    destination = navigator.nearest(0, (-9059.38, -277.53, 73.47))
+    crate = None
+    if scored:
+        [crate] = query(
+            "mangos",
+            "SELECT map, position_x AS x, position_y AS y, position_z AS z "
+            "FROM gameobject WHERE guid = 30667 AND id = 161557",
+        )
+    endpoint = (-9059.38, -277.53, 73.47) if crate is None else tuple(crate[k] for k in "xyz")
+    destination = navigator.nearest(0, endpoint)
     assert start is not None and destination is not None
     goal = dict(zip(("x", "y", "z"), destination, strict=True))
 
     def prepare(name):
         eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
+        resources = "" if scored else "health = 65535, power1 = 65535, "
         query(
             "characters",
-            "UPDATE characters SET level = 8, health = 65535, power1 = 65535, map = 0, "
+            f"UPDATE characters SET level = 8, {resources}map = 0, "
             "position_x = %s, position_y = %s, position_z = %s, orientation = 0 "
             "WHERE name = %s",
             start[0],
@@ -138,6 +148,20 @@ def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
         )
         own_guid = int(own_guid_text, 16)
         initial_position = initial["position"]
+        peer = None
+        if scored:
+
+            def visible_crate():
+                candidates = [
+                    row
+                    for row in player.snapshot(radius=130)["nearby"]
+                    if row.get("name") == "Milly's Harvest"
+                ]
+                return min(candidates, key=lambda row: row["distance"], default=None)
+
+            assert await client.wait_until(visible_crate)
+            assert int(visible_crate()["guid"], 16) & 0xFFFFFF == 30667
+            peer = await new_client(class_="mage", before_login=prepare)
         fireball = 133  # Rank 1 is supplied to the starting mage by the server.
 
         def nearby_thug():
@@ -173,6 +197,7 @@ def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
         planner_started = asyncio.Event()
         planner_reply = asyncio.Event()
         travel_starts = []
+        peer_cursor = None
         pulling = True
 
         async def planner_call():
@@ -180,8 +205,10 @@ def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
             await planner_reply.wait()
 
         async def travel(context: SkillContext) -> SkillResult:
-            nonlocal pulling
+            nonlocal pulling, peer_cursor
             assert not planner.done()
+            if travel_starts and peer is not None:
+                peer_cursor = peer.journal.sequence
             if pulling:
                 assert (await context.action("face", target_guid))["result"] == "sent"
                 result = await context.action("cast", fireball, target_guid)
@@ -205,7 +232,7 @@ def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
             return (
                 not pulling
                 and event.data.get("target") == own_guid_text
-                and event.data.get("attacker") == target["guid"]
+                and (scored or event.data.get("attacker") == target["guid"])
             )
 
         def can_defend(snapshot, event):
@@ -215,6 +242,8 @@ def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
         async def defend(context: SkillContext) -> SkillResult:
             assert not planner.done()
             assert context.cause is not None
+            if scored:
+                assert 0 <= time.time() - context.cause.t <= 2
             guid = int(context.cause.data["attacker"], 16)
             stopped = context.snapshot()["character"]["position"]
             assert distance(travel_starts[0], stopped) > 1.0
@@ -292,6 +321,19 @@ def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
         assert any(event["sequence"] == selected["cause_sequence"] for event in player.events())
         [cancelled_move] = player.events(("move_cancelled",))
         assert distance(cancelled_move["position"], travel_starts[1]) < 2.0
+        if peer is not None:
+            assert peer_cursor is not None
+            peer_player = PlayerAPI(peer)
+
+            def saw_resume():
+                return any(
+                    event.get("guid") == own_guid_text
+                    and event.get("position")
+                    and distance(event["position"], travel_starts[1]) > 2
+                    for event in peer_player.events(("entity_moved",), after=peer_cursor)
+                )
+
+            assert await peer.wait_until(saw_resume), "peer did not observe resumed movement"
         final = player.snapshot()["character"]["position"]
         assert distance(final, goal) < 2.0
         assert distance(final, goal) < distance(travel_starts[1], goal)
@@ -301,7 +343,7 @@ def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
         saved = await asyncio.to_thread(
             eventually,
             "characters",
-            "SELECT health, position_x AS x, position_y AS y, position_z AS z "
+            "SELECT map, health, position_x AS x, position_y AS y, position_z AS z "
             "FROM characters WHERE guid = %s",
             own_guid,
             check=lambda rows: (
@@ -310,6 +352,9 @@ def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
             before=saveall,
         )
         assert distance(saved[0], goal) < 2.0
+        if crate is not None:
+            assert saved[0]["map"] == crate["map"]
+            assert distance(saved[0], crate) <= 5 and abs(saved[0]["z"] - crate["z"]) <= 3
         assert not player.events(("unparsed", "client_error"))
 
     world(scenario, timeout=120.0)

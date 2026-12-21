@@ -1,6 +1,8 @@
 """In-person party rules enforced by real clients and checked in the server database."""
 
 import asyncio
+import time
+from contextlib import nullcontext
 
 import pytest
 
@@ -85,19 +87,50 @@ async def rendezvous(player: PlayerAPI, ally_name: str, *, lead: bool) -> dict:
     return await wait_for(formed_party)
 
 
-def test_northshire_rendezvous_baseline(world, eventually, saveall):
+def test_northshire_rendezvous_baseline(world, eventually, saveall, *, scored=False):
     async def scenario(new_client):
-        leader = await new_client()
+        if not scored:
+            leader = await new_client()
         member = await new_client()
-        async with asyncio.TaskGroup() as group:
-            leader_party = group.create_task(
-                rendezvous(PlayerAPI(leader), member.character.name, lead=True)
-            )
-            member_party = group.create_task(
-                rendezvous(PlayerAPI(member), leader.character.name, lead=False)
-            )
+        player = PlayerAPI(member)
+        delivered = []
+
+        async def receive(event):
+            assert 0 <= time.time() - event.t <= 2
+            delivered.append(event)
+
+        listening = (
+            player.on_event(receive, ("identified", "chat", "party_invite"))
+            if scored
+            else nullcontext()
+        )
+        async with listening:
+            if scored:
+                leader = await new_client()
+            async with asyncio.TaskGroup() as group:
+                leader_party = group.create_task(
+                    rendezvous(PlayerAPI(leader), member.character.name, lead=True)
+                )
+                member_party = group.create_task(
+                    rendezvous(player, leader.character.name, lead=False)
+                )
         leader_guid = f"0x{leader.guid:016X}"
         member_guid = f"0x{member.guid:016X}"
+        if scored:
+            assert any(
+                event.kind == "identified" and event.data.get("guid") == leader_guid
+                for event in delivered
+            )
+            assert any(
+                event.kind == "chat"
+                and event.data.get("sender_guid") == leader_guid
+                and event.data.get("message") == "Ready to group?"
+                for event in delivered
+            )
+            assert any(
+                event.kind == "party_invite" and event.data.get("inviter") == leader_guid
+                for event in delivered
+            )
         for party in (leader_party.result(), member_party.result()):
             assert party["leader"] == leader_guid
             assert {m["guid"] for m in party["members"] if m["visible"]} == {

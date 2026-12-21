@@ -1,6 +1,7 @@
 """Real-model Sarkoth baseline with server verification and a forced process restart."""
 
 import asyncio
+import contextlib
 import json
 import os
 import sys
@@ -25,6 +26,16 @@ def _jsonl(path: Path) -> list[dict]:
     if not path.exists():
         return []
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+async def _communicate(worker, *, timeout):
+    try:
+        return await asyncio.wait_for(worker.communicate(), timeout)
+    finally:
+        if worker.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                worker.kill()
+            await worker.communicate()
 
 
 def test_sarkoth_quest_chain_with_real_model_and_restart(world, tmp_path, db, eventually, saveall):
@@ -100,7 +111,7 @@ def test_sarkoth_quest_chain_with_real_model_and_restart(world, tmp_path, db, ev
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, stderr = await asyncio.wait_for(first.communicate(), timeout=360)
+        stdout, stderr = await _communicate(first, timeout=360)
         assert first.returncode == 75, (
             f"restart was not injected (status {first.returncode}): "
             f"{stdout.decode()[-2000:]} {stderr.decode()[-2000:]}"
@@ -135,7 +146,7 @@ def test_sarkoth_quest_chain_with_real_model_and_restart(world, tmp_path, db, ev
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, stderr = await asyncio.wait_for(second.communicate(), timeout=480)
+        stdout, stderr = await _communicate(second, timeout=480)
         assert second.returncode == 0, (
             f"resumed agent failed (status {second.returncode}): "
             f"{stdout.decode()[-2000:]} {stderr.decode()[-2000:]}"

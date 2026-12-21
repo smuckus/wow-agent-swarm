@@ -105,7 +105,7 @@ def combat_recovery_setup(query, db, gm, eventually, settings):
 
 
 def test_pull_retreat_rest_and_item_use_in_and_out_of_combat(
-    world, query, eventually, saveall, combat_recovery_setup
+    world, query, eventually, saveall, combat_recovery_setup, *, scored=False
 ):
     retreat = combat_recovery_setup["retreat"]
     prepare = combat_recovery_setup["prepare"]
@@ -184,30 +184,30 @@ def test_pull_retreat_rest_and_item_use_in_and_out_of_combat(
         assert inventory_count(HEALING_POTION) == 1
         assert inventory_count(QUEST_FOOD_ITEM) == 1
 
-        deadline = time.monotonic() + 30.0
-        first_mob = None
-        second_mob = None
-        while time.monotonic() < deadline:
-            live_mobs = [
-                row
-                for row in player.snapshot(radius=100)["nearby"]
-                if row.get("entry") == KOBOLD_ENTRY and row.get("alive")
-            ]
-            pairs = [
-                (left, right)
-                for index, left in enumerate(live_mobs)
-                for right in live_mobs[index + 1 :]
-                if distance(left["position"], right["position"]) < 25.0
-            ]
-            if pairs:
-                first_mob, second_mob = min(
-                    pairs,
-                    key=lambda pair: distance(pair[0]["position"], pair[1]["position"]),
-                )
-                break
-            await asyncio.sleep(0.25)
-        assert first_mob is not None and second_mob is not None
+        async def find_pair():
+            async with asyncio.timeout(30):
+                while True:
+                    live_mobs = [
+                        row
+                        for row in player.snapshot(radius=100)["nearby"]
+                        if row.get("entry") == KOBOLD_ENTRY and row.get("alive")
+                    ]
+                    pairs = [
+                        (left, right)
+                        for index, left in enumerate(live_mobs)
+                        for right in live_mobs[index + 1 :]
+                        if distance(left["position"], right["position"]) < 25.0
+                    ]
+                    if pairs:
+                        return min(
+                            pairs,
+                            key=lambda pair: distance(pair[0]["position"], pair[1]["position"]),
+                        )
+                    await asyncio.sleep(0.25)
 
+        first_mob, second_mob = await find_pair()
+
+        earned_money = 0
         stop_monitor = asyncio.Event()
         monitor_failure: BaseException | None = None
         samples: list[dict] = []
@@ -234,7 +234,7 @@ def test_pull_retreat_rest_and_item_use_in_and_out_of_combat(
                     if now - last_database >= 2.0:
                         server = await saved_character()
                         assert server["map"] == 0 and server["health"] > 0
-                        assert server["money"] == 0
+                        assert server["money"] == earned_money
                         server_samples.append(server)
                         last_database = time.monotonic()
                 except BaseException as exc:
@@ -298,6 +298,34 @@ def test_pull_retreat_rest_and_item_use_in_and_out_of_combat(
             server = await saved_character()
             assert server["health"] > in_combat_health
             assert potion_rows == []
+
+            if scored:
+                async with asyncio.timeout(45):
+                    while True:
+                        target = client.objects.get(first_guid)
+                        assert target is not None
+                        if target.fields.get(F.UNIT_HEALTH, 0) == 0:
+                            break
+                        assert client.recent_attacker_guids(window_seconds=8.0) <= {first_guid}
+                        await player.face(first_guid)
+                        await asyncio.sleep(0.25)
+                assert await client.wait_until(lambda: bool(player.events(("xp_gained",))))
+                pos = target.current_position()
+                current = player.snapshot()["character"]["position"]
+                if distance(current, {"x": pos.x, "y": pos.y}) > 3:
+                    moved = await player.move_to(pos.x, pos.y, pos.z)
+                    assert moved["result"] == "arrived", moved
+                loot = await player.loot(first_guid)
+                assert loot["result"] == "opened" and (loot["items"] or loot["gold"]), loot
+                for item in loot["items"]:
+                    assert (await player.loot_item(item["slot"]))["result"] == "stored"
+                if loot["gold"]:
+                    earned_money += loot["gold"]
+                    assert (await player.loot_money())["result"] == "collected"
+                await player.release_loot()
+                first_mob, second_mob = await find_pair()
+                first_guid = int(first_mob["guid"], 16)
+                await engage(first_guid)
 
             stopped_attack = await player.stop_attack()
             assert stopped_attack["result"] == "stopped", stopped_attack
@@ -366,7 +394,7 @@ def test_pull_retreat_rest_and_item_use_in_and_out_of_combat(
             recovered = player.snapshot()["character"]
             assert recovered["alive"] and recovered["in_combat"] is False
             assert recovered["health"] > rest_health
-            assert recovered["money"] == 0
+            assert recovered["money"] == earned_money
 
             quest_item_rows = await asyncio.to_thread(
                 eventually,
@@ -391,7 +419,7 @@ def test_pull_retreat_rest_and_item_use_in_and_out_of_combat(
             assert server["map"] == 0 and server["health"] > rest_health
             assert distance(initial["character"]["position"], server) > 20.0
             assert quest_item_rows == []
-            assert server["money"] == 0
+            assert server["money"] == earned_money
         finally:
             stop_monitor.set()
             await monitor_task
@@ -419,7 +447,7 @@ def test_pull_retreat_rest_and_item_use_in_and_out_of_combat(
             "recovered_health": recovered["health"],
         }
 
-    summary = world(scenario, timeout=240.0)
+    summary = world(scenario, timeout=300 if scored else 240.0)
     assert summary["potion_use"]["spell"] == HEALING_POTION_SPELL
     assert summary["quest_food"]["spell"] == QUEST_FOOD_SPELL
     assert summary["recovered_health"] > summary["rest_health"]

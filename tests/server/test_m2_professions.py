@@ -151,17 +151,18 @@ def profession_setup(query, db, gm, eventually, settings):
             pytest.fail(reason)
         pytest.skip(reason)
 
-    def prepare(name: str) -> None:
+    def prepare(name: str, *, scored=False) -> None:
         eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
         rows = query("characters", "SELECT guid FROM characters WHERE name = %s", name)
         if not rows:
             raise AssertionError(f"character {name!r} was not created")
         # Fund only the exact trainer fees and Empty Vial purchase. Every copper
         # is consumed by a normal game sink on this disposable character.
+        resources = "" if scored else "health = 65535, power1 = 65535, "
         query(
             "characters",
-            "UPDATE characters SET level = 60, money = %s, health = 65535, "
-            "power1 = 65535, map = 0, position_x = %s, position_y = %s, position_z = %s "
+            f"UPDATE characters SET level = 60, money = %s, {resources}"
+            "map = 0, position_x = %s, position_y = %s, position_z = %s "
             "WHERE name = %s",
             funds,
             midpoint["x"],
@@ -169,13 +170,14 @@ def profession_setup(query, db, gm, eventually, settings):
             midpoint["z"],
             name,
         )
-        prepare_mage_kit(
-            guid=int(rows[0]["guid"]),
-            name=name,
-            gm=gm,
-            db=db,
-            eventually=eventually,
-        )
+        if not scored:
+            prepare_mage_kit(
+                guid=int(rows[0]["guid"]),
+                name=name,
+                gm=gm,
+                db=db,
+                eventually=eventually,
+            )
 
     def prepare_caster(name: str) -> None:
         eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
@@ -611,7 +613,7 @@ async def try_gather_herb(
 
 
 def test_professions_learn_gather_and_craft_with_server_verified_state(
-    world, eventually, saveall, profession_setup
+    world, eventually, saveall, profession_setup, *, scored=False
 ):
     vendor = profession_setup["vendor"]
     funds = profession_setup["funds"]
@@ -621,39 +623,42 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
 
     async def scenario(new_client):
         client = await new_client(
-            class_="mage", before_login=profession_setup["prepare"], gm_speed=100
+            class_="mage",
+            before_login=lambda name: profession_setup["prepare"](name, scored=scored),
+            gm_speed=None if scored else 100,
         )
         player = PlayerAPI(client)
 
-        # The gatherer is a warrior, so a disposable level-60 Druid supplies
-        # the highest-rank Thorns buff through the normal spell protocol.
-        caster_client = await new_client(
-            race="night_elf",
-            class_="druid",
-            before_login=profession_setup["prepare_caster"],
-        )
-        caster = PlayerAPI(caster_client)
-        assert await caster_client.wait_until(
-            lambda: caster_client.objects.get(client.guid) is not None,
-            timeout=10.0,
-        )
-        thorns = await caster.cast(THORNS_SPELL, client.guid)
-        assert thorns["result"] in {"started", "launched"}, thorns
-        assert thorns["spell"] == THORNS_SPELL
-        await asyncio.to_thread(
-            eventually,
-            "characters",
-            "SELECT caster_guid, spell, duration FROM character_aura "
-            "WHERE guid = %s AND spell = %s",
-            client.guid,
-            THORNS_SPELL,
-            check=lambda rows: (
-                len(rows) == 1
-                and int(rows[0]["caster_guid"]) == caster_client.guid
-                and int(rows[0]["duration"]) > 0
-            ),
-            before=saveall,
-        )
+        if not scored:
+            # The gatherer is a warrior, so a disposable level-60 Druid supplies
+            # the highest-rank Thorns buff through the normal spell protocol.
+            caster_client = await new_client(
+                race="night_elf",
+                class_="druid",
+                before_login=profession_setup["prepare_caster"],
+            )
+            caster = PlayerAPI(caster_client)
+            assert await caster_client.wait_until(
+                lambda: caster_client.objects.get(client.guid) is not None,
+                timeout=10.0,
+            )
+            thorns = await caster.cast(THORNS_SPELL, client.guid)
+            assert thorns["result"] in {"started", "launched"}, thorns
+            assert thorns["spell"] == THORNS_SPELL
+            await asyncio.to_thread(
+                eventually,
+                "characters",
+                "SELECT caster_guid, spell, duration FROM character_aura "
+                "WHERE guid = %s AND spell = %s",
+                client.guid,
+                THORNS_SPELL,
+                check=lambda rows: (
+                    len(rows) == 1
+                    and int(rows[0]["caster_guid"]) == caster_client.guid
+                    and int(rows[0]["duration"]) > 0
+                ),
+                before=saveall,
+            )
         monitor_stop = asyncio.Event()
         monitor_failure: list[BaseException] = []
         samples: list[dict] = [read_character_sample(player, 0)]
@@ -917,7 +922,7 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
         assert crafted["name"] == "Minor Healing Potion"
         assert crafted["skill_up"] is True and crafted["skill"]["after"] == 2, crafted
         crafts = [crafted]
-        while all(
+        while not scored and all(
             inventory_counts().get(item, 0) >= 1 for item in (PEACEBLOOM, SILVERLEAF, EMPTY_VIAL)
         ):
             more = await player.craft(MINOR_HEALING_POTION)
@@ -1008,16 +1013,18 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
             ),
             before=saveall,
         )
-        await asyncio.to_thread(
-            eventually,
-            "characters",
-            "SELECT spell FROM character_aura WHERE guid = %s AND spell IN (%s, %s) ORDER BY spell",
-            client.guid,
-            THORNS_SPELL,
-            FIND_HERBS,
-            check=lambda rows: {row["spell"] for row in rows} == {THORNS_SPELL, FIND_HERBS},
-            before=saveall,
-        )
+        if not scored:
+            await asyncio.to_thread(
+                eventually,
+                "characters",
+                "SELECT spell FROM character_aura WHERE guid = %s "
+                "AND spell IN (%s, %s) ORDER BY spell",
+                client.guid,
+                THORNS_SPELL,
+                FIND_HERBS,
+                check=lambda rows: {row["spell"] for row in rows} == {THORNS_SPELL, FIND_HERBS},
+                before=saveall,
+            )
 
         monitor_stop.set()
         await monitor_task
