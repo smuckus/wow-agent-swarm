@@ -758,15 +758,18 @@ class ScenarioSkills(ProfessionSkills):
         if "cancel_aura" in self.skills:
             character = snapshot["character"]
             facts["current_auras"] = character.get("auras", [])
-            changes = self.player.events(("aura_applied", "aura_refreshed", "aura_removed"))
-            facts["recent_aura_changes"] = [
-                {
-                    "kind": row["kind"],
-                    "spell": row["aura"]["spell"],
-                    "name": row["aura"].get("name"),
-                }
-                for row in changes if row["guid"] == character["guid"]
-            ][-8:]
+            changes, activity = [], {}
+            for row in self.player.events(("aura_applied", "aura_refreshed", "aura_removed")):
+                if row["guid"] != character["guid"]:
+                    continue
+                spell, name = row["aura"]["spell"], row["aura"].get("name")
+                change = row["kind"].removeprefix("aura_")
+                entry = activity.pop(spell, {"spell": spell, "name": name})
+                entry[change] = entry.get(change, 0) + 1
+                activity[spell] = entry
+                changes.append({"kind": row["kind"], "spell": spell, "name": name})
+            facts["aura_activity"] = list(activity.values())[-8:]
+            facts["recent_aura_changes"] = changes[-8:]
         if "release" in self.skills:
             facts["corpse"] = snapshot["corpse"]
         if "join_party" in self.skills:
