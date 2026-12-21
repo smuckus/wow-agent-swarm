@@ -174,10 +174,12 @@ def test_search_finds_a_visible_flight_master_by_service():
         units = [{"guid": "0xA", "name": "City Guard", "alive": True, "distance": 3}]
         steps = []
 
-        async def action(name, *position):
+        async def action(name, *position, **kwargs):
             steps.append(name)
             if name == "project_walkable":
+                assert kwargs == {"search": (4.0, 4.0, 10.0)}
                 return position
+            assert kwargs == {"max_yards": 150.0}
             units.append(
                 {
                     "guid": "0xB",

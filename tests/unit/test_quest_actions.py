@@ -248,9 +248,11 @@ def test_search_skips_corpses_and_resets_when_the_character_changes_maps():
         character = {"map_id": 0, "position": position(0)}
         corpse = {"name": "Scout", "guid": "01", "alive": False, "distance": 1}
 
-        async def action(name, x, y, z):
+        async def action(name, x, y, z, **options):
             if name == "project_walkable":
+                assert options == {"search": (4.0, 4.0, 10.0)}
                 return (x, y, z)
+            assert options == {"max_yards": 150.0}
             moves.append((name, x, z))
             return {"result": "arrived"}
 
@@ -285,10 +287,12 @@ def test_search_uses_heading_and_skips_off_mesh_or_previously_attempted_points()
         moves = []
         character = {"map_id": 0, "position": position(0)}
 
-        async def action(name, x, y, z):
+        async def action(name, x, y, z, **options):
             if name == "project_walkable":
+                assert options == {"search": (4.0, 4.0, 10.0)}
                 requests.append((x, y, z))
                 return None if x == -65 else (x, y, 8)
+            assert options == {"max_yards": 150.0}
             moves.append((x, y, z))
             return {"result": "arrived"} if x == -35 else {"result": "no_path", "reason": "wall"}
 
@@ -322,7 +326,8 @@ def test_scout_only_moves_to_projected_ground():
     async def scenario():
         calls = []
 
-        async def action(name, *point):
+        async def action(name, *point, **options):
+            assert options == {"search": (4.0, 4.0, 10.0)}
             calls.append((name, point))
             return None
 

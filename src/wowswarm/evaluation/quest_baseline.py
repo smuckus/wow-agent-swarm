@@ -89,7 +89,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "32"
+BUILTIN_SKILL_REVISION = "33"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -1713,7 +1713,7 @@ class QuestBaseline:
                         # Keep search and docking waits bounded so the planner can use
                         # new observations after each batch.
                         while (
-                            action not in {"search", "wait_for_transport"}
+                            action not in {"scout", "search", "wait_for_transport"}
                             and result.status == "progress"
                             and not result.outcome_unknown
                         ):

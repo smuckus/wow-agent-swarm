@@ -10,6 +10,8 @@ from wowswarm.runtime import SkillResult
 
 RADIUS = 130.0
 RETREAT_YARDS = 45.0
+EXPLORATION_GROUND_SEARCH = (4.0, 4.0, 10.0)
+EXPLORATION_MAX_PATH_YARDS = 150.0
 WEAPON_SLOTS = ("main_hand", "off_hand", "ranged")
 SEARCH_SERVICES = {
     "auctioneer": "is_auctioneer",
@@ -228,12 +230,16 @@ class QuestSkills:
         distance = ctx.inputs["yards"]
         candidate = (x + distance * math.cos(angle), y + distance * math.sin(angle), z)
         try:
-            ground = await ctx.action("project_walkable", *candidate)
+            ground = await ctx.action(
+                "project_walkable", *candidate, search=EXPLORATION_GROUND_SEARCH
+            )
         except NavigationError as exc:
             return SkillResult("needs_replan", str(exc))
         if ground is None:
             return SkillResult("needs_replan", "no navigation mesh near that scout point")
-        result = await ctx.action("move_to", *ground)
+        result = await ctx.action("move_to", *ground, max_yards=EXPLORATION_MAX_PATH_YARDS)
+        if result.get("stopped") == "step_limit":
+            return SkillResult("progress", "Scout paused after a terrain detour.")
         return SkillResult(
             "done" if result["result"] in {"arrived", "partial"} else "needs_replan",
             result.get("reason") or result["result"],
@@ -292,7 +298,8 @@ class QuestSkills:
         while self._search_index < end:
             radius, angle = waypoints[self._search_index]
             radians = math.radians(angle)
-            candidate = (x + radius * math.cos(radians), y + radius * math.sin(radians), z)
+            elevation = (snapshot["character"].get("position") or {}).get("z", z)
+            candidate = (x + radius * math.cos(radians), y + radius * math.sin(radians), elevation)
             self._search_index += 1
             area_key = key[:2]
             if any(
@@ -301,7 +308,9 @@ class QuestSkills:
             ):
                 continue
             try:
-                ground = await ctx.action("project_walkable", *candidate)
+                ground = await ctx.action(
+                    "project_walkable", *candidate, search=EXPLORATION_GROUND_SEARCH
+                )
             except NavigationError as exc:
                 self._search_key = None
                 return SkillResult("needs_replan", str(exc))
@@ -309,16 +318,20 @@ class QuestSkills:
                 self._search_history.append((area_key, candidate))
                 self._search_failure = "no navigation mesh near a candidate"
                 continue
-            moved = await ctx.action("move_to", *ground)
+            moved = await ctx.action("move_to", *ground, max_yards=EXPLORATION_MAX_PATH_YARDS)
             if moved["result"] == "interrupted":
                 self._search_key = None
                 return action_result(moved, "arrived")
-            self._search_history.append((area_key, candidate))
-            self._search_attempted += 1
-            if moved["result"] == "arrived":
-                self._search_reached += 1
+            paused = moved.get("stopped") == "step_limit"
+            if paused:
+                self._search_index -= 1
             else:
-                self._search_failure = moved.get("reason") or moved["result"]
+                self._search_history.append((area_key, candidate))
+                self._search_attempted += 1
+                if moved["result"] == "arrived":
+                    self._search_reached += 1
+                else:
+                    self._search_failure = moved.get("reason") or moved["result"]
             snapshot = ctx.snapshot(radius=RADIUS)
             if (snapshot["character"] or {}).get("map_id") != key[0]:
                 self._search_key = None
@@ -326,6 +339,8 @@ class QuestSkills:
             if unit := search_target(snapshot, target):
                 self._search_key = None
                 return await self._approach(ctx, unit)
+            if paused:
+                return SkillResult("progress", f"Paused search for {target} at movement limit.")
 
         reached = f"Reached {self._search_reached} of {self._search_attempted} walkable waypoints."
         if end == len(waypoints):
