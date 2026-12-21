@@ -408,9 +408,14 @@ class ScenarioSkills(ProfessionSkills):
                 for row in snapshot.get("transports", ())
             )
             if is_pin and not has_service:
-                return SkillResult(
-                    "needs_replan", f"{target} is a map pin. Check nearby portals or vessel names."
-                )
+                nearby = self._local_transports(snapshot, snapshot.get("transports", ()))
+                names = list(dict.fromkeys(row["name"] for row in nearby if row.get("name")))[:4]
+                reason = f"{target} is a map pin."
+                if names:
+                    reason += f" Nearby scheduled vehicles: {', '.join(names)}."
+                else:
+                    reason += " Check nearby portals or look for a vessel."
+                return SkillResult("needs_replan", reason)
             result = await ctx.action(
                 "wait_for_transport_stop",
                 target,

@@ -306,7 +306,8 @@ def test_boarding_choices_prioritize_scheduled_local_stops():
     }]}
     ctx.inputs = {"target": "Deeprun Tram"}
     assert asyncio.run(skills.wait_for_transport(ctx)) == SkillResult(
-        "needs_replan", "Deeprun Tram is a map pin. Check nearby portals or vessel names."
+        "needs_replan", "Deeprun Tram is a map pin. Nearby scheduled vehicles: "
+        "Local Boat, Approachable Boat."
     )
 
 
