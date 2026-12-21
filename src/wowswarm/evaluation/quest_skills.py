@@ -11,6 +11,15 @@ from wowswarm.runtime import SkillResult
 RADIUS = 130.0
 RETREAT_YARDS = 45.0
 WEAPON_SLOTS = ("main_hand", "off_hand", "ranged")
+SEARCH_SERVICES = {
+    "auctioneer": "is_auctioneer",
+    "flight master": "is_flightmaster",
+    "flightmaster": "is_flightmaster",
+    "innkeeper": "is_innkeeper",
+    "repair vendor": "can_repair",
+    "trainer": "is_trainer",
+    "vendor": "is_vendor",
+}
 HEADINGS = {"N": 0, "NE": -45, "E": -90, "SE": -135, "S": 180, "SW": 135, "W": 90, "NW": 45}
 SLOT_REFERENCE = {
     "type": ["integer", "string"],
@@ -43,6 +52,19 @@ def visible(snapshot: dict, name: str, *, alive: bool | None = None) -> dict | N
             if alive is None or unit.get("alive", True) == alive
         ),
         None,
+    )
+
+
+def search_target(snapshot: dict, target: str) -> dict | None:
+    if unit := visible(snapshot, target, alive=True):
+        return unit
+    flag = SEARCH_SERVICES.get(target.strip().casefold())
+    if not flag:
+        return None
+    return min(
+        (unit for unit in snapshot["nearby"] if unit.get(flag) and unit.get("alive")),
+        key=lambda unit: unit.get("distance", float("inf")),
+        default=None,
     )
 
 
@@ -241,7 +263,7 @@ class QuestSkills:
     async def search(self, ctx) -> SkillResult:
         target = ctx.inputs["target"]
         snapshot = ctx.snapshot(radius=RADIUS)
-        if unit := visible(snapshot, target, alive=True):
+        if unit := search_target(snapshot, target):
             self._search_key = None
             return await self._approach(ctx, unit)
         character = snapshot["character"]
@@ -301,7 +323,7 @@ class QuestSkills:
             if (snapshot["character"] or {}).get("map_id") != key[0]:
                 self._search_key = None
                 return SkillResult("needs_replan", "map changed during search")
-            if unit := visible(snapshot, target, alive=True):
+            if unit := search_target(snapshot, target):
                 self._search_key = None
                 return await self._approach(ctx, unit)
 

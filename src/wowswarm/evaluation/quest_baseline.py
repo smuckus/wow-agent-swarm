@@ -89,7 +89,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "18"
+BUILTIN_SKILL_REVISION = "19"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -142,7 +142,7 @@ SKILL_SPECS = {
         "tags": ("movement", "explore"),
     },
     "search": {
-        "description": "Search walkable ground for a name or GUID, optionally along a heading.",
+        "description": "Search walkable ground for a name, GUID, or service such as flight master.",
         "input_schema": {
             "target": {"type": "string", "required": True, "minLength": 1},
             "heading": {"type": "string", "enum": list(HEADINGS)},

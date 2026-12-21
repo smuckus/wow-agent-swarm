@@ -168,6 +168,40 @@ def test_auction_uses_listed_prices_and_attachment_uses_observed_letter():
     asyncio.run(scenario())
 
 
+def test_search_finds_a_visible_flight_master_by_service():
+    async def scenario():
+        character = {"map_id": 0, "position": {"x": 0, "y": 0, "z": 0}}
+        units = [{"guid": "0xA", "name": "City Guard", "alive": True, "distance": 3}]
+        steps = []
+
+        async def action(name, *position):
+            steps.append(name)
+            if name == "project_walkable":
+                return position
+            units.append(
+                {
+                    "guid": "0xB",
+                    "name": "Dungar Longdrink",
+                    "alive": True,
+                    "is_flightmaster": True,
+                    "distance": 3.5,
+                }
+            )
+            return {"result": "arrived"}
+
+        ctx = SimpleNamespace(
+            inputs={"target": "flight master"},
+            snapshot=lambda **_: {"character": character, "nearby": units},
+            action=action,
+        )
+        assert await QuestSkills({}).search(ctx) == SkillResult(
+            "done", "within 4 yards of Dungar Longdrink"
+        )
+        assert steps == ["project_walkable", "move_to"]
+
+    asyncio.run(scenario())
+
+
 def test_flight_choices_follow_current_map_and_keep_landing_evidence():
     player = SimpleNamespace(events=lambda _: [{"from_node": 2, "to_node": 4, "cost": 110}])
     skills = ScenarioSkills({}, player, ("open_flight_map", "fly"), None)
