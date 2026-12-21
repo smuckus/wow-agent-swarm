@@ -274,6 +274,7 @@ def run_browser(base, bridge_requests):
                         "error": "",
                         "started_at": 100.0,
                         "updated_at": 101.2,
+                        "action_result": {"status": "needs_replan", "reason": "not_visible"},
                     }
                 ],
             }
@@ -366,14 +367,20 @@ def run_browser(base, bridge_requests):
             page.get_by_role("button", name="Resume live").click()
             expect(feed).to_contain_text("A new streamed token")
             call = page.locator('#agent-llm-calls button[data-call="1"]')
-            expect(call.locator(".agent-llm-args-preview")).to_have_text("target=Hana'zua")
+            expect(call.locator(".agent-llm-args-preview").first).to_have_text("target=Hana'zua")
+            expect(call.locator(".agent-llm-result-preview")).to_have_text(
+                "needs_replan · not_visible"
+            )
             call.click()
             expect(page.locator("#agent-llm-state")).to_have_text("Paused")
             expect(feed.locator("h4")).to_have_text("talk")
             expect(feed.locator(".agent-llm-meta")).to_contain_text("Call #1")
             expect(feed.locator(".agent-llm-reason")).to_have_text("ask")
             expect(feed.locator(".agent-llm-args dd")).to_have_text("Hana'zua")
-            expect(feed.locator(".agent-llm-goal p")).to_have_text("Talk to Hana'zua")
+            expect(feed.locator(".agent-llm-goal:not(.agent-llm-result) p")).to_have_text(
+                "Talk to Hana'zua"
+            )
+            expect(feed.locator(".agent-llm-result p")).to_have_text("needs_replan · not_visible")
             feed.get_by_text("Prompt", exact=True).click()
             expect(feed.locator('details[data-disclosure="prompt"] pre')).to_contain_text(
                 '\n  "goal": "Talk to Hana\'zua"'

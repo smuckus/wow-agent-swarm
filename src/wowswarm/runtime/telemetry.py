@@ -190,17 +190,43 @@ class AgentTelemetry:
         active = state.get("active")
         recent = state.get("recent")
         with self._lock:
+            outcomes = {
+                call["id"]: call["action_result"]
+                for call in self._inference["recent"]
+                if "action_result" in call
+            }
+            calls = (
+                [copy.deepcopy(call) for call in recent[-4:] if isinstance(call, dict)]
+                if isinstance(recent, list)
+                else []
+            )
+            for call in calls:
+                if call.get("id") in outcomes:
+                    call["action_result"] = outcomes[call["id"]]
             self._inference = {
                 "active": copy.deepcopy(active) if isinstance(active, dict) else None,
-                "recent": [copy.deepcopy(call) for call in recent[-4:] if isinstance(call, dict)]
-                if isinstance(recent, list)
-                else [],
+                "recent": calls,
             }
+
+    def record_action_result(self, call_id: int | None, status: str, reason: str = "") -> None:
+        """Put an executed or rejected decision on its originating planner call."""
+        if call_id is None:
+            return
+        with self._lock:
+            for call in self._inference["recent"]:
+                if call.get("id") == call_id:
+                    call["action_result"] = {
+                        "status": status[:32],
+                        "reason": _short_text(reason, 300),
+                    }
+                    return
 
     def wrap_backend(
         self, backend: ModelBackend, *, kind: str = "planner"
     ) -> InferenceStreamBackend:
         """Attach live streaming observation to a runtime model backend."""
+        with self._lock:
+            self._inference = {"active": None, "recent": []}
         return InferenceStreamBackend(backend, kind=kind, on_update=self.set_inference)
 
     def journal(self) -> list[dict]:

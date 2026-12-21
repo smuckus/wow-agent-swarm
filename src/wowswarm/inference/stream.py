@@ -7,6 +7,7 @@ import contextlib
 import copy
 import time
 from collections.abc import Callable
+from dataclasses import replace
 
 from wowswarm.inference.backend import ModelBackend, ModelReply
 
@@ -192,4 +193,4 @@ class InferenceStreamBackend:
             )
             raise
         self._finish(call_id, reply.content, "completed", started, reply=reply)
-        return reply
+        return replace(reply, call_id=call_id)

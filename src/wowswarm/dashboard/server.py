@@ -56,8 +56,9 @@ LLM_CALL_KEYS = {
     "error",
     "started_at",
     "updated_at",
+    "action_result",
 }
-LLM_REQUIRED_KEYS = LLM_CALL_KEYS - {"input"}
+LLM_REQUIRED_KEYS = LLM_CALL_KEYS - {"input", "action_result"}
 
 
 def _valid_icon_filename(value) -> bool:
@@ -224,6 +225,15 @@ def _validate_llm_call(value) -> dict | None:
         observed = value[key]
         if type(observed) not in (int, float) or not math.isfinite(observed) or observed < 0:
             raise ValueError(f"invalid LLM {key}")
+    if "action_result" in value:
+        result = value["action_result"]
+        if not isinstance(result, dict) or result.keys() != {"status", "reason"}:
+            raise ValueError("invalid LLM action result")
+        if any(
+            not isinstance(result[key], str) or len(result[key]) > limit
+            for key, limit in (("status", 32), ("reason", 300))
+        ):
+            raise ValueError("invalid LLM action result")
     return {**value, "input": input_text, "duration_seconds": float(duration)}
 
 

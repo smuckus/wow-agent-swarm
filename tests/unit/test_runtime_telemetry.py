@@ -173,3 +173,25 @@ def test_fixture_and_runtime_share_one_dashboard_publisher(monkeypatch):
         assert len(fixture_telemetry.journal()) == 2
 
     asyncio.run(scenario())
+
+
+def test_action_results_stay_with_their_planner_call():
+    class Backend:
+        async def complete(self, _messages, **_options):
+            return ModelReply('{"action":"gossip","option":2}')
+
+    async def scenario():
+        telemetry = AgentTelemetry()
+        backend = telemetry.wrap_backend(Backend())
+        messages = [{"role": "user", "content": "choose"}]
+        first = await backend.complete(messages)
+        second = await backend.complete(messages)
+        telemetry.record_action_result(first.call_id, "needs_replan", "not_readable")
+        telemetry.record_action_result(second.call_id, "done", "Learned directions")
+        await backend.complete(messages)
+        first_call, second_call, latest_call = telemetry.llm()["recent"]
+        assert first_call["action_result"] == {"status": "needs_replan", "reason": "not_readable"}
+        assert second_call["action_result"] == {"status": "done", "reason": "Learned directions"}
+        assert "action_result" not in latest_call
+
+    asyncio.run(scenario())

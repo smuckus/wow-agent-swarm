@@ -219,6 +219,12 @@ function renderLlmCall(call) {
   } else if (output) {
     content.append(node("pre", printJSON(output), "agent-llm-code agent-llm-output"));
   }
+  if (call.action_result) {
+    const {status, reason} = call.action_result;
+    const outcome = node("div", undefined, "agent-llm-result agent-llm-goal");
+    outcome.append(node("strong", "Action result"), node("p", [status, reason].filter(Boolean).join(" · ")));
+    content.append(outcome);
+  }
   const goal = promptGoal(input);
   if (goal) {
     const context = node("div", undefined, "agent-llm-goal");
@@ -249,13 +255,15 @@ function renderLlmFeed() {
         : typeof value === "string" ? value : JSON.stringify(value);
       return `${name}=${display}`;
     }).join(" · ");
-    return [call.id, call.status, decision?.action, args, call.started_at];
+    const outcome = call.action_result;
+    const result = outcome ? [outcome.status, outcome.reason].filter(Boolean).join(" · ") : "";
+    return [call.id, call.status, decision?.action, args, call.started_at, result];
   });
   const signature = JSON.stringify([llmSelected, llmPaused, rows]);
   if (list.dataset.signature !== signature) {
     list.dataset.signature = signature;
     const focused = list.contains(document.activeElement) ? document.activeElement.dataset.call : null;
-    const entries = rows.map(([id, status, action, args, startedAt]) => {
+    const entries = rows.map(([id, status, action, args, startedAt, result]) => {
       const button = node("button", undefined, "agent-llm-call");
       button.type = "button";
       button.dataset.call = id;
@@ -264,6 +272,11 @@ function renderLlmFeed() {
       if (args) {
         const preview = node("span", args, "agent-llm-args-preview");
         preview.title = args;
+        button.append(preview);
+      }
+      if (result) {
+        const preview = node("span", result, "agent-llm-result-preview agent-llm-args-preview");
+        preview.title = result;
         button.append(preview);
       }
       button.append(node("span", `#${id} · ${formatClock(startedAt)} · ${status}`));

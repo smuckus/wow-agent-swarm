@@ -1440,6 +1440,7 @@ class QuestBaseline:
                     plan = decision(reply.content)
                 except ValueError as exc:
                     feedback = f"Invalid planner decision: {exc}. Follow the skill JSON schema."
+                    self.telemetry.record_action_result(reply.call_id, "rejected", str(exc))
                     self._audit("invalid_action", reason=str(exc), response=reply.content)
                     continue
                 if plan.kind == "inspect_state":
@@ -1465,6 +1466,7 @@ class QuestBaseline:
                             "Use inspection_result to choose a gameplay skill or refine the query."
                         )
                         continue
+                    self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                     self._audit("invalid_action", reason=feedback, response=reply.content)
                     continue
                 if plan.kind == "describe_skill":
@@ -1504,6 +1506,7 @@ class QuestBaseline:
                             f"Goal remains open: {len(self.rewards)} of {self.required_rewards} "
                             "quest rewards confirmed. Choose a gameplay action."
                         )
+                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                         self._audit("invalid_action", reason=feedback, response=reply.content)
                         continue
                     self._audit("finished", reason=plan.reason)
@@ -1523,6 +1526,7 @@ class QuestBaseline:
                     reaction = self._reaction(plan.reaction) if plan.reaction else None
                 except (KeyError, ValueError) as exc:
                     feedback = f"Invalid skill or inputs: {exc}"
+                    self.telemetry.record_action_result(reply.call_id, "rejected", str(exc))
                     self._audit("invalid_action", reason=str(exc), response=reply.content)
                     continue
                 action = ref.name
@@ -1548,12 +1552,14 @@ class QuestBaseline:
                             self._audit(
                                 "skill_stalled", action=action, inputs=args, result=feedback
                             )
+                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                         self._audit("invalid_action", reason=feedback, response=reply.content)
                         continue
                 if action in self.stalled_skills:
                     feedback = (
                         f"Repeated {action} left observations unchanged. Choose another skill."
                     )
+                    self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                     self._audit("invalid_action", reason=feedback, response=reply.content)
                     continue
                 state_queries.clear()
@@ -1590,6 +1596,7 @@ class QuestBaseline:
                         skill=reaction.skill.name,
                         inputs=dict(reaction.inputs),
                     )
+                self.telemetry.record_action_result(reply.call_id, "running")
                 with self.scheduler.armed(reaction) if reaction else nullcontext():
                     result = await self._advance(step_id)
                     while result.status == "progress" and not result.outcome_unknown:
@@ -1635,6 +1642,9 @@ class QuestBaseline:
                     feedback = skill_result.reason or "local skill failed"
                 else:
                     feedback = result.reason or result.status
+                self.telemetry.record_action_result(
+                    reply.call_id, skill_result.status if skill_result else result.status, feedback
+                )
                 latest = snapshot["character"]
                 p = latest["position"]
                 recent = {

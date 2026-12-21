@@ -55,6 +55,7 @@ class ModelReply:
     model: str | None = None
     usage: dict = field(default_factory=dict)
     finish_reason: str | None = None
+    call_id: int | None = field(default=None, compare=False)
 
 
 class ModelBackend(Protocol):
