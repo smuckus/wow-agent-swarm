@@ -71,7 +71,8 @@ def test_s1_vendor_cycle(world, settings, tmp_path, vendor_start, eventually, sa
             verify,
             goal_hint=(
                 "Brother Danil sells water in Northshire. The vendor activity shows confirmed "
-                "purchases, sales, and buybacks. Use the observed buyback slot for the sold units."
+                "purchases, sales, and buybacks. Use the observed buyback item GUID "
+                "for the sold units."
             ),
             scenario_skills=("open_vendor", "buy", "sell", "buy_back"),
             completion_check=complete,
