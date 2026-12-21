@@ -243,7 +243,9 @@ def test_boarding_choices_prioritize_scheduled_local_stops():
             },
         }
 
-    skills = ScenarioSkills({}, None, ("board", "wait_for_transport"), None)
+    receipt = {"kind": "transport_left", "name": "Local Boat", "map_id": 0}
+    player = SimpleNamespace(events=lambda _: [receipt])
+    skills = ScenarioSkills({}, player, ("board", "wait_for_transport"), None)
     snapshot = {
         "character": {"position": {"x": 0, "y": 0, "z": 0}, "map_id": 0},
         "transport": None,
@@ -257,7 +259,9 @@ def test_boarding_choices_prioritize_scheduled_local_stops():
     assert skills.observed_inputs(snapshot)["board"] == (
         "target", ["Local Boat", "0x3", "Approachable Boat", "0x4"],
     )
-    observed = skills.benchmark_observations(snapshot)["observed_transports"]
+    facts = skills.benchmark_observations(snapshot)
+    assert facts["transport_activity"] == [receipt]
+    observed = facts["observed_transports"]
     assert observed[0]["dock_distance_yards"] == 40
     assert observed[0]["local_stop"]["wait_ms"] == 5000
 

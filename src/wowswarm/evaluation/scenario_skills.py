@@ -387,7 +387,10 @@ class ScenarioSkills(ProfessionSkills):
         ride = ctx.snapshot().get("transport")
         if ride and ride.get("boarded_at_node") == ride["node_index"]:
             return SkillResult("needs_replan", "wait for the transport to reach a different stop")
-        return action_result(await ctx.action("leave_transport"), "left")
+        result = await ctx.action("leave_transport")
+        if result["result"] == "left":
+            return SkillResult("done", f"Disembarked from {result.get('name') or 'the transport'}")
+        return action_result(result, "left")
 
     async def observe_transports(self, ctx):
         rows = await ctx.action("transports")
@@ -677,9 +680,17 @@ class ScenarioSkills(ProfessionSkills):
                 for row in self.player.events(("flight_arrived",))[-6:]
             ]
         if "board" in self.skills:
+            facts["transport_ride"] = snapshot["transport"]
+            events = (
+                "transport_boarded", "transport_map_changed", "transport_stopped", "transport_left",
+            )
+            fields = ("kind", "name", "entry", "map_id", "from_map", "to_map", "node_index")
+            facts["transport_activity"] = [
+                {key: row[key] for key in fields if key in row}
+                for row in self.player.events(events)[-6:]
+            ]
             local = self._local_transports(snapshot, snapshot["transports"])
             facts["observed_transports"] = local[:8]
-            facts["transport_ride"] = snapshot["transport"]
         if "enter_portal" in self.skills:
             facts["nearby_portals"] = self.player.nearby_portals()[:8]
         if self.skills & {"send_letter", "read_letter", "delete_letter"}:

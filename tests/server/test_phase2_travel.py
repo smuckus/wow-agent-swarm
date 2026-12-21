@@ -291,8 +291,8 @@ def test_schedule_transport(route, request, world, settings, tmp_path, eventuall
             "boat",
             TRANSPORT_ENTRY,
             1,
-            "Ride Serenity's Shore from Menethil Harbor to Auberdine and reach the "
-            "destination innkeeper.",
+            "Ride Serenity's Shore from Menethil Harbor to Auberdine. Disembark there and "
+            "walk to Innkeeper Shaussiy.",
         ),
         "T5": (
             "zeppelin_setup",
