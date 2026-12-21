@@ -164,4 +164,7 @@ async def defend_with_known_spells(player) -> None:
                 )
             )
             if result.status == "needs_replan":
+                if result.reason == "interrupted":
+                    await asyncio.sleep(0.25)
+                    continue
                 assert not player.snapshot()["character"]["in_combat"], result
