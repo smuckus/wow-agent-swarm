@@ -82,6 +82,26 @@ def test_decision_uses_skill_refs_and_accepts_legacy_action_shape():
     assert stripped.inputs == {"heading": "N", "yards": 30}
 
 
+def test_engage_returns_control_after_the_server_starts_melee():
+    async def scenario():
+        unit = {"name": "Trapper", "guid": "0x0F", "type": "creature", "alive": True, "distance": 2}
+        calls = []
+
+        async def action(name, *args):
+            calls.append((name, args))
+            return {"result": "started"}
+
+        ctx = SimpleNamespace(
+            inputs={"target": "Trapper"}, snapshot=lambda **_: {"nearby": [unit]}, action=action
+        )
+        skills = ScenarioSkills({}, None, ("engage",), None)
+        result = await skills.engage(ctx)
+        assert result == SkillResult("done", "Started melee combat with Trapper")
+        assert calls == [("face", (15,)), ("attack", (15,))]
+
+    asyncio.run(scenario())
+
+
 def test_mail_receipts_remain_visible_when_the_inbox_closes():
     receipts = {
         "mail_sent": [{"recipient": "Peer", "subject": "Hello", "body": "Meet me at the gate"}],

@@ -84,6 +84,10 @@ def test_c1_combat_and_interrupted_travel(
                 )
                 if event is not None:
                     successful_uses[event["spell"]] = before
+                    if event["spell"] == HEALING_POTION_SPELL:
+                        assert before["in_combat"], (
+                            "the supplied potion was consumed outside combat"
+                        )
 
         def complete():
             uses = player.events(("item_use_result",))
@@ -149,7 +153,12 @@ def test_c1_combat_and_interrupted_travel(
             "Defeat and loot a single hostile, disengage from a later unsafe pull, and recover. "
             "Use the supplied potion in combat and food while resting.",
             verify,
-            scenario_skills=RECOVERY,
+            goal_hint=(
+                "Loot the first defeated enemy. Use engage to start the later pull while "
+                "keeping control. Check in_combat before using the potion, then retreat "
+                "and eat after combat clears."
+            ),
+            scenario_skills=(*RECOVERY, "engage"),
             observe_step=observe,
             completion_check=complete,
         )
@@ -324,9 +333,9 @@ def test_c2_armor_and_net(
             verify,
             goal_hint=(
                 "Frost Armor is a spell you cast on yourself. The nearby Defias Trapper "
-                "will cast Net, a snare you can clear by casting Escape Artist."
+                "will cast Net when engaged. Cast Escape Artist while Net is active."
             ),
-            scenario_skills=("cancel_aura",),
+            scenario_skills=("cancel_aura", "engage"),
             completion_check=complete,
         )
 

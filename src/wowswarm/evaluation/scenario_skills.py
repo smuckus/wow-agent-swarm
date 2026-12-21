@@ -10,6 +10,7 @@ from .quest_skills import (
     RADIUS,
     action_result,
     carried_item,
+    combat_target,
     observed_reference,
     visible,
 )
@@ -41,6 +42,10 @@ SCENARIO_SKILLS = {
     "search_manual": _spec("Search the WoW 1.12.1 mechanics manual.", query=TARGET),
     "read_manual": _spec(
         "Read a manual entry by the ID returned from search_manual.", entry=TARGET
+    ),
+    "engage": _spec(
+        "Approach a visible living target, start melee combat and return control to the planner.",
+        target=TARGET,
     ),
     "cancel_aura": _spec("Remove a cancelable aura from yourself.", spell=ID),
     "release": _spec("Release your spirit after death."),
@@ -232,6 +237,23 @@ class ScenarioSkills(ProfessionSkills):
 
     async def join_party(self, ctx):
         return action_result(await ctx.action("accept_invite"), "joined")
+
+    async def engage(self, ctx):
+        snapshot = ctx.snapshot(radius=RADIUS)
+        target = combat_target(snapshot, ctx.inputs["target"])
+        if target is None:
+            return SkillResult("needs_replan", "living engage target is not visible")
+        moved = await self._approach(ctx, target, distance=3)
+        if moved.status != "done":
+            return moved
+        guid = int(target["guid"], 16)
+        await ctx.action("face", guid)
+        result = await ctx.action("attack", guid)
+        if result["result"] == "started":
+            return SkillResult(
+                "done", f"Started melee combat with {target.get('name') or target['guid']}"
+            )
+        return action_result(result, "started")
 
     async def gossip(self, ctx):
         dialog = ctx.snapshot().get("dialog")
