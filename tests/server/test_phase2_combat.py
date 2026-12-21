@@ -322,6 +322,10 @@ def test_c2_armor_and_net(
             tmp_path / "agent",
             "Maintain and replace Frost Armor, and respond to a hostile immobilize.",
             verify,
+            goal_hint=(
+                "Frost Armor is a spell you cast on yourself. The nearby Defias Trapper "
+                "will cast Net, a snare you can clear by casting Escape Artist."
+            ),
             scenario_skills=("cancel_aura",),
             completion_check=complete,
         )
@@ -363,6 +367,10 @@ def test_q2_taming_the_beast(world, settings, tmp_path, taming_start, query, eve
             tmp_path / "agent",
             "Complete and collect the reward for Taming the Beast from Yaw Sharpmane.",
             verify,
+            goal_hint=(
+                "Adult Plainstriders roam roughly 250 yards west and slightly north "
+                "of Yaw Sharpmane in Bloodhoof Village."
+            ),
             completion_check=complete,
         )
 
