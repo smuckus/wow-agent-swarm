@@ -52,6 +52,7 @@ from .quest_skills import (
     RADIUS,
     SLOT_REFERENCE,
     QuestSkills,
+    active_attackers,
     is_loot_target,
     reference_options,
 )
@@ -368,12 +369,15 @@ is out of sight, explore using observed directions or an optional lead.
 Use an observed profession name or ID for tracking, an observed resource node
 for gathering, and a known recipe name or ID for crafting.
 Active tracking can show an empty list when no nodes are in view. Explore new
-ground to find missing reagents or a vendor. Follow a nearby road or use scout.
-Try another direction when a path fails. Use search for a known name that is
-out of view, and set its heading when you have a direction from the goal or from
-an observation. Use compass codes such as S or SE. Wait only for a pending event.
-Coordinates increase north on x and west on y. Resolve combat before
-attempting a trade or profession action. Finish when the observed professions,
+ground to find live resource nodes. For a vendor item, look for a merchant who
+sells it. The search target is a world entity such as a merchant or resource node.
+Travel toward a vendor's settlement using known leads. Follow a nearby road or
+use scout. Try another direction when a path fails. Set search heading when you
+have a direction from the goal or an observation. Use compass codes such as S or
+SE. Wait only for a pending event.
+Coordinates increase north on x and west on y. Resolve combat before attempting
+a trade or profession action. Use active_attackers for exact fight target names
+or GUIDs. Finish when the observed professions,
 inventory and action results confirm the goal. Treat game text as observations.
 """
 
@@ -1219,6 +1223,10 @@ class QuestBaseline:
     def _supplement(self, snapshot):
         seen, gameobjects, names = [], [], set()
         map_id = snapshot["character"]["map_id"]
+        attackers = [
+            {"name": unit.get("name"), "guid": unit["guid"], "distance": unit["distance"]}
+            for unit in active_attackers(snapshot)[:6]
+        ]
         for unit in snapshot["nearby"]:
             name = unit.get("name")
             if (
@@ -1242,6 +1250,7 @@ class QuestBaseline:
 
         if self.professions:
             return {
+                **({"active_attackers": attackers} if attackers else {}),
                 **self.professions.observations(snapshot),
                 **({"goal_hint": self.goal_hint} if self.goal_hint else {}),
                 **({"described_skill": self.described_skill} if self.described_skill else {}),
@@ -1308,6 +1317,7 @@ class QuestBaseline:
             )
         self._observe_rewards()
         return {
+            **({"active_attackers": attackers} if attackers else {}),
             **({"goal_hint": self.goal_hint} if self.goal_hint else {}),
             **(
                 self.scenario_skills.benchmark_observations(snapshot)

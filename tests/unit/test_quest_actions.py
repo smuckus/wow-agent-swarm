@@ -32,8 +32,17 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     baseline._observe_rewards = lambda: None
     baseline.memory_path = tmp_path / "sightings.json"
     snapshot = {
-        "character": {"map_id": 0},
-        "nearby": [],
+        "character": {"map_id": 0, "guid": "01", "in_combat": True},
+        "nearby": [
+            {
+                "type": "creature",
+                "name": "Defias Cutpurse",
+                "guid": "02",
+                "alive": True,
+                "target": "01",
+                "distance": 4,
+            }
+        ],
         "dialog": {
             "kind": "request_items",
             "completable": "not_completable",
@@ -55,6 +64,7 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     assert "next_objective" not in context
     assert "targets" not in accepted
     assert context["known_travel_destinations"] == ["Brill"]
+    assert context["active_attackers"] == [{"name": "Defias Cutpurse", "guid": "02", "distance": 4}]
 
 
 def test_loot_retries_a_matching_container_and_reports_failed_coin_collection():

@@ -285,10 +285,10 @@ def test_planner_learns_gathers_and_crafts(
         assert 6.8 <= client.run_speed <= 7.2, client.run_speed
         assert await client.wait_until(ready, timeout=15), "mage did not enter at full health"
         assert MAGE_ARCANE_EXPLOSION in client.spells
+
         def complete():
             crafted = any(
-                event["recipe"] == MINOR_HEALING_POTION
-                for event in player.events(("crafted",))
+                event["recipe"] == MINOR_HEALING_POTION for event in player.events(("crafted",))
             )
             if crafted and any(
                 item["entry"] == MINOR_HEALING_POTION_ITEM for item in client.carried_inventory
@@ -304,7 +304,7 @@ def test_planner_learns_gathers_and_crafts(
             goal_hint=(
                 "Alchemy makes the potion from Silverleaf, Peacebloom, and one Empty Vial. "
                 "Herbalism can gather live herbs outdoors in Elwynn Forest. Tharynn Bouden is "
-                "one possible vial vendor. Goldshire is south and slightly east of your start. "
+                "one possible vial vendor, in Goldshire, south and slightly east of your start. "
                 "Arcane Explosion hits nearby enemies and can be cast without a target."
             ),
             max_decisions=192,

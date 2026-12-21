@@ -463,7 +463,11 @@ class QuestSkills:
         snapshot = ctx.snapshot(radius=RADIUS)
         target = combat_target(snapshot, ctx.inputs["target"])
         if target is None:
-            return SkillResult("needs_replan", "living fight target is not visible")
+            attackers = [unit.get("name") or unit["guid"] for unit in active_attackers(snapshot)]
+            reason = "living fight target is not visible"
+            if attackers:
+                reason += "; active attackers: " + ", ".join(dict.fromkeys(attackers[:6]))
+            return SkillResult("needs_replan", reason)
         target_guid = target["guid"]
         guid = int(target_guid, 16)
         spellbook = snapshot["spellbook"]
@@ -767,6 +771,10 @@ class QuestSkills:
         )
         if result["result"] in {"started", "launched"}:
             return SkillResult("done", result["result"])
+        if target and result.get("reason") == "bad_targets":
+            return SkillResult(
+                "needs_replan", "item rejected that target; omit target for a self-use item"
+            )
         return action_result(result, "started")
 
     async def turn_in(self, ctx) -> SkillResult:
