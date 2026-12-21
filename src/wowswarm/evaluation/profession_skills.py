@@ -533,6 +533,7 @@ class ProfessionSkills(QuestSkills):
     def observations(self, snapshot):
         inputs = self.observed_inputs(snapshot)
         recipes = snapshot["recipes"][:8]
+        skill_levels = {row["id"]: row["value"] for row in snapshot["professions"]}
         counts: Counter[int] = Counter()
         item_names = {}
         for item in snapshot["inventory"]:
@@ -595,6 +596,20 @@ class ProfessionSkills(QuestSkills):
                 [node.get("name"), node["guid"], node["distance"], node["required_skill"]]
                 for node in self.resource_nodes(snapshot)[:12]
             ],
+            "unavailable_resource_nodes": [
+                {
+                    "name": node.get("name"),
+                    "distance": node["distance"],
+                    "resource": TRACKING_RESOURCE_KEYS.get(requirement["skill_id"]),
+                    **requirement,
+                    "profession_known": requirement["skill_id"] in skill_levels,
+                    "current_skill": skill_levels.get(requirement["skill_id"], 0),
+                }
+                for node in snapshot["nearby"]
+                for requirement in node.get("gathering_requirements", ())
+                if skill_levels.get(requirement["skill_id"], 0)
+                < max(1, requirement["required_skill"])
+            ][:8],
             "trainers_to_open": inputs["open_trainer"][1],
             "vendors_to_open": inputs["open_vendor"][1],
             "open_trainer_offers": {

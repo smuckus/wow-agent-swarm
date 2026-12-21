@@ -856,6 +856,10 @@ class ScenarioSkills(ProfessionSkills):
             facts["observed_transports"] = local[:8]
         if "enter_portal" in self.skills:
             facts["nearby_portals"] = self.player.nearby_portals(PORTAL_APPROACH_RADIUS)[:8]
+            facts["confirmed_portal_transfers"] = [
+                {key: row[key] for key in ("trigger", "from_map", "to_map") if key in row}
+                for row in self.player.events(("portal_traversed",))[-6:]
+            ]
         if self.skills & {"send_letter", "read_letter", "delete_letter"}:
             deleted = [
                 row["mail_id"]

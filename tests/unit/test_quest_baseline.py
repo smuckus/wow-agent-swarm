@@ -1061,7 +1061,12 @@ def test_profession_schema_uses_current_offers_and_craftable_recipes():
 def test_profession_observations_keep_recipe_materials_beyond_the_first_inventory_rows():
     missing = {"item": 765, "name": "Silverleaf", "missing": 1}
     snapshot = {
-        "nearby": [],
+        "nearby": [{
+            "guid": "0x0000000000000003",
+            "name": "Silverleaf",
+            "distance": 4.0,
+            "gathering_requirements": [{"skill_id": 182, "required_skill": 0}],
+        }],
         "professions": [{"name": "Alchemy", "id": 171, "value": 1}],
         "tracked_resources": {"mask": 0, "herbs": False, "minerals": False},
         "tracked_nodes": [],
@@ -1088,6 +1093,10 @@ def test_profession_observations_keep_recipe_materials_beyond_the_first_inventor
     observations = ProfessionSkills({}).observations(snapshot)
 
     assert next(iter(observations)) == "current_profession_state"
+    assert observations["unavailable_resource_nodes"] == [{
+        "name": "Silverleaf", "distance": 4.0, "resource": "herbs",
+        "skill_id": 182, "required_skill": 0, "profession_known": False, "current_skill": 0,
+    }]
     current = observations["current_profession_state"]
     assert current["learned_professions"] == [
         {"name": "Alchemy", "skill_id": 171, "skill_value": 1}
