@@ -207,19 +207,24 @@ def test_flight_choices_follow_current_map_and_keep_landing_evidence():
     skills = ScenarioSkills({}, player, ("open_flight_map", "fly"), None)
     snapshot = {
         "nearby": [
-            {"name": "Dungar Longdrink", "distance": 12, "is_flightmaster": True},
+            {"guid": "0x07", "name": "Dungar Longdrink", "distance": 4, "is_flightmaster": True},
             {"name": "Stormwind City Guard", "distance": 3},
         ],
-        "flight": {"guid": 7, "destinations": [{"node": 4}]},
+        "flight": {"guid": 7, "flightmaster": "0x07", "destinations": [{"node": 4}]},
+        "travel": {"taxi": {"nodes": [{"node": 2, "name": "Stormwind, Elwynn"}]}},
     }
     assert skills.observed_inputs(snapshot) == {
-        "open_flight_map": ("target", ["Dungar Longdrink"]),
+        "open_flight_map": ("target", []),
         "fly": ("node", [4]),
     }
-    snapshot["flight"] = None
-    assert skills.observed_inputs(snapshot)["fly"] == ("node", [])
+    snapshot["nearby"][0]["distance"] = 12
+    assert skills.observed_inputs(snapshot) == {
+        "open_flight_map": ("target", ["Dungar Longdrink"]),
+        "fly": ("node", []),
+    }
     facts = skills.benchmark_observations(snapshot)
     assert facts["flight_map"] is None
+    assert facts["known_flight_nodes"] == [{"node": 2, "name": "Stormwind, Elwynn"}]
     assert facts["confirmed_flights"] == [{"from_node": 2, "to_node": 4, "cost": 110}]
 
 

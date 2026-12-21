@@ -314,7 +314,7 @@ class ScenarioSkills(ProfessionSkills):
 
     async def fly(self, ctx):
         node = ctx.inputs["node"]
-        flight = ctx.snapshot().get("flight")
+        flight = self._active_flight(ctx.snapshot(radius=RADIUS))
         if not flight or not any(row["node"] == node for row in flight["destinations"]):
             return SkillResult("needs_replan", "destination is not on the current flight map")
         return action_result(await ctx.action("fly_to", flight["guid"], node), "arrived")
@@ -506,6 +506,15 @@ class ScenarioSkills(ProfessionSkills):
             unit for unit in snapshot.get("nearby", ()) if unit.get(flag) and unit.get("name")
         ]
 
+    def _active_flight(self, snapshot):
+        flight = snapshot.get("flight")
+        if flight and any(
+            unit.get("guid") == flight.get("flightmaster") and unit["distance"] <= 5
+            for unit in self._visible_service(snapshot, "is_flightmaster")
+        ):
+            return flight
+        return None
+
     @staticmethod
     def _visible_mailboxes(snapshot):
         return [
@@ -536,17 +545,20 @@ class ScenarioSkills(ProfessionSkills):
 
     def observed_inputs(self, snapshot):
         inputs = {}
-        for action, flag in (
-            ("open_flight_map", "is_flightmaster"),
-            ("find_auction", "is_auctioneer"),
-        ):
-            if action in self.skills:
-                units = self._visible_service(snapshot, flag)
-                inputs[action] = ("target", list(dict.fromkeys(unit["name"] for unit in units)))
-        if "fly" in self.skills:
-            flight = snapshot.get("flight") or {}
-            destinations = flight.get("destinations", ())
-            inputs["fly"] = ("node", [row["node"] for row in destinations])
+        if self.skills & {"open_flight_map", "fly"}:
+            flight = self._active_flight(snapshot) or {}
+            if "open_flight_map" in self.skills:
+                active_npc = flight.get("flightmaster")
+                targets = (
+                    unit["name"] for unit in self._visible_service(snapshot, "is_flightmaster")
+                    if unit.get("guid") != active_npc or not flight
+                )
+                inputs["open_flight_map"] = ("target", list(dict.fromkeys(targets)))
+            if "fly" in self.skills:
+                inputs["fly"] = ("node", [row["node"] for row in flight.get("destinations", ())])
+        if "find_auction" in self.skills:
+            units = self._visible_service(snapshot, "is_auctioneer")
+            inputs["find_auction"] = ("target", list(dict.fromkeys(unit["name"] for unit in units)))
         if "bid" in self.skills:
             inputs["bid"] = ("auction", [row["auction_id"] for row in self.auctions])
         if "opening_bid" in self.skills:
@@ -619,7 +631,11 @@ class ScenarioSkills(ProfessionSkills):
                 {"name": unit["name"], "distance": unit["distance"]}
                 for unit in self._visible_service(snapshot, "is_flightmaster")
             ][:8]
-            facts["flight_map"] = snapshot.get("flight")
+            facts["flight_map"] = self._active_flight(snapshot)
+            taxi = snapshot.get("travel", {}).get("taxi", {})
+            facts["known_flight_nodes"] = [
+                {"node": row["node"], "name": row["name"]} for row in taxi.get("nodes", ())[:12]
+            ]
             facts["confirmed_flights"] = [
                 {key: row[key] for key in ("from_node", "to_node", "cost")}
                 for row in self.player.events(("flight_arrived",))[-6:]
