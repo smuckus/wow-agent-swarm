@@ -76,6 +76,10 @@ SCENARIO_SKILLS = {
         "Board a stopped transport by its observed game name or GUID when close to the dock.",
         target=TARGET,
     ),
+    "wait_for_transport": _spec(
+        "Wait up to 30 seconds for a named transport to stop on your map before boarding.",
+        target=TARGET,
+    ),
     "disembark": _spec("Leave the transport currently being ridden."),
     "observe_transports": _spec(
         "Refresh transport names, stops, and times in observed_transports."
@@ -127,6 +131,7 @@ SCENARIO_ACTIONS = (
     "flight_map",
     "fly_to",
     "board_transport",
+    "wait_for_transport_stop",
     "leave_transport",
     "transports",
     "enter_portal",
@@ -308,15 +313,37 @@ class ScenarioSkills(ProfessionSkills):
             return SkillResult("needs_replan", "destination is not on the current flight map")
         return action_result(await ctx.action("fly_to", flight["guid"], node), "arrived")
 
-    async def board(self, ctx):
-        target = ctx.inputs["target"].casefold()
+    @staticmethod
+    async def _observe_transport(ctx):
+        target = ctx.inputs["target"].strip().casefold()
         transports = await ctx.action("transports")
-        for row in transports:
-            if target in {row["name"].casefold(), row["transport"].casefold()}:
-                return action_result(
-                    await ctx.action("board_transport", int(row["transport"], 16)), "boarded"
-                )
-        return SkillResult("needs_replan", "transport is not observed")
+        return next(
+            (
+                row for row in transports
+                if target and target in {row["name"].casefold(), row["transport"].casefold()}
+            ),
+            None,
+        )
+
+    async def board(self, ctx):
+        row = await self._observe_transport(ctx)
+        if not row:
+            return SkillResult("needs_replan", "transport is not observed")
+        return action_result(
+            await ctx.action("board_transport", int(row["transport"], 16)), "boarded"
+        )
+
+    async def wait_for_transport(self, ctx):
+        row = await self._observe_transport(ctx)
+        if not row or not row.get("next_local_stop"):
+            return SkillResult("needs_replan", "transport has no observed stop on the current map")
+        stop = row["next_local_stop"]
+        result = await ctx.action(
+            "wait_for_transport_stop", row["entry"], map_id=stop["map_id"], timeout=30.0
+        )
+        if result["result"] == "stopped":
+            return SkillResult("done", f"{row['name']} is stopped on the current map")
+        return action_result(result, "stopped")
 
     async def disembark(self, ctx):
         return action_result(await ctx.action("leave_transport"), "left")
@@ -525,10 +552,12 @@ class ScenarioSkills(ProfessionSkills):
             inputs["buyout"] = (
                 "auction", [row["auction_id"] for row in self.auctions if row.get("buyout")]
             )
-        if "board" in self.skills:
+        if self.skills & {"board", "wait_for_transport"}:
             local = self._local_transports(snapshot, snapshot.get("transports", ()))[:8]
             targets = [key for row in local for key in (row["name"], row["transport"]) if key]
-            inputs["board"] = ("target", list(dict.fromkeys(targets)))
+            for action in ("board", "wait_for_transport"):
+                if action in self.skills:
+                    inputs[action] = ("target", list(dict.fromkeys(targets)))
         if "open_mail" in self.skills:
             boxes = self._visible_mailboxes(snapshot)
             inputs["open_mail"] = ("target", list(dict.fromkeys(box["name"] for box in boxes)))

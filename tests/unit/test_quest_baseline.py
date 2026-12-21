@@ -227,6 +227,7 @@ def test_boarding_choices_prioritize_scheduled_local_stops():
     def offer(guid, name, x, map_id=0):
         return {
             "transport": guid,
+            "entry": int(guid, 16),
             "name": name,
             "map_id": 1,
             "next_local_stop": {
@@ -237,7 +238,7 @@ def test_boarding_choices_prioritize_scheduled_local_stops():
             },
         }
 
-    skills = ScenarioSkills({}, None, ("board",), None)
+    skills = ScenarioSkills({}, None, ("board", "wait_for_transport"), None)
     snapshot = {
         "character": {"position": {"x": 0, "y": 0, "z": 0}, "map_id": 0},
         "transport": None,
@@ -253,6 +254,19 @@ def test_boarding_choices_prioritize_scheduled_local_stops():
     observed = skills.benchmark_observations(snapshot)["observed_transports"]
     assert observed[0]["dock_distance_yards"] == 40
     assert observed[0]["local_stop"]["wait_ms"] == 5000
+
+    async def action(name, *args, **kwargs):
+        if name == "transports":
+            return snapshot["transports"]
+        assert name == "wait_for_transport_stop"
+        assert args == (3,)
+        assert kwargs == {"map_id": 0, "timeout": 30.0}
+        return {"result": "stopped"}
+
+    ctx = SimpleNamespace(inputs={"target": "Local Boat"}, action=action)
+    assert asyncio.run(skills.wait_for_transport(ctx)) == SkillResult(
+        "done", "Local Boat is stopped on the current map"
+    )
 
 
 def test_engage_returns_control_after_the_server_starts_melee():

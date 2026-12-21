@@ -380,7 +380,10 @@ def test_schedule_transport(route, request, world, settings, tmp_path, eventuall
                 "T5": "The Undercity route is named Zeppelin - Orgrimmar to Undercity.",
                 "T6": "Enter the Deeprun Tram portal in Ironforge's Tinker Town to see the cars.",
             }[route],
-            scenario_skills=("observe_transports", "board", "disembark", "enter_portal", "gossip"),
+            scenario_skills=(
+                "observe_transports", "wait_for_transport", "board", "disembark",
+                "enter_portal", "gossip",
+            ),
             completion_check=complete,
             max_decisions=192,
         )
