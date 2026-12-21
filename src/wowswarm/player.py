@@ -295,6 +295,9 @@ class PlayerAPI:
     def recipes(self) -> list[dict]:
         return self._client.recipes()
 
+    async def observe_recipes(self) -> list[dict]:
+        return await self._client.observe_recipes()
+
     def recipe(self, recipe_id: int) -> dict | None:
         return self._client.recipe(recipe_id)
 

@@ -3,6 +3,7 @@
 import math
 
 from wowswarm.client.professions import TRACKING_RESOURCE_KEYS
+from wowswarm.roads import DEFAULT_ROAD_SNAP
 from wowswarm.runtime import SkillResult
 
 from .quest_skills import HEADINGS, RADIUS, QuestSkills, action_result, matches
@@ -65,6 +66,7 @@ PROFESSION_SKILLS = {
 PROFESSION_ACTIONS = (
     "list_trainer",
     "train_spell",
+    "observe_recipes",
     "list_vendor_stock",
     "buy_item",
     "track",
@@ -109,6 +111,7 @@ class ProfessionSkills(QuestSkills):
             for row in self.trainer["offers"]:
                 if row["offer"] == offer:
                     row["state"] = "known"
+            await ctx.action("observe_recipes")
         return action_result(result, "trained")
 
     async def open_vendor(self, ctx):
@@ -163,8 +166,10 @@ class ProfessionSkills(QuestSkills):
 
     @staticmethod
     def _road_headings(snapshot):
-        road = snapshot.get("roads", {}).get("nearest")
-        if not road:
+        roads = snapshot.get("roads", {})
+        road = roads.get("nearest")
+        distance = roads.get("distance")
+        if not road or distance is None or distance > DEFAULT_ROAD_SNAP:
             return []
         return list(
             dict.fromkeys(
@@ -250,12 +255,16 @@ class ProfessionSkills(QuestSkills):
         inputs = self.observed_inputs(snapshot)
         return {
             "learned_professions": [
-                {"name": row["name"], "skill_id": row["id"], "rank": row["value"]}
+                {"name": row["name"], "skill_id": row["id"], "skill_value": row["value"]}
                 for row in snapshot["professions"]
             ],
-            "resource_tracking": snapshot["tracked_resources"],
+            "active_resource_tracking": [
+                name
+                for name in TRACKING_RESOURCE_KEYS.values()
+                if snapshot["tracked_resources"][name]
+            ],
             "nearby_road_headings": inputs["follow_road"][1],
-            "tracked_nodes": [
+            "visible_tracked_nodes": [
                 [node["name"], node["guid"], node["distance"], node["required_skill"]]
                 for node in snapshot["tracked_nodes"][:12]
             ],

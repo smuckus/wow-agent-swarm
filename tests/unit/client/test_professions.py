@@ -189,6 +189,29 @@ def test_profession_dbc_catalog_builds_recipes_and_gather_locks(tmp_path):
     assert load_profession_catalog(str(tmp_path)).recipe(2330) == recipe
 
 
+def test_observe_recipes_resolves_only_uncached_recipe_items(tmp_path):
+    client = profession_client(tmp_path, reagents=False)
+    metadata = dict(client._item_info)
+    client._item_info = {765: metadata[765]}
+    requests = []
+
+    async def drain():
+        client._item_info.update({entry: metadata[entry] for entry, _ in requests})
+
+    client.conn = SimpleNamespace(drain=drain)
+    client._query = lambda kind, entry, opcode, body: requests.append((entry, opcode))
+
+    [recipe] = asyncio.run(client.observe_recipes())
+
+    assert requests == [(entry, packets.CMSG_ITEM_QUERY_SINGLE) for entry in (118, 2447, 3371)]
+    assert [item["name"] for item in recipe["missing_reagents"]] == [
+        "Peacebloom",
+        "Silverleaf",
+        "Empty Vial",
+    ]
+    assert recipe["outputs"][0]["name"] == "Minor Healing Potion"
+
+
 def test_skill_fields_and_known_recipes_are_exposed_without_server_queries(tmp_path):
     client = profession_client(tmp_path)
     assert client.professions() == [

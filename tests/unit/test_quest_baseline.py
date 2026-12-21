@@ -394,7 +394,7 @@ def test_profession_schema_uses_current_offers_and_craftable_recipes():
         "tracked_resources": {"herbs": False},
         "tracked_nodes": [],
         "recipes": [{"recipe": 12, "can_craft": True}, {"recipe": 13, "can_craft": False}],
-        "roads": {"nearest": {"bearing_to_start": 0, "bearing_to_end": 3.14}},
+        "roads": {"distance": 1, "nearest": {"bearing_to_start": 0, "bearing_to_end": 3.14}},
     }
 
     def choices():
@@ -417,3 +417,6 @@ def test_profession_schema_uses_current_offers_and_craftable_recipes():
     snapshot["nearby"][0]["distance"] = 20
     assert "train" not in choices()
     assert "open_trainer" in choices()
+
+    snapshot["roads"]["distance"] = 50
+    assert "follow_road" not in choices()

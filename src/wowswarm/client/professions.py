@@ -448,6 +448,24 @@ class ProfessionMixin:
             if (info := catalog.recipes.get(recipe_id)) is not None
         ]
 
+    async def observe_recipes(self) -> list[dict]:
+        """Resolve reagent and output names for the character's known recipes."""
+        recipes = self.recipes()
+        missing = {
+            item["item"]
+            for recipe in recipes
+            for items in (recipe["reagents"], recipe["outputs"])
+            for item in items
+            if item["name"] is None
+        }
+        if not missing or self.conn is None:
+            return recipes
+        for entry in sorted(missing):
+            self._query("item", entry, packets.CMSG_ITEM_QUERY_SINGLE, packets.item_query(entry, 0))
+        await self.conn.drain()
+        await self.wait_until(lambda: missing <= self._item_info.keys(), timeout=2.0)
+        return self.recipes()
+
     def recipe(self, recipe_id: int) -> dict | None:
         if recipe_id not in self.spells:
             return None

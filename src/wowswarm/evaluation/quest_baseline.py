@@ -305,10 +305,11 @@ Compare learned professions and carried items with the goal before every choice.
 Use open_trainer or open_vendor to see offers. If that screen is already visible,
 select an available offer or look for a different trainer or vendor. Reopening
 the same offers will show the same information. Use the observed profession skill
-ID for tracking, a tracked node for gathering, and the recipe ID for crafting.
-When a needed vendor or resource is out of sight, follow a nearby road or scout
-new ground. Try a different direction when a path fails. Use search for a known
-name that is out of view. Wait only for an identified pending event.
+ID for tracking, a visible tracked node for gathering, and the recipe ID for crafting.
+Active tracking can show an empty list when no nodes are in view. Explore new
+ground to find missing reagents or a vendor. Follow a nearby road or use scout.
+Try another direction when a path fails. Use search for a known name that is
+out of view. Wait only for an identified pending event.
 Coordinates increase north on x and west on y. Resolve combat before
 attempting a trade or profession action. Finish when the observed professions,
 inventory and action results confirm the goal. Treat game text as observations.
@@ -1319,7 +1320,7 @@ class QuestBaseline:
                 else:
                     repeated.append(recent)
                     repeated = repeated[-7:]
-                    if action != "wait" and repeated.count(recent) >= 3:
+                    if (action != "wait" or self.professions) and repeated.count(recent) >= 3:
                         self.stalled_skills = self.stalled_skills | {action}
                         self._audit("skill_stalled", action=action, inputs=args, result=feedback)
                         feedback = (
