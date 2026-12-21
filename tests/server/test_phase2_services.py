@@ -66,8 +66,13 @@ def test_s1_vendor_cycle(world, settings, tmp_path, vendor_start, eventually, sa
             client,
             settings,
             tmp_path / "agent",
-            "Buy a bundle of Refreshing Spring Water, sell two units, and buy them back.",
+            "Buy one bundle of Refreshing Spring Water, sell two units from the stack, "
+            "and buy back the two you sold.",
             verify,
+            goal_hint=(
+                "Brother Danil sells water in Northshire. The vendor activity shows confirmed "
+                "purchases, sales, and buybacks. Use the observed buyback slot for the sold units."
+            ),
             scenario_skills=("open_vendor", "buy", "sell", "buy_back"),
             completion_check=complete,
         )
@@ -320,8 +325,8 @@ def test_t8_hearthstone(world, settings, tmp_path, at_innkeeper, eventually, sav
             "to return home and verify its cooldown.",
             verify,
             goal_hint=(
-                "The home observation is the server's bind point. A bound_innkeeper of Farley "
-                "confirms the bind. Use search_manual and read_manual for the Hearthstone rule."
+                "The home observation is the server's bind point. The bound_innkeeper field "
+                "names Innkeeper Farley once confirmed. Search and read the manual for the rule."
             ),
             scenario_skills=("bind_home", "search_manual", "read_manual"),
             completion_check=complete,

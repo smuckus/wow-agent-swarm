@@ -623,6 +623,10 @@ class ScenarioSkills(ProfessionSkills):
 
     def observed_inputs(self, snapshot):
         inputs = {}
+        services = self.skills & {"open_vendor", "buy", "open_trainer", "train"}
+        if services:
+            known = super().observed_inputs(snapshot)
+            inputs.update((name, known[name]) for name in services)
         if self.skills & {"open_flight_map", "fly"}:
             flight = self._active_flight(snapshot) or {}
             if "open_flight_map" in self.skills:
@@ -683,12 +687,26 @@ class ScenarioSkills(ProfessionSkills):
     def benchmark_observations(self, snapshot):
         facts = {}
         if "open_vendor" in self.skills:
+            facts["visible_vendors"] = [
+                {"name": unit["name"], "distance": unit["distance"]}
+                for unit in self._visible_service(snapshot, "is_vendor")
+            ][:8]
+            fields = ("kind", "vendor", "entry", "count", "money_received", "money_spent")
+            events = ("item_bought", "item_sold", "item_bought_back")
+            facts["confirmed_vendor_activity"] = [
+                {key: row[key] for key in fields if key in row}
+                for row in self.player.events(events)[-6:]
+            ]
             facts["vendor_stock"] = [
                 {key: row[key] for key in ("entry", "name", "price", "bundle_size")}
                 for row in (self.vendor or {}).get("items", ())[:16]
             ]
             facts["buyback"] = snapshot["buyback"]
         if "open_trainer" in self.skills:
+            facts["visible_trainers"] = [
+                {"name": unit["name"], "distance": unit["distance"]}
+                for unit in self._visible_service(snapshot, "is_trainer")
+            ][:8]
             facts["trainer_offers"] = [
                 row for row in (self.trainer or {}).get("offers", ()) if row["state"] == "available"
             ][:12]
