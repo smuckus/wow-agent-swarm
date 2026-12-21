@@ -62,12 +62,10 @@ the current observations. The goal describes desired results, not events that ha
 already happened. Compare it with the accepted quests, inventory, and confirmed
 rewards before each choice. Work on the first unmet part before later parts.
 
-Return one flat JSON action. Give your reason first in one short sentence: identify
-the next unmet part of the goal, cite current evidence, and say what the action can
-change. Example:
-{"reason":"Need to see this visible NPC’s offers","action":"talk","target":"observed NPC name"}.
-Include all required inputs from the signatures; a question mark marks an optional
-input. Use exact observed names and IDs.
+Return one flat JSON object with reason, action, and that action's inputs.
+In one short sentence, name the next unmet part of the goal and cite the observation
+that supports the chosen action. Include the required inputs from the signatures.
+A question mark marks an optional input. Use exact observed names and IDs.
 
 When observations.channel is active, wait in place for the spell to finish if
 it serves the goal. Moving or starting another action can interrupt a channel.
