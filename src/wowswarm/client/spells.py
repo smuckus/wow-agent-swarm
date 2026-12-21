@@ -115,7 +115,8 @@ def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
             power_cost=int(row[32]),
             range_id=int(row[36]),
             around_caster=targets == {(22, 15)},
-            caster_only=targets == {(1, 0)},  # Every active effect targets the caster.
+            # Target 1 is the caster. A secondary target of 9 is their home destination.
+            caster_only=bool(targets) and targets <= {(1, 0), (1, 9)},
             effects=effects,
             effect_misc=tuple(_signed32(int(value)) for value in row[106:109]),
             reagents=reagents,

@@ -252,18 +252,14 @@ def test_t8_hearthstone(world, settings, tmp_path, at_innkeeper, eventually, sav
     async def scenario(new_client):
         client = await new_client(before_login=at_innkeeper)
         player = PlayerAPI(client)
-        evidence = {"away": False}
         decisions = tmp_path / "agent" / "decisions.jsonl"
 
         def complete():
             home = player.snapshot()["home"]
             if not home:
                 return None
-            if distance(client.position.rounded(), home["position"]) >= 8:
-                evidence["away"] = True
             if (
-                evidence["away"]
-                and distance(client.position.rounded(), home["position"]) < 2
+                distance(client.position.rounded(), home["position"]) < 2
                 and (
                     client.journal.query(("teleported",))
                     and player.cooldown(HEARTHSTONE_SPELL)["remaining_ms"] > 0
@@ -274,7 +270,7 @@ def test_t8_hearthstone(world, settings, tmp_path, at_innkeeper, eventually, sav
 
         async def verify(client):
             home = player.snapshot()["home"]
-            assert home and evidence["away"]
+            assert home
             assert distance(client.position.rounded(), home["position"]) < 2
             actions = Journal.load(decisions)
             manual = next(
@@ -283,13 +279,20 @@ def test_t8_hearthstone(world, settings, tmp_path, at_innkeeper, eventually, sav
                 if row.get("action") == "read_manual"
                 and row.get("result") == "read manual entry innkeepers_hearthstones"
             )
+            launch = next(
+                row
+                for row in client.journal.query(("spell_launched",))
+                if row["spell"] == HEARTHSTONE_SPELL and row["caster"] == f"0x{client.guid:016X}"
+            )
             cast = next(
                 row
-                for row in client.journal.query(("item_use_result",))
-                if row.get("spell") == HEARTHSTONE_SPELL
+                for row in reversed(client.journal.query(("item_use_result",)))
+                if row["spell"] == HEARTHSTONE_SPELL and row["t"] <= launch["t"]
             )
             assert manual["t"] < cast["t"]
-            assert any(row["t"] >= cast["t"] for row in client.journal.query(("teleported",)))
+            cast_distance = distance(cast["position"], home["position"])
+            assert cast_distance >= 8, f"Hearthstone was cast {cast_distance:.1f} yards from home"
+            assert any(row["t"] >= launch["t"] for row in client.journal.query(("teleported",)))
             await asyncio.to_thread(
                 eventually,
                 "characters",
@@ -319,6 +322,7 @@ def test_t8_hearthstone(world, settings, tmp_path, at_innkeeper, eventually, sav
             )
             return {
                 "home": home,
+                "cast_distance_yards": round(cast_distance, 1),
                 "manual_entry": "innkeepers_hearthstones",
                 "cooldown_seconds": 3600,
             }
@@ -327,15 +331,15 @@ def test_t8_hearthstone(world, settings, tmp_path, at_innkeeper, eventually, sav
             client,
             settings,
             tmp_path / "agent",
-            "Bind your home once with Innkeeper Farley, then read the Hearthstone rule in "
-            "the manual. Walk about 20 yards away and use the Hearthstone on yourself to "
-            "return. The return and cooldown complete the demonstration.",
+            "Return to your saved Goldshire home by casting your Hearthstone from at least "
+            "8 yards away. Set that home with Innkeeper Farley once and read the Hearthstone "
+            "rule in the manual before using the item.",
             verify,
             goal_hint=(
                 "The home observation is the server's bind point. The bound_innkeeper field "
                 "names Innkeeper Farley once confirmed. Read the innkeepers_hearthstones entry. "
-                "After reading it, scout away from the bind point. Use home_distance_yards to "
-                "check your distance, then use item Hearthstone with target self."
+                "After reading it, scout away from the bind point. At home_distance_yards of "
+                "at least 8, use item Hearthstone with target self and wait for the cast."
             ),
             scenario_skills=("bind_home", "search_manual", "read_manual"),
             completion_check=complete,

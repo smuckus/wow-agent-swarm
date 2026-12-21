@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from wowswarm.client.spells import describe_spells
+from wowswarm.client.spells import describe_spells, read_spell_catalog
 from wowswarm.evaluation.quest_skills import QuestSkills
 
 
@@ -15,11 +15,15 @@ def test_spell_range_metadata_joins_vanilla_dbc_records(tmp_path, monkeypatch):
     spell[0], spell[36], spell[61], spell[120] = 133, 35, 2, 1
     explosion = [0] * 139
     explosion[0], explosion[61], explosion[82], explosion[85], explosion[120] = 1449, 2, 22, 15, 10
-    names = b"\0Fireball\0Arcane Explosion\0"
+    hearthstone = [0] * 139
+    hearthstone[0], hearthstone[61:63], hearthstone[82:84] = 8690, [5, 77], [1, 1]
+    hearthstone[85], hearthstone[120] = 9, 27
+    names = b"\0Fireball\0Arcane Explosion\0Hearthstone\0"
     path.write_bytes(
-        struct.pack("<4s4I", b"WDBC", 2, 139, 139 * 4, len(names))
+        struct.pack("<4s4I", b"WDBC", 3, 139, 139 * 4, len(names))
         + struct.pack("<139I", *spell)
         + struct.pack("<139I", *explosion)
+        + struct.pack("<139I", *hearthstone)
         + names
     )
     ranges = path.with_name("SpellRange.dbc")
@@ -36,6 +40,7 @@ def test_spell_range_metadata_joins_vanilla_dbc_records(tmp_path, monkeypatch):
     assert "max_range_yards" not in unknown
     assert aoe["around_caster"] is True
     assert "around_caster" not in known
+    assert read_spell_catalog(path)[8690].caster_only
 
 
 @pytest.mark.parametrize("close_after_cast", [False, True])
