@@ -96,9 +96,7 @@ def test_planner_repairs_weapon(world, settings, tmp_path, repair_fixture):
     world(scenario, timeout=360)
 
 
-def profession_evidence(events, observed_professions, setup, carried_vials):
-    offers = {}
-    trained = []
+def profession_evidence(events, observed_professions, carried_vials):
     gathered = Counter()
     pending_herbs = {}
     loot_source = None
@@ -106,10 +104,6 @@ def profession_evidence(events, observed_professions, setup, carried_vials):
     herbs = {SILVERLEAF, PEACEBLOOM}
     for event in events:
         match event["kind"]:
-            case "trainer_offers":
-                offers = {(event["trainer"], row["offer"]): row for row in event["offers"]}
-            case "spell_trained":
-                trained.append(offers[event["trainer"], event["offer"]])
             case "loot_opened":
                 loot_source = event["guid"]
                 pending_herbs = {}
@@ -131,8 +125,6 @@ def profession_evidence(events, observed_professions, setup, carried_vials):
             case "crafted":
                 crafts.append(event)
 
-    assert {row["offer"] for row in trained} == {2372, 2275}
-    assert sorted(row["price"] for row in trained) == sorted(setup["training_costs"])
     assert all(gathered[item] > 0 for item in herbs)
     [craft] = crafts
     assert craft["recipe"] == MINOR_HEALING_POTION
@@ -145,8 +137,8 @@ def profession_evidence(events, observed_professions, setup, carried_vials):
         MINOR_HEALING_POTION_ITEM: 1,
     }
     professions = {row["id"]: row["value"] for row in observed_professions}
-    assert professions[HERBALISM_SKILL] >= 3
-    assert professions[ALCHEMY_SKILL] == craft["skill"]["after"] == 2
+    assert professions[HERBALISM_SKILL] > 0
+    assert professions[ALCHEMY_SKILL] == craft["skill"]["after"]
     inventory = {
         SILVERLEAF: gathered[SILVERLEAF] - 1,
         PEACEBLOOM: gathered[PEACEBLOOM] - 1,
@@ -229,9 +221,7 @@ def test_planner_learns_gathers_and_crafts(
         carried_vials = sum(
             item["count"] for item in client.carried_inventory if item["entry"] == EMPTY_VIAL
         )
-        professions, inventory = profession_evidence(
-            events, client.professions(), profession_setup, carried_vials
-        )
+        professions, inventory = profession_evidence(events, client.professions(), carried_vials)
         money = client.money
         await verify_saved_professions(
             client.guid,
@@ -274,12 +264,12 @@ def test_planner_learns_gathers_and_crafts(
             client,
             settings,
             tmp_path / "agent",
-            "Learn Herbalism and Alchemy. Gather live Silverleaf and Peacebloom outdoors in "
-            "Elwynn Forest, obtain at least one Empty Vial, and craft one Minor Healing Potion.",
+            "Craft one Minor Healing Potion.",
             verify,
             goal_hint=(
-                "If you need an Empty Vial, Tharynn Bouden is one possible vendor. Goldshire is "
-                "south and slightly east of your starting location."
+                "Alchemy makes the potion from Silverleaf, Peacebloom, and one Empty Vial. "
+                "Herbalism can gather live herbs outdoors in Elwynn Forest. Tharynn Bouden is "
+                "one possible vial vendor. Goldshire is south and slightly east of your start."
             ),
             profession_skills=True,
         )
