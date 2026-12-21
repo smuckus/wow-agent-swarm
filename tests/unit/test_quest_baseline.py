@@ -628,6 +628,11 @@ def test_planner_schema_uses_observed_dialog_targets_and_travel_endpoints():
         "dialog": {"guid": 10, "quests": [{"quest_id": 40}, {"quest_id": 41}]},
         "quest_log": {40: {}},
         "inventory": [{"entry": 90}, {"entry": 90}, {"entry": 91}],
+        "spellbook": [
+            {"id": 81, "name": "Dodge", "passive": True},
+            {"id": 133, "name": "Fireball", "rank": "Rank 1"},
+            {"id": 143, "name": "Fireball", "rank": "Rank 2"},
+        ],
         "travel": {
             "places": [{"name": "Crossroads", "position": [1, 2, 3]}],
             "connections": [{"destination": {"name": "Unknown"}}],
@@ -649,6 +654,9 @@ def test_planner_schema_uses_observed_dialog_targets_and_travel_endpoints():
     assert options["loot"]["target"]["enum"] == ["Corpse"]
     assert "enum" not in options["goto"]["target"]
     assert options["use"]["item"]["enum"] == [90, 91]
+    assert options["cast"]["spell"]["enum"] == [
+        133, "Fireball", "Fireball (Rank 1)", 143, "Fireball (Rank 2)"
+    ]
 
     snapshot["nearby"][0]["distance"] = 12
     observed = _observed_skill_inputs(snapshot, sightings)

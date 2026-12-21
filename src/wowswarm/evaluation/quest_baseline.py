@@ -55,6 +55,7 @@ from .quest_skills import (
     active_attackers,
     combat_target,
     is_loot_target,
+    reference_names,
     reference_options,
 )
 from .scenario_skills import (
@@ -85,7 +86,8 @@ with its quest ID and the named reward giver when the goal requires its reward.
 If a request_items dialog says not_completable, check the remaining requirements in
 quests_and_directions and the observed inventory before attempting a turn-in.
 A living target still needs to be defeated before it can be looted. Fight can use
-melee attacks without a spell input. If the named target is neither visible nor
+melee attacks without a spell input. Cast activates a learned spell. Use activates
+a carried item. If the named target is neither visible nor
 remembered, search for it by name or scout using observed directions. Keep the
 same target name when choosing a different skill. Use observed directions;
 coordinates increase north on x and west on y. After an unchanged result, choose
@@ -573,6 +575,14 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
     inventory = snapshot.get("inventory", ())
     equipped = {row["guid"] for row in snapshot.get("equipment", ()) if row}
     auras = (snapshot.get("character") or {}).get("auras", ())
+    spell_references = list(
+        dict.fromkeys(
+            reference
+            for spell in snapshot.get("spellbook", ())
+            if not spell.get("passive")
+            for reference in (spell["id"], *reference_names(spell))
+        )
+    )
     nearby_names = {name.casefold() for name in npcs}
     remembered_npcs = [
         name for name, seen in sightings.items()
@@ -605,6 +615,7 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
             "spell",
             sorted({row["spell"] for row in auras if row.get("cancelable")}),
         ),
+        "cast": ("spell", spell_references),
         "accept": ("quest", sorted(set(quest_ids) - snapshot["quest_log"].keys())),
         "talk": ("target", npcs),
         "gossip": ("option", reference_options(options, key="id")),
