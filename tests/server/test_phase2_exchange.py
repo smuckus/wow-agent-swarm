@@ -304,6 +304,10 @@ def test_p1_rendezvous(world, settings, tmp_path, eventually, saveall):
                 f"Meet {ally_name} at the Northshire rendezvous, exchange local greetings "
                 "and form a group in person.",
                 verify,
+                goal_hint=(
+                    "Use say to greet the nearby ally or reply to their local message. "
+                    "Use join_party once a party invitation is visible."
+                ),
                 scenario_skills=("say", "join_party"),
                 completion_check=complete,
             )

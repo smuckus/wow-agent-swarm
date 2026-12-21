@@ -458,6 +458,8 @@ class ScenarioSkills(ProfessionSkills):
             unavailable.update(dict.fromkeys(ground_skills, hint))
         if "disembark" in self.skills and (reason := self._disembark_blocker(ride)):
             unavailable["disembark"] = reason
+        if "join_party" in self.skills and not (snapshot.get("party") or {}).get("invitation"):
+            unavailable["join_party"] = "No pending party invitation is observed."
         return unavailable
 
     async def disembark(self, ctx):

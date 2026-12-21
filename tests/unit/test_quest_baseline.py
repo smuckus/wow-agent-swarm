@@ -238,6 +238,22 @@ def test_road_planner_observes_innkeepers_separately_from_nearby_creatures():
     ]
 
 
+def test_party_planner_can_approach_visible_players_and_join_a_pending_invitation():
+    skills = ScenarioSkills({}, None, ("say", "join_party"), None)
+    snapshot = {
+        "character": {"map_id": 0},
+        "nearby": [{"type": "player", "name": "Ally", "guid": "0x01"}],
+        "quest_log": {},
+        "party": {"invitation": None},
+    }
+    inputs = _observed_skill_inputs(snapshot, {})
+    assert inputs["goto"] == ("target", ["Ally"])
+    assert inputs["talk"] == ("target", [])
+    assert "join_party" in skills.unavailable_actions(snapshot)
+    snapshot["party"]["invitation"] = {"inviter": "0x01"}
+    assert "join_party" not in skills.unavailable_actions(snapshot)
+
+
 def test_flight_choices_follow_current_map_and_keep_landing_evidence():
     player = SimpleNamespace(events=lambda _: [{"from_node": 2, "to_node": 4, "cost": 110}])
     skills = ScenarioSkills({}, player, ("open_flight_map", "fly"), None)

@@ -541,7 +541,7 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
                 *(
                     unit["name"]
                     for unit in nearby
-                    if unit["type"] == "gameobject" and unit.get("name")
+                    if unit["type"] in {"gameobject", "player"} and unit.get("name")
                 ),
                 *(
                     name
