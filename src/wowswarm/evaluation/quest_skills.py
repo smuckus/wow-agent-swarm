@@ -23,6 +23,17 @@ SEARCH_SERVICES = {
     "vendor": "is_vendor",
 }
 HEADINGS = {"N": 0, "NE": -45, "E": -90, "SE": -135, "S": 180, "SW": 135, "W": 90, "NW": 45}
+EXPLORATION_HEADINGS = {
+    **HEADINGS,
+    "NNE": -22.5,
+    "ENE": -67.5,
+    "ESE": -112.5,
+    "SSE": -157.5,
+    "SSW": 157.5,
+    "WSW": 112.5,
+    "WNW": 67.5,
+    "NNW": 22.5,
+}
 SLOT_REFERENCE = {
     "type": ["integer", "string"],
     "enum": [*range(len(EQUIPMENT_SLOT_NAMES)), *EQUIPMENT_SLOT_NAMES],
@@ -226,7 +237,7 @@ class QuestSkills:
     async def scout(self, ctx) -> SkillResult:
         current = ctx.snapshot()["character"]
         x, y, z = coordinates(current["position"])
-        angle = math.radians(HEADINGS[ctx.inputs["heading"]])
+        angle = math.radians(EXPLORATION_HEADINGS[ctx.inputs["heading"]])
         distance = ctx.inputs["yards"]
         candidate = (x + distance * math.cos(angle), y + distance * math.sin(angle), z)
         try:
@@ -291,7 +302,7 @@ class QuestSkills:
         if heading is None:
             waypoints = [(radius, angle) for radius in (40, 90) for angle in (0, -90, 180, 90)]
         else:
-            center = HEADINGS[heading]
+            center = EXPLORATION_HEADINGS[heading]
             waypoints = [(35, center), (65, center), (95, center)]
             waypoints.extend((95, center + angle) for angle in (-30, 30))
         end = min(self._search_index + 3, len(waypoints))

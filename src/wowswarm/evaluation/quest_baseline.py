@@ -47,7 +47,7 @@ from wowswarm.runtime.context import INSPECTABLE_SECTIONS, StateInspection, lear
 
 from .profession_skills import PROFESSION_ACTIONS, PROFESSION_SKILLS, ProfessionSkills
 from .quest_skills import (
-    HEADINGS,
+    EXPLORATION_HEADINGS,
     NAME_OR_ID,
     RADIUS,
     SLOT_REFERENCE,
@@ -89,7 +89,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "34"
+BUILTIN_SKILL_REVISION = "35"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -145,7 +145,7 @@ SKILL_SPECS = {
         "description": "Search walkable ground for a name, GUID, or service such as flight master.",
         "input_schema": {
             "target": {"type": "string", "required": True, "minLength": 1},
-            "heading": {"type": "string", "enum": list(HEADINGS)},
+            "heading": {"type": "string", "enum": list(EXPLORATION_HEADINGS)},
         },
         "expected_effects": ("target found or search area exhausted",),
         "tags": ("movement", "explore"),
@@ -164,7 +164,7 @@ SKILL_SPECS = {
             "heading": {
                 "type": "string",
                 "required": True,
-                "enum": list(HEADINGS),
+                "enum": list(EXPLORATION_HEADINGS),
                 "description": "Compass direction.",
             },
             "yards": {

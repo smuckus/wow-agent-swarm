@@ -380,8 +380,8 @@ def test_schedule_transport(route, request, world, settings, tmp_path, eventuall
                 "T4": (
                     "The harbor sign Boat to Auberdine marks the pier for Serenity's Shore. "
                     "Use wait_for_transport with the ship's name when it is out of view. "
-                    "Follow the pier around its northeast bend. Once ashore, head toward town "
-                    "to the east for Innkeeper Shaussiy."
+                    "Follow the pier around its northeast bend. Once ashore, follow the "
+                    "shoreline east-southeast (ESE) toward Innkeeper Shaussiy."
                 ),
                 "T5": "The Undercity route is named Zeppelin - Orgrimmar to Undercity.",
                 "T6": (
@@ -454,7 +454,7 @@ def test_t7_stockades_round_trip(world, settings, tmp_path, portal_setup, eventu
             "portal.",
             verify,
             goal_hint=(
-                "The Stockades entrance is roughly 100 yards north and a little west of "
+                "The Stockades entrance is roughly 100 yards north-northwest (NNW) of "
                 "the starting street, at the lower level. Approach until the portal appears "
                 "in nearby_portals. After entering, the exit portal is near the landing."
             ),
