@@ -143,7 +143,6 @@ def test_s7_auction(world, settings, tmp_path, at_auctioneer, eventually, saveal
         )
         buyer_client = await new_client(before_login=lambda name: prepare(name, BUYER_FUNDING))
         seller, buyer = PlayerAPI(seller_client), PlayerAPI(buyer_client)
-        seller_name, _ = identity(seller_client)
         sword = next(
             row for row in seller.snapshot()["equipment"] if row and row["entry"] == SWORD_ENTRY
         )
@@ -203,14 +202,13 @@ def test_s7_auction(world, settings, tmp_path, at_auctioneer, eventually, saveal
                 buyer_client,
                 settings,
                 tmp_path / "agent",
-                f"Find the Worn Shortsword listed by {seller_name}. Place one bid at the "
-                f"{STARTING_BID}-copper opening price. Once the bid is confirmed, buy out the "
-                "listing at its listed buyout price and collect the sword from your mailbox.",
+                "Buy a Worn Shortsword at the Stormwind auction house. Place one bid at the "
+                f"{STARTING_BID}-copper opening price, buy out the listing at its listed buyout "
+                "price, and collect the sword from a mailbox.",
                 verify,
                 goal_hint=(
-                    f"{seller_name} is the player who listed the sword. Auctioneer Jaxon is "
-                    "the NPC who takes bids at the Stormwind auction house. Look for a game "
-                    "object named Mailbox in the Trade District after buying the sword."
+                    "Auctioneer Jaxon takes bids at the Stormwind auction house. Find the "
+                    "game object named Mailbox in the Trade District after buying the sword."
                 ),
                 scenario_skills=(
                     "find_auction", "opening_bid", "buyout", "open_mail", "collect_attachment"
