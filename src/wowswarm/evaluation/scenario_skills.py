@@ -665,6 +665,8 @@ class ScenarioSkills(ProfessionSkills):
         if services:
             known = super().observed_inputs(snapshot)
             inputs.update((name, known[name]) for name in services)
+        if "buy_back" in self.skills:
+            inputs["buy_back"] = ("guid", [row["guid"] for row in snapshot["buyback"]])
         if self.skills & {"open_flight_map", "fly"}:
             flight = self._active_flight(snapshot) or {}
             if "open_flight_map" in self.skills:

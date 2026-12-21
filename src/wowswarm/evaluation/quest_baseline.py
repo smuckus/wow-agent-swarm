@@ -446,6 +446,7 @@ OBSERVED_TARGET_ACTIONS = frozenset(
         "bind_home",
         "loot",
         "talk",
+        "buy_back",
     }
 )
 
