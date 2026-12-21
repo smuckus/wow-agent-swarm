@@ -194,7 +194,10 @@ def test_planner_learns_gathers_and_crafts(
             client,
             settings,
             tmp_path / "agent",
-            "Learn Herbalism and Alchemy, gather herbs and craft one Minor Healing Potion.",
+            "Learn Herbalism and Alchemy, then head south and slightly east toward Goldshire. "
+            "Buy an Empty Vial from Tharynn Bouden. "
+            "Find live Silverleaf and Peacebloom outdoors in Elwynn Forest "
+            "and craft one Minor Healing Potion.",
             verify,
             profession_skills=True,
         )
