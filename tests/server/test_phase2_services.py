@@ -321,13 +321,14 @@ def test_t8_hearthstone(world, settings, tmp_path, at_innkeeper, eventually, sav
             client,
             settings,
             tmp_path / "agent",
-            "Bind your home once with Innkeeper Farley. Read the Hearthstone rule in the "
-            "manual, walk at least eight yards from the bind spot, then use the Hearthstone "
-            "to return home and verify its cooldown.",
+            "Bind your home once with Innkeeper Farley, then read the Hearthstone rule in "
+            "the manual. Walk about 20 yards away and use the Hearthstone on yourself to "
+            "return. The return and cooldown complete the demonstration.",
             verify,
             goal_hint=(
                 "The home observation is the server's bind point. The bound_innkeeper field "
-                "names Innkeeper Farley once confirmed. Search and read the manual for the rule."
+                "names Innkeeper Farley once confirmed. Use home_distance_yards to decide "
+                "when you are far enough away, then use the Hearthstone."
             ),
             scenario_skills=("bind_home", "search_manual", "read_manual"),
             completion_check=complete,

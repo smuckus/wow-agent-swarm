@@ -164,6 +164,7 @@ class ScenarioSkills(ProfessionSkills):
         self.player = player
         self.skills = frozenset(skills)
         self.manual_result = None
+        self.manual_entries_read = {}
         self.counterpart = counterpart
         self.mailbox = None
         self.inbox = []
@@ -236,7 +237,9 @@ class ScenarioSkills(ProfessionSkills):
         self.manual_result = result
         if not result["found"]:
             return SkillResult("needs_replan", "manual entry was not found")
-        return SkillResult("done", f"read manual entry {result['entry']['id']}")
+        entry = result["entry"]
+        self.manual_entries_read[entry["id"]] = entry.get("title")
+        return SkillResult("done", f"read manual entry {entry['id']}")
 
     async def cancel_aura(self, ctx):
         return action_result(await ctx.action("cancel_aura", ctx.inputs["spell"]), "removed")
@@ -725,9 +728,15 @@ class ScenarioSkills(ProfessionSkills):
                 if row["can_learn"]
             ][:24]
         if "bind_home" in self.skills:
-            facts["home"] = snapshot["home"]
-            if snapshot["home"]:
-                binder = snapshot["home"].get("binder")
+            home = snapshot["home"]
+            facts["home"] = home
+            if home:
+                character = snapshot["character"]
+                position = character.get("position")
+                if position and home.get("position") and home.get("map_id") == character["map_id"]:
+                    yards = math.dist(coordinates(position), coordinates(home["position"]))
+                    facts["home_distance_yards"] = round(yards, 1)
+                binder = home.get("binder")
                 for unit in self._visible_service(snapshot, "is_innkeeper"):
                     if unit["guid"] == binder:
                         facts["bound_innkeeper"] = unit["name"]
@@ -811,6 +820,11 @@ class ScenarioSkills(ProfessionSkills):
             facts["confirmed_auction_activity"] = [
                 {key: row[key] for key in ("kind", "auction_id", "price", "money_spent")}
                 for row in self.player.events(("auction_bid_placed", "auction_bought_out"))[-6:]
+            ]
+        if self.manual_entries_read:
+            facts["manual_entries_read"] = [
+                {"id": entry_id, "title": title}
+                for entry_id, title in list(self.manual_entries_read.items())[-8:]
             ]
         if self.manual_result:
             facts["manual_result"] = self.manual_result
