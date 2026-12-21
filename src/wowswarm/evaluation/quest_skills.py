@@ -7,6 +7,7 @@ from collections import deque
 from wowswarm.client.items import EQUIPMENT_SLOT_NAMES
 from wowswarm.navigation import NavigationError
 from wowswarm.runtime import SkillResult
+from wowswarm.runtime.context import learned_directions
 
 RADIUS = 130.0
 RETREAT_YARDS = 45.0
@@ -275,7 +276,16 @@ class QuestSkills:
             return await self._approach(ctx, unit)
         key = target.casefold()
         known = self.sightings.get(key)
-        if not known or known["map_id"] != snapshot["character"]["map_id"]:
+        map_id = snapshot["character"]["map_id"]
+        if not known or known["map_id"] != map_id:
+            if any(
+                pin.get("map_id") == map_id and (pin.get("name") or "").casefold() == key
+                for pin in learned_directions(snapshot)
+            ):
+                result = await ctx.action("travel_to", target)
+                if result["result"] == "arrived":
+                    return SkillResult("done", f"Arrived at the learned map pin for {target}")
+                return action_result(result, "arrived")
             return SkillResult("needs_replan", "target has no observed position on this map")
         moved = await ctx.action("move_to", *coordinates(known["position"]), max_yards=150.0)
         if moved["result"] == "partial":

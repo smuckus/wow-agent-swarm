@@ -306,6 +306,34 @@ def test_explicit_travel_and_loot_inputs():
     assert loot.inputs == {"target": "Crate"}
 
 
+def test_goto_uses_a_learned_local_map_pin_when_the_target_is_not_visible():
+    async def scenario():
+        snapshot = {
+            "character": {"map_id": 0},
+            "nearby": [],
+            "quest_log": {},
+            "travel": {"places": [{
+                "name": "Deeprun Tram",
+                "map_id": 0,
+                "position": {"x": 125.0, "y": 50.0},
+                "evidence": [{"source": "npc_gossip_poi"}],
+            }]},
+        }
+
+        async def action(command, destination):
+            assert (command, destination) == ("travel_to", "Deeprun Tram")
+            return {"result": "arrived"}
+
+        ctx = SimpleNamespace(
+            inputs={"target": "Deeprun Tram"}, snapshot=lambda **_: snapshot, action=action
+        )
+        assert _observed_skill_inputs(snapshot, {})["goto"] == ("target", ["Deeprun Tram"])
+        result = await QuestSkills({}).goto(ctx)
+        assert result.reason == "Arrived at the learned map pin for Deeprun Tram"
+
+    asyncio.run(scenario())
+
+
 def test_search_uses_heading_and_skips_off_mesh_or_previously_attempted_points():
     async def scenario():
         requests = []

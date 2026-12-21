@@ -92,8 +92,8 @@ remembered, search for it by name or scout using observed directions. Keep the
 same target name when choosing a different skill. Use observed directions;
 coordinates increase north on x and west on y. After an unchanged result, choose
 an action that can produce new evidence rather than repeating the blocked action.
-Goto moves toward a visible or remembered target. A progress result means the move
-is still underway. Travel uses discovered destination names, including learned map pins.
+Goto moves toward a visible target, remembered target, or learned map pin. A progress
+result means the move is still underway. Travel uses discovered destination names.
 
 Finish when the observed reward confirmations satisfy the goal. Skill metadata
 inspection is only for a missing input schema and does not change game state.
@@ -141,13 +141,13 @@ SKILL_SPECS = {
         "tags": ("quest", "social"),
     },
     "goto": {
-        "description": "Approach a visible or previously observed named unit or gameobject.",
+        "description": "Approach a visible target, remembered target, or learned map pin.",
         "input_schema": {
             "target": {
                 "type": "string",
                 "required": True,
                 "minLength": 1,
-                "description": "Visible or remembered name.",
+                "description": "Visible name, remembered name, or learned local map pin.",
             }
         },
         "expected_effects": ("character moves toward the named target",),
@@ -517,6 +517,8 @@ def _known_destinations(snapshot: dict) -> list[str]:
 def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tuple[str, list]]:
     """Enumerate player-visible inputs for UI actions and discovered travel."""
     nearby = snapshot["nearby"]
+    map_id = snapshot["character"]["map_id"]
+    pins = learned_directions(snapshot)
     npcs = list(
         dict.fromkeys(
             unit["name"]
@@ -536,7 +538,10 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
                 *(
                     name
                     for name, sighting in sightings.items()
-                    if sighting["map_id"] == snapshot["character"]["map_id"]
+                    if sighting["map_id"] == map_id
+                ),
+                *(
+                    pin["name"] for pin in pins if pin.get("name") and pin.get("map_id") == map_id
                 ),
             ]
         )
@@ -557,7 +562,7 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
         npc_key = f"0x{npc_guid:016x}"
         known_pins = {
             (row.get("option_id"), row.get("option_text"))
-            for row in learned_directions(snapshot)
+            for row in pins
             if (row.get("npc_guid") or "").casefold() == npc_key
         }
         if known_pins:
