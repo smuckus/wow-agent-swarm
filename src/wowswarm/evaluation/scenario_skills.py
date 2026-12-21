@@ -347,6 +347,8 @@ class ScenarioSkills(ProfessionSkills):
         if result["result"] == "stopped":
             name = result.get("name") or target
             return SkillResult("done", f"{name} is stopped on the current map")
+        if result.get("reason") in {"timeout", "no_transports"}:
+            return SkillResult("progress", f"{target} has not stopped on the current map yet")
         return action_result(result, "stopped")
 
     async def disembark(self, ctx):

@@ -89,7 +89,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "24"
+BUILTIN_SKILL_REVISION = "25"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -1701,10 +1701,10 @@ class QuestBaseline:
                 try:
                     with self.scheduler.armed(reaction) if reaction else nullcontext():
                         result = await self._advance(step_id)
-                        # Search returns after a short waypoint batch so the planner can
-                        # reconsider the bearing or act on newly observed targets.
+                        # Keep search and docking waits bounded so the planner can use
+                        # new observations after each batch.
                         while (
-                            action != "search"
+                            action not in {"search", "wait_for_transport"}
                             and result.status == "progress"
                             and not result.outcome_unknown
                         ):

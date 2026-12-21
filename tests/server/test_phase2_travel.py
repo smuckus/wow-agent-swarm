@@ -291,7 +291,7 @@ def test_schedule_transport(route, request, world, settings, tmp_path, eventuall
             "boat",
             TRANSPORT_ENTRY,
             1,
-            "Ride the scheduled ship from Menethil Harbor to Auberdine and reach the "
+            "Ride Serenity's Shore from Menethil Harbor to Auberdine and reach the "
             "destination innkeeper.",
         ),
         "T5": (
@@ -378,8 +378,8 @@ def test_schedule_transport(route, request, world, settings, tmp_path, eventuall
             verify,
             goal_hint={
                 "T4": (
-                    "The ship is named Serenity's Shore. Look for the harbor pier marked "
-                    "Boat to Auberdine. You can wait by name for the ship to return to your map."
+                    "The harbor sign Boat to Auberdine marks the pier for Serenity's Shore. "
+                    "Use wait_for_transport with that ship's name when it is out of view."
                 ),
                 "T5": "The Undercity route is named Zeppelin - Orgrimmar to Undercity.",
                 "T6": "Enter the Deeprun Tram portal in Ironforge's Tinker Town to see the cars.",
