@@ -785,6 +785,10 @@ class QuestSkills:
         )
         if result["result"] in {"started", "launched"}:
             return SkillResult("done", result["result"])
+        if target and result.get("reason") == "out_of_range":
+            return SkillResult(
+                "needs_replan", f"{target_name} is out of range. Approach before using the item."
+            )
         if target and result.get("reason") in {"bad_targets", "item_requires_implicit_target"}:
             return SkillResult(
                 "needs_replan", "item rejected that target; use target self for a self-use item"
