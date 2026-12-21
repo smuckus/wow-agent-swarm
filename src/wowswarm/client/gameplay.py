@@ -34,6 +34,7 @@ class GameplayMixin:
         self.corpse_reclaim_ready_at = 0.0
         self._corpse_query_requested = False
         self.attacking: int | None = None
+        self._active_cast: tuple[int, float] | None = None
         self._channel: tuple[int, float] | None = None
         self._actions = asyncio.Lock()
 
@@ -44,6 +45,7 @@ class GameplayMixin:
         self.corpse_reclaim_ready_at = 0.0
         self._corpse_query_requested = False
         self.attacking = None
+        self._active_cast = None
         self._channel = None
 
     @property
@@ -584,19 +586,32 @@ class GameplayMixin:
 
     def _on_SMSG_CAST_RESULT(self, m):
         if m.result != wm.SimpleSpellCastResult.SUCCESS:
+            self._clear_active_cast(m.spell)
             self._failure("cast", reason_name(m.reason), spell=m.spell)
 
     def _on_SMSG_SPELL_FAILURE(self, m):
         if m.guid == self.guid:
             self._casting_spell = None
+            self._clear_active_cast(m.spell)
             self._failure("cast", reason_name(m.result), spell=m.spell)
 
-    def channel_state(self) -> dict | None:
-        if self._channel is None:
+    @staticmethod
+    def _timed_spell_state(state: tuple[int, float] | None) -> dict | None:
+        if state is None:
             return None
-        spell, deadline = self._channel
+        spell, deadline = state
         remaining = math.ceil((deadline - time.monotonic()) * 1000)
         return {"spell": spell, "remaining_ms": remaining} if remaining > 0 else None
+
+    def cast_state(self) -> dict | None:
+        return self._timed_spell_state(self._active_cast)
+
+    def channel_state(self) -> dict | None:
+        return self._timed_spell_state(self._channel)
+
+    def _clear_active_cast(self, spell: int) -> None:
+        if self._active_cast and self._active_cast[0] == spell:
+            self._active_cast = None
 
     def _on_MSG_CHANNEL_START_Server(self, message) -> None:
         self._channel = (message.spell, time.monotonic() + message.duration / 1000)
@@ -615,11 +630,14 @@ class GameplayMixin:
     def _on_SMSG_SPELL_START(self, m):
         if m.caster == self.guid:
             self._casting_spell = m.spell
+            if m.timer > 0:
+                self._active_cast = (m.spell, time.monotonic() + m.timer / 1000)
             self._estimated_cooldown(m.spell, global_only=True)
         self.journal.record("cast_started", caster=guid_text(m.caster), spell=m.spell, ms=m.timer)
 
     def _on_SMSG_SPELL_GO(self, m):
         if m.caster == self.guid:
+            self._clear_active_cast(m.spell)
             self._estimated_cooldown(
                 m.spell, getattr(m, "cast_item", 0), update_global=self._casting_spell != m.spell
             )

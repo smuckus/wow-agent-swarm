@@ -53,6 +53,7 @@ from .quest_skills import (
     SLOT_REFERENCE,
     QuestSkills,
     active_attackers,
+    combat_target,
     is_loot_target,
     reference_options,
 )
@@ -68,8 +69,8 @@ In one short sentence, name the next unmet part of the goal and cite the observa
 that supports the chosen action. Include the required inputs from the signatures.
 A question mark marks an optional input. Use exact observed names and IDs.
 
-When observations.channel is active, wait in place for the spell to finish if
-it serves the goal. Moving or starting another action can interrupt a channel.
+When observations.active_cast or observations.channel shows a spell in progress,
+wait in place if the spell serves the goal. Moving or starting another action can interrupt it.
 Talk opens a dialog. Opening the same dialog again does not make progress.
 A map pin in observations.learned_directions confirms that an NPC gave directions.
 If that satisfies the current part of the goal, move on to the next part.
@@ -379,6 +380,8 @@ Travel toward a vendor's settlement using known leads. Follow a nearby road or
 use scout. Try another direction when a path fails. Set search heading when you
 have a direction from the goal or an observation. Use compass codes such as S or
 SE. Wait only for a pending event.
+If observations.active_cast or observations.channel shows a relevant spell in
+progress, wait in place for it to finish.
 Coordinates increase north on x and west on y. Resolve combat before attempting
 a trade or profession action. Use active_attackers for exact fight target names
 or GUIDs. The fight heal input is for a known healing spell. Leave it out if
@@ -410,10 +413,18 @@ GAME_ACTIONS = (
 )
 
 
-SERVICE_TARGET_ACTIONS = frozenset({
-    "repair", "open_flight_map", "open_mail", "find_auction", "open_vendor", "open_trainer",
-    "bind_home",
-})
+OBSERVED_TARGET_ACTIONS = frozenset(
+    {
+        "repair",
+        "open_flight_map",
+        "open_mail",
+        "find_auction",
+        "open_vendor",
+        "open_trainer",
+        "bind_home",
+        "loot",
+    }
+)
 
 
 def _planner_response_schema(
@@ -447,10 +458,10 @@ def _planner_response_schema(
             properties[name] = {key: value for key, value in schema.items() if key != "required"}
             if schema.get("required"):
                 required.append(name)
-        # Service actions select from an observed list, such as the visible repair NPCs.
+        # Some actions select from an observed list, such as visible repair NPCs or corpses.
         # Free-form travel and interaction names are validated before dispatch.
         if observed_key is not None and (
-            properties[observed_key]["type"] != "string" or action in SERVICE_TARGET_ACTIONS
+            properties[observed_key]["type"] != "string" or action in OBSERVED_TARGET_ACTIONS
         ):
             properties[observed_key]["enum"] = observed_values
         choices.append(
@@ -1678,6 +1689,10 @@ class QuestBaseline:
                         )
                         if action == "goto":
                             feedback += " Use search for that target along the known bearing."
+                        elif action == "loot" and isinstance(value, str) and combat_target(
+                            snapshot, value
+                        ):
+                            feedback += " That target is alive. Loot a corpse or container."
                         elif allowed:
                             examples = ", ".join(repr(option) for option in allowed[:4])
                             feedback += f" Try an observed {key} such as {examples}."

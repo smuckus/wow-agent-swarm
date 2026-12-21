@@ -27,6 +27,7 @@ INSPECTABLE_SECTIONS = (
     "inventory",
     "equipment",
     "spellbook",
+    "active_cast",
     "channel",
     "quests",
     "quest_log",
@@ -307,6 +308,7 @@ class PlannerContext:
                 "target map_id location position money xp next_level_xp",
             ),
             "dialog": _pick(snapshot.get("dialog"), "kind guid quest_id title text"),
+            **({"active_cast": snapshot["active_cast"]} if snapshot.get("active_cast") else {}),
             **({"channel": snapshot["channel"]} if snapshot.get("channel") else {}),
             "invitation": _pick((snapshot.get("party") or {}).get("invitation"), "name inviter"),
         }

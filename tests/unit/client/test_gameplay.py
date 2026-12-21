@@ -297,6 +297,28 @@ def test_channel_state_follows_server_updates_and_clears(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_active_cast_tracks_own_cast_and_clears_on_failure_or_launch(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(
+        "wowswarm.client.gameplay.time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    client = client_with_unit()
+    cast = SimpleNamespace(caster=1, spell=8690, timer=10000)
+    client._on_SMSG_SPELL_START(SimpleNamespace(caster=2, spell=133, timer=2000))
+    assert client.cast_state() is None
+    client._on_SMSG_SPELL_START(cast)
+    clock[0] += 3
+    assert client.cast_state() == {"spell": 8690, "remaining_ms": 7000}
+    client._on_SMSG_CAST_RESULT(SimpleNamespace(spell=133, result=1, reason="interrupted"))
+    assert client.cast_state()["spell"] == 8690
+    client._on_SMSG_CAST_RESULT(SimpleNamespace(spell=8690, result=1, reason="interrupted"))
+    assert client.cast_state() is None
+
+    client._on_SMSG_SPELL_START(cast)
+    client._on_SMSG_SPELL_GO(SimpleNamespace(caster=1, spell=8690, hits=[], misses=[]))
+    assert client.cast_state() is None
+
+
 def test_spell_launch_journals_misses_and_learned_spells():
     client = client_with_unit()
     client._on_SMSG_LEARNED_SPELL(wm.SMSG_LEARNED_SPELL(id=133))

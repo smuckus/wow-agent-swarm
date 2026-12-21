@@ -49,6 +49,7 @@ class PlayerAPI:
         return {
             "character": character,
             "spellbook": self.spellbook(),
+            "active_cast": client.cast_state(),
             "channel": client.channel_state(),
             "nearby": client.nearby(radius),
             "dialog": deepcopy(client.dialog),

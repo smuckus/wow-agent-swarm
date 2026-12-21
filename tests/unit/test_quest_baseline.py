@@ -627,6 +627,7 @@ def test_planner_schema_uses_observed_dialog_targets_and_travel_endpoints():
     assert observed["travel"] == ("destination", ["Crossroads"])
     assert observed["turn_in"] == ("target", ["Guide"])
     assert observed["loot"] == ("target", ["Corpse"])
+    assert options["loot"]["target"]["enum"] == ["Corpse"]
     assert "enum" not in options["goto"]["target"]
     assert options["use"]["item"]["enum"] == [90, 91]
 
