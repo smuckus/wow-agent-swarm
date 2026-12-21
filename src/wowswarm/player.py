@@ -237,6 +237,10 @@ class PlayerAPI:
     ) -> dict:
         return await self._client.travel_road_to(x, y, z, max_yards=max_yards)
 
+    async def stand(self) -> dict:
+        """Stand in place, ending food and drink recovery."""
+        return await self._client.stand()
+
     async def face(self, guid: int) -> dict:
         return await self._client.face(guid)
 

@@ -92,6 +92,24 @@ class GameplayMixin:
         self.journal.record("targeted", target=guid_text(guid or 0))
         return {"result": "sent"}
 
+    async def stand(self) -> dict:
+        async with self._actions:
+            if not self.me or not self.conn:
+                return self._failure("stand", "not_connected")
+            state = wm.UnitStandState.STAND
+            reply = await self._game_request(
+                "stand",
+                packets.CMSG_STANDSTATECHANGE,
+                state.value.to_bytes(4, "little"),
+                lambda packet: (
+                    packet.name == "SMSG_STANDSTATE_UPDATE" and packet.message.state == state
+                ),
+            )
+            if reply is None:
+                return self._failure("stand", "timeout")
+            self.journal.record("stood")
+            return {"result": "stood"}
+
     async def face(self, guid: int) -> dict:
         if not self._visible_unit(guid):
             return self._failure("face", "not_visible")

@@ -260,7 +260,10 @@ def test_c2_armor_and_net(
         assert await client.wait_until(prepared, timeout=40), (
             "mage did not finish eating and drinking"
         )
+        stood = await player.stand()
+        assert stood["result"] == "stood", stood
         preparation_seconds = round(time.monotonic() - prep_started, 3)
+        client.journal.record("benchmark_prepared", elapsed_seconds=preparation_seconds)
 
         def aura_events(spell):
             return [
