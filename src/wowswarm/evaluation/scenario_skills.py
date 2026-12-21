@@ -4,7 +4,15 @@ from wowswarm.reference import load_manual
 from wowswarm.runtime import SkillResult
 
 from .profession_skills import PROFESSION_SKILLS, ProfessionSkills
-from .quest_skills import HEADINGS, NAME_OR_ID, RADIUS, action_result, carried_item, visible
+from .quest_skills import (
+    HEADINGS,
+    NAME_OR_ID,
+    RADIUS,
+    action_result,
+    carried_item,
+    observed_reference,
+    visible,
+)
 
 TARGET = {"type": "string", "required": True, "minLength": 1}
 ID = {"type": "integer", "required": True, "minimum": 1}
@@ -41,8 +49,8 @@ SCENARIO_SKILLS = {
     "say": _spec("Speak locally so nearby characters can hear you.", message=TARGET),
     "join_party": _spec("Accept the currently observed party invitation."),
     "gossip": _spec(
-        "Select an option ID from the open dialogue.",
-        option={"type": "integer", "minimum": 0, "required": True},
+        "Select an option from the open gossip menu by its displayed text or ID.",
+        option={**NAME_OR_ID, "minimum": 0, "required": True},
     ),
     "read_object": _spec("Read a visible sign or other readable object.", target=TARGET),
     "follow_road": _spec(
@@ -108,6 +116,15 @@ SCENARIO_ACTIONS = (
     "list_auctions",
     "bid_auction",
 )
+
+
+def gossip_options(dialog: dict | None) -> list[dict]:
+    if not dialog or dialog.get("kind") != "gossip":
+        return []
+    return [
+        {"id": row["id"], "name": (row.get("message") or "").strip()}
+        for row in dialog.get("options", ())
+    ]
 
 
 class ScenarioSkills(ProfessionSkills):
@@ -217,11 +234,15 @@ class ScenarioSkills(ProfessionSkills):
         return action_result(await ctx.action("accept_invite"), "joined")
 
     async def gossip(self, ctx):
-        dialog = ctx.snapshot().get("dialog") or {}
-        option = ctx.inputs["option"]
-        if not any(row["id"] == option for row in dialog.get("options", ())):
-            return SkillResult("needs_replan", "option is not in the open dialogue")
-        return action_result(await ctx.action("select_gossip", dialog["guid"], option), "opened")
+        dialog = ctx.snapshot().get("dialog")
+        option = observed_reference(gossip_options(dialog), ctx.inputs["option"], key="id")
+        if option is None:
+            return SkillResult(
+                "needs_replan", "option is missing or ambiguous in the open gossip menu"
+            )
+        return action_result(
+            await ctx.action("select_gossip", dialog["guid"], option["id"]), "opened"
+        )
 
     async def read_object(self, ctx):
         guid, move = await self._near(ctx)

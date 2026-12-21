@@ -18,6 +18,7 @@ from wowswarm.evaluation.quest_baseline import (
     decision,
 )
 from wowswarm.evaluation.quest_skills import QuestSkills
+from wowswarm.evaluation.scenario_skills import SCENARIO_SKILLS, ScenarioSkills
 from wowswarm.inference import ModelReply
 from wowswarm.player import PlayerAPI
 from wowswarm.runtime import AgentTelemetry, SkillRef, SkillResult
@@ -79,6 +80,55 @@ def test_decision_uses_skill_refs_and_accepts_legacy_action_shape():
         '"inputs":{"heading":"N","yards":30,"_step":"runtime-only"},"reason":"explore"}'
     )
     assert stripped.inputs == {"heading": "N", "yards": 30}
+
+
+def test_gossip_resolves_menu_text_and_preserves_numeric_option_zero():
+    async def scenario():
+        skills = ScenarioSkills({}, None, ("gossip",), None)
+        label = "Where is the Deeprun Tram?"
+        snapshot = {
+            "character": {"map_id": 0},
+            "nearby": [],
+            "quest_log": {},
+            "dialog": {
+                "kind": "gossip",
+                "guid": 15,
+                "options": [
+                    {"id": 0, "message": label},
+                    {"id": 1, "message": "Train me"},
+                    {"id": 2, "message": "train me"},
+                ],
+            },
+        }
+        actions = []
+
+        async def action(name, *args):
+            actions.append((name, args))
+            return {"result": "opened"}
+
+        def schema():
+            observed = _observed_skill_inputs(snapshot, {})
+            return {
+                row["properties"]["action"]["const"]: row["properties"]
+                for row in _planner_response_schema(
+                    observed_inputs=observed, specs={"gossip": SCENARIO_SKILLS["gossip"]}
+                )["anyOf"]
+            }
+
+        assert schema()["gossip"]["option"]["enum"] == [0, 1, 2, label]
+        ctx = SimpleNamespace(snapshot=lambda: snapshot, action=action)
+        for option in (f" {label.lower()} ", 0):
+            ctx.inputs = {"option": option}
+            assert (await skills.gossip(ctx)).status == "done"
+        ctx.inputs = {"option": "Train me"}
+        assert (await skills.gossip(ctx)).status == "needs_replan"
+        snapshot["dialog"] = None
+        ctx.inputs = {"option": label}
+        assert (await skills.gossip(ctx)).status == "needs_replan"
+        assert "gossip" not in schema()
+        assert actions == [("select_gossip", (15, 0)), ("select_gossip", (15, 0))]
+
+    asyncio.run(scenario())
 
 
 def test_skill_results_bind_by_active_step_without_planner_input():

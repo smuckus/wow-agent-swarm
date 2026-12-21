@@ -55,7 +55,7 @@ from .quest_skills import (
     is_loot_target,
     reference_options,
 )
-from .scenario_skills import SCENARIO_ACTIONS, SCENARIO_SKILLS, ScenarioSkills
+from .scenario_skills import SCENARIO_ACTIONS, SCENARIO_SKILLS, ScenarioSkills, gossip_options
 
 INSTRUCTIONS = """Play one WoW character toward the supplied goal using only
 the current observations. The goal describes desired results, not events that have
@@ -87,7 +87,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "8"
+BUILTIN_SKILL_REVISION = "9"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -495,6 +495,7 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
     return {
         "accept": ("quest", sorted(set(quest_ids) - snapshot["quest_log"].keys())),
         "talk": ("target", npcs),
+        "gossip": ("option", reference_options(gossip_options(dialog), key="id")),
         "goto": ("target", known),
         "travel": ("destination", _known_destinations(snapshot)),
         "turn_in": ("target", npcs if snapshot["quest_log"] else []),
