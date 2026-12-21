@@ -201,6 +201,17 @@ class PlayerAPI:
     ) -> dict:
         return await self._client.move_to(x, y, z, pathfind=pathfind, max_yards=max_yards)
 
+    async def project_walkable(
+        self, x: float, y: float, z: float
+    ) -> tuple[float, float, float] | None:
+        """Resolve a nearby ground point on the current map's navigation mesh."""
+        navigator = self._client.navigator
+        map_id = self._client.map_id
+        if navigator is None or map_id is None:
+            return None
+        point = await navigator.anearest(map_id, (x, y, z), search=(4.0, 4.0, 30.0))
+        return point if self._client.map_id == map_id else None
+
     def nearby_roads(self, radius: float = DEFAULT_ROAD_VIEW_RADIUS) -> dict:
         return self._client.nearby_roads(radius)
 

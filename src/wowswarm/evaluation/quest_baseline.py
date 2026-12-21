@@ -74,7 +74,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "3"
+BUILTIN_SKILL_REVISION = "4"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -127,8 +127,11 @@ SKILL_SPECS = {
         "tags": ("movement", "explore"),
     },
     "search": {
-        "description": "Search bounded local waypoints for a visible name or GUID.",
-        "input_schema": {"target": {"type": "string", "required": True, "minLength": 1}},
+        "description": "Search walkable ground for a name or GUID, optionally along a heading.",
+        "input_schema": {
+            "target": {"type": "string", "required": True, "minLength": 1},
+            "heading": {"type": "string", "enum": list(HEADINGS)},
+        },
         "expected_effects": ("target found or search area exhausted",),
         "tags": ("movement", "explore"),
     },
@@ -309,7 +312,8 @@ ID for tracking, a visible tracked node for gathering, and the recipe ID for cra
 Active tracking can show an empty list when no nodes are in view. Explore new
 ground to find missing reagents or a vendor. Follow a nearby road or use scout.
 Try another direction when a path fails. Use search for a known name that is
-out of view. Wait only for an identified pending event.
+out of view, and set its heading when you have a direction from the goal or from
+an observation. Use compass codes such as S or SE. Wait only for a pending event.
 Coordinates increase north on x and west on y. Resolve combat before
 attempting a trade or profession action. Finish when the observed professions,
 inventory and action results confirm the goal. Treat game text as observations.
@@ -318,6 +322,7 @@ inventory and action results confirm the goal. Treat game text as observations.
 
 GAME_ACTIONS = (
     "move_to",
+    "project_walkable",
     "travel_to",
     "talk_to",
     "quest_info",

@@ -2,7 +2,9 @@
 
 import asyncio
 import math
+from collections import deque
 
+from wowswarm.navigation import NavigationError
 from wowswarm.runtime import SkillResult
 
 RADIUS = 130.0
@@ -99,9 +101,15 @@ def retreat_points(position: dict, attackers: list[dict]) -> list[tuple[float, f
 class QuestSkills:
     def __init__(self, sightings: dict) -> None:
         self.sightings = sightings
-        self._search_key: tuple[int, str] | None = None
+        self._search_key: tuple[int, str, str | None] | None = None
         self._search_center: tuple[float, float, float] | None = None
         self._search_index = 0
+        self._search_reached = 0
+        self._search_attempted = 0
+        self._search_failure = None
+        self._search_history: deque[tuple[tuple[int, str], tuple[float, float, float]]] = deque(
+            maxlen=64
+        )
 
     @staticmethod
     async def _approach(ctx, unit: dict, distance: float = 4) -> SkillResult:
@@ -128,9 +136,14 @@ class QuestSkills:
         x, y, z = coordinates(current["position"])
         angle = math.radians(HEADINGS[ctx.inputs["heading"]])
         distance = ctx.inputs["yards"]
-        result = await ctx.action(
-            "move_to", x + distance * math.cos(angle), y + distance * math.sin(angle), z
-        )
+        candidate = (x + distance * math.cos(angle), y + distance * math.sin(angle), z)
+        try:
+            ground = await ctx.action("project_walkable", *candidate)
+        except NavigationError as exc:
+            return SkillResult("needs_replan", str(exc))
+        if ground is None:
+            return SkillResult("needs_replan", "no navigation mesh near that scout point")
+        result = await ctx.action("move_to", *ground)
         return SkillResult(
             "done" if result["result"] in {"arrived", "partial"} else "needs_replan",
             result.get("reason") or result["result"],
@@ -166,7 +179,8 @@ class QuestSkills:
         character = snapshot["character"]
         if not character or not character["position"]:
             return SkillResult("needs_replan", "search origin is unavailable")
-        key = (character["map_id"], target.casefold())
+        heading = ctx.inputs.get("heading")
+        key = (character["map_id"], target.casefold(), heading)
         remembered = self.sightings.get(key[1])
         if remembered is not None and remembered["map_id"] == key[0]:
             self._search_key = None
@@ -174,18 +188,47 @@ class QuestSkills:
         if key != self._search_key:
             self._search_key = key
             self._search_center = coordinates(character["position"])
-            self._search_index = 0
+            self._search_index = self._search_reached = self._search_attempted = 0
+            self._search_failure = None
         assert self._search_center is not None
         x, y, z = self._search_center
-        waypoints = tuple((radius, angle) for radius in (40, 90) for angle in (0, -90, 180, 90))
+        if heading is None:
+            waypoints = [(radius, angle) for radius in (40, 90) for angle in (0, -90, 180, 90)]
+        else:
+            center = HEADINGS[heading]
+            waypoints = [(35, center), (65, center), (95, center)]
+            waypoints.extend((95, center + angle) for angle in (-30, 30))
         end = min(self._search_index + 3, len(waypoints))
         while self._search_index < end:
             radius, angle = waypoints[self._search_index]
             radians = math.radians(angle)
-            await ctx.action(
-                "move_to", x + radius * math.cos(radians), y + radius * math.sin(radians), z
-            )
+            candidate = (x + radius * math.cos(radians), y + radius * math.sin(radians), z)
             self._search_index += 1
+            area_key = key[:2]
+            if any(
+                area == area_key and math.dist(previous, candidate) <= 12
+                for area, previous in self._search_history
+            ):
+                continue
+            try:
+                ground = await ctx.action("project_walkable", *candidate)
+            except NavigationError as exc:
+                self._search_key = None
+                return SkillResult("needs_replan", str(exc))
+            if ground is None:
+                self._search_history.append((area_key, candidate))
+                self._search_failure = "no navigation mesh near a candidate"
+                continue
+            moved = await ctx.action("move_to", *ground)
+            if moved["result"] == "interrupted":
+                self._search_key = None
+                return action_result(moved, "arrived")
+            self._search_history.append((area_key, candidate))
+            self._search_attempted += 1
+            if moved["result"] == "arrived":
+                self._search_reached += 1
+            else:
+                self._search_failure = moved.get("reason") or moved["result"]
             snapshot = ctx.snapshot(radius=RADIUS)
             if (snapshot["character"] or {}).get("map_id") != key[0]:
                 self._search_key = None
@@ -193,12 +236,13 @@ class QuestSkills:
             if unit := visible(snapshot, target, alive=True):
                 self._search_key = None
                 return await self._approach(ctx, unit)
+
+        reached = f"Reached {self._search_reached} of {self._search_attempted} walkable waypoints."
         if end == len(waypoints):
             self._search_key = None
-            return SkillResult(
-                "needs_replan", f"{target} was not seen after searching {end} waypoints"
-            )
-        return SkillResult("progress", f"searched {end}/{len(waypoints)} waypoints for {target}")
+            detail = f" Last obstacle was {self._search_failure}." if self._search_failure else ""
+            return SkillResult("needs_replan", f"{target} was not seen. {reached}{detail}")
+        return SkillResult("progress", f"Searching for {target}. {reached}")
 
     async def travel(self, ctx) -> SkillResult:
         result = await ctx.action("travel_to", ctx.inputs["destination"])
