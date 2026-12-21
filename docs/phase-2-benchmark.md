@@ -52,7 +52,7 @@ outcomes require database checks after a normal server save.
 | ID | Goal | Starting fixture and scripted comparator | Required evidence | Cap |
 | --- | --- | --- | --- | ---: |
 | Q1 | Complete both rewards in Hana’zua’s Sarkoth chain using the existing benchmark goal. | Level 6 orc rogue at the current benchmark start, with no active quests or added gear or funds. [Sarkoth chain](../tests/server/test_m2_quests.py#L330), [restart fixture](../tests/server/test_m3_quest_baseline.py#L30). | Accept 790, then force exit at the unknown-outcome checkpoint. Check the accepted, unrewarded quest row before restart. Require a new journal and fresh quest log resolving the step without a duplicate accept. Verify actual kill and loot, both 790 and 804 rewarded, and positive XP gain. | 450 / 0 |
-| C1 | Defeat and loot a single hostile, disengage from a later unsafe pull, and recover. Use the supplied potion in combat and food while resting. In a separate leg, cross the Northshire approach safely. | Level 1 character at the recovery fixture start with 25 health, ordinary gear and one of each fixture consumable. Use the Northshire reaction fixture at level 8 with ordinary resources for the second leg. [Combat recovery](../tests/server/test_m2_combat_recovery.py#L107), [kill and loot](../tests/server/test_m2_combat.py#L13), [attack and resume](../tests/server/test_m2_live_events.py#L105). | Combat opens with one target and ends with a kill, XP and loot. A later pull ends by disengaging, both stacks decrement in the intended combat states, and server health rises on potion and rest. In the second leg verify natural aggro, local defense and resumed travel with a peer-observed position change and saved destination. | 420 / 1 |
+| C1 | Defeat and loot a single hostile, disengage from a later unsafe pull, and recover. Use the supplied potion in combat and food while resting. In a separate leg, go to the nearest crate named Milly’s Harvest visible from your starting position and stop beside it. | Level 1 character at the recovery fixture start with 25 health, ordinary gear and one of each fixture consumable. Use the Northshire reaction fixture at level 8 with ordinary resources for the second leg. Require the destination crate to be visible in the starting snapshot. [Combat recovery](../tests/server/test_m2_combat_recovery.py#L107), [kill and loot](../tests/server/test_m2_combat.py#L13), [attack and resume](../tests/server/test_m2_live_events.py#L105). | Combat opens with one target and ends with a kill, XP and loot. A later pull ends by disengaging, both stacks decrement in the intended combat states, and server health rises on potion and rest. In the second leg verify live aggro, interruption for local defense and resumption of the same travel invocation while the planner reply is pending. Verify peer-observed resumed movement and save the living character beside the selected crate. | 420 / 1 |
 | C2 | Maintain and replace Frost Armor, and respond to a hostile immobilize. | Level 18 gnome mage at the Defias Trapper approach, with normal health and mana. [Aura comparator](../tests/server/test_m2_auras.py#L42). | Server aura events show application, refresh, removal and reapplication of armor. A hostile Net event precedes the agent’s Escape Artist cast and Net removal. Saved aura rows corroborate armor present and Net gone. | 300 / 0 |
 | Q2 | Complete and collect the reward for Gnogaine. | Level 25 gnome warrior at Ozzie’s fixture start with prerequisite 2927 already rewarded. The giver supplies the quest item. Replace the comparator’s relocation steps with ordinary travel. [Quest-item comparator](../tests/server/test_m2_quest_objectives.py#L223). | Verify server acceptance of the quest-item cast near a living eligible enemy, receipt of the transformed item, and quest 2926 rewarded in the database. | 480 / 0 |
 | T1 | Follow the road to a settlement and discover its innkeeper. | Level 24 human warrior at the Westfall unknown-road start with empty travel knowledge. [Unknown-road comparator](../tests/server/test_m2_road_travel.py#L497). | Observe road topology and at least one junction in the movement trace. Verify zone transition and save the character in zone 12 within 5 yards of Innkeeper Farley. A new road connection cites live evidence. | 1200 / 1 |
@@ -88,9 +88,21 @@ scored result is collected.
 ## Live event checks
 
 - Score the C1 legs under one shared clock and death cap. Require the
-  scheduler trace to link attack evidence, local defense ownership and
-  resumed travel. Require the first local handoff within **2 seconds**
-  of client receipt of the attack.
+  second leg to begin with the nearest visible Milly’s Harvest crate
+  identified in the starting snapshot. On the reference realm this is
+  game object entry 161557, spawn 30667 on map 0. Record its GUID and
+  server position before goal release. Confirm its identity from client
+  observations. Keep the GUID and coordinates in the evaluator. Update
+  the scripted comparator’s destination to the walkable point beside
+  that crate for the scored fixture. Require the saved character to be
+  alive on map 0, within **5 horizontal yards** and **3 vertical yards**
+  of that same spawn.
+- In the second C1 leg require the scheduler trace to link a server
+  attack to interruption of active travel, local defense and resumption
+  of the same travel invocation from the stopped position. Verify
+  resumed movement with a peer client. Require the first local handoff
+  within **2 seconds** of receipt of the attack and resumption before
+  the pending planner reply is delivered.
 - Require visible-player, /say and invite events in P1, travel clues in
   T2, arrival events in T4–T6, and portal observation in T7. Each
   event must appear in the journal and causal trace and reach the
@@ -100,7 +112,9 @@ scored result is collected.
   each row’s required gameplay outcomes.
 - Arrange one real in-flight planner request per event case. The harness
   may hold reply delivery until the local response is observed or
-  10 seconds after the trigger, whichever comes first. Record backend
+  10 seconds after the trigger, whichever comes first. For the C1 attack
+  hold delivery until travel resumes or 60 seconds after the attack,
+  whichever comes first, to cover the local defense. Record backend
   response and delivery latency separately. Include the hold in the
   row budget.
 - In Q1 use the interruption point in the existing Sarkoth test.
