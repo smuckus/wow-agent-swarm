@@ -1,6 +1,7 @@
 """Player-observed trainer, vendor and profession skills for planner evaluations."""
 
 import math
+from collections import Counter
 
 from wowswarm.client.professions import TRACKING_RESOURCE_KEYS
 from wowswarm.roads import DEFAULT_ROAD_SNAP
@@ -253,7 +254,21 @@ class ProfessionSkills(QuestSkills):
 
     def observations(self, snapshot):
         inputs = self.observed_inputs(snapshot)
+        recipes = snapshot["recipes"][:8]
+        counts: Counter[int] = Counter()
+        for item in snapshot["inventory"]:
+            counts[item["entry"]] += item["count"]
+        recipe_items = {
+            item["item"]: item["name"]
+            for recipe in recipes
+            for items in (recipe["reagents"], recipe["outputs"])
+            for item in items
+        }
         return {
+            "recipe_inventory": [
+                {"item": entry, "name": name, "carried": counts[entry]}
+                for entry, name in recipe_items.items()
+            ],
             "learned_professions": [
                 {"name": row["name"], "skill_id": row["id"], "skill_value": row["value"]}
                 for row in snapshot["professions"]
@@ -270,7 +285,7 @@ class ProfessionSkills(QuestSkills):
             ],
             "known_recipes": [
                 {key: row[key] for key in ("recipe", "name", "can_craft", "missing_reagents")}
-                for row in snapshot["recipes"][:8]
+                for row in recipes
             ],
             "trainers_to_open": inputs["open_trainer"][1],
             "vendors_to_open": inputs["open_vendor"][1],

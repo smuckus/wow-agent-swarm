@@ -420,3 +420,38 @@ def test_profession_schema_uses_current_offers_and_craftable_recipes():
 
     snapshot["roads"]["distance"] = 50
     assert "follow_road" not in choices()
+
+
+def test_profession_observations_keep_recipe_materials_beyond_the_first_inventory_rows():
+    snapshot = {
+        "nearby": [],
+        "professions": [],
+        "tracked_resources": {"mask": 0, "herbs": False, "minerals": False},
+        "tracked_nodes": [],
+        "recipes": [
+            {
+                "recipe": 2330,
+                "name": "Minor Healing Potion",
+                "reagents": [
+                    {"item": 3371, "name": "Empty Vial"},
+                    {"item": 765, "name": "Silverleaf"},
+                ],
+                "outputs": [{"item": 118, "name": "Minor Healing Potion"}],
+                "can_craft": False,
+                "missing_reagents": [{"item": 765}],
+            },
+        ],
+        "inventory": [
+            *({"entry": entry, "count": 1} for entry in range(30, 38)),
+            {"entry": 3371, "count": 3},
+            {"entry": 3371, "count": 2},
+        ],
+    }
+
+    observations = ProfessionSkills({}).observations(snapshot)
+
+    assert observations["recipe_inventory"] == [
+        {"item": 3371, "name": "Empty Vial", "carried": 5},
+        {"item": 765, "name": "Silverleaf", "carried": 0},
+        {"item": 118, "name": "Minor Healing Potion", "carried": 0},
+    ]

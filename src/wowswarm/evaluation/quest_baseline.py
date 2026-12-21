@@ -304,7 +304,8 @@ In the reason, identify the first unmet part of the goal and cite fresh evidence
 Include the required inputs from the skill signature. A question mark marks an
 optional input. Use exact observed names and IDs.
 
-Compare learned professions and carried items with the goal before every choice.
+Compare learned professions and recipe_inventory with the goal before each choice.
+A carried count of one or more confirms the material is already in your bags.
 Use open_trainer or open_vendor to see offers. If that screen is already visible,
 select an available offer or look for a different trainer or vendor. Reopening
 the same offers will show the same information. Use the observed profession skill
