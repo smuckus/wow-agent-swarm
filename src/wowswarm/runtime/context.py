@@ -128,7 +128,7 @@ def _pick(row: Mapping | None, keys: str) -> dict | None:
     return {key: _brief(row[key]) for key in keys.split() if key in row and row[key] is not None}
 
 
-def _learned_directions(snapshot: dict) -> list[dict]:
+def learned_directions(snapshot: dict) -> list[dict]:
     directions = []
     for place in (snapshot.get("travel") or {}).get("places", ()):
         pin = next(
@@ -143,7 +143,7 @@ def _learned_directions(snapshot: dict) -> list[dict]:
             continue
         direction = _pick(place, "name map_id") or {}
         direction["map_pin"] = _pick(place["position"], "x y")
-        direction.update(_pick(pin.get("details"), "npc_name npc_guid option_text") or {})
+        direction.update(_pick(pin.get("details"), "npc_name npc_guid option_id option_text") or {})
         directions.append((pin.get("observed_at", 0), direction))
     directions.sort(key=lambda row: row[0], reverse=True)
     return [direction for _, direction in directions]
@@ -247,7 +247,7 @@ class PlannerContext:
             if source is not None:
                 inspected = query.rows(source(snapshot))
             elif query.section == "learned_directions":
-                inspected = query.rows(_learned_directions(snapshot))
+                inspected = query.rows(learned_directions(snapshot))
             elif query.section in INSPECTABLE_SECTIONS:
                 inspected = query.rows(snapshot.get(query.section))
         skill_cards: list[SkillCard] = []
@@ -355,7 +355,7 @@ class PlannerContext:
                 triggers["causes"].pop()
                 triggers["omitted_causes"] += 1
 
-        directions = _learned_directions(snapshot)
+        directions = learned_directions(snapshot)
         if directions:
             observations["learned_directions"] = []
             for direction in directions[:4]:

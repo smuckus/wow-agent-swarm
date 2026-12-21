@@ -133,6 +133,53 @@ def test_gossip_resolves_menu_text_and_preserves_numeric_option_zero():
     asyncio.run(scenario())
 
 
+def test_planner_omits_already_known_gossip_directions():
+    snapshot = {
+        "character": {"map_id": 0},
+        "nearby": [
+            {
+                "guid": "0x000000000000000F",
+                "name": "Guard",
+                "alive": True,
+                "type": "creature",
+                "distance": 3,
+            }
+        ],
+        "quest_log": {},
+        "dialog": {
+            "kind": "gossip",
+            "guid": 15,
+            "options": [{"id": 0, "message": "Inn"}, {"id": 1, "message": "Bank"}],
+        },
+        "travel": {
+            "places": [
+                {
+                    "name": "The Inn",
+                    "map_id": 0,
+                    "position": {"x": 10, "y": 20},
+                    "evidence": [
+                        {
+                            "source": "npc_gossip_poi",
+                            "details": {
+                                "npc_guid": "0x000000000000000F",
+                                "option_id": 0,
+                                "option_text": "Inn",
+                            },
+                        }
+                    ],
+                }
+            ]
+        },
+    }
+    choices = _observed_skill_inputs(snapshot, {})
+    assert choices["gossip"] == ("option", [1, "Bank"])
+    assert choices["talk"] == ("target", ["Guard"])
+    snapshot["dialog"]["options"].clear()
+    assert _observed_skill_inputs(snapshot, {})["talk"] == ("target", [])
+    snapshot["dialog"]["quests"] = [{"quest_id": 1}]
+    assert _observed_skill_inputs(snapshot, {})["talk"] == ("target", ["Guard"])
+
+
 def test_skill_results_bind_by_active_step_without_planner_input():
     async def scenario():
         baseline = QuestBaseline.__new__(QuestBaseline)

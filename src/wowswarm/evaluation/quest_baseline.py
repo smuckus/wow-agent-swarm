@@ -43,7 +43,7 @@ from wowswarm.runtime import (
     WorkPlanStore,
     WorkStep,
 )
-from wowswarm.runtime.context import INSPECTABLE_SECTIONS, StateInspection
+from wowswarm.runtime.context import INSPECTABLE_SECTIONS, StateInspection, learned_directions
 
 from .profession_skills import PROFESSION_ACTIONS, PROFESSION_SKILLS, ProfessionSkills
 from .quest_skills import (
@@ -493,11 +493,32 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
         int(unit["guid"], 16) == dialog["guid"] and unit["distance"] <= 6 for unit in nearby
     ):
         quest_ids = []
+    options = gossip_options(dialog)
+    if dialog.get("kind") == "gossip" and type(npc_guid := dialog.get("guid")) is int:
+        npc_key = f"0x{npc_guid:016x}"
+        known_pins = {
+            (row.get("option_id"), row.get("option_text"))
+            for row in learned_directions(snapshot)
+            if (row.get("npc_guid") or "").casefold() == npc_key
+        }
+        if known_pins:
+            options = [row for row in options if (row["id"], row["name"]) not in known_pins]
+            if not options and not offered:
+                finished_npc = next(
+                    (
+                        unit.get("name")
+                        for unit in nearby
+                        if unit["guid"].casefold() == npc_key and unit["distance"] <= 6
+                    ),
+                    None,
+                )
+                npcs = [name for name in npcs if name != finished_npc]
+
     inventory = snapshot.get("inventory", ())
     return {
         "accept": ("quest", sorted(set(quest_ids) - snapshot["quest_log"].keys())),
         "talk": ("target", npcs),
-        "gossip": ("option", reference_options(gossip_options(dialog), key="id")),
+        "gossip": ("option", reference_options(options, key="id")),
         "goto": ("target", known),
         "travel": ("destination", _known_destinations(snapshot)),
         "turn_in": ("target", npcs if snapshot["quest_log"] else []),
