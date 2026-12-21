@@ -22,6 +22,7 @@ from typing import Any
 
 from wowswarm.client.gameplay import guid_text
 from wowswarm.client.objects import UNIT_NPC_FLAG_FLIGHTMASTER, F, Position
+from wowswarm.client.transports import TRANSPORT_DOCK_VIEW_YARDS
 from wowswarm.dashboard.areas import AreaLookup
 
 TRAVEL_GRAPH_VERSION = 1
@@ -2778,7 +2779,9 @@ class TravelKnowledgeMixin:
         entry = int(payload.get("entry") or 0)
         origin = payload.get("transport_position") or payload.get("position")
         map_id = payload.get("map_id")
-        if not entry or not origin or map_id is None:
+        if not entry or not origin or map_id != self.map_id or self.position is None:
+            return
+        if _position_distance(self.position.rounded(), origin) > TRANSPORT_DOCK_VIEW_YARDS:
             return
         source_endpoint = travel_endpoint(
             kind="transport_dock",

@@ -290,6 +290,14 @@ def test_transport_dock_sighting_builds_directed_verified_connection(tmp_path):
         "stopped": True,
         "node_index": 7,
     }
+    client._travel_on_transport_observed({
+        **observed,
+        "transport_position": {"x": 1410.0, "y": 20.0, "z": 0.0},
+    })
+    assert client.travel_connection("boat:176310:0:1410:20") is None
+    client._travel_on_transport_observed({**observed, "map_id": 1})
+    assert client.travel_connection("boat:176310:1:10:20") is None
+
     client._travel_on_transport_observed(observed)
     connection_id = "boat:176310:0:10:20"
     dock = client.travel_connection(connection_id)

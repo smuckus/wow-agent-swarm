@@ -3,7 +3,7 @@
 import math
 
 from wowswarm.client.mail import MAILBOX
-from wowswarm.client.transports import TRANSPORT_PASSENGER_RANGE
+from wowswarm.client.transports import TRANSPORT_DOCK_VIEW_YARDS, TRANSPORT_PASSENGER_RANGE
 from wowswarm.reference import load_manual
 from wowswarm.runtime import SkillResult
 
@@ -20,7 +20,6 @@ from .quest_skills import (
     visible,
 )
 
-TRANSPORT_DOCK_VIEW_YARDS = 500.0
 TARGET = {"type": "string", "required": True, "minLength": 1}
 ID = {"type": "integer", "required": True, "minimum": 1}
 
