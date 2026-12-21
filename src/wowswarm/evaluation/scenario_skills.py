@@ -857,10 +857,17 @@ class ScenarioSkills(ProfessionSkills):
             fields = (
                 "kind", "name", "entry", "map_id", "from_map", "to_map", "node_index", "location"
             )
+            observed_activity = self.player.events(events)
             facts["transport_activity"] = [
                 {key: row[key] for key in fields if key in row}
-                for row in self.player.events(events)[-6:]
+                for row in observed_activity[-6:]
             ]
+            for row in reversed(observed_activity):
+                if row["kind"] == "transport_left":
+                    facts["last_disembarkation"] = {
+                        key: row[key] for key in ("name", "map_id", "location") if key in row
+                    }
+                    break
             local = self._local_transports(snapshot, snapshot["transports"])
             facts["observed_transports"] = local[:8]
         if "enter_portal" in self.skills:
