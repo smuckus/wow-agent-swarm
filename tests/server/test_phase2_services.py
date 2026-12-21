@@ -144,9 +144,14 @@ def test_s2_equipment_round_trip(world, settings, tmp_path, eventually, saveall)
             client,
             settings,
             tmp_path / "agent",
-            "Use unequip to put Recruit's Pants and the Worn Wooden Shield into bags, "
-            "then equip both again. Equip can choose their normal slots if you omit slot.",
+            "Take off Recruit's Pants and Worn Wooden Shield once each. After both have "
+            "been in your bags, wear both again at the same time.",
             verify,
+            goal_hint=(
+                "Use unequip and check equipment_activity for each item's confirmed removal. "
+                "Once both removals are confirmed, use equip without slot on any of the two "
+                "items still in your bags. Keep any item that is already back on."
+            ),
             scenario_skills=("unequip",),
             observe_step=observe,
             completion_check=complete,

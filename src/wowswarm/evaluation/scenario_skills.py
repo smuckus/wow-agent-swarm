@@ -727,12 +727,20 @@ class ScenarioSkills(ProfessionSkills):
                 for row in snapshot["equipment"]
                 if row
             ]
-            events = ("item_unequipped", "item_equipped")
-            fields = ("kind", "item", "entry", "slot_name")
-            facts["equipment_activity"] = [
-                {key: row[key] for key in fields if key in row}
-                for row in self.player.events(events)[-6:]
-            ]
+            names = {item["guid"]: item.get("name") for item in snapshot["inventory"]}
+            changes = {}
+            for row in self.player.events(("item_unequipped", "item_equipped")):
+                guid = row["item"]
+                change = changes.setdefault(guid, {
+                    "item": guid,
+                    "name": names.get(guid),
+                    "entry": row["entry"],
+                    "unequipped_during_run": False,
+                })
+                change["unequipped_during_run"] |= row["kind"] == "item_unequipped"
+                change["last_change"] = row["kind"]
+                change["slot_name"] = row["slot_name"]
+            facts["equipment_activity"] = list(changes.values())[:20]
         if "learn_talent" in self.skills:
             facts["talent_points"] = snapshot["talent_points"]
             facts["available_talents"] = [
