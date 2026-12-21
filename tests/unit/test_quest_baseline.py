@@ -251,7 +251,12 @@ def test_mail_receipts_remain_visible_when_the_inbox_closes():
     }
     player = SimpleNamespace(events=lambda kinds: receipts[kinds[0]])
     skills = ScenarioSkills({}, player, ("open_mail", "send_letter", "read_letter"), None)
-    assert skills.benchmark_observations({})["confirmed_mail"] == {
+    snapshot = {"nearby": [{"name": "Mailbox", "gameobject_type": 19, "distance": 64.5}]}
+    facts = skills.benchmark_observations(snapshot)
+    assert facts["visible_mailboxes"] == [{"name": "Mailbox", "distance": 64.5}]
+    assert facts["mail_inbox"] is None
+    assert skills.observed_inputs(snapshot)["open_mail"] == ("target", ["Mailbox"])
+    assert facts["confirmed_mail"] == {
         "sent": receipts["mail_sent"],
         "read": [{"mail": 7, "subject": "Hello", "body": "On my way"}],
         "deleted": [7],

@@ -209,7 +209,8 @@ def test_s7_auction(world, settings, tmp_path, at_auctioneer, eventually, saveal
                 verify,
                 goal_hint=(
                     f"{seller_name} is the player who listed the sword. Auctioneer Jaxon is "
-                    "the NPC who takes bids at the Stormwind auction house."
+                    "the NPC who takes bids at the Stormwind auction house. Look for a game "
+                    "object named Mailbox in the Trade District after buying the sword."
                 ),
                 scenario_skills=(
                     "find_auction", "opening_bid", "buyout", "open_mail", "collect_attachment"

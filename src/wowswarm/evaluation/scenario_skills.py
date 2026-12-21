@@ -1,5 +1,6 @@
 """Player-facing controls shared by the live benchmark adapters."""
 
+from wowswarm.client.mail import MAILBOX
 from wowswarm.reference import load_manual
 from wowswarm.runtime import SkillResult
 
@@ -72,7 +73,7 @@ SCENARIO_SKILLS = {
     "disembark": _spec("Leave the transport currently being ridden."),
     "observe_transports": _spec("Observe nearby ships, zeppelins, trams and platforms."),
     "enter_portal": _spec("Walk into a nearby observed portal trigger.", trigger=ID),
-    "open_mail": _spec("Open the inbox at a visible mailbox.", target=TARGET),
+    "open_mail": _spec("Open the inbox using a name from visible_mailboxes.", target=TARGET),
     "send_letter": _spec(
         "Send a text-only letter from the open mailbox. Check confirmed_mail for earlier sends.",
         recipient=TARGET,
@@ -346,6 +347,7 @@ class ScenarioSkills(ProfessionSkills):
         if result["result"] == "opened":
             self.mailbox = guid
             self.inbox = result["mails"]
+            return SkillResult("done", f"Mailbox opened. {len(self.inbox)} letters observed.")
         return action_result(result, "opened")
 
     async def send_letter(self, ctx):
@@ -458,6 +460,14 @@ class ScenarioSkills(ProfessionSkills):
             unit for unit in snapshot.get("nearby", ()) if unit.get(flag) and unit.get("name")
         ]
 
+    @staticmethod
+    def _visible_mailboxes(snapshot):
+        return [
+            unit
+            for unit in snapshot.get("nearby", ())
+            if unit.get("gameobject_type") == MAILBOX and unit.get("name")
+        ]
+
     def observed_inputs(self, snapshot):
         inputs = {}
         for action, flag in (
@@ -482,6 +492,9 @@ class ScenarioSkills(ProfessionSkills):
             inputs["buyout"] = (
                 "auction", [row["auction_id"] for row in self.auctions if row.get("buyout")]
             )
+        if "open_mail" in self.skills:
+            boxes = self._visible_mailboxes(snapshot)
+            inputs["open_mail"] = ("target", list(dict.fromkeys(box["name"] for box in boxes)))
         if "collect_attachment" in self.skills:
             inputs["collect_attachment"] = (
                 "mail", [row["id"] for row in self.inbox if row.get("item")]
@@ -566,7 +579,11 @@ class ScenarioSkills(ProfessionSkills):
                 "deleted": deleted[-8:],
             }
         if "open_mail" in self.skills:
-            facts["mail_inbox"] = self.inbox[:8]
+            facts["visible_mailboxes"] = [
+                {"name": unit["name"], "distance": unit["distance"]}
+                for unit in self._visible_mailboxes(snapshot)
+            ][:8]
+            facts["mail_inbox"] = self.inbox[:8] if self.mailbox is not None else None
             facts["read_letter"] = self.letter
         if "find_auction" in self.skills:
             facts["visible_auctioneers"] = [

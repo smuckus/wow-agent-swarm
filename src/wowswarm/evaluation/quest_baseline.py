@@ -89,7 +89,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "19"
+BUILTIN_SKILL_REVISION = "20"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -1031,8 +1031,9 @@ class QuestBaseline:
         if "buyout" in scenario_skills:
             instructions += (
                 "\nA confirmed bid means the auction is still active. A confirmed buyout "
-                "means the item will be sent to your mailbox. Open the mailbox to see the "
-                "actual attachment letter ID before collecting it."
+                "means the item was sent to your mailbox. Use visible_mailboxes with open_mail "
+                "to see the actual attachment letter ID. A null mail_inbox means you have not "
+                "opened a mailbox yet."
             )
         if profession_skills:
             instructions += "\n" + GATHER_WATCH_EXAMPLE
