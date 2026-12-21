@@ -978,7 +978,9 @@ class ItemMixin:
                 if bought.amount_for_sale == 0xFFFFFFFF
                 else bought.amount_for_sale,
             }
-            self.journal.record("item_bought", **purchase)
+            self.journal.record(
+                "item_bought", item_name=self._item_info.get(item, {}).get("name"), **purchase
+            )
             return {"result": "bought", **purchase}
 
     async def sell_item(
@@ -1095,6 +1097,7 @@ class ItemMixin:
                     vendor=vendor_text,
                     item=item_text,
                     entry=obj.entry,
+                    item_name=self._item_info.get(obj.entry, {}).get("name"),
                     count=amount,
                     money_received=money_received,
                 )
@@ -1192,7 +1195,9 @@ class ItemMixin:
                 "count": count,
                 "money_spent": price,
             }
-            self.journal.record("item_bought_back", **purchase)
+            self.journal.record(
+                "item_bought_back", item_name=self._item_info.get(entry, {}).get("name"), **purchase
+            )
             return {"result": "bought_back", **purchase}
 
     def _resolve_repair_vendor(

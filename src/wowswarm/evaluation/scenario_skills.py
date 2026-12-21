@@ -751,7 +751,9 @@ class ScenarioSkills(ProfessionSkills):
                 {"name": unit["name"], "distance": unit["distance"]}
                 for unit in self._visible_service(snapshot, "is_vendor")
             ][:8]
-            fields = ("kind", "vendor", "entry", "count", "money_received", "money_spent")
+            fields = (
+                "kind", "vendor", "entry", "item_name", "count", "money_received", "money_spent"
+            )
             events = ("item_bought", "item_sold", "item_bought_back")
             facts["confirmed_vendor_activity"] = [
                 {key: row[key] for key in fields if key in row}

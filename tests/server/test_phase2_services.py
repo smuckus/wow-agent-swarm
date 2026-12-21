@@ -40,7 +40,13 @@ def test_s1_vendor_cycle(world, settings, tmp_path, vendor_start, eventually, sa
         def complete():
             events = player.events(kinds)
             stack = water_stack(player)
-            if len(events) == 3 and stack and stack["count"] == 5 and client.money == 0:
+            transaction = [(event["kind"], event["entry"], event["count"]) for event in events]
+            if (
+                transaction == list(zip(kinds, (159, 159, 159), (5, 2, 2), strict=True))
+                and stack
+                and stack["count"] == 5
+                and client.money == 0
+            ):
                 return "vendor purchase, partial sale and buyback observed"
 
         async def verify(client):
@@ -70,9 +76,10 @@ def test_s1_vendor_cycle(world, settings, tmp_path, vendor_start, eventually, sa
             "and buy back the two you sold.",
             verify,
             goal_hint=(
-                "Brother Danil sells water in Northshire. The vendor activity shows confirmed "
-                "purchases, sales, and buybacks. Use the observed buyback item GUID "
-                "for the sold units."
+                "Brother Danil sells Refreshing Spring Water (item 159) in Northshire. "
+                "Use that same item name or ID when selling two units. Buy back the matching "
+                "water stack using the GUID observed in buyback. Vendor activity records "
+                "the item in each confirmed transaction."
             ),
             scenario_skills=("open_vendor", "buy", "sell", "buy_back"),
             completion_check=complete,
