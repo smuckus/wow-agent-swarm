@@ -83,7 +83,8 @@ def test_decision_uses_skill_refs_and_accepts_legacy_action_shape():
     assert stripped.inputs == {"heading": "N", "yards": 30}
 
 
-def test_service_schema_lists_real_npcs_and_keeps_goto_names_free_form():
+@pytest.mark.parametrize("constrain_goto", [False, True])
+def test_service_schema_lists_real_npcs_and_can_constrain_goto_after_rejection(constrain_goto):
     schema = _planner_response_schema(
         observed_inputs={
             "repair": ("target", ["Dermot Johns"]),
@@ -91,6 +92,7 @@ def test_service_schema_lists_real_npcs_and_keeps_goto_names_free_form():
             "open_flight_map": ("target", ["Dungar Longdrink"]),
         },
         specs={**SKILL_SPECS, "open_flight_map": SCENARIO_SKILLS["open_flight_map"]},
+        constrained_targets=frozenset({"goto"} if constrain_goto else ()),
     )
     choices = {
         choice["properties"]["action"]["const"]: choice["properties"]
@@ -98,7 +100,7 @@ def test_service_schema_lists_real_npcs_and_keeps_goto_names_free_form():
     }
     assert choices["repair"]["target"]["enum"] == ["Dermot Johns"]
     assert choices["open_flight_map"]["target"]["enum"] == ["Dungar Longdrink"]
-    assert "enum" not in choices["goto"]["target"]
+    assert choices["goto"]["target"].get("enum") == (["Dermot Johns"] if constrain_goto else None)
 
 
 def test_auction_search_uses_item_text_and_an_observed_counterpart():

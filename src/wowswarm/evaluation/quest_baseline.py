@@ -459,6 +459,7 @@ def _planner_response_schema(
     *,
     specs: Mapping = SKILL_SPECS,
     inspection_sections: tuple[str, ...] = INSPECTABLE_SECTIONS,
+    constrained_targets: frozenset[str] = frozenset(),
 ) -> dict:
     """Constrain the reply format while leaving the action and values to the model."""
     choices = []
@@ -485,9 +486,11 @@ def _planner_response_schema(
             if schema.get("required"):
                 required.append(name)
         # Some actions select from an observed list, such as visible repair NPCs or corpses.
-        # Free-form travel and interaction names are validated before dispatch.
+        # Free-form names are validated before dispatch and constrained after a rejection.
         if observed_key is not None and (
-            properties[observed_key]["type"] != "string" or action in OBSERVED_TARGET_ACTIONS
+            properties[observed_key]["type"] != "string"
+            or action in OBSERVED_TARGET_ACTIONS
+            or action in constrained_targets
         ):
             properties[observed_key]["enum"] = observed_values
         choices.append(
@@ -1581,6 +1584,7 @@ class QuestBaseline:
         self.state_inspection = None
         repeated: list[dict] = []
         feedback = "Choose the first useful action."
+        constrained_targets = frozenset()
         if self.recent:
             feedback = f"Continue after: {self.recent[-1]['action']} — {self.recent[-1]['result']}"
         if self._finish_if_satisfied():
@@ -1621,6 +1625,7 @@ class QuestBaseline:
                     observed_inputs,
                     specs=self.skill_specs,
                     inspection_sections=self.inspection_sections,
+                    constrained_targets=constrained_targets,
                 )
                 self.wakeups.request(WakeupCause("step_ready", feedback[:250]))
                 try:
@@ -1759,6 +1764,7 @@ class QuestBaseline:
                         else value in allowed
                     )
                     if not matches_observation:
+                        constrained_targets = constrained_targets | {action}
                         feedback = (
                             f"{action} cannot use {key} {value!r} in the current observations."
                         )
@@ -1800,6 +1806,7 @@ class QuestBaseline:
                     continue
                 state_queries.clear()
                 inspection_blocked = False
+                constrained_targets = frozenset()
                 self.state_inspection = None
                 previous_snapshot = snapshot
                 step_id = f"{snapshot['journal_id'][:8]}-{index}-{action}"
