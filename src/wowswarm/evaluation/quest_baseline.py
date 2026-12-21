@@ -57,7 +57,13 @@ from .quest_skills import (
     is_loot_target,
     reference_options,
 )
-from .scenario_skills import SCENARIO_ACTIONS, SCENARIO_SKILLS, ScenarioSkills, gossip_options
+from .scenario_skills import (
+    SCENARIO_ACTIONS,
+    SCENARIO_SKILLS,
+    ScenarioSkills,
+    active_gossip,
+    gossip_options,
+)
 
 INSTRUCTIONS = """Play one WoW character toward the supplied goal using only
 the current observations. The goal describes desired results, not events that have
@@ -529,8 +535,10 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
         int(unit["guid"], 16) == dialog["guid"] and unit["distance"] <= 6 for unit in nearby
     ):
         quest_ids = []
-    options = gossip_options(dialog)
-    if dialog.get("kind") == "gossip" and type(npc_guid := dialog.get("guid")) is int:
+    gossip = active_gossip(snapshot)
+    options = gossip_options(gossip)
+    if gossip:
+        npc_guid = gossip["guid"]
         npc_key = f"0x{npc_guid:016x}"
         known_pins = {
             (row.get("option_id"), row.get("option_text"))
@@ -1301,6 +1309,8 @@ class QuestBaseline:
             }
 
         dialog = snapshot["dialog"] or {}
+        if dialog.get("kind") == "gossip":
+            dialog = active_gossip(snapshot) or {}
         display_dialog = {
             key: dialog[key]
             for key in (

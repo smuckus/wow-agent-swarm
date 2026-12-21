@@ -424,7 +424,15 @@ def test_gossip_resolves_menu_text_and_preserves_numeric_option_zero():
         label = "Where is the Deeprun Tram?"
         snapshot = {
             "character": {"map_id": 0},
-            "nearby": [],
+            "nearby": [
+                {
+                    "guid": "0x000000000000000F",
+                    "name": "Guard",
+                    "type": "creature",
+                    "distance": 3,
+                    "alive": True,
+                },
+            ],
             "quest_log": {},
             "dialog": {
                 "kind": "gossip",
@@ -460,7 +468,7 @@ def test_gossip_resolves_menu_text_and_preserves_numeric_option_zero():
             )
         ctx.inputs = {"option": "Train me"}
         assert (await skills.gossip(ctx)).status == "needs_replan"
-        snapshot["dialog"] = None
+        snapshot["nearby"][0]["distance"] = 20
         ctx.inputs = {"option": label}
         assert (await skills.gossip(ctx)).status == "needs_replan"
         assert "gossip" not in schema()

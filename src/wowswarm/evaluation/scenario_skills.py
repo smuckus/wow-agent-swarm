@@ -150,12 +150,21 @@ SCENARIO_ACTIONS = (
 )
 
 
-def gossip_options(dialog: dict | None) -> list[dict]:
+def active_gossip(snapshot: dict) -> dict | None:
+    dialog = snapshot.get("dialog")
     if not dialog or dialog.get("kind") != "gossip":
-        return []
+        return None
+    guid = dialog.get("guid")
+    if type(guid) is not int:
+        return None
+    source = visible(snapshot, f"0x{guid:016X}", alive=True)
+    return dialog if source and source["distance"] <= 6 else None
+
+
+def gossip_options(dialog: dict | None) -> list[dict]:
     return [
         {"id": row["id"], "name": (row.get("message") or "").strip()}
-        for row in dialog.get("options", ())
+        for row in (dialog or {}).get("options", ())
     ]
 
 
@@ -293,7 +302,9 @@ class ScenarioSkills(ProfessionSkills):
         return action_result(result, "started")
 
     async def gossip(self, ctx):
-        dialog = ctx.snapshot().get("dialog")
+        dialog = active_gossip(ctx.snapshot())
+        if dialog is None:
+            return SkillResult("needs_replan", "open a gossip menu with a nearby NPC first")
         option = observed_reference(gossip_options(dialog), ctx.inputs["option"], key="id")
         if option is None:
             return SkillResult(
@@ -776,7 +787,7 @@ class ScenarioSkills(ProfessionSkills):
             facts["party"] = snapshot["party"]
             facts["local_chat"] = self.player.events(("chat",))[-5:]
         if "gossip" in self.skills:
-            facts["gossip"] = (snapshot["dialog"] or {}).get("options")
+            facts["gossip"] = (active_gossip(snapshot) or {}).get("options")
         if "read_object" in self.skills:
             facts["readable"] = snapshot["readable"]
         if "follow_road" in self.skills:
