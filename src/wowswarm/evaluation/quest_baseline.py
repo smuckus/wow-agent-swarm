@@ -1477,6 +1477,9 @@ class QuestBaseline:
                     else:
                         state_queries.add(query)
                         self.state_inspection = query
+                        self.telemetry.record_action_result(
+                            reply.call_id, "done", f"Requested {query.section} observations"
+                        )
                         self._audit(
                             "state_inspection",
                             section=query.section,
@@ -1495,9 +1498,13 @@ class QuestBaseline:
                         card = self._skill_card(plan.skill)
                     except (KeyError, ValueError) as exc:
                         feedback = f"Skill unavailable: {exc}"
+                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                         self._audit("invalid_action", reason=str(exc), response=reply.content)
                     else:
                         if card.ref in inspected:
+                            self.telemetry.record_action_result(
+                                reply.call_id, "rejected", "Skill description already shown"
+                            )
                             self._audit(
                                 "skill_description_repeated",
                                 skill=card.ref.name,
@@ -1510,6 +1517,11 @@ class QuestBaseline:
                         else:
                             inspected.add(card.ref)
                             self.described_skill = card.to_dict()
+                            self.telemetry.record_action_result(
+                                reply.call_id,
+                                "done",
+                                f"Described {card.ref.name}@{card.ref.revision}",
+                            )
                             self._audit(
                                 "skill_described", skill=card.ref.name, revision=card.ref.revision
                             )
@@ -1522,6 +1534,9 @@ class QuestBaseline:
                 if plan.kind == "finish":
                     if self.required_rewards is not None:
                         if self._finish_if_satisfied():
+                            self.telemetry.record_action_result(
+                                reply.call_id, "done", "Goal verified"
+                            )
                             return
                         feedback = (
                             f"Goal remains open: {len(self.rewards)} of {self.required_rewards} "
@@ -1530,6 +1545,7 @@ class QuestBaseline:
                         self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                         self._audit("invalid_action", reason=feedback, response=reply.content)
                         continue
+                    self.telemetry.record_action_result(reply.call_id, "done", "Accepted finish")
                     self._audit("finished", reason=plan.reason)
                     self.tracker.finish(plan.reason)
                     return
@@ -1618,15 +1634,25 @@ class QuestBaseline:
                         inputs=dict(reaction.inputs),
                     )
                 self.telemetry.record_action_result(reply.call_id, "running")
-                with self.scheduler.armed(reaction) if reaction else nullcontext():
-                    result = await self._advance(step_id)
-                    while result.status == "progress" and not result.outcome_unknown:
-                        if result.last_result is None or result.last_result.status != "progress":
-                            break
-                        advanced = await self._advance(step_id)
-                        if advanced.version == result.version:
-                            break
-                        result = advanced
+                try:
+                    with self.scheduler.armed(reaction) if reaction else nullcontext():
+                        result = await self._advance(step_id)
+                        while result.status == "progress" and not result.outcome_unknown:
+                            if (
+                                result.last_result is None
+                                or result.last_result.status != "progress"
+                            ):
+                                break
+                            advanced = await self._advance(step_id)
+                            if advanced.version == result.version:
+                                break
+                            result = advanced
+                except asyncio.CancelledError:
+                    self.telemetry.record_action_result(reply.call_id, "interrupted")
+                    raise
+                except Exception as exc:
+                    self.telemetry.record_action_result(reply.call_id, "failed", str(exc))
+                    raise
                 reaction_effect = None
                 if reaction:
                     records = [row for row in self.scheduler.trace if row["sequence"] > after]
