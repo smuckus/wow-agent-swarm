@@ -87,28 +87,28 @@ def test_s2_equipment_round_trip(world, settings, tmp_path, eventually, saveall)
         player = PlayerAPI(client)
         pants = await equipped(player, "legs", PANTS_ENTRY)
         shield = await equipped(player, "off_hand", SHIELD_ENTRY)
-        items = {row["entry"]: row for row in (pants, shield)}
         original_slots = {pants["guid"]: 6, shield["guid"]: 16}
         saved_in_bags = set()
 
         async def observe(step):
-            if step["action"] != "unequip" or step["result"] != "unequipped":
+            if step["action"] != "unequip":
                 return
-            item = items.get(step["args"]["item"])
-            if item is None:
-                return
-            await asyncio.to_thread(
-                eventually,
-                "characters",
-                "SELECT bag, slot FROM character_inventory WHERE guid = %s AND item_guid = %s",
-                client.guid,
-                item_guid_low(item["guid"]),
-                before=saveall,
-                check=lambda rows: (
-                    len(rows) == 1 and rows[0]["bag"] == 0 and 23 <= rows[0]["slot"] <= 38
-                ),
-            )
-            saved_in_bags.add(item["guid"])
+            for event in player.events(("item_unequipped",)):
+                guid = event["item"]
+                if guid not in original_slots or guid in saved_in_bags:
+                    continue
+                await asyncio.to_thread(
+                    eventually,
+                    "characters",
+                    "SELECT bag, slot FROM character_inventory WHERE guid = %s AND item_guid = %s",
+                    client.guid,
+                    item_guid_low(guid),
+                    before=saveall,
+                    check=lambda rows: (
+                        len(rows) == 1 and rows[0]["bag"] == 0 and 23 <= rows[0]["slot"] <= 38
+                    ),
+                )
+                saved_in_bags.add(guid)
 
         def complete():
             if saved_in_bags == original_slots.keys() and all(
@@ -144,7 +144,8 @@ def test_s2_equipment_round_trip(world, settings, tmp_path, eventually, saveall)
             client,
             settings,
             tmp_path / "agent",
-            "Put your starting trousers and shield into bags, then re-equip them.",
+            "Use unequip to put Recruit's Pants and the Worn Wooden Shield into bags, "
+            "then equip both again. Equip can choose their normal slots if you omit slot.",
             verify,
             scenario_skills=("unequip",),
             observe_step=observe,

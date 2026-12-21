@@ -17,6 +17,7 @@ from .quest_skills import (
     combat_target,
     coordinates,
     observed_reference,
+    reference_options,
     visible,
 )
 
@@ -213,7 +214,11 @@ class ScenarioSkills(ProfessionSkills):
         item = carried_item([row for row in ctx.snapshot()["equipment"] if row], ctx.inputs["item"])
         if item is None:
             return SkillResult("needs_replan", "requested item is not equipped")
-        return action_result(await ctx.action("unequip_item", int(item["guid"], 16)), "unequipped")
+        result = await ctx.action("unequip_item", int(item["guid"], 16))
+        if result["result"] == "unequipped" and (slot_name := result.get("slot_name")):
+            name = item.get("name") or f"item {item['entry']}"
+            return SkillResult("done", f"Moved {name} from {slot_name} into bags")
+        return action_result(result, "unequipped")
 
     async def learn_talent(self, ctx):
         return action_result(await ctx.action("learn_talent", ctx.inputs["talent"]), "learned")
@@ -660,6 +665,9 @@ class ScenarioSkills(ProfessionSkills):
             local = self._local_transports(snapshot, transports)[:8]
             targets = [key for row in local for key in (row["name"], row["transport"]) if key]
             inputs["board"] = ("target", list(dict.fromkeys(targets)))
+        if "unequip" in self.skills:
+            items = [item for item in snapshot["equipment"] if item]
+            inputs["unequip"] = ("item", reference_options(items, key="entry"))
         if "bind_home" in self.skills:
             home = snapshot.get("home") or {}
             character = snapshot["character"]
@@ -715,9 +723,15 @@ class ScenarioSkills(ProfessionSkills):
             ][:12]
         if "unequip" in self.skills:
             facts["equipped"] = [
-                {key: row[key] for key in ("entry", "name", "slot")}
+                {key: row[key] for key in ("entry", "name", "slot_name", "guid")}
                 for row in snapshot["equipment"]
                 if row
+            ]
+            events = ("item_unequipped", "item_equipped")
+            fields = ("kind", "item", "entry", "slot_name")
+            facts["equipment_activity"] = [
+                {key: row[key] for key in fields if key in row}
+                for row in self.player.events(events)[-6:]
             ]
         if "learn_talent" in self.skills:
             facts["talent_points"] = snapshot["talent_points"]

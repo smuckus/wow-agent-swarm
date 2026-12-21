@@ -631,10 +631,17 @@ class QuestSkills:
             return SkillResult(
                 "needs_replan", "no unequipped copy of the requested item is carried"
             )
-        return action_result(
-            await ctx.action("equip_item", int(item["guid"], 16), slot),
-            "equipped",
-        )
+        result = await ctx.action("equip_item", int(item["guid"], 16), slot)
+        name = item.get("name") or f"item {item['entry']}"
+        if result["result"] == "equipped" and (slot_name := result.get("slot_name")):
+            return SkillResult("done", f"Equipped {name} in {slot_name}")
+        if slot is not None and result.get("reason") == "item_cant_be_equipped":
+            return SkillResult(
+                "needs_replan",
+                f"The server rejected {name} for {EQUIPMENT_SLOT_NAMES[slot]}. "
+                "Omit slot to let the server choose its normal slot.",
+            )
+        return action_result(result, "equipped")
 
     async def repair(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
