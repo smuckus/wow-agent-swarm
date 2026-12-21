@@ -494,7 +494,9 @@ async def follow_until_settlement(player: PlayerAPI) -> tuple[dict, int]:
     pytest.fail(f"no settlement observed after {travelled:.0f} yards")
 
 
-def test_follow_an_unknown_road_to_a_settlement(world, settings, eventually, query, saveall):
+def test_follow_an_unknown_road_to_a_settlement(
+    world, settings, eventually, query, saveall, *, scored=False
+):
     # Start on a road in Westfall looking along it. The policy receives a
     # player client only. Its destination is whichever innkeeper becomes visible.
     x, y, facing = -9826.80, 887.68, 5.2032
@@ -503,9 +505,10 @@ def test_follow_an_unknown_road_to_a_settlement(world, settings, eventually, que
 
     def prepare(name):
         eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
+        resources = "" if scored else "health = 65535, "
         query(
             "characters",
-            "UPDATE characters SET level = 24, health = 65535, position_x = %s, "
+            f"UPDATE characters SET level = 24, {resources}position_x = %s, "
             "position_y = %s, position_z = %s, orientation = %s WHERE name = %s",
             x,
             y,
@@ -515,7 +518,9 @@ def test_follow_an_unknown_road_to_a_settlement(world, settings, eventually, que
         )
 
     async def scenario(new_client):
-        client = await new_client(class_="warrior", before_login=prepare, gm_speed=4)
+        client = await new_client(
+            class_="warrior", before_login=prepare, gm_speed=None if scored else 4
+        )
         player = PlayerAPI(client)
         assert player.nearby_roads()["available"]
         assert not player.travel_places(name="Goldshire")
@@ -550,4 +555,4 @@ def test_follow_an_unknown_road_to_a_settlement(world, settings, eventually, que
             )
         assert not player.events(("unparsed", "client_error"))
 
-    world(scenario, timeout=360)
+    world(scenario, timeout=1200 if scored else 360)

@@ -65,7 +65,7 @@ async def observed_innkeeper(player: PlayerAPI) -> dict:
 
 
 def test_manual_rules_match_live_consumable_and_hearthstone_behavior(
-    world, query, eventually, saveall, at_innkeeper
+    world, query, eventually, saveall, at_innkeeper, *, scored=False
 ):
     manual = load_manual()
     item_search = manual.search("consumable stack decrement")
@@ -207,27 +207,31 @@ def test_manual_rules_match_live_consumable_and_hearthstone_behavior(
                 before=saveall,
             )
 
-            assert await client.wait_until(
-                lambda: any(item["entry"] == FOOD_ENTRY for item in player.snapshot()["inventory"]),
-                timeout=5.0,
-            )
-            food = next(
-                item for item in player.snapshot()["inventory"] if item["entry"] == FOOD_ENTRY
-            )
-            count_before = food["count"]
-            used_food = await player.use_item(int(food["guid"], 16))
-            assert used_food["result"] in {"started", "launched"}, used_food
-            assert await client.wait_until(
-                lambda: (
-                    next(
-                        item
-                        for item in player.snapshot()["inventory"]
-                        if item["entry"] == FOOD_ENTRY
-                    )["count"]
-                    == count_before - 1
+            count_before = None
+            if not scored:
+                assert await client.wait_until(
+                    lambda: any(
+                        item["entry"] == FOOD_ENTRY for item in player.snapshot()["inventory"]
+                    ),
+                    timeout=5.0,
                 )
-            )
-            assert player.events(("item_changed",))[-1]["count"] == count_before - 1
+                food = next(
+                    item for item in player.snapshot()["inventory"] if item["entry"] == FOOD_ENTRY
+                )
+                count_before = food["count"]
+                used_food = await player.use_item(int(food["guid"], 16))
+                assert used_food["result"] in {"started", "launched"}, used_food
+                assert await client.wait_until(
+                    lambda: (
+                        next(
+                            item
+                            for item in player.snapshot()["inventory"]
+                            if item["entry"] == FOOD_ENTRY
+                        )["count"]
+                        == count_before - 1
+                    )
+                )
+                assert player.events(("item_changed",))[-1]["count"] == count_before - 1
         finally:
             stop_monitor.set()
             await monitor_task
@@ -244,10 +248,14 @@ def test_manual_rules_match_live_consumable_and_hearthstone_behavior(
         assert kinds.count("teleported") >= 1
         assert "unparsed" not in kinds and "client_error" not in kinds
         return {
-            "food_count": count_before - 1,
+            "food_count": None if count_before is None else count_before - 1,
             "cast_seconds": cast_seconds,
             "cooldown_seconds": cooldown_seconds,
         }
 
     summary = world(scenario, timeout=90.0)
-    assert summary == {"food_count": 3, "cast_seconds": 10, "cooldown_seconds": 3600}
+    assert summary == {
+        "food_count": None if scored else 3,
+        "cast_seconds": 10,
+        "cooldown_seconds": 3600,
+    }

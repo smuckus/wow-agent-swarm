@@ -83,14 +83,16 @@ async def exchange_text_mail(
     return mail_id
 
 
-def test_text_mail_is_delivered_read_and_deleted(world, query, gm, eventually, at_mailbox):
+def test_text_mail_is_delivered_read_and_deleted(
+    world, query, gm, eventually, at_mailbox, *, scored=False
+):
     subject = "M2 " + secrets.token_hex(4)
     body = "Hello from the abbey. Héllo! Meet at the mailbox."
 
     async def scenario(new_client):
         # R28: exactly one postage fee, consumed by a sink, and no gifted value.
         sender = await new_client(before_login=at_mailbox(money=30))
-        recipient = await new_client(before_login=at_mailbox())
+        recipient = await new_client(before_login=at_mailbox(money=30 if scored else 0))
         sending_player = PlayerAPI(sender)
         receiving_player = PlayerAPI(recipient)
         mail_id = await exchange_text_mail(
@@ -109,6 +111,32 @@ def test_text_mail_is_delivered_read_and_deleted(world, query, gm, eventually, a
         assert rows[0]["id"] == mail_id and rows[0]["text"] == body
         assert rows[0]["money"] == rows[0]["cod"] == rows[0]["has_items"] == 0
 
+        if scored:
+            reply_body = "I received your letter at the mailbox."
+            reply_id = await exchange_text_mail(
+                receiving_player, sending_player, sender.character.name, subject, reply_body
+            )
+            reply = await asyncio.to_thread(
+                eventually,
+                "characters",
+                "SELECT m.id, t.text FROM mail m JOIN item_text t ON t.id = m.item_text_id "
+                "WHERE m.id = %s AND m.sender_guid = %s AND m.receiver_guid = %s "
+                "AND m.subject = %s",
+                reply_id,
+                recipient.guid,
+                sender.guid,
+                subject,
+            )
+            assert reply == [{"id": reply_id, "text": reply_body}]
+            assert (await sending_player.delete_mail(reply_id))["result"] == "done"
+            await sending_player.mailbox(await observed_mailbox(sending_player))
+            await asyncio.to_thread(
+                eventually,
+                "characters",
+                "SELECT id FROM mail WHERE id = %s",
+                reply_id,
+                check=lambda rows: not rows,
+            )
         assert (await receiving_player.delete_mail(mail_id))["result"] == "done"
         # Mail changes are saved by the session, separately from character saveall.
         await recipient.close()

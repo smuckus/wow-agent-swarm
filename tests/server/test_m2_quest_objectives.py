@@ -115,6 +115,7 @@ def seed_character(
     map_id: int,
     start: tuple[float, float, float],
     rewarded: tuple[int, ...] = (),
+    ordinary_resources: bool = False,
 ) -> int:
     character = eventually(
         "characters",
@@ -126,8 +127,9 @@ def seed_character(
     connection.begin()
     try:
         with connection.cursor() as cursor:
+            resources = "" if ordinary_resources else "health = 65535, power1 = 65535, "
             cursor.execute(
-                "UPDATE characters SET level = %s, health = 65535, power1 = 65535, "
+                f"UPDATE characters SET level = %s, {resources}"
                 "map = %s, position_x = %s, position_y = %s, position_z = %s, "
                 "orientation = 0 WHERE guid = %s",
                 (
@@ -220,7 +222,9 @@ async def saved_quest(query, eventually, saveall, guid: int, quest: int) -> list
     )
 
 
-def test_use_quest_item_near_live_enemy(world, settings, query, eventually, db, saveall):
+def test_use_quest_item_near_live_enemy(
+    world, settings, query, eventually, db, saveall, *, scored=False
+):
     navigator = Navigator(settings.navigation_url or "http://127.0.0.1:8090")
     giver = query(
         "mangos",
@@ -249,7 +253,15 @@ def test_use_quest_item_near_live_enemy(world, settings, query, eventually, db, 
             map_id=0,
             start=giver_floor,
             rewarded=(2927,),
+            ordinary_resources=scored,
         )
+
+    async def travel(new_client, client, **options):
+        if not scored:
+            return await reconnect_at(new_client, client, **options)
+        moved = await PlayerAPI(client).move_to(*options["destination"])
+        assert moved["result"] == "arrived", moved
+        return client
 
     async def scenario(new_client):
         race, class_ = "gnome", "warrior"
@@ -264,7 +276,7 @@ def test_use_quest_item_near_live_enemy(world, settings, query, eventually, db, 
         account, password = client.account, client.password
         character_guid = int(player.snapshot()["character"]["guid"], 16)
 
-        client = await reconnect_at(
+        client = await travel(
             new_client,
             client,
             name=character_name,
@@ -312,7 +324,7 @@ def test_use_quest_item_near_live_enemy(world, settings, query, eventually, db, 
         )
         assert saved_items == [{"item_id": 9284}]
 
-        client = await reconnect_at(
+        client = await travel(
             new_client,
             client,
             name=character_name,
@@ -335,7 +347,7 @@ def test_use_quest_item_near_live_enemy(world, settings, query, eventually, db, 
         assert inventory_count(player, 9284) == 0
         assert not player.events(("unparsed", "client_error"))
 
-    world(scenario, timeout=180.0)
+    world(scenario, timeout=480 if scored else 180.0)
 
 
 def test_use_targeted_quest_item_on_live_creature(world, settings, query, eventually, db, saveall):

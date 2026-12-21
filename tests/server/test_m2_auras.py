@@ -40,7 +40,7 @@ async def cast_when_ready(player, spell, target=None):
 
 
 def test_own_buff_and_hostile_debuffs_are_observed_at_game_speed(
-    world, settings, query, eventually, saveall
+    world, settings, query, eventually, saveall, *, scored=False
 ):
     # Start outside aggro range, including during the viewer attach countdown.
     # Neither the packet interface nor the reaction receives this database row.
@@ -56,9 +56,10 @@ def test_own_buff_and_hostile_debuffs_are_observed_at_game_speed(
 
     def prepare(name):
         eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
+        resources = "" if scored else "health = 65535, power1 = 65535, "
         query(
             "characters",
-            "UPDATE characters SET level = 18, health = 65535, power1 = 65535, "
+            f"UPDATE characters SET level = 18, {resources}"
             "position_x = %s, position_y = %s, position_z = %s WHERE name = %s",
             *floor,
             name,

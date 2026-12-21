@@ -22,7 +22,7 @@ async def talent_points(player: PlayerAPI, available: int) -> dict:
             await asyncio.sleep(0.05)
 
 
-def test_warrior_spends_a_talent_point(world, db, eventually, saveall):
+def test_warrior_spends_a_talent_point(world, db, eventually, saveall, *, scored=False):
     def prepare(name):
         eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
         with db("characters").cursor() as cursor:
@@ -90,6 +90,14 @@ def test_warrior_spends_a_talent_point(world, db, eventually, saveall):
             before=saveall,
         )
         assert player.events(("talent_learned",))[-1]["spell"] == IMPROVED_HEROIC_STRIKE_SPELL
+        if scored:
+            await client.reconnect()
+            assert await talent_points(player, 0) == {
+                "available_points": 0,
+                "spent_points": 1,
+                "total_points": 1,
+            }
+            assert any(spell["id"] == IMPROVED_HEROIC_STRIKE_SPELL for spell in player.spellbook())
         assert not player.events(("unparsed", "client_error"))
 
     world(scenario)

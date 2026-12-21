@@ -1,0 +1,252 @@
+"""Run the frozen Phase 2 matrix against disposable live-server fixtures."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from pathlib import Path
+
+from .support import write_report
+
+
+@dataclass(frozen=True)
+class Scenario:
+    id: str
+    time_budget: int
+    death_budget: int
+    scripted_test: str | None = None
+    planner_test: str | None = None
+    blocker: str | None = None
+    isolated_realm: bool = False
+
+
+def preflight(row: str) -> str:
+    return f"tests/server/test_phase2_preflight.py::test_scored_fixture[{row}]"
+
+
+SCENARIOS = (
+    Scenario(
+        "Q1",
+        450,
+        0,
+        preflight("Q1"),
+        "tests/server/test_m3_quest_baseline.py::test_sarkoth_quest_chain_with_real_model_and_restart",
+    ),
+    Scenario("C1", 420, 1, blocker="combine the two combat legs and instrument peer movement"),
+    Scenario("C2", 300, 0, preflight("C2")),
+    Scenario("Q2", 480, 0, preflight("Q2")),
+    Scenario("T1", 1200, 1, preflight("T1")),
+    Scenario("T2", 600, 0, blocker="join the guard and sign legs on one character at normal speed"),
+    Scenario("T3", 1800, 0, blocker="extract the standalone unseeded round-trip taxi leg"),
+    Scenario("T4", 900, 0, preflight("T4")),
+    Scenario("T5", 1100, 0, preflight("T5")),
+    Scenario("T6", 900, 0, preflight("T6")),
+    Scenario("T7", 420, 0, preflight("T7")),
+    Scenario("T8", 300, 0, preflight("T8")),
+    Scenario("S1", 240, 0, preflight("S1")),
+    Scenario("S2", 180, 0, preflight("S2")),
+    Scenario("S3", 300, 0, preflight("S3")),
+    Scenario("S4", 240, 0, preflight("S4")),
+    Scenario("S5", 180, 0, preflight("S5")),
+    Scenario("S6", 300, 0, preflight("S6"), isolated_realm=True),
+    Scenario("S7", 480, 0, preflight("S7"), isolated_realm=True),
+    Scenario("S8", 900, 0, blocker="replace the boosted gathering fixture and helper buff"),
+    Scenario("P1", 360, 0, blocker="verify rendezvous and pending-planner events in one fixture"),
+)
+
+SUITE_TIME_BUDGET = 12_050
+SUITE_DEATH_BUDGET = 1
+MANIFEST = Path("docs/phase-2-benchmark.md")
+
+
+def revision() -> str:
+    return subprocess.check_output(("git", "rev-parse", "HEAD"), text=True).strip()
+
+
+def manifest_digest() -> str:
+    return hashlib.sha256(MANIFEST.read_bytes()).hexdigest()
+
+
+def _run_test(node: str, directory: Path, env: dict[str, str]) -> tuple[str, str | None]:
+    directory.mkdir()
+    xml = directory / "pytest.xml"
+    command = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-n",
+        "0",
+        "--long-scenarios",
+        "--tb=short",
+        "--junitxml",
+        str(xml),
+        "--basetemp",
+        str(directory / "fixtures"),
+        node,
+    ]
+    with (directory / "pytest.log").open("w") as log:
+        result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, env=env, check=False)
+    if not xml.exists():
+        return "failed", f"pytest exited {result.returncode} without a test report"
+    try:
+        records = list(ET.parse(xml).iter("testcase"))
+    except ET.ParseError:
+        return "failed", "pytest produced an incomplete test report"
+    if len(records) != 1:
+        return "failed", f"expected one test case, got {len(records)}"
+    record = records[0]
+    skipped = record.find("skipped")
+    if skipped is not None:
+        return "blocked", skipped.get("message", "test skipped")
+    if result.returncode or record.find("failure") is not None or record.find("error") is not None:
+        return "failed", "see pytest.log for the comparator, observer or teardown failure"
+    return "passed", None
+
+
+def run_preflight(output: Path, *, isolated_realm: bool) -> dict:
+    report = {
+        "mode": "preflight",
+        "revision": revision(),
+        "manifest_sha256": manifest_digest(),
+        "isolated_realm": isolated_realm,
+        "complete": False,
+        "rows": [],
+    }
+    report_path = output / "preflight.json"
+    write_report(report, report_path)
+    env = {**os.environ, "WOWSWARM_REQUIRE_SERVER": "1", "WOWSWARM_PHASE2_PREFLIGHT": "1"}
+    if isolated_realm:
+        env["WOWSWARM_PHASE2_ISOLATED_REALM"] = "1"
+    for scenario in SCENARIOS:
+        log = None
+        if scenario.scripted_test is None:
+            status, reason = "blocked", scenario.blocker
+        elif scenario.isolated_realm and not isolated_realm:
+            status, reason = "blocked", "requires an isolated evaluation realm"
+        else:
+            directory = output / scenario.id
+            status, reason = _run_test(scenario.scripted_test, directory, env)
+            log = str(directory / "pytest.log")
+        report["rows"].append({"id": scenario.id, "status": status, "reason": reason, "log": log})
+        print(f"{scenario.id} {status}" + (f" — {reason}" if reason else ""), flush=True)
+        write_report(report, report_path)
+    report["complete"] = True
+    write_report(report, report_path)
+    return report
+
+
+def scoring_blockers(report: dict, current_revision: str, digest: str) -> list[str]:
+    blockers = []
+    if (
+        report.get("mode") != "preflight"
+        or report.get("complete") is not True
+        or report.get("revision") != current_revision
+        or report.get("manifest_sha256") != digest
+    ):
+        blockers.append("requires a complete scripted preflight for this revision and manifest")
+    rows = report.get("rows", [])
+    if [row.get("id") for row in rows] != [scenario.id for scenario in SCENARIOS] or any(
+        row.get("status") != "passed" for row in rows
+    ):
+        blockers.append("every scripted preflight row must pass")
+    unimplemented = [scenario.id for scenario in SCENARIOS if scenario.planner_test is None]
+    if unimplemented:
+        blockers.append("missing real-planner adapters for " + ", ".join(unimplemented))
+    return blockers
+
+
+def _score_row(scenario: Scenario, output: Path) -> dict:
+    benchmark = output / "benchmark.json"
+    env = {
+        **os.environ,
+        "WOWSWARM_REQUIRE_SERVER": "1",
+        "WOWSWARM_MODEL_TEMPERATURE": "0",
+        "WOWSWARM_BENCHMARK_REPORT": str(benchmark),
+        "WOWSWARM_SARKOTH_TIME_BUDGET_SECONDS": str(scenario.time_budget),
+        "WOWSWARM_SARKOTH_DEATH_BUDGET": str(scenario.death_budget),
+    }
+    assert scenario.planner_test is not None
+    status, reason = _run_test(scenario.planner_test, output, env)
+    if status != "passed":
+        return {"id": scenario.id, "status": status, "reason": reason}
+    if not benchmark.exists():
+        return {"id": scenario.id, "status": "failed", "reason": "missing server-verified report"}
+    details = json.loads(benchmark.read_text())
+    elapsed = details["elapsed_seconds"]
+    deaths = details["deaths"]
+    passed = (
+        details["completed"] and elapsed <= scenario.time_budget and deaths <= scenario.death_budget
+    )
+    return {
+        "id": scenario.id,
+        "status": "passed" if passed else "failed",
+        "elapsed_seconds": elapsed,
+        "deaths": deaths,
+        "report": str(benchmark),
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("preflight", "score"))
+    parser.add_argument("--output", required=True, type=Path, help="new private result directory")
+    parser.add_argument("--preflight-report", type=Path)
+    parser.add_argument(
+        "--isolated-realm",
+        action="store_true",
+        help="confirm mail and auction counterparties are isolated from persistent accounts",
+    )
+    args = parser.parse_args()
+    if not MANIFEST.is_file():
+        parser.error("run from the repository root")
+    if args.mode == "score":
+        if args.preflight_report is None:
+            parser.error("score requires --preflight-report")
+        report = json.loads(args.preflight_report.read_text())
+        blockers = scoring_blockers(report, revision(), manifest_digest())
+        if blockers:
+            print("\n".join(blockers), file=sys.stderr)
+            return 1
+    output = args.output.resolve()
+    output.mkdir(mode=0o700)
+    if args.mode == "preflight":
+        results = run_preflight(output, isolated_realm=args.isolated_realm)
+        return int(any(row["status"] != "passed" for row in results["rows"]))
+    report = {
+        "mode": "score",
+        "revision": revision(),
+        "manifest_sha256": manifest_digest(),
+        "sweeps": [],
+        "complete": False,
+    }
+    report_path = output / "exit-gate.json"
+    write_report(report, report_path)
+    for number in (1, 2):
+        sweep = output / f"sweep-{number}"
+        sweep.mkdir()
+        current = {"number": number, "rows": [], "passed": False}
+        report["sweeps"].append(current)
+        for scenario in SCENARIOS:
+            current["rows"].append(_score_row(scenario, sweep / scenario.id))
+            write_report(report, report_path)
+        current["elapsed_seconds"] = sum(row.get("elapsed_seconds", 0) for row in current["rows"])
+        current["deaths"] = sum(row.get("deaths", 0) for row in current["rows"])
+        current["passed"] = (
+            all(row["status"] == "passed" for row in current["rows"])
+            and current["elapsed_seconds"] <= SUITE_TIME_BUDGET
+            and current["deaths"] <= SUITE_DEATH_BUDGET
+        )
+        write_report(report, report_path)
+    report["complete"] = True
+    write_report(report, report_path)
+    return int(not all(sweep["passed"] for sweep in report["sweeps"]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

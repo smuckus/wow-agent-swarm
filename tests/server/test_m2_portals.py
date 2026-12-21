@@ -173,7 +173,7 @@ async def walk_into_trigger(
 
 
 def test_stockades_portal_requirement_and_round_trip(
-    world, query, eventually, saveall, portal_setup
+    world, query, eventually, saveall, portal_setup, *, scored=False
 ):
     entrance = portal_setup["entrance"]
     exit_trigger = portal_setup["exit"]
@@ -189,7 +189,7 @@ def test_stockades_portal_requirement_and_round_trip(
         # meaningful traversal rather than the stationary denial check.
         high = await new_client(
             class_="warrior",
-            before_login=lambda name: prepare(name, 20, start),
+            before_login=lambda name: prepare(name, REQUIRED_LEVEL if scored else 20, start),
         )
         high_player = PlayerAPI(high)
         assert high_player.snapshot()["character"]["map_id"] == 0
@@ -342,6 +342,9 @@ def test_stockades_portal_requirement_and_round_trip(
         assert high_exit["outcomes"][-1]["result"] == "traversed"
         assert not high_player.events(("unparsed", "client_error"))
 
+        if scored:
+            return {"entered": entered, "left": left, "portal_events": traversed}
+
         # Under-level character inside the entrance volume: the server must refuse
         # entry with its requirement message and leave the character on map 0.
         low = await new_client(
@@ -386,7 +389,8 @@ def test_stockades_portal_requirement_and_round_trip(
         }
 
     summary = world(scenario, timeout=900.0)
-    assert summary["denied"]["from_map"] == 0
+    if not scored:
+        assert summary["denied"]["from_map"] == 0
     assert summary["entered"]["to_map"] == INSTANCE_MAP
     assert summary["left"]["to_map"] == 0
     assert len(summary["portal_events"]) == 2
