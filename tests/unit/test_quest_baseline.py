@@ -544,6 +544,16 @@ def test_target_becoming_lootable_clears_stall_but_incoming_damage_does_not():
     assert _observations_changed(damaged, defeated, "fight")
 
 
+def test_aura_application_and_removal_clear_stall_but_timer_ticks_do_not():
+    aura = {"spell": 168, "slot": 0, "applications": 1, "remaining_ms": 1800}
+    before = {"character": {"auras": []}, "nearby": []}
+    applied = {**before, "character": {"auras": [aura]}}
+    ticking = {**before, "character": {"auras": [{**aura, "remaining_ms": 1700}]}}
+    assert _observations_changed(before, applied, "cast")
+    assert not _observations_changed(applied, ticking, "wait")
+    assert _observations_changed(ticking, before, "cancel_aura")
+
+
 def test_planner_limits_contextual_actions_to_current_game_state():
     snapshot = {
         "character": {

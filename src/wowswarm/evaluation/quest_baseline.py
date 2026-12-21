@@ -613,6 +613,15 @@ def _observations_changed(
     old_character, character = before["character"], after["character"]
     if any(old_character.get(key) != character.get(key) for key in ("map_id", "in_combat")):
         return True
+    aura_states = [
+        {
+            (aura["spell"], aura.get("slot"), aura.get("applications"))
+            for aura in row.get("auras", ())
+        }
+        for row in (old_character, character)
+    ]
+    if aura_states[0] != aura_states[1]:
+        return True
     if action in {"rest", "cast"} and (character.get("health") or 0) > (
         old_character.get("health") or 0
     ):
