@@ -385,7 +385,8 @@ def test_schedule_transport(route, request, world, settings, tmp_path, eventuall
                 "T4": (
                     "The harbor sign Boat to Auberdine marks the pier for Serenity's Shore. "
                     "Use wait_for_transport with the ship's name when it is out of view. "
-                    "After disembarking in Auberdine, you are still on the end of the pier. "
+                    "The Long Wash in Darkshore is the end of Auberdine's pier where you "
+                    "disembark. "
                     "Scout NE along the pier first. Continue east along the pier to shore, "
                     "then follow the shoreline ESE toward Innkeeper Shaussiy."
                 ),

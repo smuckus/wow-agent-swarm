@@ -447,7 +447,11 @@ class ScenarioSkills(ProfessionSkills):
             moved = await ctx.action("move_to", *pier, pathfind=False)
             if moved["result"] != "arrived":
                 return action_result(moved, "arrived")
-        return SkillResult("done", f"Disembarked from {result.get('name') or 'the transport'}")
+        place = result.get("location") or {}
+        dock = place.get("subzone") or place.get("zone")
+        name = result.get("name") or "the transport"
+        arrival = f" at {dock}" if dock else ""
+        return SkillResult("done", f"Disembarked from {name}{arrival}")
 
     async def observe_transports(self, ctx):
         rows = await ctx.action("transports")
@@ -812,7 +816,9 @@ class ScenarioSkills(ProfessionSkills):
             events = (
                 "transport_boarded", "transport_map_changed", "transport_stopped", "transport_left",
             )
-            fields = ("kind", "name", "entry", "map_id", "from_map", "to_map", "node_index")
+            fields = (
+                "kind", "name", "entry", "map_id", "from_map", "to_map", "node_index", "location"
+            )
             facts["transport_activity"] = [
                 {key: row[key] for key in fields if key in row}
                 for row in self.player.events(events)[-6:]

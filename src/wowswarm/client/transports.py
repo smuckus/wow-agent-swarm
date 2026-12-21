@@ -1421,6 +1421,8 @@ class TransportMixin:
                 "map_id": self.map_id,
                 "position": self.position.rounded(),
             }
+            if location := self.current_location():
+                result["location"] = location
             self.journal.record(
                 "transport_left", **{k: v for k, v in result.items() if k != "result"}
             )
