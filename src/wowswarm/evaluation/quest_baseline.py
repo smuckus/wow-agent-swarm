@@ -919,6 +919,7 @@ class QuestBaseline:
         self.death_budget = death_budget
         self.required_rewards = required_rewards
         self.completion_check = completion_check
+        self.requires_evidence = required_rewards is not None or completion_check is not None
         self.telemetry = telemetry or AgentTelemetry()
         self.state_dir = Path(state_dir).resolve()
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -984,7 +985,9 @@ class QuestBaseline:
             inspection_sources["trainers"] = self.scenario_skills.trainer_inspection
         self.inspection_sections = (*INSPECTABLE_SECTIONS, *inspection_sources)
         self.response_schema = _planner_response_schema(
-            specs=self.skill_specs, inspection_sections=self.inspection_sections
+            {"finish"} if self.requires_evidence else set(),
+            specs=self.skill_specs,
+            inspection_sections=self.inspection_sections,
         )
         quest_skills = self.professions or QuestSkills(self.sightings)
         instructions = (
@@ -993,6 +996,10 @@ class QuestBaseline:
             else INSTRUCTIONS
         )
         instructions += "\n" + REACTION_INSTRUCTIONS
+        instructions += (
+            "\nWhen finish is unavailable, the run ends automatically once the required "
+            "evidence is observed. Continue taking useful gameplay actions until then."
+        )
         if self.scenario_skills:
             instructions += (
                 "\nUse the additional skill signatures and current observations for the goal. "
@@ -1478,7 +1485,8 @@ class QuestBaseline:
                         {"inspect_state"}
                         if inspection_blocked or len(state_queries) >= 2
                         else set()
-                    ),
+                    )
+                    | ({"finish"} if self.requires_evidence else set()),
                     observed_inputs,
                     specs=self.skill_specs,
                     inspection_sections=self.inspection_sections,
@@ -1564,16 +1572,20 @@ class QuestBaseline:
                     continue
                 self.described_skill = None
                 if plan.kind == "finish":
-                    if self.required_rewards is not None:
+                    if self.requires_evidence:
                         if self._finish_if_satisfied():
                             self.telemetry.record_action_result(
                                 reply.call_id, "done", "Goal verified"
                             )
                             return
-                        feedback = (
-                            f"Goal remains open: {len(self.rewards)} of {self.required_rewards} "
-                            "quest rewards confirmed. Choose a gameplay action."
-                        )
+                        if self.required_rewards is not None:
+                            feedback = (
+                                f"Goal remains open: {len(self.rewards)} of "
+                                f"{self.required_rewards} quest rewards confirmed. "
+                                "Choose a gameplay action."
+                            )
+                        else:
+                            feedback = "Completion evidence is missing. Choose a gameplay action."
                         self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                         self._audit("invalid_action", reason=feedback, response=reply.content)
                         continue

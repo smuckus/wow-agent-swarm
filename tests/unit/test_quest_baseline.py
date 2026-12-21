@@ -502,6 +502,68 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))
 
 
+def test_planner_cannot_finish_before_the_completion_check(tmp_path):
+    async def scenario():
+        journal = Journal()
+        read = False
+
+        async def sync():
+            pass
+
+        async def quest_info(quest):
+            nonlocal read
+            assert quest == 790
+            read = True
+            return {"result": "read"}
+
+        client = SimpleNamespace(
+            journal=journal,
+            closed=asyncio.Event(),
+            conn=object(),
+            me=object(),
+            sync=sync,
+            quest_info=quest_info,
+        )
+        player = PlayerAPI(client)
+        player.snapshot = lambda **_: {
+            "character": {"guid": "agent", "alive": True, "map_id": 0, "position": None},
+            "journal_id": journal.id,
+            "event_sequence": journal.sequence,
+            "state_version": journal.state_version,
+            "quest_log": {},
+            "quests": {790: {"title": "Sarkoth"}},
+            "dialog": None,
+            "nearby": [],
+            "spellbook": [],
+            "inventory": [],
+        }
+        replies = iter([{"action": "finish"}, {"action": "read", "quest": 790}])
+
+        class Backend:
+            async def complete(self, messages, **_options):
+                assert "finish" not in {
+                    row["properties"]["action"]["const"]
+                    for row in baseline.response_schema["anyOf"]
+                }
+                return ModelReply(json.dumps(next(replies)))
+
+        baseline = QuestBaseline(
+            player,
+            Backend(),
+            lambda messages: 1,
+            tmp_path,
+            "Read the known quest.",
+            completion_check=lambda: "quest was read" if read else None,
+        )
+        await baseline.run(max_decisions=3)
+        assert read
+        assert baseline.report()["invalid_actions"] == 1
+        assert baseline.report()["completed"] is True
+        assert baseline.report()["finish_reason"] == "quest was read"
+
+    asyncio.run(scenario())
+
+
 def test_trial_metrics_survive_a_process_restart(tmp_path):
     first = TrialTracker(tmp_path)
     assert first.begin() == 1
