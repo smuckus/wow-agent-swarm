@@ -77,7 +77,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "5"
+BUILTIN_SKILL_REVISION = "6"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -347,8 +347,11 @@ professions, carried items, and the remaining reagents of each known recipe.
 Use current carried counts even if the goal still names an item to acquire.
 Learning a profession once completes its training requirement unless the goal
 asks for a higher rank. Choose trainers and vendors from the observed options.
-An empty trainer list means there is no new training to pursue nearby. If a
-needed vendor is out of sight, explore in the direction given by the goal.
+An empty trainer list means there is no new training to pursue nearby.
+Inspect unknown shops with open_vendor. Observed vendor catalogues show what
+each checked shop offered. Buy from the open shop with the item ID, or name a
+visible vendor when buying a known item from its catalogue. If a needed vendor
+is out of sight, explore in the direction given by the goal.
 Use the observed profession skill
 ID for tracking, a visible tracked node for gathering, and the recipe ID for crafting.
 Active tracking can show an empty list when no nodes are in view. Explore new
@@ -1308,7 +1311,9 @@ class QuestBaseline:
                 observed_inputs = _observed_skill_inputs(snapshot, self.sightings)
                 if self.professions:
                     observed_inputs.update(self.professions.observed_inputs(snapshot))
-                    exhausted = self.professions.exhausted_local_trainer_targets(snapshot)
+                    exhausted = self.professions.exhausted_local_trainer_targets(
+                        snapshot
+                    ) | self.professions.checked_vendor_targets(snapshot)
                     if exhausted:
                         for skill in ("goto", "travel"):
                             key, names = observed_inputs[skill]

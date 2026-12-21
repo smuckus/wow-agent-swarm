@@ -655,3 +655,81 @@ def test_trainer_rejection_remains_visible_after_reopening_until_training_state_
         assert skills.observed_inputs(snapshot)["train"] == ("offer", [11, 12])
 
     asyncio.run(scenario())
+
+
+def test_vendor_catalogues_are_remembered_and_reopened_only_for_new_options():
+    async def scenario():
+        skills = ProfessionSkills({})
+        vendors = {"0xA": "First vendor", "0xB": "Second vendor"}
+        snapshot = {
+            "character": {"money": 20},
+            "nearby": [
+                {"guid": guid, "distance": 3, "is_vendor": True, "alive": True, "name": name}
+                for guid, name in vendors.items()
+            ],
+            "professions": [],
+            "tracked_resources": {"herbs": False, "minerals": False},
+            "tracked_nodes": [],
+            "recipes": [],
+            "inventory": [],
+        }
+        visits = []
+
+        async def action(name, vendor, *args):
+            visits.append((name, vendor, args))
+            if name == "list_vendor_stock":
+                stock = (
+                    [(3371, "Empty Vial", 20), (117, "Jerky", 50)]
+                    if vendor == 10
+                    else [(159, "Spring Water", 10)]
+                )
+                return {
+                    "result": "opened",
+                    "items": [
+                        {
+                            "entry": entry,
+                            "name": item,
+                            "price": price,
+                            "bundle_size": 1,
+                            "available": None,
+                        }
+                        for entry, item, price in stock
+                    ],
+                }
+            assert args == (3371,)
+            snapshot["character"]["money"] -= 20
+            return {"result": "bought", "available": 0}
+
+        ctx = SimpleNamespace(snapshot=lambda **_: snapshot, action=action, inputs={})
+        for name in vendors.values():
+            ctx.inputs = {"target": name}
+            assert (await skills.open_vendor(ctx)).status == "done"
+
+        assert skills.observed_inputs(snapshot)["open_vendor"] == ("target", [])
+        assert skills.observed_inputs(snapshot)["buy"] == ("item", [159, 3371])
+        observations = skills.observations(snapshot)["observed_vendor_catalogues"]
+        assert [row["vendor"] for row in observations] == list(vendors.values())
+        assert [row["stock_count"] for row in observations] == [2, 1]
+        for name in vendors.values():
+            ctx.inputs = {"target": name}
+            assert (await skills.open_vendor(ctx)).status == "needs_replan"
+            assert (await skills.goto(ctx)).status == "needs_replan"
+            assert (await skills.search(ctx)).status == "needs_replan"
+        assert visits == [("list_vendor_stock", 10, ()), ("list_vendor_stock", 11, ())]
+
+        ctx.inputs = {"item": 3371, "vendor": "First vendor"}
+        assert (await skills.buy(ctx)).status == "done"
+        assert visits[-2:] == [("list_vendor_stock", 10, ()), ("buy_item", 10, (3371,))]
+        assert (await skills.buy(ctx)).status == "needs_replan"
+        assert skills.observed_inputs(snapshot)["buy"] == ("item", [])
+        assert skills.vendors["0xA"]["items"][0]["available"] == 0
+
+        snapshot["character"]["money"] = 50
+        assert skills.observed_inputs(snapshot)["open_vendor"] == ("target", ["First vendor"])
+        ctx.inputs = {"target": "First vendor"}
+        assert (await skills.open_vendor(ctx)).status == "done"
+
+        snapshot["recipes"] = [{"missing_reagents": [{"item": 159}], "can_craft": False}]
+        assert skills.observed_inputs(snapshot)["open_vendor"] == ("target", ["Second vendor"])
+
+    asyncio.run(scenario())

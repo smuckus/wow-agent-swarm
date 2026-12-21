@@ -31,8 +31,8 @@ PROFESSION_SKILLS = {
         "tags": ("vendor", "inventory"),
     },
     "buy": {
-        "description": "Buy one bundle of an item from the open vendor by observed item ID.",
-        "input_schema": {"item": ID},
+        "description": "Buy one bundle from the open vendor or a visible vendor with known stock.",
+        "input_schema": {"item": ID, "vendor": {**TARGET, "required": False}},
         "expected_effects": ("the selected item enters inventory",),
         "tags": ("vendor", "inventory"),
     },
@@ -84,6 +84,7 @@ class ProfessionSkills(QuestSkills):
         self.trainers = {}
         self._rejected_training = {}
         self.vendor = None
+        self.vendors = {}
 
     @staticmethod
     def _training_state(snapshot):
@@ -127,6 +128,8 @@ class ProfessionSkills(QuestSkills):
         }
 
     async def goto(self, ctx):
+        if ctx.inputs["target"].casefold() in self.checked_vendor_targets(ctx.snapshot()):
+            return SkillResult("needs_replan", "vendor was checked and has no new shopping options")
         if ctx.inputs["target"].casefold() in self.exhausted_local_trainer_targets(
             ctx.snapshot(radius=RADIUS)
         ):
@@ -134,6 +137,8 @@ class ProfessionSkills(QuestSkills):
         return await super().goto(ctx)
 
     async def search(self, ctx):
+        if ctx.inputs["target"].casefold() in self.checked_vendor_targets(ctx.snapshot()):
+            return SkillResult("needs_replan", "vendor was checked and has no new shopping options")
         if ctx.inputs["target"].casefold() in self.exhausted_local_trainer_targets(
             ctx.snapshot(radius=RADIUS)
         ):
@@ -187,13 +192,47 @@ class ProfessionSkills(QuestSkills):
             self._rejected_training[self.trainer["guid"], offer] = self._training_state(snapshot)
         return action_result(result, "trained")
 
-    async def open_vendor(self, ctx):
-        unit = self._npc(ctx, "is_vendor")
-        if unit is None:
-            return SkillResult("needs_replan", "requested vendor is not visible")
-        moved = await self._approach(ctx, unit)
-        if moved.status != "done":
-            return moved
+    @staticmethod
+    def _affordable_stock(vendor, snapshot):
+        money = (snapshot.get("character") or {}).get("money", 0)
+        return {
+            row["entry"]
+            for row in vendor["items"]
+            if row["price"] <= money and row["available"] != 0
+        }
+
+    @staticmethod
+    def _needed_reagents(snapshot):
+        return {
+            row["item"]
+            for recipe in snapshot["recipes"]
+            for row in recipe.get("missing_reagents", ())
+        }
+
+    def _vendor_opportunities(self, vendor, snapshot):
+        affordable = self._affordable_stock(vendor, snapshot)
+        return affordable, affordable & self._needed_reagents(snapshot)
+
+    def _vendor_has_new_stock_options(self, guid, snapshot):
+        vendor = self.vendors.get(guid)
+        if vendor is None:
+            return True
+        affordable, needed = self._vendor_opportunities(vendor, snapshot)
+        known_affordable, known_needed = vendor["checked_options"]
+        return bool(affordable - known_affordable or needed - known_needed)
+
+    def checked_vendor_targets(self, snapshot):
+        """Recognize checked shops that offer no new way to get a missing reagent."""
+        return {
+            value.casefold()
+            for guid, vendor in self.vendors.items()
+            if not self._vendor_has_new_stock_options(guid, snapshot)
+            and not self._vendor_opportunities(vendor, snapshot)[1]
+            for value in (guid, vendor["target"])
+            if value
+        }
+
+    async def _read_vendor(self, ctx, unit):
         result = await ctx.action("list_vendor_stock", int(unit["guid"], 16))
         self.vendor = None
         if result["result"] == "opened":
@@ -201,24 +240,63 @@ class ProfessionSkills(QuestSkills):
                 "target": unit["name"],
                 "guid": unit["guid"],
                 "items": [
-                    {key: row[key] for key in ("entry", "name", "price", "bundle_size")}
+                    {
+                        key: row[key]
+                        for key in ("entry", "name", "price", "bundle_size", "available")
+                    }
                     for row in result["items"]
                 ],
             }
-        return action_result(result, "opened")
+            self.vendor["checked_options"] = self._vendor_opportunities(self.vendor, ctx.snapshot())
+            self.vendors[unit["guid"]] = self.vendor
+        return result
+
+    async def open_vendor(self, ctx):
+        unit = self._npc(ctx, "is_vendor")
+        if unit is None:
+            return SkillResult("needs_replan", "requested vendor is not visible")
+        if not self._vendor_has_new_stock_options(unit["guid"], ctx.snapshot()):
+            return SkillResult(
+                "needs_replan", "vendor stock was already checked with the same shopping options"
+            )
+        moved = await self._approach(ctx, unit)
+        if moved.status != "done":
+            return moved
+        return action_result(await self._read_vendor(ctx, unit), "opened")
 
     async def buy(self, ctx):
-        if not self.vendor:
-            return SkillResult("needs_replan", "open a vendor first")
-        result = await ctx.action("buy_item", int(self.vendor["guid"], 16), ctx.inputs["item"])
+        item = ctx.inputs["item"]
+        vendor = self.vendor
+        if target := ctx.inputs.get("vendor"):
+            unit = self._npc(ctx, "is_vendor", target)
+            vendor = self.vendors.get(unit["guid"]) if unit else None
+            if not vendor or item not in self._affordable_stock(vendor, ctx.snapshot()):
+                return SkillResult(
+                    "needs_replan", "item is not affordable in the vendor's known stock"
+                )
+            moved = await self._approach(ctx, unit)
+            if moved.status != "done":
+                return moved
+            if vendor is not self.vendor:
+                opened = await self._read_vendor(ctx, unit)
+                if opened["result"] != "opened":
+                    return action_result(opened, "opened")
+                vendor = self.vendor
+        if not vendor or item not in self._affordable_stock(vendor, ctx.snapshot()):
+            return SkillResult("needs_replan", "item is not affordable in the open vendor's stock")
+        result = await ctx.action("buy_item", int(vendor["guid"], 16), item)
+        if result["result"] == "bought":
+            next(row for row in vendor["items"] if row["entry"] == item)["available"] = result[
+                "available"
+            ]
         return action_result(result, "bought")
 
     @staticmethod
-    def _npc(ctx, flag):
+    def _npc(ctx, flag, target=None):
         return next(
             (
                 unit
-                for unit in matches(ctx.snapshot(radius=RADIUS), ctx.inputs["target"])
+                for unit in matches(ctx.snapshot(radius=RADIUS), target or ctx.inputs["target"])
                 if unit.get(flag) and unit.get("alive")
             ),
             None,
@@ -311,7 +389,7 @@ class ProfessionSkills(QuestSkills):
     def observed_inputs(self, snapshot):
         nearby = {unit["guid"] for unit in snapshot["nearby"] if unit["distance"] <= 6}
         trainer = self.trainer if self.trainer and self.trainer["guid"] in nearby else None
-        vendor = self.vendor if self.vendor and self.vendor["guid"] in nearby else None
+        visible_vendors = {unit["guid"] for unit in snapshot["nearby"] if unit.get("is_vendor")}
         return {
             "open_trainer": (
                 "target",
@@ -326,7 +404,18 @@ class ProfessionSkills(QuestSkills):
                     )
                 )[:12],
             ),
-            "open_vendor": ("target", self._nearby_names(snapshot, "is_vendor", vendor)),
+            "open_vendor": (
+                "target",
+                list(
+                    dict.fromkeys(
+                        unit["name"]
+                        for unit in snapshot["nearby"]
+                        if unit.get("is_vendor")
+                        and unit.get("name")
+                        and self._vendor_has_new_stock_options(unit["guid"], snapshot)
+                    )
+                )[:12],
+            ),
             "train": (
                 "offer",
                 [
@@ -337,7 +426,17 @@ class ProfessionSkills(QuestSkills):
                 if trainer
                 else [],
             ),
-            "buy": ("item", [row["entry"] for row in vendor["items"]] if vendor else []),
+            "buy": (
+                "item",
+                sorted(
+                    {
+                        item
+                        for guid, vendor in self.vendors.items()
+                        if guid in visible_vendors
+                        for item in self._affordable_stock(vendor, snapshot)
+                    }
+                ),
+            ),
             "follow_road": ("heading", self._road_headings(snapshot)),
             "track": (
                 "skill_id",
@@ -426,16 +525,16 @@ class ProfessionSkills(QuestSkills):
             }
             if self.trainer and inputs["train"][1]
             else None,
-            "open_vendor_stock": self.vendor,
+            "open_vendor": self.vendor["target"] if self.vendor else None,
+            "observed_vendor_catalogues": [
+                {
+                    "vendor": vendor["target"],
+                    "stock_count": len(vendor["items"]),
+                    "stock_preview": sorted(
+                        vendor["items"], key=lambda row: row["entry"] not in recipe_items
+                    )[:8],
+                    "affordable_items": sorted(self._affordable_stock(vendor, snapshot)),
+                }
+                for vendor in list(self.vendors.values())[-6:]
+            ],
         }
-
-    @staticmethod
-    def _nearby_names(snapshot, flag, opened):
-        opened_guid = opened["guid"] if opened else None
-        return list(
-            dict.fromkeys(
-                unit["name"]
-                for unit in snapshot["nearby"]
-                if unit.get(flag) and unit.get("name") and unit["guid"] != opened_guid
-            )
-        )[:12]
