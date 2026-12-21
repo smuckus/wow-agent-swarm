@@ -207,6 +207,10 @@ def test_s7_auction(world, settings, tmp_path, at_auctioneer, eventually, saveal
                 f"{STARTING_BID}-copper opening price. Once the bid is confirmed, buy out the "
                 "listing at its listed buyout price and collect the sword from your mailbox.",
                 verify,
+                goal_hint=(
+                    f"{seller_name} is the player who listed the sword. Auctioneer Jaxon is "
+                    "the NPC who takes bids at the Stormwind auction house."
+                ),
                 scenario_skills=(
                     "find_auction", "bid", "buyout", "open_mail", "collect_attachment"
                 ),

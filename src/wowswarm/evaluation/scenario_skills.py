@@ -83,7 +83,7 @@ SCENARIO_SKILLS = {
     "delete_letter": _spec("Delete a read letter from the inbox.", mail=ID),
     "collect_attachment": _spec("Collect the item attachment of an observed letter.", mail=ID),
     "find_auction": _spec(
-        "Search a visible auctioneer using the item's name. Seller is matched separately.",
+        "Search at a visible auctioneer by NPC name and item name. The seller is a player.",
         target=TARGET,
         name=TARGET,
     ),
@@ -436,23 +436,31 @@ class ScenarioSkills(ProfessionSkills):
         if result["result"] == "bid_placed":
             auction["current_bid"] = result["price"]
             auction["highest_bidder"] = ctx.snapshot()["character"]["guid"]
-            auction["next_bid"] = price + max(1, price // 20)
+            auction.pop("next_bid", None)
             return SkillResult("done", f"Bid {price} copper on {auction['name']}")
+        if result.get("reason") == "not_enough_money" and "minimum_balance" in result:
+            return SkillResult(
+                "needs_replan",
+                f"Offer requires {result['minimum_balance']} copper on hand. "
+                f"You have {result['money']} copper.",
+            )
         return action_result(result, "bid_placed")
 
     @staticmethod
-    def _visible_flightmasters(snapshot):
+    def _visible_service(snapshot, flag):
         return [
-            unit for unit in snapshot["nearby"] if unit.get("is_flightmaster") and unit.get("name")
+            unit for unit in snapshot.get("nearby", ()) if unit.get(flag) and unit.get("name")
         ]
 
     def observed_inputs(self, snapshot):
         inputs = {}
-        if "open_flight_map" in self.skills:
-            inputs["open_flight_map"] = (
-                "target",
-                list(dict.fromkeys(unit["name"] for unit in self._visible_flightmasters(snapshot))),
-            )
+        for action, flag in (
+            ("open_flight_map", "is_flightmaster"),
+            ("find_auction", "is_auctioneer"),
+        ):
+            if action in self.skills:
+                units = self._visible_service(snapshot, flag)
+                inputs[action] = ("target", list(dict.fromkeys(unit["name"] for unit in units)))
         if "fly" in self.skills:
             flight = snapshot.get("flight") or {}
             destinations = flight.get("destinations", ())
@@ -513,7 +521,7 @@ class ScenarioSkills(ProfessionSkills):
         if "open_flight_map" in self.skills:
             facts["visible_flightmasters"] = [
                 {"name": unit["name"], "distance": unit["distance"]}
-                for unit in self._visible_flightmasters(snapshot)
+                for unit in self._visible_service(snapshot, "is_flightmaster")
             ][:8]
             facts["flight_map"] = snapshot.get("flight")
             facts["confirmed_flights"] = [
@@ -550,6 +558,10 @@ class ScenarioSkills(ProfessionSkills):
             facts["mail_inbox"] = self.inbox[:8]
             facts["read_letter"] = self.letter
         if "find_auction" in self.skills:
+            facts["visible_auctioneers"] = [
+                {"name": unit["name"], "distance": unit["distance"]}
+                for unit in self._visible_service(snapshot, "is_auctioneer")
+            ][:8]
             facts["auctions"] = self.auctions[:8]
             facts["confirmed_auction_activity"] = [
                 {key: row[key] for key in ("kind", "auction_id", "price", "money_spent")}

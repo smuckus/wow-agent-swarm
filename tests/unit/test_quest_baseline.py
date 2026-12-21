@@ -108,6 +108,9 @@ def test_auction_search_uses_item_text_and_an_observed_counterpart():
             action=action,
         )
         skills = ScenarioSkills({}, None, ("find_auction",), ("Seller", "0x0B"))
+        assert skills.observed_inputs(ctx.snapshot()) == {
+            "find_auction": ("target", ["Auctioneer"]),
+        }
         assert (await skills.find_auction(ctx)).status == "done"
         assert calls == [("open_auction", (10,)), ("list_auctions", (10, "Worn Shortsword"))]
         assert skills.auctions == [listing]
