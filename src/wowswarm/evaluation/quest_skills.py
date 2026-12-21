@@ -232,6 +232,8 @@ class QuestSkills:
         guid = unit["guid"]
         alive = unit.get("alive")
         label = unit.get("name") or guid
+        if unit.get("type") == "gameobject":
+            label = f"the world object named {label}"
         for _ in range(3):
             if unit["distance"] <= distance:
                 return SkillResult("done", f"within {distance:g} yards of {label}")

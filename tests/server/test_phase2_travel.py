@@ -201,8 +201,10 @@ def test_t2_guard_and_sign(world, settings, tmp_path, travel_graph_setup, eventu
             "Stormwind, learn one direction pin of any kind from a city guard.",
             verify,
             goal_hint=(
-                "A guard pin in learned_directions is the receipt. Continue toward the "
-                "Westfall sign on the road southeast from Stormwind to Goldshire."
+                "A guard pin in learned_directions is the receipt. Travel out through the "
+                "Stormwind gate toward Goldshire in Elwynn Forest. A sign labeled Goldshire "
+                "inside Stormwind points toward the town. Once in Goldshire, approach the "
+                "world object named Westfall to observe its direction."
             ),
             scenario_skills=("gossip", "read_object", "follow_road"),
             observe_step=observe,
