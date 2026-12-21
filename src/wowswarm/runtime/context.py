@@ -21,6 +21,60 @@ PLANNER_INSTRUCTIONS = (
     "Return a JSON object with your decision and reason."
 )
 
+INSPECTABLE_SECTIONS = (
+    "character",
+    "nearby",
+    "inventory",
+    "equipment",
+    "spellbook",
+    "quests",
+    "quest_log",
+    "dialog",
+    "professions",
+    "recipes",
+    "tracked_nodes",
+    "roads",
+    "travel",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class StateInspection:
+    section: str
+    match: str = ""
+    offset: int = 0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.section, str) or not self.section:
+            raise ValueError("inspect_state requires a section")
+        if not isinstance(self.match, str) or len(self.match) > 80:
+            raise ValueError("inspect_state match must be a string of at most 80 characters")
+        if type(self.offset) is not int or self.offset < 0:
+            raise ValueError("inspect_state offset must be a nonnegative integer")
+        object.__setattr__(self, "match", self.match.strip().casefold())
+
+    def rows(self, source: Any) -> list[dict]:
+        if isinstance(source, Mapping):
+            source = [
+                {"key": key, **value}
+                if isinstance(value, Mapping)
+                else {"key": key, "value": value}
+                for key, value in source.items()
+            ]
+        rows = [row for row in source or () if isinstance(row, Mapping)]
+        if not self.match:
+            return rows
+        return [
+            row
+            for row in rows
+            if any(
+                self.match in value.casefold()
+                if isinstance(value, str)
+                else str(value) == self.match
+                for value in _references(row)
+            )
+        ]
+
 
 class PlannerContextError(ValueError):
     """The required context cannot be sent within the configured constraints."""
@@ -119,6 +173,8 @@ class PlannerContext:
         skills: SkillLibrary | None = None,
         skill_limit: int = 12,
         skill_query: str | None = None,
+        inspection: Callable[[], StateInspection | None] | None = None,
+        inspection_sources: Mapping[str, Callable[[dict], Any]] | None = None,
     ) -> None:
         if type(skill_limit) is not int or skill_limit < 1:
             raise ValueError("skill_limit must be a positive integer")
@@ -132,6 +188,8 @@ class PlannerContext:
         self._skills = skills
         self._skill_limit = skill_limit
         self._skill_query = skill_query
+        self._inspection = inspection
+        self._inspection_sources = inspection_sources or {}
 
     async def __call__(self, wakeup: PlannerWakeup) -> PlannerPrompt:
         state = await asyncio.to_thread(self._plans.load)
@@ -160,21 +218,29 @@ class PlannerContext:
             key=lambda cause: (cause["kind"].startswith("observation:"), not cause.get("event"))
         )
         extra = self._supplement(snapshot) if self._supplement is not None else {}
+        query = self._inspection() if self._inspection is not None else None
+        inspected = []
+        if query is not None:
+            source = self._inspection_sources.get(query.section)
+            if source is not None:
+                inspected = query.rows(source(snapshot))
+            elif query.section in INSPECTABLE_SECTIONS:
+                inspected = query.rows(snapshot.get(query.section))
         skill_cards: list[SkillCard] = []
         if self._skills is not None:
-            query = (
+            skill_query = (
                 self._skill_query
                 if self._skill_query is not None
                 else (state.plan.goal if state is not None else "")
             )
             skill_cards = await asyncio.to_thread(
                 self._skills.find_skills,
-                query,
+                skill_query,
                 limit=self._skill_limit,
                 include_unmatched=True,
             )
         return await asyncio.to_thread(
-            self._assemble, state, snapshot, wakeup, evidence, extra, skill_cards
+            self._assemble, state, snapshot, wakeup, evidence, extra, skill_cards, query, inspected
         )
 
     def _assemble(
@@ -185,6 +251,8 @@ class PlannerContext:
         evidence: list[dict],
         extra: Mapping[str, Any],
         skill_cards: list[SkillCard],
+        query: StateInspection | None,
+        inspected: list[dict],
     ) -> PlannerPrompt:
         step = state.current_step if state is not None else None
         public_inputs = _public_inputs(step.inputs) if step is not None else {}
@@ -262,6 +330,29 @@ class PlannerContext:
             if not keep():
                 triggers["causes"].pop()
                 triggers["omitted_causes"] += 1
+
+        if query is not None:
+            result = {
+                "section": query.section,
+                "match": query.match,
+                "offset": query.offset,
+                "matches": len(inspected),
+                "rows": [],
+            }
+            context["inspection_result"] = result
+            if keep():
+                for row in inspected[query.offset : query.offset + 6]:
+                    result["rows"].append(_brief(row, text=200, depth=4))
+                    if not keep():
+                        result["rows"].pop()
+                        break
+                next_offset = query.offset + len(result["rows"])
+                if query.offset < next_offset < len(inspected):
+                    result["next_offset"] = next_offset
+                    if not keep():
+                        del result["next_offset"]
+            else:
+                del context["inspection_result"]
 
         if step is not None:
             for key, value in (

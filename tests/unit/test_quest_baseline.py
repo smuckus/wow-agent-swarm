@@ -21,6 +21,7 @@ from wowswarm.evaluation.quest_skills import QuestSkills
 from wowswarm.inference import ModelReply
 from wowswarm.player import PlayerAPI
 from wowswarm.runtime import AgentTelemetry, SkillRef, SkillResult
+from wowswarm.runtime.context import StateInspection
 
 
 def test_decision_uses_skill_refs_and_accepts_legacy_action_shape():
@@ -210,11 +211,19 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
             "dialog": None,
             "nearby": [],
             "spellbook": [],
+            "inventory": [
+                *({"name": f"Common Item {index}", "entry": index} for index in range(1, 20)),
+                {"name": "Hidden Relic", "entry": 500, "count": 2},
+            ],
         }
 
         read = {"name": "read", "revision": revision}
         replies = iter(
             (
+                {"action": "inspect_state", "section": "inventory", "match": "Hidden Relic"},
+                {"action": "inspect_state", "section": "inventory", "match": "hidden relic"},
+                {"action": "inspect_state", "section": "inventory", "match": "no such item"},
+                {"action": "inspect_state", "section": "character"},
                 {"action": "describe_skill", "skill": read},
                 {"action": "describe_skill", "skill": "read"},
                 {"skill": {**read, "revision": "missing"}, "inputs": {"quest": 790}},
@@ -237,9 +246,22 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
             return sum(len(message["content"]) for message in messages) // 4
 
         baseline = QuestBaseline(player, Backend(), count_tokens, tmp_path, "Read a quest")
-        await baseline.run(max_decisions=12)
+        await baseline.run(max_decisions=16)
 
         assert quest_reads == [790, 790, 790]
+        first, relic, duplicate, no_match, exhausted, *remaining = contexts
+        assert "Hidden Relic" not in json.dumps(first)
+        assert relic["inspection_result"]["rows"] == [
+            {"name": "Hidden Relic", "entry": 500, "count": 2}
+        ]
+        assert "inspection_result" not in duplicate
+        assert "Repeated or exhausted" in duplicate["wakeup"]["causes"][0]["reason"]
+        assert no_match["inspection_result"]["matches"] == 0
+        assert no_match["inspection_result"]["rows"] == []
+        assert "Repeated or exhausted" in exhausted["wakeup"]["causes"][0]["reason"]
+        assert all("inspection_result" not in context for context in remaining)
+        assert baseline.report()["invalid_actions"] == 7
+        contexts = [exhausted, *remaining]
         cards = {card["name"]: card for card in contexts[0]["available_skills"]}
         assert {
             "search",
@@ -261,8 +283,8 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
         assert contexts[-1]["plan"]["step"] is None
         assert baseline.library.metrics(SkillRef("read", revision)).successes == 3
         assert contexts[-1]["task_observations"]["temporarily_stalled_skills"] == ["read"]
-        assert baseline.report()["invalid_actions"] == 5
         audit = [json.loads(line) for line in baseline.audit_path.read_text().splitlines()]
+        assert sum(row["kind"] == "state_inspection" for row in audit) == 2
         assert sum(row["kind"] == "skill_described" for row in audit) == 1
         assert sum(row["kind"] == "skill_description_repeated" for row in audit) == 2
         assert sum(row["kind"] == "skill_stalled" for row in audit) == 1
@@ -710,6 +732,10 @@ def test_vendor_catalogues_are_remembered_and_reopened_only_for_new_options():
         observations = skills.observations(snapshot)["observed_vendor_catalogues"]
         assert [row["vendor"] for row in observations] == list(vendors.values())
         assert [row["stock_count"] for row in observations] == [2, 1]
+        rows = StateInspection("vendors", "3371").rows(skills.vendor_inspection(snapshot))
+        assert [(row["vendor"], row["price"], row["affordable"]) for row in rows] == [
+            ("First vendor", 20, True)
+        ]
         for name in vendors.values():
             ctx.inputs = {"target": name}
             assert (await skills.open_vendor(ctx)).status == "needs_replan"

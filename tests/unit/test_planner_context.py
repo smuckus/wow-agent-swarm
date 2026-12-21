@@ -21,8 +21,53 @@ from wowswarm.runtime import (
     WorkPlanStore,
     WorkStep,
 )
+from wowswarm.runtime.context import StateInspection
 
 GUID = "0x0000000000000001"
+
+
+def test_requested_observations_take_priority_and_paginate_within_budget(tmp_path):
+    journal = Journal()
+    player = PlayerAPI(SimpleNamespace(journal=journal))
+    player.snapshot = lambda: {
+        "journal_id": journal.id,
+        "event_sequence": journal.sequence,
+        "state_version": journal.state_version,
+        "character": {"guid": GUID},
+        "inventory": [{"name": f"Waterskin {index}", "entry": index} for index in range(10)],
+    }
+    query = StateInspection("inventory", "waterskin", 7)
+
+    def count(messages):
+        body = json.loads(messages[1]["content"])
+        return (
+            10
+            + 10 * len(body.get("inspection_result", {}).get("rows", []))
+            + 10 * len(body["observations"].get("inventory", []))
+            + 10 * len(body.get("task_observations", {}))
+        )
+
+    context = PlannerContext(
+        player,
+        WorkPlanStore(tmp_path / "plan.sqlite"),
+        count,
+        budget=PlannerBudget(input_tokens=20),
+        inspection=lambda: query,
+        supplement=lambda _: {"other_task_info": True},
+    )
+    prompt = asyncio.run(context(PlannerWakeup(1, 1, (WakeupCause("step_ready"),))))
+    body = json.loads(prompt.messages[1]["content"])
+    assert prompt.input_tokens == 20
+    assert body["inspection_result"] == {
+        "section": "inventory",
+        "match": "waterskin",
+        "offset": 7,
+        "matches": 10,
+        "rows": [{"name": "Waterskin 7", "entry": 7}],
+        "next_offset": 8,
+    }
+    assert "task_observations" not in body
+    assert "inventory" not in body["observations"]
 
 
 @pytest.fixture

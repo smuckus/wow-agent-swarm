@@ -247,7 +247,9 @@ class ProfessionSkills(QuestSkills):
                     for row in result["items"]
                 ],
             }
-            self.vendor["checked_options"] = self._vendor_opportunities(self.vendor, ctx.snapshot())
+            snapshot = ctx.snapshot()
+            self.vendor["checked_options"] = self._vendor_opportunities(self.vendor, snapshot)
+            self.vendor["observed_sequence"] = snapshot.get("event_sequence")
             self.vendors[unit["guid"]] = self.vendor
         return result
 
@@ -538,3 +540,15 @@ class ProfessionSkills(QuestSkills):
                 for vendor in list(self.vendors.values())[-6:]
             ],
         }
+
+    def vendor_inspection(self, snapshot):
+        for vendor in self.vendors.values():
+            affordable = self._affordable_stock(vendor, snapshot)
+            for item in vendor["items"]:
+                yield {
+                    "vendor": vendor["target"],
+                    "vendor_guid": vendor["guid"],
+                    "observed_sequence": vendor["observed_sequence"],
+                    **item,
+                    "affordable": item["entry"] in affordable,
+                }

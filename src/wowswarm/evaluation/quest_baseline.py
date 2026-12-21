@@ -43,6 +43,7 @@ from wowswarm.runtime import (
     WorkPlanStore,
     WorkStep,
 )
+from wowswarm.runtime.context import INSPECTABLE_SECTIONS, StateInspection
 
 from .profession_skills import PROFESSION_ACTIONS, PROFESSION_SKILLS, ProfessionSkills
 from .quest_skills import HEADINGS, RADIUS, QuestSkills, is_loot_target
@@ -393,6 +394,7 @@ def _planner_response_schema(
     observed_inputs: Mapping[str, tuple[str, list]] | None = None,
     *,
     specs: Mapping = SKILL_SPECS,
+    inspection_sections: tuple[str, ...] = INSPECTABLE_SECTIONS,
 ) -> dict:
     """Constrain the reply format while leaving the action and values to the model."""
     choices = []
@@ -400,6 +402,11 @@ def _planner_response_schema(
     for action, inputs in {
         **{name: spec["input_schema"] for name, spec in specs.items()},
         "describe_skill": {"skill": {"type": "string", "required": True}},
+        "inspect_state": {
+            "section": {"type": "string", "enum": list(inspection_sections), "required": True},
+            "match": {"type": "string", "maxLength": 80},
+            "offset": {"type": "integer", "minimum": 0},
+        },
         "finish": {},
     }.items():
         observed_key, observed_values = observed_inputs.get(action, (None, None))
@@ -579,11 +586,18 @@ def _planner_reaction(value) -> PlannerReaction | None:
 
 @dataclass(frozen=True, slots=True)
 class PlannerDecision:
-    kind: Literal["skill", "finish", "describe_skill"]
+    kind: Literal["skill", "finish", "describe_skill", "inspect_state"]
     skill: SkillRef | None = None
     inputs: dict = field(default_factory=dict)
     reason: str = ""
     reaction: PlannerReaction | None = None
+    inspection: StateInspection | None = None
+
+
+def _inspection_decision(inputs: Mapping, reason: str) -> PlannerDecision:
+    if set(inputs) - {"section", "match", "offset"} or "section" not in inputs:
+        raise ValueError("inspect_state requires a section and accepts optional match and offset")
+    return PlannerDecision("inspect_state", reason=reason, inspection=StateInspection(**inputs))
 
 
 def _skill_ref(value, fallback_revision: str | None = None) -> SkillRef:
@@ -645,6 +659,8 @@ def decision(content: str) -> PlannerDecision:
         normalized_inputs = _normalize_inputs(inputs)
         if reaction is not None and ref.name not in INTERRUPTIBLE_ACTIONS:
             raise ValueError("only movement and wait can arm a reaction")
+        if ref.name == "inspect_state":
+            return _inspection_decision(normalized_inputs, reason)
         if ref.name == "describe_skill":
             extra = set(normalized_inputs) - {"skill", "name", "revision"}
             if extra:
@@ -668,6 +684,8 @@ def decision(content: str) -> PlannerDecision:
         if value:
             raise ValueError(f"unexpected finish fields: {sorted(value)}")
         return PlannerDecision("finish", reason=reason)
+    if action == "inspect_state":
+        return _inspection_decision(value, reason)
     if action == "describe_skill":
         raw_skill = value.pop("skill", value.pop("name", None))
         if raw_skill is None:
@@ -859,6 +877,7 @@ class QuestBaseline:
         self.rewards = self.tracker.rewards
         self.recent = self._recent_actions()
         self.described_skill: dict | None = None
+        self.state_inspection: StateInspection | None = None
         self.stalled_skills: frozenset[str] = frozenset()
         self.skill_specs = SKILL_SPECS
         if profession_skills:
@@ -878,8 +897,19 @@ class QuestBaseline:
                 **PROFESSION_SKILLS,
                 **{name: SKILL_SPECS[name] for name in shared_skills},
             }
-        self.response_schema = _planner_response_schema(specs=self.skill_specs)
         self.professions = ProfessionSkills(self.sightings) if profession_skills else None
+        inspection_sources = {
+            "sightings": lambda _: (
+                {"name": name, **sighting} for name, sighting in self.sightings.items()
+            ),
+            "recent_actions": lambda _: reversed(self.recent),
+        }
+        if self.professions:
+            inspection_sources["vendors"] = self.professions.vendor_inspection
+        self.inspection_sections = (*INSPECTABLE_SECTIONS, *inspection_sources)
+        self.response_schema = _planner_response_schema(
+            specs=self.skill_specs, inspection_sections=self.inspection_sections
+        )
         quest_skills = self.professions or QuestSkills(self.sightings)
         instructions = (
             PROFESSION_INSTRUCTIONS + "\nSkill signatures: " + _skill_signatures(self.skill_specs)
@@ -887,6 +917,15 @@ class QuestBaseline:
             else INSTRUCTIONS
         )
         instructions += "\n" + REACTION_INSTRUCTIONS
+        instructions += (
+            "\nIf an observed fact is missing from the prompt, use "
+            '{"action":"inspect_state","section":"inventory","match":"item name or ID",'
+            '"reason":"why the fact matters"}. Match is optional and filters by name or ID. '
+            "Read inspection_result in the next prompt. Use offset only if it returns next_offset. "
+            "You can inspect twice before taking a gameplay action. Sections: "
+            + ", ".join(self.inspection_sections)
+            + "."
+        )
         if profession_skills:
             instructions += "\n" + GATHER_WATCH_EXAMPLE
         implementations = {
@@ -923,6 +962,8 @@ class QuestBaseline:
                 supplement=self._supplement,
                 skills=library,
                 skill_limit=len(PROFESSION_SKILLS) if profession_skills else len(SKILL_SPECS),
+                inspection=lambda: self.state_inspection,
+                inspection_sources=inspection_sources,
             ),
             self._reply,
             coalesce_for=0,
@@ -1293,6 +1334,7 @@ class QuestBaseline:
                     raise RuntimeError("could not reconcile the interrupted work step")
 
         inspected: set[SkillRef] = set()
+        state_queries: set[StateInspection] = set()
         rejected_inputs: dict[tuple[str, str | int | None], int] = {}
         repeated: list[dict] = []
         feedback = "Choose the first useful action."
@@ -1322,7 +1364,10 @@ class QuestBaseline:
                                 [name for name in names if name.casefold() not in exhausted],
                             )
                 self.response_schema = _planner_response_schema(
-                    self.stalled_skills, observed_inputs, specs=self.skill_specs
+                    self.stalled_skills | ({"inspect_state"} if len(state_queries) >= 2 else set()),
+                    observed_inputs,
+                    specs=self.skill_specs,
+                    inspection_sections=self.inspection_sections,
                 )
                 self.wakeups.request(WakeupCause("step_ready", feedback[:250]))
                 try:
@@ -1330,11 +1375,36 @@ class QuestBaseline:
                 except TimeoutError as exc:
                     raise RuntimeError(f"planner did not reply: {self.wakeups.trace[-4:]}") from exc
                 self._audit("planner", model=reply.model, usage=reply.usage, response=reply.content)
+                self.state_inspection = None
                 try:
                     plan = decision(reply.content)
                 except ValueError as exc:
                     feedback = f"Invalid planner decision: {exc}. Follow the skill JSON schema."
                     self._audit("invalid_action", reason=str(exc), response=reply.content)
+                    continue
+                if plan.kind == "inspect_state":
+                    query = plan.inspection
+                    assert query is not None
+                    if query.section not in self.inspection_sections:
+                        feedback = "Unknown inspect_state section. Use one of the listed sections."
+                    elif query in state_queries or len(state_queries) >= 2:
+                        feedback = (
+                            "Repeated or exhausted state inspection. Choose a gameplay skill."
+                        )
+                    else:
+                        state_queries.add(query)
+                        self.state_inspection = query
+                        self._audit(
+                            "state_inspection",
+                            section=query.section,
+                            match=query.match,
+                            offset=query.offset,
+                        )
+                        feedback = (
+                            "Use inspection_result to choose a gameplay skill or refine the query."
+                        )
+                        continue
+                    self._audit("invalid_action", reason=feedback, response=reply.content)
                     continue
                 if plan.kind == "describe_skill":
                     try:
@@ -1422,6 +1492,7 @@ class QuestBaseline:
                     )
                     self._audit("invalid_action", reason=feedback, response=reply.content)
                     continue
+                state_queries.clear()
                 previous_snapshot = snapshot
                 step_id = f"{snapshot['journal_id'][:8]}-{index}-{action}"
                 current = self.store.load()
