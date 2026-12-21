@@ -518,6 +518,7 @@ def test_gossip_poi_records_exact_map_pin_and_resolves_selected_connection(tmp_p
     place = next(item for item in client.travel_graph()["places"] if item["kind"] == "poi")
     assert place["name"] == "The Deeprun Tram"
     assert place["position"]["x"] == -8387.53
+    assert place["evidence"][-1]["details"]["npc_name"] == "Stormwind City Guard"
     assert client.journal.query(["gossip_poi"])[-1]["position"] == {
         "x": -8387.53,
         "y": 565.01,

@@ -2346,6 +2346,9 @@ class TravelKnowledgeMixin:
         name = pin_name or option_text
         if not name:
             return
+        guid = int(selected.get("guid") or 0)
+        npc = self.objects.get(guid) if guid else None
+        npc_name = npc.name if npc is not None else None
         details = {
             "flags": int(getattr(message, "flags", 0) or 0),
             "icon": int(getattr(message, "icon", 0) or 0),
@@ -2353,6 +2356,8 @@ class TravelKnowledgeMixin:
             "location_name": pin_name,
             "option_id": selected.get("option"),
             "option_text": option_text or None,
+            "npc_guid": guid_text(guid) if guid else None,
+            "npc_name": npc_name,
             "coordinate_precision": "map_pin_xy",
         }
         self._travel_record_place(
@@ -2375,9 +2380,6 @@ class TravelKnowledgeMixin:
             parsed = parse_travel_clue(pin_name)
         if not parsed["modes"]:
             return
-        guid = int(selected.get("guid") or 0)
-        npc = self.objects.get(guid) if guid else None
-        npc_name = npc.name if npc is not None else None
         source_endpoint = travel_endpoint(
             kind="npc",
             name=npc_name,
@@ -2411,7 +2413,7 @@ class TravelKnowledgeMixin:
                 ),
                 source="npc_gossip_poi",
                 event="gossip_poi",
-                details={"npc_guid": guid_text(guid) if guid else None, **details},
+                details=details,
                 directionality="directed",
                 requirements=parsed["requirements"],
                 service_name=parsed["service_name"],

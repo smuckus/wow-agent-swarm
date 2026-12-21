@@ -70,6 +70,60 @@ def test_requested_observations_take_priority_and_paginate_within_budget(tmp_pat
     assert "inventory" not in body["observations"]
 
 
+def test_planner_sees_saved_npc_directions_after_dialog_closes(tmp_path):
+    journal = Journal()
+    player = PlayerAPI(SimpleNamespace(journal=journal))
+    player.snapshot = lambda: {
+        "journal_id": journal.id,
+        "event_sequence": journal.sequence,
+        "state_version": journal.state_version,
+        "character": {"guid": GUID},
+        "dialog": None,
+        "travel": {
+            "places": [
+                {
+                    "name": "Inn",
+                    "map_id": 0,
+                    "position": {"x": 10, "y": 20, "z": 0},
+                    "evidence": [
+                        {
+                            "source": "npc_gossip_poi",
+                            "observed_at": 1,
+                            "details": {"npc_name": "City Guard", "option_text": "The Inn"},
+                        }
+                    ],
+                },
+                {
+                    "name": "Street sign",
+                    "map_id": 0,
+                    "position": {"x": 3, "y": 4},
+                    "evidence": [{"source": "world_sign", "observed_at": 2}],
+                },
+            ],
+        },
+    }
+    builder = PlannerContext(
+        player,
+        WorkPlanStore(tmp_path / "plan.sqlite"),
+        lambda messages: len(messages[1]["content"].split()),
+        inspection=lambda: StateInspection("learned_directions", "city guard"),
+    )
+    prompt = asyncio.run(builder(PlannerWakeup(1, 1, (WakeupCause("step_ready"),))))
+    body = json.loads(prompt.messages[1]["content"])
+    assert body["observations"]["dialog"] is None
+    rows = [
+        {
+            "name": "Inn",
+            "map_id": 0,
+            "map_pin": {"x": 10, "y": 20},
+            "npc_name": "City Guard",
+            "option_text": "The Inn",
+        }
+    ]
+    assert body["observations"]["learned_directions"] == rows
+    assert body["inspection_result"]["rows"] == rows
+
+
 @pytest.fixture
 def chat_tokenizer(tmp_path):
     tokenizer = Tokenizer(models.BPE(unk_token="[UNK]"))

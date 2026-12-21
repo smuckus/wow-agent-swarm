@@ -69,7 +69,10 @@ change. Example:
 Include all required inputs from the signatures; a question mark marks an optional
 input. Use exact observed names and IDs.
 
-Talk opens a dialog. Opening the same dialog again does not make progress. If a
+Talk opens a dialog. Opening the same dialog again does not make progress.
+A map pin in observations.learned_directions confirms that an NPC gave directions.
+If that satisfies the current part of the goal, move on to the next part.
+If a
 request_items dialog says not_completable, check the remaining requirements in
 quests_and_directions and the observed inventory before attempting a turn-in.
 A living target still needs to be defeated before it can be looted. Fight can use

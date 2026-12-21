@@ -35,6 +35,7 @@ INSPECTABLE_SECTIONS = (
     "tracked_nodes",
     "roads",
     "travel",
+    "learned_directions",
 )
 
 
@@ -125,6 +126,27 @@ def _pick(row: Mapping | None, keys: str) -> dict | None:
     if row is None:
         return None
     return {key: _brief(row[key]) for key in keys.split() if key in row and row[key] is not None}
+
+
+def _learned_directions(snapshot: dict) -> list[dict]:
+    directions = []
+    for place in (snapshot.get("travel") or {}).get("places", ()):
+        pin = next(
+            (
+                item
+                for item in reversed(place.get("evidence", ()))
+                if item.get("source") == "npc_gossip_poi"
+            ),
+            None,
+        )
+        if pin is None or not place.get("position"):
+            continue
+        direction = _pick(place, "name map_id") or {}
+        direction["map_pin"] = _pick(place["position"], "x y")
+        direction.update(_pick(pin.get("details"), "npc_name npc_guid option_text") or {})
+        directions.append((pin.get("observed_at", 0), direction))
+    directions.sort(key=lambda row: row[0], reverse=True)
+    return [direction for _, direction in directions]
 
 
 def _references(value: Any) -> set[str | int]:
@@ -224,6 +246,8 @@ class PlannerContext:
             source = self._inspection_sources.get(query.section)
             if source is not None:
                 inspected = query.rows(source(snapshot))
+            elif query.section == "learned_directions":
+                inspected = query.rows(_learned_directions(snapshot))
             elif query.section in INSPECTABLE_SECTIONS:
                 inspected = query.rows(snapshot.get(query.section))
         skill_cards: list[SkillCard] = []
@@ -330,6 +354,17 @@ class PlannerContext:
             if not keep():
                 triggers["causes"].pop()
                 triggers["omitted_causes"] += 1
+
+        directions = _learned_directions(snapshot)
+        if directions:
+            observations["learned_directions"] = []
+            for direction in directions[:4]:
+                observations["learned_directions"].append(direction)
+                if not keep():
+                    observations["learned_directions"].pop()
+                    break
+            if not observations["learned_directions"]:
+                del observations["learned_directions"]
 
         if query is not None:
             result = {
