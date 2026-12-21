@@ -395,8 +395,11 @@ visible vendor when buying a known item from its catalogue. If a needed vendor
 is out of sight, explore using observed directions or an optional lead.
 Use an observed profession name or ID for tracking, an observed resource node
 for gathering, and a known recipe name or ID for crafting.
-Gather requires the matching profession. Check unavailable_resource_nodes for
-a missing profession or a skill level below the node's requirement.
+Check learned_professions before searching for resources you intend to harvest.
+Gather requires the matching profession. If it is missing, learn the relevant
+trainer offer or find another source for the reagent. Opening a trainer only
+lists offers. Train an available offer to learn it. Check unavailable_resource_nodes
+for nodes above your skill level.
 Active tracking can show an empty list when no nodes are in view. Explore new
 ground to find live resource nodes. For a vendor item, look for a merchant who
 sells it. The search target is a world entity such as a merchant or resource node.

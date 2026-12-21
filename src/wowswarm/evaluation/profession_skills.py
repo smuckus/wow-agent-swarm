@@ -179,6 +179,15 @@ class ProfessionSkills(QuestSkills):
                 ],
             }
             self.trainers[unit["guid"]] = self.trainer
+            offers = [
+                f"{row['name']} (offer {row['offer']})"
+                for row in self._affordable_offers(self.trainer, snapshot)
+                if row["state"] == "available"
+            ][:3]
+            if offers:
+                return SkillResult(
+                    "done", f"{unit['name']} offers training now: {', '.join(offers)}."
+                )
         return action_result(result, "opened")
 
     async def train(self, ctx):
@@ -206,6 +215,7 @@ class ProfessionSkills(QuestSkills):
         if result["result"] == "trained":
             known["state"] = "known"
             await ctx.action("observe_recipes")
+            return SkillResult("done", f"Learned {known['name']} from {self.trainer['target']}.")
         elif result.get("reason") == "not_enough_skill":
             self._rejected_training[self.trainer["guid"], offer] = self._training_state(snapshot)
         return action_result(result, "trained")

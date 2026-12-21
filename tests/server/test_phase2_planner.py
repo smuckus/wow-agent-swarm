@@ -303,9 +303,10 @@ def test_planner_learns_gathers_and_crafts(
             verify,
             goal_hint=(
                 "Alchemy makes the potion from Silverleaf, Peacebloom, and one Empty Vial. "
-                "If Herbalism is missing, Herbalist Pomeroy can teach it. Live herbs grow "
-                "outdoors in Elwynn Forest. Goldshire is south and slightly east along the "
-                "road. Tharynn Bouden is one possible vial vendor there. "
+                "Picking Silverleaf or Peacebloom requires learned Herbalism. Herbalist Pomeroy "
+                "offers Apprentice Herbalist if Herbalism is missing. Live herbs grow outdoors "
+                "in Elwynn Forest. Goldshire is south and slightly east along the road. "
+                "Tharynn Bouden is one possible vial vendor there. "
                 "Arcane Explosion hits nearby enemies and can be cast without a target."
             ),
             max_decisions=192,

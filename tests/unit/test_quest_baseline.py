@@ -1255,12 +1255,14 @@ def test_trainer_rank_resolves_observed_offer_and_inspection_keeps_receipt():
         ctx = SimpleNamespace(
             snapshot=lambda **_: snapshot, action=action, inputs={"target": "Mage Trainer"}
         )
-        assert (await skills.open_trainer(ctx)).status == "done"
+        opened = await skills.open_trainer(ctx)
+        assert opened.status == "done"
+        assert "Fireball (offer 143)" in opened.reason
         ctx.inputs = {"offer": "Fireball"}
         assert (await skills.train(ctx)).status == "needs_replan"
         assert calls == [("list_trainer", (10,))]
         ctx.inputs = {"offer": "fireball (rank 2)"}
-        assert (await skills.train(ctx)).status == "done"
+        assert await skills.train(ctx) == SkillResult("done", "Learned Fireball from Mage Trainer.")
         assert calls[1:] == [("train_spell", (10, 143)), ("observe_recipes", ())]
         snapshot["nearby"].clear()
         ranks = StateInspection("trainers", "fireball").rows(skills.trainer_inspection(snapshot))
