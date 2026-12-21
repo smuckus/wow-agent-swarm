@@ -5,6 +5,7 @@ import os
 
 import pytest
 from test_m2_auction import (
+    AUCTION_CUT,
     BUYER_FUNDING,
     BUYER_REMAINDER,
     BUYOUT,
@@ -132,9 +133,14 @@ def test_s6_text_mail(world, settings, tmp_path, at_mailbox, eventually, saveall
 def test_s7_auction(world, settings, tmp_path, at_auctioneer, eventually, saveall):
     require_score(isolated=True)
     prepare, mailbox = at_auctioneer
+    # A failed run may leave a bid on the listing. Keep just enough copper to
+    # cancel the largest possible bid below buyout. Account teardown removes any remainder.
+    cancellation_reserve = (BUYOUT - 1) * AUCTION_CUT // BUYOUT
 
     async def scenario(new_client):
-        seller_client = await new_client(before_login=lambda name: prepare(name, SELLER_DEPOSIT))
+        seller_client = await new_client(
+            before_login=lambda name: prepare(name, SELLER_DEPOSIT + cancellation_reserve)
+        )
         buyer_client = await new_client(before_login=lambda name: prepare(name, BUYER_FUNDING))
         seller, buyer = PlayerAPI(seller_client), PlayerAPI(buyer_client)
         seller_name, _ = identity(seller_client)
@@ -184,7 +190,7 @@ def test_s7_auction(world, settings, tmp_path, at_auctioneer, eventually, saveal
                     sorted(row["money"] for row in rows)
                     == [
                         BUYER_REMAINDER,
-                        SELLER_PROCEEDS,
+                        SELLER_PROCEEDS + cancellation_reserve,
                     ]
                 ),
             )
