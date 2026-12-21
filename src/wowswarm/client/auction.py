@@ -373,13 +373,15 @@ class AuctionMixin:
             already_highest = listing.get("highest_bidder") == own_guid
             previous_bid = int(listing.get("current_bid") or 0) if already_highest else 0
             required = price - previous_bid
-            if required <= 0 or self.money < required:
+            # The realm checks the full offer against liquid coin before charging the delta.
+            if required <= 0 or self.money < price:
                 return self._failure(
                     action,
                     "invalid_bid" if required <= 0 else "not_enough_money",
                     auction_id=auction_id,
                     price=price,
                     money=self.money,
+                    minimum_balance=price,
                 )
             money_before = self.money
             reply = await self._game_request(

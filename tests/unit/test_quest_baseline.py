@@ -118,6 +118,38 @@ def test_auction_search_uses_item_text_and_an_observed_counterpart():
     asyncio.run(scenario())
 
 
+def test_buyout_uses_listed_price_and_attachment_uses_observed_letter():
+    async def scenario():
+        calls = []
+
+        async def action(name, *args):
+            calls.append((name, args))
+            return {"result": "bought_out" if name == "bid_auction" else "done"}
+
+        ctx = SimpleNamespace(inputs={"auction": 7}, action=action)
+        skills = ScenarioSkills(
+            {}, None, ("bid", "buyout", "collect_attachment"), ("Seller", "0xB")
+        )
+        assert skills.observed_inputs() == {
+            "bid": ("auction", []),
+            "buyout": ("auction", []),
+            "collect_attachment": ("mail", []),
+        }
+        skills.auctioneer = 10
+        skills.auctions = [{"auction_id": 7, "owner": "0xB", "name": "Sword", "buyout": 100}]
+        assert skills.observed_inputs()["buyout"] == ("auction", [7])
+        assert await skills.buyout(ctx) == SkillResult("done", "Bought out Sword for 100 copper")
+        assert skills.observed_inputs()["buyout"] == ("auction", [])
+        skills.inbox = [{"id": 12, "item": 25}, {"id": 13, "item": 0}]
+        assert skills.observed_inputs()["collect_attachment"] == ("mail", [12])
+        ctx.inputs = {"mail": 12}
+        assert (await skills.collect_attachment(ctx)).status == "done"
+        assert skills.observed_inputs()["collect_attachment"] == ("mail", [])
+        assert calls == [("bid_auction", (10, 7, 100)), ("take_mail_item", (12,))]
+
+    asyncio.run(scenario())
+
+
 def test_engage_returns_control_after_the_server_starts_melee():
     async def scenario():
         unit = {"name": "Trapper", "guid": "0x0F", "type": "creature", "alive": True, "distance": 2}

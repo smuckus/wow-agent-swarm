@@ -85,8 +85,11 @@ SCENARIO_SKILLS = {
         name=TARGET,
     ),
     "bid": _spec(
-        "Bid or buy out an observed auction at the specified price.", auction=ID, price=ID
+        "Place a bid on an observed auction at the specified price in copper.",
+        auction=ID,
+        price=ID,
     ),
+    "buyout": _spec("Buy an observed auction at its listed buyout price.", auction=ID),
 }
 
 SCENARIO_ACTIONS = (
@@ -374,7 +377,14 @@ class ScenarioSkills(ProfessionSkills):
         return action_result(result, "done")
 
     async def collect_attachment(self, ctx):
-        return action_result(await ctx.action("take_mail_item", ctx.inputs["mail"]), "done")
+        mail = ctx.inputs["mail"]
+        result = await ctx.action("take_mail_item", mail)
+        if result["result"] == "done":
+            for letter in self.inbox:
+                if letter["id"] == mail:
+                    letter["item"] = 0
+                    letter["item_stack_size"] = 0
+        return action_result(result, "done")
 
     async def find_auction(self, ctx):
         guid, move = await self._near(ctx, "is_auctioneer")
@@ -404,23 +414,45 @@ class ScenarioSkills(ProfessionSkills):
         return SkillResult("done", f"Found {len(self.auctions)} matching listings for {name!r}")
 
     async def bid(self, ctx):
+        return await self._make_offer(ctx, ctx.inputs["price"])
+
+    async def buyout(self, ctx):
+        return await self._make_offer(ctx)
+
+    async def _make_offer(self, ctx, price=None):
         auction = next(
             (row for row in self.auctions if row["auction_id"] == ctx.inputs["auction"]), None
         )
         if not auction or not self.counterpart or auction["owner"] != self.counterpart[1]:
             return SkillResult("needs_replan", "auction is outside this exchange")
-        result = await ctx.action(
-            "bid_auction", self.auctioneer, auction["auction_id"], ctx.inputs["price"]
-        )
+        if price is None:
+            price = auction.get("buyout")
+            if not price:
+                return SkillResult("needs_replan", "auction has no observed buyout price")
+        result = await ctx.action("bid_auction", self.auctioneer, auction["auction_id"], price)
         if result["result"] == "bought_out":
             self.auctions = [row for row in self.auctions if row is not auction]
-            return SkillResult("done", "bought_out")
+            return SkillResult("done", f"Bought out {auction['name']} for {price} copper")
         if result["result"] == "bid_placed":
             auction["current_bid"] = result["price"]
             auction["highest_bidder"] = ctx.snapshot()["character"]["guid"]
-            auction.pop("next_bid", None)
-            return SkillResult("done", "bid_placed")
+            auction["next_bid"] = price + max(1, price // 20)
+            return SkillResult("done", f"Bid {price} copper on {auction['name']}")
         return action_result(result, "bid_placed")
+
+    def observed_inputs(self):
+        inputs = {}
+        if "bid" in self.skills:
+            inputs["bid"] = ("auction", [row["auction_id"] for row in self.auctions])
+        if "buyout" in self.skills:
+            inputs["buyout"] = (
+                "auction", [row["auction_id"] for row in self.auctions if row.get("buyout")]
+            )
+        if "collect_attachment" in self.skills:
+            inputs["collect_attachment"] = (
+                "mail", [row["id"] for row in self.inbox if row.get("item")]
+            )
+        return inputs
 
     def benchmark_observations(self, snapshot):
         facts = {}

@@ -197,10 +197,13 @@ def test_s7_auction(world, settings, tmp_path, at_auctioneer, eventually, saveal
                 buyer_client,
                 settings,
                 tmp_path / "agent",
-                f"Find {seller_name}'s Worn Shortsword listing, place the opening bid, buy it out "
-                "and collect it from mail.",
+                f"Find the Worn Shortsword listed by {seller_name}. Place one bid at the "
+                f"{STARTING_BID}-copper opening price. Once the bid is confirmed, buy out the "
+                "listing at its listed buyout price and collect the sword from your mailbox.",
                 verify,
-                scenario_skills=("find_auction", "bid", "open_mail", "collect_attachment"),
+                scenario_skills=(
+                    "find_auction", "bid", "buyout", "open_mail", "collect_attachment"
+                ),
                 scenario_counterpart=identity(seller_client),
                 completion_check=complete,
             )

@@ -287,7 +287,7 @@ def test_bid_buyout_and_cancel_map_results_and_update_local_auction_state():
             "house": "stormwind",
             "house_id": 1,
         }
-        client.objects.get(1).fields[F.PLAYER_FIELD_COINAGE] = 100
+        client.objects.get(1).fields[F.PLAYER_FIELD_COINAGE] = 150
         client._auction_listings[42] = {
             "auction_id": 42,
             "buyout": 100,
@@ -295,7 +295,7 @@ def test_bid_buyout_and_cancel_map_results_and_update_local_auction_state():
             "highest_bidder": None,
         }
         sent = []
-        balances = [50, 0]
+        balances = [100, 50]
 
         async def request(opcode, body, predicate, timeout):
             sent.append((opcode, body))
@@ -374,6 +374,12 @@ def test_auction_errors_and_validation_stay_structured():
         client._auction_listings[42] = {"buyout": 100, "current_bid": 0, "highest_bidder": None}
         client.objects.get(1).fields[F.PLAYER_FIELD_COINAGE] = 10
         assert (await client.bid_auction(AUCTIONEER, 42, 50))["reason"] == "not_enough_money"
+        client._auction_listings[42].update(
+            current_bid=51, highest_bidder="0x0000000000000001"
+        )
+        client.objects.get(1).fields[F.PLAYER_FIELD_COINAGE] = 99
+        result = await client.bid_auction(AUCTIONEER, 42, 100)
+        assert result["reason"] == "not_enough_money" and result["minimum_balance"] == 100
         assert requests == []
 
     asyncio.run(scenario())

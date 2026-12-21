@@ -89,7 +89,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "14"
+BUILTIN_SKILL_REVISION = "15"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -1023,6 +1023,12 @@ class QuestBaseline:
                 "Use the inbox to find the reply, and use the read receipt to identify "
                 "the letter to delete."
             )
+        if "buyout" in scenario_skills:
+            instructions += (
+                "\nA confirmed bid means the auction is still active. A confirmed buyout "
+                "means the item will be sent to your mailbox. Open the mailbox to see the "
+                "actual attachment letter ID before collecting it."
+            )
         if profession_skills:
             instructions += "\n" + GATHER_WATCH_EXAMPLE
         implementations = {
@@ -1479,6 +1485,8 @@ class QuestBaseline:
                                 key,
                                 [name for name in names if name.casefold() not in exhausted],
                             )
+                if self.scenario_skills:
+                    observed_inputs.update(self.scenario_skills.observed_inputs())
                 self.response_schema = _planner_response_schema(
                     self.stalled_skills
                     | (
