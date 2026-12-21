@@ -22,8 +22,8 @@ MAGE_GEAR = (
     (14, 16336),  # Sergeant Major's Cape
     (15, 19356),  # Staff of the Shadow Flame
 )
-MAGE_ARCANE_EXPLOSION = 10202  # Rank 5
-MAGE_SPELLS = (MAGE_ARCANE_EXPLOSION, 1449)  # Arcane Explosion ranks 5 and 1
+MAGE_ARCANE_EXPLOSION = 10202  # Rank 6
+MAGE_SPELLS = (MAGE_ARCANE_EXPLOSION, 1449)  # Arcane Explosion ranks 6 and 1
 
 
 def prepare_kit(*, guid, name, gm, db, eventually, gear, spells, skills):
