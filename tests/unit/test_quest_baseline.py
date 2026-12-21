@@ -555,6 +555,35 @@ def test_gather_retries_the_same_visible_node_on_try_again():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("skill", "field", "label", "ident", "result"),
+    [
+        ("track", "skill_id", "Herbalism", 182, "tracking"),
+        ("craft", "recipe", "Minor Healing Potion", 2330, "crafted"),
+    ],
+)
+def test_profession_skills_accept_names_and_numeric_ids(skill, field, label, ident, result):
+    async def scenario():
+        mechanism = ProfessionSkills({})
+        snapshot = {
+            "professions": [{"name": "Herbalism", "id": 182}],
+            "recipes": [{"name": "Minor Healing Potion", "recipe": 2330}],
+        }
+        calls = []
+
+        async def action(name, *args):
+            calls.append((name, args))
+            return {"result": result}
+
+        ctx = SimpleNamespace(snapshot=lambda **_: snapshot, action=action)
+        for reference in (label, ident):
+            ctx.inputs = {field: reference}
+            assert (await getattr(mechanism, skill)(ctx)).status == "done"
+        assert calls == [(skill, (ident,)), (skill, (ident,))]
+
+    asyncio.run(scenario())
+
+
 def test_trainer_rank_resolves_observed_offer_and_inspection_keeps_receipt():
     async def scenario():
         skills = ProfessionSkills({})

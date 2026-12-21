@@ -237,14 +237,15 @@ def test_c2_armor_and_net(
         }
         assert prep_items.keys() == {C2_FOOD, C2_DRINK}
         for entry in (C2_FOOD, C2_DRINK):
-            result = await player.use_item(int(prep_items[entry], 16))
+            guid = prep_items[entry]
+            result = await player.use_item(int(guid, 16))
             if result.get("reason") == "not_ready":
                 await asyncio.sleep(1.5)
-                result = await player.use_item(int(prep_items[entry], 16))
+                result = await player.use_item(int(guid, 16))
             assert result["result"] in {"started", "launched"}, result
             assert await client.wait_until(
-                lambda: all(
-                    item["guid"] != prep_items[entry] for item in player.snapshot()["inventory"]
+                lambda guid=guid: all(
+                    item["guid"] != guid for item in player.snapshot()["inventory"]
                 ),
                 timeout=5,
             ), result
