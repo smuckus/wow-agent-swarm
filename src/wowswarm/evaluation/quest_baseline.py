@@ -1650,7 +1650,9 @@ class QuestBaseline:
                         feedback = (
                             f"{action} cannot use {key} {value!r} in the current observations."
                         )
-                        if allowed:
+                        if action == "goto":
+                            feedback += " Use search for that target along the known bearing."
+                        elif allowed:
                             examples = ", ".join(repr(option) for option in allowed[:4])
                             feedback += f" Try an observed {key} such as {examples}."
                         else:

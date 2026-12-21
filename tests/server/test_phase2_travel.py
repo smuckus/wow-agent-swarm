@@ -380,7 +380,7 @@ def test_schedule_transport(route, request, world, settings, tmp_path, eventuall
                 "T4": (
                     "The harbor sign Boat to Auberdine marks the pier for Serenity's Shore. "
                     "Use wait_for_transport with the ship's name when it is out of view. "
-                    "From the Auberdine pier, head east toward town for Innkeeper Shaussiy."
+                    "From the Auberdine pier, look east (E) toward town for Innkeeper Shaussiy."
                 ),
                 "T5": "The Undercity route is named Zeppelin - Orgrimmar to Undercity.",
                 "T6": (
