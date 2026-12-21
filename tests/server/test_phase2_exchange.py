@@ -212,7 +212,7 @@ def test_s7_auction(world, settings, tmp_path, at_auctioneer, eventually, saveal
                     "the NPC who takes bids at the Stormwind auction house."
                 ),
                 scenario_skills=(
-                    "find_auction", "bid", "buyout", "open_mail", "collect_attachment"
+                    "find_auction", "opening_bid", "buyout", "open_mail", "collect_attachment"
                 ),
                 scenario_counterpart=identity(seller_client),
                 completion_check=complete,

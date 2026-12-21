@@ -121,25 +121,36 @@ def test_auction_search_uses_item_text_and_an_observed_counterpart():
     asyncio.run(scenario())
 
 
-def test_buyout_uses_listed_price_and_attachment_uses_observed_letter():
+def test_auction_uses_listed_prices_and_attachment_uses_observed_letter():
     async def scenario():
         calls = []
 
         async def action(name, *args):
             calls.append((name, args))
-            return {"result": "bought_out" if name == "bid_auction" else "done"}
+            if name == "bid_auction":
+                price = args[-1]
+                return {"result": "bought_out" if price == 100 else "bid_placed", "price": price}
+            return {"result": "done"}
 
-        ctx = SimpleNamespace(inputs={"auction": 7}, action=action)
+        ctx = SimpleNamespace(
+            inputs={"auction": 7}, action=action, snapshot=lambda: {"character": {"guid": "0xC"}}
+        )
         skills = ScenarioSkills(
-            {}, None, ("bid", "buyout", "collect_attachment"), ("Seller", "0xB")
+            {}, None, ("opening_bid", "buyout", "collect_attachment"), ("Seller", "0xB")
         )
         assert skills.observed_inputs({}) == {
-            "bid": ("auction", []),
+            "opening_bid": ("auction", []),
             "buyout": ("auction", []),
             "collect_attachment": ("mail", []),
         }
         skills.auctioneer = 10
-        skills.auctions = [{"auction_id": 7, "owner": "0xB", "name": "Sword", "buyout": 100}]
+        skills.auctions = [
+            {"auction_id": 7, "owner": "0xB", "name": "Sword", "starting_bid": 50, "buyout": 100}
+        ]
+        assert skills.observed_inputs({})["opening_bid"] == ("auction", [7])
+        assert await skills.opening_bid(ctx) == SkillResult("done", "Bid 50 copper on Sword")
+        assert skills.observed_inputs({})["opening_bid"] == ("auction", [])
+        assert (await skills.opening_bid(ctx)).status == "needs_replan"
         assert skills.observed_inputs({})["buyout"] == ("auction", [7])
         assert await skills.buyout(ctx) == SkillResult("done", "Bought out Sword for 100 copper")
         assert skills.observed_inputs({})["buyout"] == ("auction", [])
@@ -148,7 +159,11 @@ def test_buyout_uses_listed_price_and_attachment_uses_observed_letter():
         ctx.inputs = {"mail": 12}
         assert (await skills.collect_attachment(ctx)).status == "done"
         assert skills.observed_inputs({})["collect_attachment"] == ("mail", [])
-        assert calls == [("bid_auction", (10, 7, 100)), ("take_mail_item", (12,))]
+        assert calls == [
+            ("bid_auction", (10, 7, 50)),
+            ("bid_auction", (10, 7, 100)),
+            ("take_mail_item", (12,)),
+        ]
 
     asyncio.run(scenario())
 

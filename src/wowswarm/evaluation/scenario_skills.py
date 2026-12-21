@@ -92,6 +92,7 @@ SCENARIO_SKILLS = {
         auction=ID,
         price=ID,
     ),
+    "opening_bid": _spec("Place the listed starting bid on an auction with no bids.", auction=ID),
     "buyout": _spec("Buy an observed auction at its listed buyout price.", auction=ID),
 }
 
@@ -416,19 +417,24 @@ class ScenarioSkills(ProfessionSkills):
     async def bid(self, ctx):
         return await self._make_offer(ctx, ctx.inputs["price"])
 
-    async def buyout(self, ctx):
-        return await self._make_offer(ctx)
+    async def opening_bid(self, ctx):
+        return await self._make_offer(ctx, listed_price="starting_bid")
 
-    async def _make_offer(self, ctx, price=None):
+    async def buyout(self, ctx):
+        return await self._make_offer(ctx, listed_price="buyout")
+
+    async def _make_offer(self, ctx, price=None, *, listed_price=None):
         auction = next(
             (row for row in self.auctions if row["auction_id"] == ctx.inputs["auction"]), None
         )
         if not auction or not self.counterpart or auction["owner"] != self.counterpart[1]:
             return SkillResult("needs_replan", "auction is outside this exchange")
-        if price is None:
-            price = auction.get("buyout")
+        if listed_price == "starting_bid" and auction.get("current_bid"):
+            return SkillResult("needs_replan", "auction already has a confirmed bid")
+        if listed_price:
+            price = auction.get(listed_price)
             if not price:
-                return SkillResult("needs_replan", "auction has no observed buyout price")
+                return SkillResult("needs_replan", "auction does not show the requested price")
         result = await ctx.action("bid_auction", self.auctioneer, auction["auction_id"], price)
         if result["result"] == "bought_out":
             self.auctions = [row for row in self.auctions if row is not auction]
@@ -467,6 +473,11 @@ class ScenarioSkills(ProfessionSkills):
             inputs["fly"] = ("node", [row["node"] for row in destinations])
         if "bid" in self.skills:
             inputs["bid"] = ("auction", [row["auction_id"] for row in self.auctions])
+        if "opening_bid" in self.skills:
+            inputs["opening_bid"] = (
+                "auction",
+                [row["auction_id"] for row in self.auctions if not row.get("current_bid")],
+            )
         if "buyout" in self.skills:
             inputs["buyout"] = (
                 "auction", [row["auction_id"] for row in self.auctions if row.get("buyout")]
