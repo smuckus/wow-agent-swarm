@@ -37,6 +37,7 @@ class SpellInfo:
     global_recovery_ms: int = 0
     power_cost_percent: int = 0
     range_id: int = 0
+    around_caster: bool = False
 
 
 POWER_TYPES = {
@@ -88,6 +89,10 @@ def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
             if _signed32(int(item)) > 0 and int(count) > 0
         )
         effects = tuple(int(value) for value in row[61:64])
+        # Target 22 is the caster's location, with 15 selecting nearby enemies.
+        targets = {
+            (row[82 + index], row[85 + index]) for index, effect in enumerate(effects) if effect
+        }
         outputs = []
         for effect_index, effect in enumerate(effects):
             if effect != 24:  # SPELL_EFFECT_CREATE_ITEM
@@ -108,6 +113,7 @@ def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
             power_type=POWER_TYPES.get(int(row[31]), ""),
             power_cost=int(row[32]),
             range_id=int(row[36]),
+            around_caster=targets == {(22, 15)},
             effects=effects,
             effect_misc=tuple(_signed32(int(value)) for value in row[106:109]),
             reagents=reagents,
@@ -211,6 +217,7 @@ def describe_spells(spell_ids: list[int], *, data_dir: str | None = None) -> lis
                 "power_type": info.power_type if info else "",
                 "power_cost": info.power_cost if info else 0,
                 "power_cost_percent": info.power_cost_percent if info else 0,
+                **({"around_caster": True} if info and info.around_caster else {}),
                 **(
                     {
                         "min_range_yards": bounds[0],

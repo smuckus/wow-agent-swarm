@@ -155,10 +155,11 @@ def test_named_items_and_spells_reach_existing_id_actions():
         skill = QuestSkills({})
         context.inputs = {"spell": " fireBall "}
         assert (await skill.cast(context)).status == "done"
-        context.inputs = {"spell": 133}
+        context.inputs = {"spell": 133, "target": "self"}
         assert (await skill.cast(context)).status == "done"
         context.inputs = {"item": "Tough Jerky"}
         assert (await skill.rest(context)).status == "done"
+        context.inputs = {"item": "Tough Jerky", "target": "self"}
         assert (await skill.use(context)).status == "done"
         inventory.append({"entry": 999, "name": "Tough Jerky", "guid": "0x08"})
         assert (await skill.use(context)).status == "needs_replan"

@@ -4,7 +4,7 @@ from wowswarm.reference import load_manual
 from wowswarm.runtime import SkillResult
 
 from .profession_skills import PROFESSION_SKILLS, ProfessionSkills
-from .quest_skills import HEADINGS, RADIUS, action_result, visible
+from .quest_skills import HEADINGS, NAME_OR_ID, RADIUS, action_result, carried_item, visible
 
 TARGET = {"type": "string", "required": True, "minLength": 1}
 ID = {"type": "integer", "required": True, "minimum": 1}
@@ -17,12 +17,17 @@ def _spec(description, **inputs):
 SCENARIO_SKILLS = {
     **{name: PROFESSION_SKILLS[name] for name in ("open_vendor", "buy", "open_trainer", "train")},
     "sell": _spec(
-        "Sell units of a carried item to a visible vendor.", target=TARGET, item=ID, count=ID
+        "Sell units of a carried item to a visible vendor.",
+        target=TARGET,
+        item={**NAME_OR_ID, "required": True},
+        count=ID,
     ),
     "buy_back": _spec(
         "Buy back a previously sold stack by its observed item GUID.", target=TARGET, guid=TARGET
     ),
-    "unequip": _spec("Put the equipped item with this item ID into a bag.", item=ID),
+    "unequip": _spec(
+        "Put an equipped item by name or ID into a bag.", item={**NAME_OR_ID, "required": True}
+    ),
     "learn_talent": _spec("Spend a point on a talent from the observed tree.", talent=ID),
     "bind_home": _spec("Bind at a visible innkeeper.", target=TARGET),
     "search_manual": _spec("Search the WoW 1.12.1 mechanics manual.", query=TARGET),
@@ -130,9 +135,7 @@ class ScenarioSkills(ProfessionSkills):
         vendor, move = await self._near(ctx, "is_vendor")
         if move.status != "done":
             return move
-        item = next(
-            (row for row in ctx.snapshot()["inventory"] if row["entry"] == ctx.inputs["item"]), None
-        )
+        item = carried_item(ctx.snapshot()["inventory"], ctx.inputs["item"])
         if item is None:
             return SkillResult("needs_replan", "requested item is not in the bags")
         return action_result(
@@ -159,14 +162,7 @@ class ScenarioSkills(ProfessionSkills):
         )
 
     async def unequip(self, ctx):
-        item = next(
-            (
-                row
-                for row in ctx.snapshot()["equipment"]
-                if row and row["entry"] == ctx.inputs["item"]
-            ),
-            None,
-        )
+        item = carried_item([row for row in ctx.snapshot()["equipment"] if row], ctx.inputs["item"])
         if item is None:
             return SkillResult("needs_replan", "requested item is not equipped")
         return action_result(await ctx.action("unequip_item", int(item["guid"], 16)), "unequipped")

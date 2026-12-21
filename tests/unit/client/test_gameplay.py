@@ -114,6 +114,32 @@ def test_loot_chest_casts_opening_spell_and_returns_the_loot_window():
     }
 
 
+def test_generic_loot_rejects_an_observed_herb_without_dispatching():
+    client = HeadlessClient(ServerSettings(), "account", "password")
+    client.guid = 1
+    client.position = Position(0, 0, 0)
+    herb = WorldObject(
+        2,
+        "gameobject",
+        {F.OBJECT_ENTRY: 161557, GAMEOBJECT_TYPE_ID: 3},
+        position=Position(1, 0, 0),
+    )
+    client.objects.objects[2] = herb
+    client._gameobject_info[161557] = {"type": 3, "raw_data": [43]}
+    client._profession_catalog = lambda: SimpleNamespace(
+        locks={43: SimpleNamespace(cases=[SimpleNamespace(type=2, index=2, required_skill=1)])}
+    )
+
+    async def unexpected_request(*args, **kwargs):
+        pytest.fail("generic loot dispatched a gathering action")
+
+    client._game_request = unexpected_request
+    assert client._describe_nearby(herb)["gathering_requirements"] == [
+        {"skill_id": 182, "required_skill": 1}
+    ]
+    assert asyncio.run(client.loot(2))["reason"] == "requires_gathering"
+
+
 @pytest.mark.parametrize(
     "body", [b"", struct.pack("<QBIB", 1, 1, 0, 1), struct.pack("<QBB", 1, 0, 4) + b"junk"]
 )

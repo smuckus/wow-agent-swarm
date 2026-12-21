@@ -13,10 +13,13 @@ def test_spell_range_metadata_joins_vanilla_dbc_records(tmp_path, monkeypatch):
     monkeypatch.setenv("WOWSWARM_SPELL_DBC", str(path))
     spell = [0] * 139
     spell[0], spell[36], spell[61], spell[120] = 133, 35, 2, 1
-    names = b"\0Fireball\0"
+    explosion = [0] * 139
+    explosion[0], explosion[61], explosion[82], explosion[85], explosion[120] = 1449, 2, 22, 15, 10
+    names = b"\0Fireball\0Arcane Explosion\0"
     path.write_bytes(
-        struct.pack("<4s4I", b"WDBC", 1, 139, 139 * 4, len(names))
+        struct.pack("<4s4I", b"WDBC", 2, 139, 139 * 4, len(names))
         + struct.pack("<139I", *spell)
+        + struct.pack("<139I", *explosion)
         + names
     )
     ranges = path.with_name("SpellRange.dbc")
@@ -26,11 +29,13 @@ def test_spell_range_metadata_joins_vanilla_dbc_records(tmp_path, monkeypatch):
         + b"\0"
     )
 
-    known, unknown = describe_spells([133, 999])
+    known, unknown, aoe = describe_spells([133, 999, 1449])
     assert known["min_range_yards"] == 0
     assert known["max_range_yards"] == 35
     assert known["direct_damage"] is True
     assert "max_range_yards" not in unknown
+    assert aoe["around_caster"] is True
+    assert "around_caster" not in known
 
 
 @pytest.mark.parametrize("close_after_cast", [False, True])

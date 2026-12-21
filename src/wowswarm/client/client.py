@@ -1046,6 +1046,10 @@ class HeadlessClient(
         observation = obj.describe(self.position)
         if obj.is_unit:
             observation["auras"] = self.auras(obj.guid)
+        if obj.kind == "gameobject" and obj.gameobject_type == 3:
+            requirements = self._gathering_requirements(self._gameobject_info.get(obj.entry))
+            if requirements:
+                observation["gathering_requirements"] = requirements
         if obj.guid in self.questgiver_statuses:
             status = self.questgiver_statuses[obj.guid]
             observation["quest_status"] = status

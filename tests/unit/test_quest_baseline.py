@@ -555,6 +555,64 @@ def test_gather_retries_the_same_visible_node_on_try_again():
     asyncio.run(scenario())
 
 
+def test_trainer_rank_resolves_observed_offer_and_inspection_keeps_receipt():
+    async def scenario():
+        skills = ProfessionSkills({})
+        snapshot = {
+            "character": {"level": 60, "money": 20},
+            "nearby": [
+                {
+                    "guid": "0x0A",
+                    "distance": 2,
+                    "is_trainer": True,
+                    "alive": True,
+                    "name": "Mage Trainer",
+                }
+            ],
+            "professions": [],
+            "event_sequence": 13,
+        }
+        calls = []
+
+        async def action(name, *args):
+            calls.append((name, args))
+            if name == "list_trainer":
+                return {
+                    "result": "opened",
+                    "offers": [
+                        {
+                            "offer": ident,
+                            "name": "Fireball",
+                            "rank": f"Rank {rank}",
+                            "state": "available",
+                            "price": 10,
+                        }
+                        for ident, rank in [(133, 1), (143, 2)]
+                    ],
+                }
+            return {"result": "trained"} if name == "train_spell" else []
+
+        ctx = SimpleNamespace(
+            snapshot=lambda **_: snapshot, action=action, inputs={"target": "Mage Trainer"}
+        )
+        assert (await skills.open_trainer(ctx)).status == "done"
+        ctx.inputs = {"offer": "Fireball"}
+        assert (await skills.train(ctx)).status == "needs_replan"
+        assert calls == [("list_trainer", (10,))]
+        ctx.inputs = {"offer": "fireball (rank 2)"}
+        assert (await skills.train(ctx)).status == "done"
+        assert calls[1:] == [("train_spell", (10, 143)), ("observe_recipes", ())]
+        snapshot["nearby"].clear()
+        ranks = StateInspection("trainers", "fireball").rows(skills.trainer_inspection(snapshot))
+        assert [(row["offer"], row["state"], row["trainable"]) for row in ranks] == [
+            (133, "available", False),
+            (143, "known", False),
+        ]
+        assert ranks[1]["observed_sequence"] == 13
+
+    asyncio.run(scenario())
+
+
 def test_exhausted_trainer_screens_survive_switching_and_refresh_when_eligibility_changes():
     async def scenario():
         skills = ProfessionSkills({})
@@ -672,18 +730,23 @@ def test_trainer_rejection_remains_visible_after_reopening_until_training_state_
         ctx = SimpleNamespace(snapshot=lambda **_: snapshot, action=action, inputs={})
         ctx.inputs = {"target": "Trainer"}
         assert (await skills.open_trainer(ctx)).status == "done"
-        ctx.inputs = {"offer": 11}
+        ctx.inputs = {"offer": "lesson 11"}
         assert (await skills.train(ctx)).reason == "not_enough_skill"
 
         ctx.inputs = {"target": "Trainer"}
         assert (await skills.open_trainer(ctx)).status == "done"
-        assert skills.observed_inputs(snapshot)["train"] == ("offer", [12])
+        assert skills.observed_inputs(snapshot)["train"] == ("offer", [12, "Lesson 12"])
         ctx.inputs = {"offer": 11}
-        assert (await skills.train(ctx)).reason == "offer is not available and affordable"
+        assert (
+            await skills.train(ctx)
+        ).reason == "offer is unavailable, unaffordable, or ambiguous"
         assert attempts == [(10, 11)]
 
         snapshot["professions"] = [{"id": 182, "value": 50, "max": 75}]
-        assert skills.observed_inputs(snapshot)["train"] == ("offer", [11, 12])
+        assert skills.observed_inputs(snapshot)["train"] == (
+            "offer",
+            [11, 12, "Lesson 11", "Lesson 12"],
+        )
 
     asyncio.run(scenario())
 
@@ -738,7 +801,10 @@ def test_vendor_catalogues_are_remembered_and_reopened_only_for_new_options():
             assert (await skills.open_vendor(ctx)).status == "done"
 
         assert skills.observed_inputs(snapshot)["open_vendor"] == ("target", [])
-        assert skills.observed_inputs(snapshot)["buy"] == ("item", [159, 3371])
+        assert skills.observed_inputs(snapshot)["buy"] == (
+            "item",
+            [159, 3371, "Empty Vial", "Spring Water"],
+        )
         observations = skills.observations(snapshot)["observed_vendor_catalogues"]
         assert [row["vendor"] for row in observations] == list(vendors.values())
         assert [row["stock_count"] for row in observations] == [2, 1]
@@ -753,7 +819,7 @@ def test_vendor_catalogues_are_remembered_and_reopened_only_for_new_options():
             assert (await skills.search(ctx)).status == "needs_replan"
         assert visits == [("list_vendor_stock", 10, ()), ("list_vendor_stock", 11, ())]
 
-        ctx.inputs = {"item": 3371, "vendor": "First vendor"}
+        ctx.inputs = {"item": "Empty Vial", "vendor": "First vendor"}
         assert (await skills.buy(ctx)).status == "done"
         assert visits[-2:] == [("list_vendor_stock", 10, ()), ("buy_item", 10, (3371,))]
         assert (await skills.buy(ctx)).status == "needs_replan"

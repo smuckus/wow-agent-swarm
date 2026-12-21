@@ -334,6 +334,22 @@ class ProfessionMixin:
             "minerals": bool(mask & MINING_TRACKING_MASK),
         }
 
+    def _gathering_requirements(self, info: dict | None) -> list[dict]:
+        if not info or int(info.get("type") or info.get("info_type") or 0) != 3:
+            return []
+        raw_data = info.get("raw_data") or []
+        if not raw_data or not raw_data[0]:
+            return []
+        lock = self._profession_catalog().locks.get(int(raw_data[0]))
+        if lock is None:
+            return []
+        skill_ids = {LOCKTYPE_HERBALISM: 182, LOCKTYPE_MINING: 186}
+        return [
+            {"skill_id": skill_ids[case.index], "required_skill": case.required_skill}
+            for case in lock.cases
+            if case.index in skill_ids and case.type == LOCK_KEY_SKILL
+        ]
+
     def tracked_nodes(self, radius: float = 100.0) -> list[dict]:
         """Known gathering nodes surfaced by the active tracking resource bit."""
         resources = self.tracked_resources()

@@ -46,7 +46,15 @@ from wowswarm.runtime import (
 from wowswarm.runtime.context import INSPECTABLE_SECTIONS, StateInspection
 
 from .profession_skills import PROFESSION_ACTIONS, PROFESSION_SKILLS, ProfessionSkills
-from .quest_skills import HEADINGS, RADIUS, QuestSkills, is_loot_target
+from .quest_skills import (
+    HEADINGS,
+    NAME_OR_ID,
+    RADIUS,
+    SLOT_REFERENCE,
+    QuestSkills,
+    is_loot_target,
+    reference_options,
+)
 from .scenario_skills import SCENARIO_ACTIONS, SCENARIO_SKILLS, ScenarioSkills
 
 INSTRUCTIONS = """Play one WoW character toward the supplied goal using only
@@ -79,8 +87,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "7"
-NAME_OR_ID = {"type": ["integer", "string"], "minimum": 1, "minLength": 1}
+BUILTIN_SKILL_REVISION = "8"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -188,7 +195,7 @@ SKILL_SPECS = {
         "tags": ("combat",),
     },
     "cast": {
-        "description": "Cast a ready spell by name or ID, optionally on a visible living unit.",
+        "description": "Cast a ready spell by name or ID. Target a visible living unit or self.",
         "input_schema": {
             "spell": {**NAME_OR_ID, "required": True},
             "target": {"type": "string", "minLength": 1},
@@ -209,10 +216,10 @@ SKILL_SPECS = {
         "tags": ("combat", "recovery"),
     },
     "equip": {
-        "description": "Equip a selected item by entry ID, optionally in a specified slot.",
+        "description": "Equip a carried item by name or ID. Omit slot to use its natural slot.",
         "input_schema": {
-            "item": {"type": "integer", "required": True, "minimum": 1},
-            "slot": {"type": "integer", "minimum": 0, "maximum": 18},
+            "item": {**NAME_OR_ID, "required": True},
+            "slot": SLOT_REFERENCE,
         },
         "expected_effects": ("selected item is equipped",),
         "tags": ("gear", "inventory"),
@@ -221,13 +228,16 @@ SKILL_SPECS = {
         "description": "Repair equipped items using current funds at a visible named repairer.",
         "input_schema": {
             "target": {"type": "string", "required": True, "minLength": 1},
-            "slot": {"type": "integer", "minimum": 0, "maximum": 18},
+            "slot": SLOT_REFERENCE,
         },
         "expected_effects": ("selected equipment gains durability at the server's price",),
         "tags": ("gear", "repair", "vendor"),
     },
     "loot": {
-        "description": "Loot a visible corpse or container. Omit item to collect items and money.",
+        "description": (
+            "Loot a visible corpse or ordinary container. Use gather for resource nodes. "
+            "Omit item to collect items and money."
+        ),
         "input_schema": {
             "target": {"type": "string", "required": True, "minLength": 1},
             "item": {"type": "integer", "minimum": 1, "description": "Optional item entry ID."},
@@ -236,7 +246,7 @@ SKILL_SPECS = {
         "tags": ("loot", "gear", "quest"),
     },
     "use": {
-        "description": "Use a carried item by name or ID, optionally on a visible target.",
+        "description": "Use a carried item by name or ID. Target a visible entity or self.",
         "input_schema": {
             "item": {**NAME_OR_ID, "required": True},
             "target": {"type": "string", "minLength": 1},
@@ -345,11 +355,11 @@ Learning a profession once completes its training requirement unless the goal
 asks for a higher rank. Choose trainers and vendors from the observed options.
 An empty trainer list means there is no new training to pursue nearby.
 Inspect unknown shops with open_vendor. Observed vendor catalogues show what
-each checked shop offered. Buy from the open shop with the item ID, or name a
+each checked shop offered. Buy using an observed item name or ID, or name a
 visible vendor when buying a known item from its catalogue. If a needed vendor
 is out of sight, explore using observed directions or an optional lead.
-Use the observed profession skill
-ID for tracking, a visible tracked node for gathering, and the recipe ID for crafting.
+Use an observed profession name or ID for tracking, an observed resource node
+for gathering, and a known recipe name or ID for crafting.
 Active tracking can show an empty list when no nodes are in view. Explore new
 ground to find missing reagents or a vendor. Follow a nearby road or use scout.
 Try another direction when a path fails. Use search for a known name that is
@@ -496,11 +506,7 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
                 )
             ),
         ),
-        "use": (
-            "item",
-            sorted({item["entry"] for item in inventory})
-            + sorted({item["name"] for item in inventory if item.get("name")}),
-        ),
+        "use": ("item", reference_options(inventory, key="entry")),
     }
 
 
@@ -923,6 +929,9 @@ class QuestBaseline:
         }
         if self.professions:
             inspection_sources["vendors"] = self.professions.vendor_inspection
+            inspection_sources["trainers"] = self.professions.trainer_inspection
+        if self.scenario_skills and "open_trainer" in scenario_skills:
+            inspection_sources["trainers"] = self.scenario_skills.trainer_inspection
         self.inspection_sections = (*INSPECTABLE_SECTIONS, *inspection_sources)
         self.response_schema = _planner_response_schema(
             specs=self.skill_specs, inspection_sections=self.inspection_sections

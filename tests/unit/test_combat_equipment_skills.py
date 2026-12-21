@@ -58,6 +58,34 @@ def test_fight_self_heals_and_stops_retrying_a_rejected_weapon_spell():
     asyncio.run(scenario())
 
 
+def test_fight_casts_arcane_explosion_without_an_enemy_unit_target():
+    async def scenario():
+        enemy = {"name": "Wolf", "guid": "02", "alive": True, "distance": 3, "type": "creature"}
+        snapshot = {
+            "character": {"guid": "01", "alive": True, "health": 100, "max_health": 100},
+            "nearby": [enemy],
+            "spellbook": [
+                {"id": 1449, "name": "Arcane Explosion", "ready": True, "around_caster": True}
+            ],
+        }
+
+        async def action(name, *args):
+            if name in {"attack", "face"}:
+                return {"result": "started"}
+            assert name == "cast" and args == (1449, None)
+            enemy["alive"] = False
+            return {"result": "launched"}
+
+        ctx = SimpleNamespace(
+            inputs={"target": "Wolf", "spell": "Arcane Explosion"},
+            snapshot=lambda **_: snapshot,
+            action=action,
+        )
+        assert (await QuestSkills({}).fight(ctx)).status == "done"
+
+    asyncio.run(scenario())
+
+
 def test_retreat_rechecks_combat_and_tries_a_shorter_path_when_the_long_leg_is_blocked():
     async def scenario():
         character = {"guid": "01", "alive": True, "in_combat": True, "position": position(0)}
@@ -126,12 +154,14 @@ def test_equip_uses_the_requested_item_and_slot():
             "inventory": [
                 {"entry": 100, "guid": "01"},
                 {"entry": 200, "guid": "02"},
-                {"entry": 200, "guid": "03"},
+                {"entry": 200, "guid": "03", "name": "Training Sword"},
             ],
             "equipment": [{"entry": 200, "guid": "02"}],
         }
         ctx = SimpleNamespace(
-            inputs={"item": 200, "slot": 15}, snapshot=lambda: snapshot, action=action
+            inputs={"item": "Training Sword", "slot": "main_hand"},
+            snapshot=lambda: snapshot,
+            action=action,
         )
         assert (await QuestSkills({}).equip(ctx)).status == "done"
         assert commands == [("equip_item", (3, 15))]

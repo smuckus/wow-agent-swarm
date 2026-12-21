@@ -7,10 +7,19 @@ from wowswarm.client.professions import TRACKING_RESOURCE_KEYS
 from wowswarm.roads import DEFAULT_ROAD_SNAP
 from wowswarm.runtime import SkillResult
 
-from .quest_skills import HEADINGS, RADIUS, QuestSkills, action_result, matches
+from .quest_skills import (
+    HEADINGS,
+    NAME_OR_ID,
+    RADIUS,
+    QuestSkills,
+    action_result,
+    matches,
+    observed_reference,
+    reference_options,
+)
 
 TARGET = {"type": "string", "required": True, "minLength": 1}
-ID = {"type": "integer", "required": True, "minimum": 1}
+OBSERVED = {**NAME_OR_ID, "required": True}
 PROFESSION_SKILLS = {
     "open_trainer": {
         "description": "Approach a visible trainer and show the server's offers.",
@@ -19,8 +28,8 @@ PROFESSION_SKILLS = {
         "tags": ("trainer", "profession"),
     },
     "train": {
-        "description": "Learn an available offer from the open trainer by its observed offer ID.",
-        "input_schema": {"offer": ID},
+        "description": "Learn an available offer from the open trainer by name, rank, or offer ID.",
+        "input_schema": {"offer": OBSERVED},
         "expected_effects": ("the selected offer is learned",),
         "tags": ("trainer", "profession"),
     },
@@ -32,13 +41,13 @@ PROFESSION_SKILLS = {
     },
     "buy": {
         "description": "Buy one bundle from the open vendor or a visible vendor with known stock.",
-        "input_schema": {"item": ID, "vendor": {**TARGET, "required": False}},
+        "input_schema": {"item": OBSERVED, "vendor": {**TARGET, "required": False}},
         "expected_effects": ("the selected item enters inventory",),
         "tags": ("vendor", "inventory"),
     },
     "track": {
-        "description": "Enable resource tracking for an observed learned gathering skill ID.",
-        "input_schema": {"skill_id": ID},
+        "description": "Enable resource tracking by learned profession name or ID.",
+        "input_schema": {"skill_id": OBSERVED},
         "expected_effects": ("nearby resource nodes appear in tracking",),
         "tags": ("profession", "gathering"),
     },
@@ -52,14 +61,14 @@ PROFESSION_SKILLS = {
         "tags": ("movement", "explore"),
     },
     "gather": {
-        "description": "Approach a currently tracked resource by name or GUID, gather and loot it.",
+        "description": "Approach an observed resource by name or GUID, gather and loot it.",
         "input_schema": {"target": TARGET},
         "expected_effects": ("loot from the selected node enters inventory",),
         "tags": ("profession", "gathering"),
     },
     "craft": {
-        "description": "Craft one instance of an observed recipe ID using carried reagents.",
-        "input_schema": {"recipe": ID},
+        "description": "Craft one observed recipe by name or ID using carried reagents.",
+        "input_schema": {"recipe": OBSERVED},
         "expected_effects": ("reagents are consumed and the result enters inventory",),
         "tags": ("profession", "crafting"),
     },
@@ -158,10 +167,12 @@ class ProfessionSkills(QuestSkills):
         result = await ctx.action("list_trainer", int(unit["guid"], 16))
         self.trainer = None
         if result["result"] == "opened":
+            snapshot = ctx.snapshot()
             self.trainer = {
                 "target": unit["name"],
                 "guid": unit["guid"],
-                "training_state": self._training_state(ctx.snapshot()),
+                "training_state": self._training_state(snapshot),
+                "observed_sequence": snapshot.get("event_sequence"),
                 "offers": [
                     {key: row[key] for key in ("offer", "name", "state", "price", "rank")}
                     for row in result["offers"]
@@ -173,18 +184,24 @@ class ProfessionSkills(QuestSkills):
     async def train(self, ctx):
         if not self.trainer:
             return SkillResult("needs_replan", "open a trainer first")
-        offer = ctx.inputs["offer"]
         snapshot = ctx.snapshot()
-        known = next(
+        if not any(
+            row["guid"] == self.trainer["guid"] and row["distance"] <= 6
+            for row in snapshot["nearby"]
+        ):
+            return SkillResult("needs_replan", "open trainer is out of range")
+        known = observed_reference(
             (
                 row
                 for row in self._affordable_offers(self.trainer, snapshot)
-                if row["offer"] == offer and row["state"] == "available"
+                if row["state"] == "available"
             ),
-            None,
+            ctx.inputs["offer"],
+            key="offer",
         )
         if known is None:
-            return SkillResult("needs_replan", "offer is not available and affordable")
+            return SkillResult("needs_replan", "offer is unavailable, unaffordable, or ambiguous")
+        offer = known["offer"]
         result = await ctx.action("train_spell", int(self.trainer["guid"], 16), offer)
         if result["result"] == "trained":
             known["state"] = "known"
@@ -268,15 +285,16 @@ class ProfessionSkills(QuestSkills):
         return action_result(await self._read_vendor(ctx, unit), "opened")
 
     async def buy(self, ctx):
-        item = ctx.inputs["item"]
+        requested = ctx.inputs["item"]
         vendor = self.vendor
         if target := ctx.inputs.get("vendor"):
             unit = self._npc(ctx, "is_vendor", target)
             vendor = self.vendors.get(unit["guid"]) if unit else None
-            if not vendor or item not in self._affordable_stock(vendor, ctx.snapshot()):
-                return SkillResult(
-                    "needs_replan", "item is not affordable in the vendor's known stock"
-                )
+        stock = observed_reference(vendor["items"], requested, key="entry") if vendor else None
+        if stock is None or stock["entry"] not in self._affordable_stock(vendor, ctx.snapshot()):
+            return SkillResult("needs_replan", "item is unavailable, unaffordable, or ambiguous")
+        item = stock["entry"]
+        if target:
             moved = await self._approach(ctx, unit)
             if moved.status != "done":
                 return moved
@@ -314,10 +332,16 @@ class ProfessionSkills(QuestSkills):
         )
 
     async def track(self, ctx):
-        return action_result(await ctx.action("track", ctx.inputs["skill_id"]), "tracking")
+        skill = observed_reference(ctx.snapshot()["professions"], ctx.inputs["skill_id"], key="id")
+        if skill is None:
+            return SkillResult("needs_replan", "gathering profession is unknown or ambiguous")
+        return action_result(await ctx.action("track", skill["id"]), "tracking")
 
     async def craft(self, ctx):
-        return action_result(await ctx.action("craft", ctx.inputs["recipe"]), "crafted")
+        recipe = observed_reference(ctx.snapshot()["recipes"], ctx.inputs["recipe"], key="recipe")
+        if recipe is None:
+            return SkillResult("needs_replan", "recipe is unknown or ambiguous")
+        return action_result(await ctx.action("craft", recipe["recipe"]), "crafted")
 
     async def follow_road(self, ctx):
         heading = math.radians(HEADINGS[ctx.inputs["heading"]])
@@ -346,6 +370,18 @@ class ProfessionSkills(QuestSkills):
         )
 
     @staticmethod
+    def resource_nodes(snapshot):
+        nodes = {row["guid"]: row for row in snapshot["tracked_nodes"]}
+        skills = {row["id"]: row["value"] for row in snapshot.get("professions", ())}
+        for obj in snapshot.get("nearby", ()):
+            for requirement in obj.get("gathering_requirements", ()):
+                level = skills.get(requirement["skill_id"], 0)
+                if level and level >= requirement["required_skill"]:
+                    nodes.setdefault(obj["guid"], {**obj, **requirement})
+                    break
+        return sorted(nodes.values(), key=lambda row: row["distance"])
+
+    @staticmethod
     def tracked_node(snapshot, target, event=None):
         character = snapshot["character"]
         if not character or character["in_combat"]:
@@ -359,7 +395,7 @@ class ProfessionSkills(QuestSkills):
         return next(
             (
                 row
-                for row in snapshot["tracked_nodes"]
+                for row in ProfessionSkills.resource_nodes(snapshot)
                 if target in (row["guid"].casefold(), (row.get("name") or "").casefold())
                 and (guid is None or row["guid"] == guid)
             ),
@@ -373,14 +409,16 @@ class ProfessionSkills(QuestSkills):
 
     async def _gather_node(self, ctx, node):
         if node is None:
-            return SkillResult("needs_replan", "requested resource is not currently tracked")
+            return SkillResult(
+                "needs_replan", "requested resource is not detected or cannot be gathered"
+            )
         moved = await self._approach(ctx, node, distance=2)
         if moved.status != "done":
             return moved
         guid = node["guid"]
         for _ in range(3):
             if self.tracked_node(ctx.snapshot(radius=RADIUS), guid) is None:
-                return SkillResult("needs_replan", "resource is no longer tracked")
+                return SkillResult("needs_replan", "resource is no longer detectable or gatherable")
             result = await ctx.action("gather", int(guid, 16))
             if result.get("reason") != "try_again":
                 break
@@ -401,6 +439,11 @@ class ProfessionSkills(QuestSkills):
         nearby = {unit["guid"] for unit in snapshot["nearby"] if unit["distance"] <= 6}
         trainer = self.trainer if self.trainer and self.trainer["guid"] in nearby else None
         visible_vendors = {unit["guid"] for unit in snapshot["nearby"] if unit.get("is_vendor")}
+        buyable = []
+        for guid, vendor in self.vendors.items():
+            if guid in visible_vendors:
+                affordable = self._affordable_stock(vendor, snapshot)
+                buyable.extend(row for row in vendor["items"] if row["entry"] in affordable)
         return {
             "open_trainer": (
                 "target",
@@ -429,47 +472,48 @@ class ProfessionSkills(QuestSkills):
             ),
             "train": (
                 "offer",
-                [
-                    row["offer"]
-                    for row in self._affordable_offers(trainer, snapshot)
-                    if row["state"] == "available"
-                ]
+                reference_options(
+                    (
+                        row
+                        for row in self._affordable_offers(trainer, snapshot)
+                        if row["state"] == "available"
+                    ),
+                    key="offer",
+                )
                 if trainer
                 else [],
             ),
-            "buy": (
-                "item",
-                sorted(
-                    {
-                        item
-                        for guid, vendor in self.vendors.items()
-                        if guid in visible_vendors
-                        for item in self._affordable_stock(vendor, snapshot)
-                    }
-                ),
-            ),
+            "buy": ("item", reference_options(buyable, key="entry")),
             "follow_road": ("heading", self._road_headings(snapshot)),
             "track": (
                 "skill_id",
-                [
-                    row["id"]
-                    for row in snapshot["professions"]
-                    if row["id"] in TRACKING_RESOURCE_KEYS
-                    and not snapshot["tracked_resources"][TRACKING_RESOURCE_KEYS[row["id"]]]
-                ],
+                reference_options(
+                    (
+                        row
+                        for row in snapshot["professions"]
+                        if row["id"] in TRACKING_RESOURCE_KEYS
+                        and not snapshot["tracked_resources"][TRACKING_RESOURCE_KEYS[row["id"]]]
+                    ),
+                    key="id",
+                ),
             ),
             "gather": (
                 "target",
                 list(
                     dict.fromkeys(
                         label
-                        for row in snapshot["tracked_nodes"]
-                        for label in (row["name"], row["guid"])
+                        for row in self.resource_nodes(snapshot)
+                        for label in (row.get("name"), row["guid"])
                         if label
                     )
                 ),
             ),
-            "craft": ("recipe", [row["recipe"] for row in snapshot["recipes"] if row["can_craft"]]),
+            "craft": (
+                "recipe",
+                reference_options(
+                    (row for row in snapshot["recipes"] if row["can_craft"]), key="recipe"
+                ),
+            ),
         }
 
     def observations(self, snapshot):
@@ -533,9 +577,9 @@ class ProfessionSkills(QuestSkills):
                 if snapshot["tracked_resources"][name]
             ],
             "nearby_road_headings": inputs["follow_road"][1],
-            "visible_tracked_nodes": [
-                [node["name"], node["guid"], node["distance"], node["required_skill"]]
-                for node in snapshot["tracked_nodes"][:12]
+            "visible_resource_nodes": [
+                [node.get("name"), node["guid"], node["distance"], node["required_skill"]]
+                for node in self.resource_nodes(snapshot)[:12]
             ],
             "trainers_to_open": inputs["open_trainer"][1],
             "vendors_to_open": inputs["open_vendor"][1],
@@ -571,4 +615,29 @@ class ProfessionSkills(QuestSkills):
                     "observed_sequence": vendor["observed_sequence"],
                     **item,
                     "affordable": item["entry"] in affordable,
+                }
+
+    def trainer_inspection(self, snapshot):
+        for trainer in self.trainers.values():
+            eligible = {row["offer"] for row in self._affordable_offers(trainer, snapshot)}
+            in_range = any(
+                unit["guid"] == trainer["guid"] and unit["distance"] <= 6
+                for unit in snapshot["nearby"]
+            )
+            stale = trainer["training_state"] != self._training_state(snapshot)
+            for row in trainer["offers"]:
+                yield {
+                    "trainer": trainer["target"],
+                    "trainer_guid": trainer["guid"],
+                    "observed_sequence": trainer.get("observed_sequence"),
+                    **row,
+                    "affordable": row["price"] <= snapshot["character"]["money"],
+                    "in_range": in_range,
+                    "training_state_changed": stale,
+                    "trainable": (
+                        trainer is self.trainer
+                        and in_range
+                        and row["state"] == "available"
+                        and row["offer"] in eligible
+                    ),
                 }

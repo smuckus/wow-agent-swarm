@@ -4,6 +4,7 @@ import asyncio
 import math
 from collections import deque
 
+from wowswarm.client.items import EQUIPMENT_SLOT_NAMES
 from wowswarm.navigation import NavigationError
 from wowswarm.runtime import SkillResult
 
@@ -11,6 +12,11 @@ RADIUS = 130.0
 RETREAT_YARDS = 45.0
 WEAPON_SLOTS = ("main_hand", "off_hand", "ranged")
 HEADINGS = {"N": 0, "NE": -45, "E": -90, "SE": -135, "S": 180, "SW": 135, "W": 90, "NW": 45}
+SLOT_REFERENCE = {
+    "type": ["integer", "string"],
+    "enum": [*range(len(EQUIPMENT_SLOT_NAMES)), *EQUIPMENT_SLOT_NAMES],
+}
+NAME_OR_ID = {"type": ["integer", "string"], "minimum": 1, "minLength": 1}
 
 
 def coordinates(position: dict) -> tuple[float, float, float]:
@@ -40,12 +46,46 @@ def visible(snapshot: dict, name: str, *, alive: bool | None = None) -> dict | N
     )
 
 
-def carried_item(rows: list[dict], reference: int | str) -> dict | None:
+def reference_names(row: dict) -> tuple[str, ...]:
+    name = row.get("name")
+    if not name:
+        return ()
+    if rank := row.get("rank"):
+        return name, f"{name} ({rank})"
+    return (name,)
+
+
+def observed_reference(rows, reference: int | str, *, key: str) -> dict | None:
     if isinstance(reference, str):
         name = reference.strip().casefold()
-        matches = [row for row in rows if (row.get("name") or "").casefold() == name]
-        return matches[0] if name and len({row["entry"] for row in matches}) == 1 else None
-    return next((row for row in rows if row["entry"] == reference), None)
+        matches = [
+            row for row in rows if any(label.casefold() == name for label in reference_names(row))
+        ]
+        return matches[0] if len({row[key] for row in matches}) == 1 else None
+    return next((row for row in rows if row[key] == reference), None)
+
+
+def reference_options(rows, *, key: str) -> list[int | str]:
+    ids = set()
+    names: dict[str, tuple[str, set[int]]] = {}
+    for row in rows:
+        ident = row[key]
+        ids.add(ident)
+        for name in reference_names(row):
+            names.setdefault(name.casefold(), (name, set()))[1].add(ident)
+    return sorted(ids) + sorted(name for name, matching in names.values() if len(matching) == 1)
+
+
+def carried_item(rows: list[dict], reference: int | str) -> dict | None:
+    return observed_reference(rows, reference, key="entry")
+
+
+def equipment_slot(value: str | int | None) -> int | None:
+    if isinstance(value, str):
+        return EQUIPMENT_SLOT_NAMES.index(value) if value in EQUIPMENT_SLOT_NAMES else None
+    if type(value) is int and 0 <= value < len(EQUIPMENT_SLOT_NAMES):
+        return value
+    return None
 
 
 def known_spell(rows: list[dict], reference: int | str | None) -> dict | None:
@@ -59,7 +99,9 @@ def known_spell(rows: list[dict], reference: int | str | None) -> dict | None:
         rank = (row.get("rank") or "").rsplit(maxsplit=1)
         return bool(row.get("ready")), int(rank[-1]) if rank and rank[-1].isdigit() else 0
 
-    matching = [row for row in rows if (row.get("name") or "").casefold() == name]
+    matching = [
+        row for row in rows if any(label.casefold() == name for label in reference_names(row))
+    ]
     best = max(matching, key=priority, default=None)
     if best is None or sum(priority(row) == priority(best) for row in matching) > 1:
         return None
@@ -68,7 +110,7 @@ def known_spell(rows: list[dict], reference: int | str | None) -> dict | None:
 
 def is_loot_target(unit: dict) -> bool:
     if unit.get("type") == "gameobject":
-        return unit.get("gameobject_type") == 3
+        return unit.get("gameobject_type") == 3 and not unit.get("gathering_requirements")
     return unit.get("alive") is False and unit.get("lootable", True)
 
 
@@ -306,7 +348,10 @@ class QuestSkills:
         if not spell.get("ready"):
             return SkillResult("needs_replan", "requested spell is not ready")
         guid = None
-        if name := ctx.inputs.get("target"):
+        name = ctx.inputs.get("target")
+        if name and name.strip().casefold() != "self":
+            if spell.get("around_caster"):
+                return SkillResult("needs_replan", "this spell affects nearby enemies; target self")
             target = combat_target(snapshot, name)
             if target is None:
                 return SkillResult("needs_replan", "living spell target is not visible")
@@ -376,8 +421,9 @@ class QuestSkills:
         spellbook = snapshot["spellbook"]
         attack = known_spell(spellbook, ctx.inputs.get("spell"))
         heal = known_spell(spellbook, ctx.inputs.get("heal"))
-        if (attack is None and "spell" in ctx.inputs) or (heal is None and "heal" in ctx.inputs):
-            return SkillResult("needs_replan", "requested spell is unknown or ambiguous")
+        for key, spell in (("spell", attack), ("heal", heal)):
+            if key in ctx.inputs and (spell is None or spell.get("passive")):
+                return SkillResult("needs_replan", f"{key} must identify a known active spell")
         attack_spell = attack["id"] if attack else None
         heal_spell = heal["id"] if heal else None
         ranged = next(
@@ -385,6 +431,7 @@ class QuestSkills:
                 entry
                 for entry in spellbook
                 if entry.get("ready")
+                and not entry.get("around_caster")
                 and entry.get("max_range_yards", 0) > 8
                 and (
                     entry["id"] == attack_spell
@@ -472,8 +519,13 @@ class QuestSkills:
                     if attack_spell in spells and distance >= spells[attack_spell].get(
                         "min_range_yards", 0
                     ):
-                        cast = await ctx.action("cast", attack_spell, guid)
+                        spell_target = None if spells[attack_spell].get("around_caster") else guid
+                        cast = await ctx.action("cast", attack_spell, spell_target)
                         reason = cast.get("reason") or ""
+                        if reason == "bad_targets":
+                            if melee_started:
+                                await ctx.action("stop_attack")
+                            return action_result(cast, "launched")
                         if "equipped_item" in reason:
                             attack_spell = None
                             if standoff is not None and distance > 4:
@@ -520,21 +572,19 @@ class QuestSkills:
     async def equip(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot()
         equipped = {row["guid"] for row in snapshot["equipment"] if row}
-        item_id = ctx.inputs["item"]
-        item = next(
-            (
-                row
-                for row in snapshot["inventory"]
-                if row["entry"] == item_id and row["guid"] not in equipped
-            ),
-            None,
+        item = carried_item(
+            [row for row in snapshot["inventory"] if row["guid"] not in equipped],
+            ctx.inputs["item"],
         )
+        slot = equipment_slot(ctx.inputs.get("slot"))
+        if "slot" in ctx.inputs and slot is None:
+            return SkillResult("needs_replan", "unknown equipment slot")
         if item is None:
             return SkillResult(
                 "needs_replan", "no unequipped copy of the requested item is carried"
             )
         return action_result(
-            await ctx.action("equip_item", int(item["guid"], 16), ctx.inputs.get("slot")),
+            await ctx.action("equip_item", int(item["guid"], 16), slot),
             "equipped",
         )
 
@@ -547,7 +597,9 @@ class QuestSkills:
         moved = await self._approach(ctx, vendor)
         if moved.status != "done":
             return moved
-        slot = ctx.inputs.get("slot")
+        slot = equipment_slot(ctx.inputs.get("slot"))
+        if "slot" in ctx.inputs and slot is None:
+            return SkillResult("needs_replan", "unknown equipment slot")
         equipment = ctx.snapshot()["equipment"]
         if slot is not None and (slot >= len(equipment) or equipment[slot] is None):
             return SkillResult("needs_replan", "requested slot has no equipped item")
@@ -591,6 +643,8 @@ class QuestSkills:
         observed = matches(ctx.snapshot(radius=RADIUS), target)
         candidates = [unit for unit in observed if is_loot_target(unit)]
         if not candidates:
+            if any(unit.get("gathering_requirements") for unit in observed):
+                return SkillResult("needs_replan", f"{target} is a resource node. Use gather.")
             if any(unit.get("alive") and unit.get("type") != "gameobject" for unit in observed):
                 return SkillResult("needs_replan", f"{target} is visible and alive")
             return SkillResult("needs_replan", "no matching corpse or container is visible")
@@ -649,7 +703,7 @@ class QuestSkills:
             return SkillResult("needs_replan", "requested item is absent or ambiguous")
         target_name = ctx.inputs.get("target")
         target = None
-        if target_name is not None:
+        if target_name and target_name.strip().casefold() != "self":
             target = visible(snapshot, target_name)
             if target is None:
                 return SkillResult("needs_replan", "item target is not visible")

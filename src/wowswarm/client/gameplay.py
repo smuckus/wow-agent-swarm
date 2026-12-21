@@ -367,6 +367,8 @@ class GameplayMixin:
                         "unknown_gameobject",
                         target=guid_text(guid),
                     )
+                if self._gathering_requirements(info):
+                    return self._failure("loot", "requires_gathering", target=guid_text(guid))
                 raw_data = info.get("raw_data") or []
                 lock_id = int(raw_data[0]) if raw_data else 0
                 opening_spell = self._container_opening_spell(lock_id)
