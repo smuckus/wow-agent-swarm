@@ -730,17 +730,23 @@ def test_audited_streaming_backend_feeds_runtime_llm_telemetry():
 
         telemetry = AgentTelemetry()
         backend = telemetry.wrap_backend(
-            AuditedBackend(Backend(), lambda kind, **data: records.append({"kind": kind, **data})),
+            AuditedBackend(
+                Backend(),
+                lambda kind, **data: records.append({"kind": kind, **data}),
+                capture_inputs=True,
+            ),
             kind="planner",
         )
-        reply = await backend.complete([{"role": "user", "content": "plan"}], max_tokens=50)
+        messages = [{"role": "user", "content": "plan"}]
+        reply = await backend.complete(messages, max_tokens=50)
         assert reply.content == "ready"
-        assert len(records) == 1
-        assert records[0]["kind"] == "model_call"
-        assert records[0]["duration_seconds"] >= 0
-        assert records[0]["model"] == "qwen-test"
-        assert records[0]["usage"] == {"prompt_tokens": 20, "completion_tokens": 2}
-        assert records[0]["finish_reason"] == "stop"
+        request, result = records
+        assert request == {"kind": "planner_input", "messages": messages, "max_tokens": 50}
+        assert result["kind"] == "model_call"
+        assert result["duration_seconds"] >= 0
+        assert result["model"] == "qwen-test"
+        assert result["usage"] == {"prompt_tokens": 20, "completion_tokens": 2}
+        assert result["finish_reason"] == "stop"
         assert telemetry.llm()["active"] is None
         assert telemetry.llm()["recent"][0]["model"] == "qwen-test"
         assert telemetry.llm()["recent"][0]["text"] == "ready"

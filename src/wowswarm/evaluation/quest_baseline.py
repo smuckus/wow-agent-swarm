@@ -835,9 +835,10 @@ class TrialTracker:
 class AuditedBackend:
     """Record each real model call so metrics survive a forced process restart."""
 
-    def __init__(self, backend: ModelBackend, audit) -> None:
+    def __init__(self, backend: ModelBackend, audit, *, capture_inputs: bool = False) -> None:
         self.backend = backend
         self.audit = audit
+        self.capture_inputs = capture_inputs
         self.settings = getattr(backend, "settings", None)
 
     def _finished(self, started: float, reply: ModelReply) -> ModelReply:
@@ -858,6 +859,8 @@ class AuditedBackend:
         )
 
     async def complete(self, messages: list[dict], *, max_tokens: int | None = None) -> ModelReply:
+        if self.capture_inputs:
+            self.audit("planner_input", messages=messages, max_tokens=max_tokens)
         started = time.monotonic()
         try:
             reply = await self.backend.complete(messages, max_tokens=max_tokens)
@@ -873,6 +876,8 @@ class AuditedBackend:
         *,
         max_tokens: int | None = None,
     ) -> ModelReply:
+        if self.capture_inputs:
+            self.audit("planner_input", messages=messages, max_tokens=max_tokens)
         started = time.monotonic()
         try:
             stream = getattr(self.backend, "complete_stream", None)
@@ -1061,7 +1066,9 @@ class QuestBaseline:
         self.scheduler = ReactionScheduler(player, actions, library=library)
         self.runner = WorkPlanRunner(self.store, self.scheduler, {"observe": self._check})
         self.replies: asyncio.Queue[tuple[PlannerWakeup, ModelReply]] = asyncio.Queue(maxsize=1)
-        self.backend = AuditedBackend(backend, self._audit)
+        self.backend = AuditedBackend(
+            backend, self._audit, capture_inputs=os.getenv("WOWSWARM_PHASE2_AUDIT") == "1"
+        )
         self.wakeups = PlannerWakeups(
             self.backend,
             PlannerContext(
