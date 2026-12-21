@@ -12,6 +12,9 @@ requires a new manifest version and a full rerun.
   `python -m wowswarm.evaluation.phase2 baseline --output PATH`.
   Repeat `--scenario ID` to limit the run. The runner records scripted and
   real-planner outcomes independently and continues after failed rows.
+  Repeat `--resume-report PATH` to carry forward completed arms from earlier
+  diagnostic reports on the same realm. The output preserves the revision for
+  each reused result.
   An unconfirmed realm leaves the mail and auction rows blocked.
 
 - Run the rows in order as independent scenarios with one LLM agent. Start

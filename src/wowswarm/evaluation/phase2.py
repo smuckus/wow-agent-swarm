@@ -261,7 +261,29 @@ def _score_row(scenario: Scenario, output: Path, *, isolated_realm: bool = False
     }
 
 
-def run_baseline(output: Path, ids: list[str], *, isolated_realm: bool) -> dict:
+def baseline_results(paths: list[Path], realm: dict) -> dict[tuple[str, str], dict]:
+    """Use the most recent recorded attempt for each completed baseline arm."""
+    completed = {}
+    for path in paths:
+        report = json.loads(path.read_text())
+        if report.get("mode") != "baseline" or report.get("realm") != realm:
+            raise ValueError(f"baseline report must be from the same realm: {path}")
+        for row in report["rows"]:
+            for arm in ("scripted", "planner"):
+                result = row.get(arm, {})
+                if result.get("status") not in {"passed", "failed"}:
+                    continue
+                completed[row["id"], arm] = {
+                    "source_revision": report["revision"],
+                    "source_report": str(path.resolve()),
+                    **result,
+                }
+    return completed
+
+
+def run_baseline(
+    output: Path, ids: list[str], *, isolated_realm: bool, resume_reports: list[Path] | None = None
+) -> dict:
     """Measure a diagnostic sweep and keep partial and failed results."""
     report = {
         "mode": "baseline",
@@ -271,6 +293,9 @@ def run_baseline(output: Path, ids: list[str], *, isolated_realm: bool) -> dict:
         "complete": False,
         "rows": [],
     }
+    if resume_reports:
+        report["resumed_from"] = [str(path.resolve()) for path in resume_reports]
+    prior = baseline_results(resume_reports or [], report["realm"])
     report_path = output / "baseline.json"
     _checkpoint(report, report_path)
     env = {
@@ -284,13 +309,21 @@ def run_baseline(output: Path, ids: list[str], *, isolated_realm: bool) -> dict:
     for scenario in SCENARIOS:
         if ids and scenario.id not in ids:
             continue
-        row = {"id": scenario.id}
+        row = {
+            "id": scenario.id,
+            **{
+                arm: prior[scenario.id, arm]
+                for arm in ("scripted", "planner")
+                if (scenario.id, arm) in prior
+            },
+        }
         report["rows"].append(row)
         if scenario.isolated_realm and not isolated_realm:
             blocked = {"status": "blocked", "reason": "requires an isolated evaluation realm"}
-            row.update(scripted=blocked, planner=blocked)
+            row.setdefault("scripted", blocked)
+            row.setdefault("planner", blocked)
         else:
-            if scenario.scripted_test:
+            if "scripted" not in row and scenario.scripted_test:
                 directory = output / f"{scenario.id}-scripted"
                 status, reason = _run_test(scenario.scripted_test, directory, env)
                 row["scripted"] = {
@@ -298,14 +331,14 @@ def run_baseline(output: Path, ids: list[str], *, isolated_realm: bool) -> dict:
                     "reason": reason,
                     "log": str(directory / "pytest.log"),
                 }
-            else:
+            elif "scripted" not in row:
                 row["scripted"] = {"status": "blocked", "reason": scenario.blocker}
             _checkpoint(report, report_path)
-            if scenario.planner_test:
+            if "planner" not in row and scenario.planner_test:
                 directory = output / f"{scenario.id}-planner"
                 row["planner"] = _score_row(scenario, directory, isolated_realm=isolated_realm)
                 row["planner"]["log"] = str(directory / "pytest.log")
-            else:
+            elif "planner" not in row:
                 row["planner"] = {"status": "blocked", "reason": "missing real-planner adapter"}
         print(
             f"{scenario.id} scripted {row['scripted']['status']}, "
@@ -325,6 +358,12 @@ def main() -> int:
     parser.add_argument("--preflight-report", type=Path)
     parser.add_argument("--scenario", action="append", choices=[row.id for row in SCENARIOS])
     parser.add_argument(
+        "--resume-report",
+        type=Path,
+        action="append",
+        help="reuse completed arms from an earlier diagnostic baseline on this realm",
+    )
+    parser.add_argument(
         "--isolated-realm",
         action="store_true",
         help="confirm mail and auction counterparties are isolated from persistent accounts",
@@ -332,8 +371,8 @@ def main() -> int:
     args = parser.parse_args()
     if not MANIFEST.is_file():
         parser.error("run from the repository root")
-    if args.scenario and args.mode != "baseline":
-        parser.error("--scenario is only available for a diagnostic baseline")
+    if (args.scenario or args.resume_report) and args.mode != "baseline":
+        parser.error("--scenario and --resume-report are only available for a diagnostic baseline")
     if subprocess.run(("git", "diff", "--quiet", "HEAD", "--"), check=False).returncode:
         parser.error("commit tracked benchmark changes before running the gate")
     if args.mode == "score":
@@ -354,7 +393,12 @@ def main() -> int:
         results = run_preflight(output, isolated_realm=args.isolated_realm)
         return int(any(row["status"] != "passed" for row in results["rows"]))
     if args.mode == "baseline":
-        results = run_baseline(output, args.scenario or [], isolated_realm=args.isolated_realm)
+        results = run_baseline(
+            output,
+            args.scenario or [],
+            isolated_realm=args.isolated_realm,
+            resume_reports=args.resume_report,
+        )
         return int(
             any(
                 row[arm]["status"] != "passed"

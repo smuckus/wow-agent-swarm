@@ -1,5 +1,7 @@
+import json
 import re
 
+from wowswarm.evaluation import phase2
 from wowswarm.evaluation.phase2 import (
     MANIFEST,
     SCENARIOS,
@@ -52,3 +54,42 @@ def test_s8_preflight_uses_phase_one_and_scoring_has_its_own_entry_point():
     assert row.planner_test == (
         "tests/server/test_phase2_planner.py::test_planner_learns_gathers_and_crafts"
     )
+
+
+def test_baseline_resumes_only_unfinished_arms(tmp_path, monkeypatch):
+    realm = {"host": "fixture"}
+    partial = tmp_path / "earlier.json"
+    partial.write_text(
+        json.dumps(
+            {
+                "mode": "baseline",
+                "revision": "old-revision",
+                "realm": realm,
+                "complete": False,
+                "rows": [
+                    {"id": "Q1", "scripted": {"status": "passed"}, "planner": {"status": "failed"}},
+                    {"id": "C1", "scripted": {"status": "passed"}},
+                ],
+            }
+        )
+    )
+    output = tmp_path / "next"
+    output.mkdir()
+    called = []
+
+    def score(row, directory, **kwargs):
+        called.append(row.id)
+        return {"status": "passed"}
+
+    monkeypatch.setattr(phase2, "realm_endpoint", lambda: realm)
+    monkeypatch.setattr(phase2, "_score_row", score)
+    report = phase2.run_baseline(
+        output, ["Q1", "C1"], isolated_realm=False, resume_reports=[partial]
+    )
+    q1, c1 = report["rows"]
+    assert report["complete"]
+    assert called == ["C1"]
+    assert q1["planner"]["status"] == "failed"
+    assert q1["planner"]["source_revision"] == "old-revision"
+    assert c1["scripted"]["source_report"] == str(partial)
+    assert "source_report" not in c1["planner"]
