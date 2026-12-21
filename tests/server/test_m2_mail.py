@@ -129,13 +129,14 @@ def test_text_mail_is_delivered_read_and_deleted(
             )
             assert reply == [{"id": reply_id, "text": reply_body}]
             assert (await sending_player.delete_mail(reply_id))["result"] == "done"
-            await sending_player.mailbox(await observed_mailbox(sending_player))
+            await sender.close()
             await asyncio.to_thread(
                 eventually,
                 "characters",
                 "SELECT id FROM mail WHERE id = %s",
                 reply_id,
                 check=lambda rows: not rows,
+                before=lambda: gm.execute("saveall"),
             )
         assert (await receiving_player.delete_mail(mail_id))["result"] == "done"
         # Mail changes are saved by the session, separately from character saveall.

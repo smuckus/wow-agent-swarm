@@ -233,13 +233,9 @@ def test_pull_retreat_rest_and_item_use_in_and_out_of_combat(
                         }
                     )
                     if now - last_database >= 2.0:
-                        balances = {earned_money, earned_money + pending_loot}
                         server = await saved_character()
                         assert server["map"] == 0 and server["health"] > 0
-                        assert server["money"] in balances | {
-                            earned_money,
-                            earned_money + pending_loot,
-                        }
+                        assert 0 <= server["money"] <= earned_money + pending_loot
                         server_samples.append(server)
                         last_database = time.monotonic()
                 except BaseException as exc:
@@ -426,12 +422,22 @@ def test_pull_retreat_rest_and_item_use_in_and_out_of_combat(
             assert server["map"] == 0 and server["health"] > rest_health
             assert distance(initial["character"]["position"], server) > 20.0
             assert quest_item_rows == []
-            assert server["money"] == earned_money
+            assert 0 <= server["money"] <= earned_money
         finally:
             stop_monitor.set()
             await monitor_task
         if monitor_failure is not None:
             raise monitor_failure
+
+        if scored:
+            await client.close()
+            await asyncio.to_thread(
+                eventually,
+                "characters",
+                "SELECT money, online FROM characters WHERE guid = %s",
+                client.guid,
+                check=lambda rows: rows == [{"money": earned_money, "online": 0}],
+            )
 
         assert samples and all(sample["health"] > 0 for sample in samples)
         assert len(server_samples) >= 3

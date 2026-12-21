@@ -101,13 +101,17 @@ def guard_and_sign(world, query, saveall, travel_graph_setup):
 def unseeded_taxi_round_trip(world, query, saveall, travel_graph_setup):
     fixture = travel_graph_setup
 
-    async def scenario(new_client):
-        client = await new_client(
-            class_="warrior",
-            before_login=partial(
-                fixture["prepare"], start=fixture["start_spot"], money=TOTAL_FLIGHT_COST
-            ),
+    def prepare(name):
+        fixture["prepare"](name, start=fixture["start_spot"], money=TOTAL_FLIGHT_COST)
+        query(
+            "characters",
+            "UPDATE characters SET known_taxi_mask = %s WHERE name = %s",
+            "0 0 0 0 0 0 0 0",
+            name,
         )
+
+    async def scenario(new_client):
+        client = await new_client(class_="warrior", before_login=prepare)
         player = PlayerAPI(client)
         assert not player.travel_graph(mode="flight")["connections"]
         initial = await saved_position(client, query, saveall, fixture["start_spot"], 5)
