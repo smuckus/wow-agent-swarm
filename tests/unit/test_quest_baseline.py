@@ -647,14 +647,20 @@ def test_planner_cannot_finish_before_the_completion_check(tmp_path):
             "spellbook": [],
             "inventory": [],
         }
-        replies = iter([{"action": "finish"}, {"action": "read", "quest": 790}])
+        replies = iter([
+            {"action": "finish"},
+            *[{"action": "read", "quest": 791}] * 3,
+            {"action": "read", "quest": 790},
+        ])
 
         class Backend:
             async def complete(self, messages, **_options):
-                assert "finish" not in {
+                available = {
                     row["properties"]["action"]["const"]
                     for row in baseline.response_schema["anyOf"]
                 }
+                assert "finish" not in available
+                assert "read" in available
                 return ModelReply(json.dumps(next(replies)))
 
         baseline = QuestBaseline(
@@ -665,9 +671,9 @@ def test_planner_cannot_finish_before_the_completion_check(tmp_path):
             "Read the known quest.",
             completion_check=lambda: "quest was read" if read else None,
         )
-        await baseline.run(max_decisions=3)
+        await baseline.run(max_decisions=6)
         assert read
-        assert baseline.report()["invalid_actions"] == 1
+        assert baseline.report()["invalid_actions"] == 4
         assert baseline.report()["completed"] is True
         assert baseline.report()["finish_reason"] == "quest was read"
 

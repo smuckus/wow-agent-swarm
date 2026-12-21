@@ -1465,7 +1465,6 @@ class QuestBaseline:
         state_queries: set[StateInspection] = set()
         inspection_blocked = False
         self.state_inspection = None
-        rejected_inputs: dict[tuple[str, str | int | None], int] = {}
         repeated: list[dict] = []
         feedback = "Choose the first useful action."
         if self.recent:
@@ -1642,13 +1641,11 @@ class QuestBaseline:
                         feedback = (
                             f"{action} cannot use {key} {value!r} in the current observations."
                         )
-                        failure = (action, value)
-                        rejected_inputs[failure] = rejected_inputs.get(failure, 0) + 1
-                        if rejected_inputs[failure] >= 3:
-                            self.stalled_skills = self.stalled_skills | {action}
-                            self._audit(
-                                "skill_stalled", action=action, inputs=args, result=feedback
-                            )
+                        if allowed:
+                            examples = ", ".join(repr(option) for option in allowed[:4])
+                            feedback += f" Try an observed {key} such as {examples}."
+                        else:
+                            feedback += " Choose another skill until a valid target is observed."
                         self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                         self._audit("invalid_action", reason=feedback, response=reply.content)
                         continue
@@ -1777,7 +1774,6 @@ class QuestBaseline:
                     )
                 if _observations_changed(previous_snapshot, snapshot, action):
                     self.stalled_skills = frozenset()
-                    rejected_inputs.clear()
                 if _observations_changed(
                     previous_snapshot, snapshot, action, include_navigation=False
                 ):
