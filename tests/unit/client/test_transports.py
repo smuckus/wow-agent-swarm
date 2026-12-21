@@ -670,15 +670,16 @@ def test_wait_for_transport_by_name_keeps_polling_until_it_stops_on_the_requeste
             "transport": f"0x{TRANSPORT_GUID:016X}",
             "map_id": 0,
             "stopped": True,
+            "node_index": 7,
         }
-        samples = iter([[{**ship, "map_id": 1}], [ship]])
+        samples = iter([[{**ship, "map_id": 1}], [{**ship, "node_index": 5}], [ship]])
 
         async def observe():
             return next(samples)
 
         client.observe_transports = observe
         result = await PlayerAPI(client).wait_for_transport_stop(
-            "serenity's shore", map_id=0, timeout=2.0
+            "serenity's shore", map_id=0, after_node=5, timeout=2.0
         )
         assert result == {"result": "stopped", **ship}
 

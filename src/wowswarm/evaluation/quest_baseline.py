@@ -89,7 +89,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "26"
+BUILTIN_SKILL_REVISION = "27"
 SKILL_SPECS = {
     "talk": {
         "description": (

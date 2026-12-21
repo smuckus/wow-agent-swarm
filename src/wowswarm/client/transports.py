@@ -1203,12 +1203,17 @@ class TransportMixin:
         entry: int | str,
         *,
         map_id: int | None = None,
+        after_node: int | None = None,
         timeout: float = 600.0,
     ) -> dict:
         """Wait for an entry, observed name, or GUID to stop on the requested map."""
         name = entry.strip().casefold() if isinstance(entry, str) else None
 
         def matches(row):
+            if not row["stopped"] or (map_id is not None and row["map_id"] != map_id):
+                return False
+            if after_node is not None and row.get("node_index") == after_node:
+                return False
             if name is None:
                 return row["entry"] == entry
             return bool(name and name in {row["name"].casefold(), row["transport"].casefold()})
@@ -1217,16 +1222,11 @@ class TransportMixin:
         last_error = "timeout"
         while time.monotonic() < deadline:
             summary = self.transport_ride_summary()
-            if (
-                summary is not None
-                and matches(summary)
-                and summary["stopped"]
-                and (map_id is None or summary["map_id"] == map_id)
-            ):
+            if summary is not None and matches(summary):
                 return {"result": "stopped", **summary}
             transports = await self.observe_transports()
             for row in transports:
-                if matches(row) and row["stopped"] and (map_id is None or row["map_id"] == map_id):
+                if matches(row):
                     return {"result": "stopped", **row}
             if not transports:
                 last_error = "no_transports"
@@ -1268,6 +1268,8 @@ class TransportMixin:
         )
         if payload is None:
             return None
+        payload["boarded_at_node"] = ride.get("boarded_at_node")
+        payload["last_stop_node"] = ride.get("last_stop_node")
         payload["local_position"] = {
             "x": round(ride["local"][0], 2),
             "y": round(ride["local"][1], 2),
@@ -1346,6 +1348,7 @@ class TransportMixin:
                 "local": local,
                 "map_id": state.map_id,
                 "last_stopped": True,
+                "boarded_at_node": state.node_index,
                 "last_stop_node": state.node_index,
             }
             self._sync_transport_position()

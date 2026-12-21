@@ -79,10 +79,10 @@ SCENARIO_SKILLS = {
         target=TARGET,
     ),
     "wait_for_transport": _spec(
-        "Wait up to 30 seconds for a named transport to arrive and stop on your map.",
+        "Wait up to 30 seconds for a named transport to dock or for your ride to reach a new stop.",
         target=TARGET,
     ),
-    "disembark": _spec("Leave the transport currently being ridden."),
+    "disembark": _spec("Leave your transport after it stops at a different dock."),
     "observe_transports": _spec(
         "Refresh transport names, stops, and times in observed_transports."
     ),
@@ -358,16 +358,35 @@ class ScenarioSkills(ProfessionSkills):
 
     async def wait_for_transport(self, ctx):
         target = ctx.inputs["target"]
-        map_id = ctx.snapshot()["character"]["map_id"]
-        result = await ctx.action("wait_for_transport_stop", target, map_id=map_id, timeout=30.0)
+        snapshot = ctx.snapshot()
+        ride = snapshot.get("transport")
+        if ride:
+            if target.casefold() not in {ride["name"].casefold(), ride["transport"].casefold()}:
+                return SkillResult("needs_replan", f"You are currently riding {ride['name']}")
+            result = await ctx.action(
+                "wait_for_transport_stop",
+                ride["transport"],
+                after_node=ride.get("last_stop_node"),
+                timeout=30.0,
+            )
+        else:
+            result = await ctx.action(
+                "wait_for_transport_stop", target, map_id=snapshot["character"]["map_id"],
+                timeout=30.0,
+            )
         if result["result"] == "stopped":
             name = result.get("name") or target
-            return SkillResult("done", f"{name} is stopped on the current map")
+            location = "at a new stop" if ride else "on the current map"
+            return SkillResult("done", f"{name} is stopped {location}")
         if result.get("reason") in {"timeout", "no_transports"}:
-            return SkillResult("progress", f"{target} has not stopped on the current map yet")
+            destination = "its next stop" if ride else "this map"
+            return SkillResult("progress", f"Still waiting for {target} to reach {destination}")
         return action_result(result, "stopped")
 
     async def disembark(self, ctx):
+        ride = ctx.snapshot().get("transport")
+        if ride and ride.get("boarded_at_node") == ride["node_index"]:
+            return SkillResult("needs_replan", "wait for the transport to reach a different stop")
         return action_result(await ctx.action("leave_transport"), "left")
 
     async def observe_transports(self, ctx):
@@ -589,7 +608,8 @@ class ScenarioSkills(ProfessionSkills):
                 "auction", [row["auction_id"] for row in self.auctions if row.get("buyout")]
             )
         if "board" in self.skills:
-            local = self._local_transports(snapshot, snapshot.get("transports", ()))[:8]
+            transports = () if snapshot.get("transport") else snapshot.get("transports", ())
+            local = self._local_transports(snapshot, transports)[:8]
             targets = [key for row in local for key in (row["name"], row["transport"]) if key]
             inputs["board"] = ("target", list(dict.fromkeys(targets)))
         if "open_mail" in self.skills:

@@ -309,6 +309,40 @@ def test_board_approaches_the_observed_dock_on_walkable_ground():
     asyncio.run(scenario())
 
 
+def test_passenger_waits_for_next_stop_before_disembarking():
+    async def scenario():
+        ride = {
+            "name": "Local Boat",
+            "transport": "0x3",
+            "node_index": 7,
+            "boarded_at_node": 7,
+            "last_stop_node": 7,
+        }
+        calls = []
+
+        async def action(name, *args, **kwargs):
+            calls.append((name, args, kwargs))
+            if name == "wait_for_transport_stop":
+                ride.update(node_index=8, last_stop_node=8)
+                return {"result": "stopped", "name": "Local Boat"}
+            return {"result": "left"}
+
+        ctx = SimpleNamespace(
+            inputs={"target": "Local Boat"}, snapshot=lambda: {"transport": ride}, action=action
+        )
+        skills = ScenarioSkills({}, None, ("board", "wait_for_transport", "disembark"), None)
+        assert skills.observed_inputs(ctx.snapshot())["board"] == ("target", [])
+        assert (await skills.disembark(ctx)).status == "needs_replan"
+        await skills.wait_for_transport(ctx)
+        assert (await skills.disembark(ctx)).status == "done"
+        assert calls == [
+            ("wait_for_transport_stop", ("0x3",), {"after_node": 7, "timeout": 30.0}),
+            ("leave_transport", (), {}),
+        ]
+
+    asyncio.run(scenario())
+
+
 def test_engage_returns_control_after_the_server_starts_melee():
     async def scenario():
         unit = {"name": "Trapper", "guid": "0x0F", "type": "creature", "alive": True, "distance": 2}
