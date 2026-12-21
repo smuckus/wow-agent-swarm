@@ -254,21 +254,21 @@ def test_boarding_choices_prioritize_scheduled_local_stops():
         ],
     }
     assert skills.observed_inputs(snapshot)["board"] == (
-        "target", ["Local Boat", "0x3", "Far Boat", "0x1"],
+        "target", ["Local Boat", "0x3"],
     )
     observed = skills.benchmark_observations(snapshot)["observed_transports"]
     assert observed[0]["dock_distance_yards"] == 40
     assert observed[0]["local_stop"]["wait_ms"] == 5000
 
     async def action(name, *args, **kwargs):
-        if name == "transports":
-            return snapshot["transports"]
         assert name == "wait_for_transport_stop"
-        assert args == (3,)
+        assert args == ("Local Boat",)
         assert kwargs == {"map_id": 0, "timeout": 30.0}
         return {"result": "stopped"}
 
-    ctx = SimpleNamespace(inputs={"target": "Local Boat"}, action=action)
+    ctx = SimpleNamespace(
+        inputs={"target": "Local Boat"}, action=action, snapshot=lambda: snapshot
+    )
     assert asyncio.run(skills.wait_for_transport(ctx)) == SkillResult(
         "done", "Local Boat is stopped on the current map"
     )

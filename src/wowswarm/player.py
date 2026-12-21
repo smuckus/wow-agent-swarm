@@ -354,7 +354,7 @@ class PlayerAPI:
         )
 
     async def wait_for_transport_stop(
-        self, entry: int, *, map_id: int | None = None, timeout: float = 600.0
+        self, entry: int | str, *, map_id: int | None = None, timeout: float = 600.0
     ) -> dict:
         return await self._client.wait_for_transport_stop(entry, map_id=map_id, timeout=timeout)
 

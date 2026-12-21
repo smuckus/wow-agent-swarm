@@ -659,3 +659,27 @@ def test_worldport_fresh_self_fields_override_carried_state(tmp_path):
     assert client.me is not None
     assert client.me.fields[F.UNIT_HEALTH] == 2100
     assert client.me.fields[F.UNIT_MAXHEALTH] == 2609
+
+
+def test_wait_for_transport_by_name_keeps_polling_until_it_stops_on_the_requested_map():
+    async def scenario():
+        client = HeadlessClient(ServerSettings(), "test", "test")
+        ship = {
+            "entry": TRANSPORT_ENTRY,
+            "name": "Serenity's Shore",
+            "transport": f"0x{TRANSPORT_GUID:016X}",
+            "map_id": 0,
+            "stopped": True,
+        }
+        samples = iter([[{**ship, "map_id": 1}], [ship]])
+
+        async def observe():
+            return next(samples)
+
+        client.observe_transports = observe
+        result = await PlayerAPI(client).wait_for_transport_stop(
+            "serenity's shore", map_id=0, timeout=2.0
+        )
+        assert result == {"result": "stopped", **ship}
+
+    asyncio.run(scenario())

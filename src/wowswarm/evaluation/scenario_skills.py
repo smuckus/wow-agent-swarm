@@ -19,6 +19,7 @@ from .quest_skills import (
     visible,
 )
 
+TRANSPORT_DOCK_VIEW_YARDS = 500.0
 TARGET = {"type": "string", "required": True, "minLength": 1}
 ID = {"type": "integer", "required": True, "minimum": 1}
 
@@ -77,7 +78,7 @@ SCENARIO_SKILLS = {
         target=TARGET,
     ),
     "wait_for_transport": _spec(
-        "Wait up to 30 seconds for a named transport to stop on your map before boarding.",
+        "Wait up to 30 seconds for a named transport to arrive and stop on your map.",
         target=TARGET,
     ),
     "disembark": _spec("Leave the transport currently being ridden."),
@@ -340,15 +341,12 @@ class ScenarioSkills(ProfessionSkills):
         )
 
     async def wait_for_transport(self, ctx):
-        row = await self._observe_transport(ctx)
-        if not row or not row.get("next_local_stop"):
-            return SkillResult("needs_replan", "transport has no observed stop on the current map")
-        stop = row["next_local_stop"]
-        result = await ctx.action(
-            "wait_for_transport_stop", row["entry"], map_id=stop["map_id"], timeout=30.0
-        )
+        target = ctx.inputs["target"]
+        map_id = ctx.snapshot()["character"]["map_id"]
+        result = await ctx.action("wait_for_transport_stop", target, map_id=map_id, timeout=30.0)
         if result["result"] == "stopped":
-            return SkillResult("done", f"{row['name']} is stopped on the current map")
+            name = result.get("name") or target
+            return SkillResult("done", f"{name} is stopped on the current map")
         return action_result(result, "stopped")
 
     async def disembark(self, ctx):
@@ -535,6 +533,8 @@ class ScenarioSkills(ProfessionSkills):
             if not stop or stop["map_id"] != character.get("map_id"):
                 continue
             yards = math.dist(coordinates(position), coordinates(stop["position"]))
+            if yards > TRANSPORT_DOCK_VIEW_YARDS:
+                continue
             local.append({
                 "transport": row["transport"],
                 "name": row["name"],
@@ -570,12 +570,10 @@ class ScenarioSkills(ProfessionSkills):
             inputs["buyout"] = (
                 "auction", [row["auction_id"] for row in self.auctions if row.get("buyout")]
             )
-        if self.skills & {"board", "wait_for_transport"}:
+        if "board" in self.skills:
             local = self._local_transports(snapshot, snapshot.get("transports", ()))[:8]
             targets = [key for row in local for key in (row["name"], row["transport"]) if key]
-            for action in ("board", "wait_for_transport"):
-                if action in self.skills:
-                    inputs[action] = ("target", list(dict.fromkeys(targets)))
+            inputs["board"] = ("target", list(dict.fromkeys(targets)))
         if "open_mail" in self.skills:
             boxes = self._visible_mailboxes(snapshot)
             inputs["open_mail"] = ("target", list(dict.fromkeys(box["name"] for box in boxes)))

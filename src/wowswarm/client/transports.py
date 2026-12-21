@@ -1200,29 +1200,33 @@ class TransportMixin:
 
     async def wait_for_transport_stop(
         self,
-        entry: int,
+        entry: int | str,
         *,
         map_id: int | None = None,
         timeout: float = 600.0,
     ) -> dict:
+        """Wait for an entry, observed name, or GUID to stop on the requested map."""
+        name = entry.strip().casefold() if isinstance(entry, str) else None
+
+        def matches(row):
+            if name is None:
+                return row["entry"] == entry
+            return bool(name and name in {row["name"].casefold(), row["transport"].casefold()})
+
         deadline = time.monotonic() + max(1.0, timeout)
         last_error = "timeout"
         while time.monotonic() < deadline:
-            if self._transport and self._transport["entry"] == entry:
-                summary = self.transport_ride_summary()
-                if (
-                    summary is not None
-                    and summary["stopped"]
-                    and (map_id is None or summary["map_id"] == map_id)
-                ):
-                    return {"result": "stopped", **summary}
+            summary = self.transport_ride_summary()
+            if (
+                summary is not None
+                and matches(summary)
+                and summary["stopped"]
+                and (map_id is None or summary["map_id"] == map_id)
+            ):
+                return {"result": "stopped", **summary}
             transports = await self.observe_transports()
             for row in transports:
-                if row["entry"] != entry:
-                    continue
-                if map_id is not None and row["map_id"] != map_id:
-                    continue
-                if row["stopped"]:
+                if matches(row) and row["stopped"] and (map_id is None or row["map_id"] == map_id):
                     return {"result": "stopped", **row}
             if not transports:
                 last_error = "no_transports"
