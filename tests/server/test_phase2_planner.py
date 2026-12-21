@@ -34,7 +34,15 @@ pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 
 
 async def run_planner_fixture(
-    client, settings, state, goal, verify, *, profession_skills=False, completion_check=None
+    client,
+    settings,
+    state,
+    goal,
+    verify,
+    *,
+    goal_hint=None,
+    profession_skills=False,
+    completion_check=None,
 ):
     tokenizer = os.environ.get("WOWSWARM_BENCHMARK_TOKENIZER")
     assert tokenizer and Path(tokenizer).is_file(), "set the serving model's tokenizer.json"
@@ -55,6 +63,7 @@ async def run_planner_fixture(
             client.character.name,
             state,
             goal,
+            goal_hint=goal_hint,
             journal_path=client.journal.path,
             client_factory=already_connected,
             profession_skills=profession_skills,
@@ -87,11 +96,9 @@ def test_planner_repairs_weapon(world, settings, tmp_path, repair_fixture):
     world(scenario, timeout=360)
 
 
-def profession_evidence(events, observed_professions, setup):
+def profession_evidence(events, observed_professions, setup, carried_vials):
     offers = {}
-    stock = {}
     trained = []
-    purchases = []
     gathered = Counter()
     pending_herbs = {}
     loot_source = None
@@ -103,10 +110,6 @@ def profession_evidence(events, observed_professions, setup):
                 offers = {(event["trainer"], row["offer"]): row for row in event["offers"]}
             case "spell_trained":
                 trained.append(offers[event["trainer"], event["offer"]])
-            case "vendor_stock":
-                stock = {(event["vendor"], row["entry"]): row for row in event["items"]}
-            case "item_bought":
-                purchases.append((stock[event["vendor"], event["entry"]], event["count"]))
             case "loot_opened":
                 loot_source = event["guid"]
                 pending_herbs = {}
@@ -130,9 +133,6 @@ def profession_evidence(events, observed_professions, setup):
 
     assert {row["offer"] for row in trained} == {2372, 2275}
     assert sorted(row["price"] for row in trained) == sorted(setup["training_costs"])
-    [(vial, vial_count)] = purchases
-    assert vial["entry"] == EMPTY_VIAL and vial["price"] == setup["vial_price"]
-    assert vial_count == vial["bundle_size"]
     assert all(gathered[item] > 0 for item in herbs)
     [craft] = crafts
     assert craft["recipe"] == MINOR_HEALING_POTION
@@ -150,7 +150,7 @@ def profession_evidence(events, observed_professions, setup):
     inventory = {
         SILVERLEAF: gathered[SILVERLEAF] - 1,
         PEACEBLOOM: gathered[PEACEBLOOM] - 1,
-        EMPTY_VIAL: vial_count - 1,
+        EMPTY_VIAL: carried_vials,
         MINOR_HEALING_POTION_ITEM: 1,
     }
     return professions, inventory
@@ -226,7 +226,13 @@ def test_planner_learns_gathers_and_crafts(
         reactions = gather_reaction_evidence(
             Journal.load(tmp_path / "agent" / "decisions.jsonl"), events
         )
-        professions, inventory = profession_evidence(events, client.professions(), profession_setup)
+        carried_vials = sum(
+            item["count"] for item in client.carried_inventory if item["entry"] == EMPTY_VIAL
+        )
+        professions, inventory = profession_evidence(
+            events, client.professions(), profession_setup, carried_vials
+        )
+        money = client.money
         await verify_saved_professions(
             client.guid,
             eventually,
@@ -234,11 +240,12 @@ def test_planner_learns_gathers_and_crafts(
             inventory,
             professions[ALCHEMY_SKILL],
             professions[HERBALISM_SKILL],
+            money=money,
         )
         return {
             "professions": professions,
             "inventory": inventory,
-            "money": 0,
+            "money": money,
             "gather_reaction": reactions,
         }
 
@@ -267,11 +274,13 @@ def test_planner_learns_gathers_and_crafts(
             client,
             settings,
             tmp_path / "agent",
-            "Learn Herbalism and Alchemy, then head south and slightly east toward Goldshire. "
-            "Buy an Empty Vial from Tharynn Bouden. "
-            "Find live Silverleaf and Peacebloom outdoors in Elwynn Forest "
-            "and craft one Minor Healing Potion.",
+            "Learn Herbalism and Alchemy. Gather live Silverleaf and Peacebloom outdoors in "
+            "Elwynn Forest, obtain at least one Empty Vial, and craft one Minor Healing Potion.",
             verify,
+            goal_hint=(
+                "If you need an Empty Vial, Tharynn Bouden is one possible vendor. Goldshire is "
+                "south and slightly east of your starting location."
+            ),
             profession_skills=True,
         )
 

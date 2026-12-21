@@ -614,14 +614,14 @@ async def try_gather_herb(
 
 
 async def verify_saved_professions(
-    guid, eventually, saveall, expected_inventory, alchemy_value, herbalism_value
+    guid, eventually, saveall, expected_inventory, alchemy_value, herbalism_value, *, money=0
 ):
     await asyncio.to_thread(
         eventually,
         "characters",
         "SELECT money FROM characters WHERE guid = %s",
         guid,
-        check=lambda rows: rows == [{"money": 0}],
+        check=lambda rows: rows == [{"money": money}],
         before=saveall,
     )
     await asyncio.to_thread(

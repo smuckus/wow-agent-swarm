@@ -345,16 +345,16 @@ optional input. Use exact observed names and IDs.
 
 Read current_profession_state before choosing an action. It groups learned
 professions, carried items, confirmed purchases and remaining recipe reagents.
-Match purchase requests against confirmed_purchases. A matching receipt proves
-who sold the item. Use carried counts and missing reagents to decide whether
-you need more. Move on once a purchase requirement is satisfied.
+Use carried counts and missing reagents to decide whether you need to acquire
+more of an item. If the goal requires buying from a named source, use
+confirmed_purchases to check who sold it. A goal_hint gives optional leads.
 Learning a profession once completes its training requirement unless the goal
 asks for a higher rank. Choose trainers and vendors from the observed options.
 An empty trainer list means there is no new training to pursue nearby.
 Inspect unknown shops with open_vendor. Observed vendor catalogues show what
 each checked shop offered. Buy from the open shop with the item ID, or name a
 visible vendor when buying a known item from its catalogue. If a needed vendor
-is out of sight, explore in the direction given by the goal.
+is out of sight, explore using observed directions or an optional lead.
 Use the observed profession skill
 ID for tracking, a visible tracked node for gathering, and the recipe ID for crafting.
 Active tracking can show an empty list when no nodes are in view. Explore new
@@ -845,6 +845,7 @@ class QuestBaseline:
         state_dir: Path,
         goal: str,
         *,
+        goal_hint: str | None = None,
         interrupt_after_accept: bool = False,
         required_rewards: int | None = None,
         telemetry: AgentTelemetry | None = None,
@@ -855,6 +856,7 @@ class QuestBaseline:
             raise ValueError("required_rewards must be positive")
         self.player = player
         self.goal = goal
+        self.goal_hint = goal_hint
         self.required_rewards = required_rewards
         self.completion_check = completion_check
         self.telemetry = telemetry or AgentTelemetry()
@@ -1113,6 +1115,7 @@ class QuestBaseline:
         if self.professions:
             return {
                 **self.professions.observations(snapshot),
+                **({"goal_hint": self.goal_hint} if self.goal_hint else {}),
                 **({"described_skill": self.described_skill} if self.described_skill else {}),
                 "visible_creatures": seen[:20],
                 "visible_gameobjects": gameobjects[:12],
@@ -1175,6 +1178,7 @@ class QuestBaseline:
             )
         self._observe_rewards()
         return {
+            **({"goal_hint": self.goal_hint} if self.goal_hint else {}),
             **({"described_skill": self.described_skill} if self.described_skill else {}),
             "temporarily_stalled_skills": sorted(self.stalled_skills),
             "goal_success_condition": {
@@ -1639,6 +1643,7 @@ async def run_evaluation(
     state_dir: str | Path,
     goal: str,
     *,
+    goal_hint: str | None = None,
     journal_path: str | Path | None = None,
     interrupt_after_accept: bool = False,
     required_rewards: int | None = None,
@@ -1671,6 +1676,7 @@ async def run_evaluation(
             QwenChatTokens(tokenizer_path),
             state,
             goal,
+            goal_hint=goal_hint,
             interrupt_after_accept=interrupt_after_accept,
             required_rewards=required_rewards,
             telemetry=telemetry,

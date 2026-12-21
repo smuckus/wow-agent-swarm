@@ -245,10 +245,14 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
         def count_tokens(messages):
             return sum(len(message["content"]) for message in messages) // 4
 
-        baseline = QuestBaseline(player, Backend(), count_tokens, tmp_path, "Read a quest")
+        baseline = QuestBaseline(
+            player, Backend(), count_tokens, tmp_path, "Read a quest", goal_hint="Ask a guide"
+        )
         await baseline.run(max_decisions=16)
 
         assert quest_reads == [790, 790, 790]
+        assert all(context["goal"] == "Read a quest" for context in contexts)
+        assert contexts[0]["task_observations"]["goal_hint"] == "Ask a guide"
         first, relic, duplicate, no_match, exhausted, *remaining = contexts
         assert "Hidden Relic" not in json.dumps(first)
         assert relic["inspection_result"]["rows"] == [

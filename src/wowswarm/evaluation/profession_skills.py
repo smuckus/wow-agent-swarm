@@ -501,7 +501,7 @@ class ProfessionSkills(QuestSkills):
             key=lambda row: row["item"] not in recipe_items,
         )
         vendor_in_range = self.vendor and any(
-            unit["guid"] == self.vendor["guid"] and unit["distance"] <= 6
+            unit["guid"] == self.vendor["guid"] and unit["distance"] <= 5
             for unit in snapshot["nearby"]
         )
         return {
