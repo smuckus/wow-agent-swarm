@@ -22,14 +22,21 @@ async def talent_points(player: PlayerAPI, available: int) -> dict:
             await asyncio.sleep(0.05)
 
 
-def test_warrior_spends_a_talent_point(world, db, eventually, saveall, *, scored=False):
+@pytest.fixture
+def warrior_talent_start(db, eventually):
     def prepare(name):
         eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
         with db("characters").cursor() as cursor:
             cursor.execute("UPDATE characters SET level = 10 WHERE name = %s", (name,))
 
+    return prepare
+
+
+def test_warrior_spends_a_talent_point(
+    world, warrior_talent_start, eventually, saveall, *, scored=False
+):
     async def scenario(new_client):
-        client = await new_client(class_="warrior", before_login=prepare)
+        client = await new_client(class_="warrior", before_login=warrior_talent_start)
         player = PlayerAPI(client)
         assert await talent_points(player, 1) == {
             "available_points": 1,

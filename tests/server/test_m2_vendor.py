@@ -46,19 +46,12 @@ async def purchase_water(player: PlayerAPI) -> tuple[int, dict]:
 
 
 @pytest.mark.parametrize("sold_count", [2, 5], ids=["split-stack", "whole-stack"])
-def test_vendor_purchase_sale_and_buyback_baseline(world, db, eventually, saveall, sold_count):
-    def prepare(name):
-        eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
-        # Fund exactly one bundle. All value stays on this disposable account.
-        with db("characters").cursor() as cursor:
-            cursor.execute(
-                "UPDATE characters SET money = 25, position_x = %s, position_y = %s, "
-                "position_z = %s WHERE name = %s",
-                (-8902.6, -112.72, 82.03, name),
-            )
+def test_vendor_purchase_sale_and_buyback_baseline(
+    world, vendor_start, eventually, saveall, sold_count
+):
 
     async def scenario(new_client):
-        client = await new_client(before_login=prepare)
+        client = await new_client(before_login=vendor_start)
         player = PlayerAPI(client)
         vendor, stack = await purchase_water(player)
         assert stack["count"] == 5
@@ -118,3 +111,20 @@ def test_vendor_purchase_sale_and_buyback_baseline(world, db, eventually, saveal
         assert not player.events(("unparsed", "client_error"))
 
     world(scenario)
+
+
+@pytest.fixture
+def vendor_start(query, eventually):
+    def prepare(name):
+        eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
+        query(
+            "characters",
+            "UPDATE characters SET money = 25, position_x = %s, position_y = %s, "
+            "position_z = %s WHERE name = %s",
+            -8902.6,
+            -112.72,
+            82.03,
+            name,
+        )
+
+    return prepare

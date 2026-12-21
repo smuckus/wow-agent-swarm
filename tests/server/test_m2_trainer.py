@@ -72,7 +72,8 @@ async def train_early_abilities(player: PlayerAPI) -> None:
     assert aura["result"] == "launched", aura
 
 
-def test_paladin_trains_early_abilities_baseline(world, db, eventually, saveall):
+@pytest.fixture
+def paladin_trainer_start(db, eventually):
     def prepare(name):
         eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
         # Fund exactly the three training fees on the disposable paladin.
@@ -83,8 +84,12 @@ def test_paladin_trains_early_abilities_baseline(world, db, eventually, saveall)
                 (-8916.0, -215.0, 82.3, name),
             )
 
+    return prepare
+
+
+def test_paladin_trains_early_abilities_baseline(world, paladin_trainer_start, eventually, saveall):
     async def scenario(new_client):
-        client = await new_client(class_="paladin", before_login=prepare)
+        client = await new_client(class_="paladin", before_login=paladin_trainer_start)
         player = PlayerAPI(client)
         await train_early_abilities(player)
         assert player.snapshot()["character"]["money"] == 0

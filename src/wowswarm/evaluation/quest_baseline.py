@@ -8,7 +8,7 @@ import json
 import os
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -47,6 +47,7 @@ from wowswarm.runtime.context import INSPECTABLE_SECTIONS, StateInspection
 
 from .profession_skills import PROFESSION_ACTIONS, PROFESSION_SKILLS, ProfessionSkills
 from .quest_skills import HEADINGS, RADIUS, QuestSkills, is_loot_target
+from .scenario_skills import SCENARIO_ACTIONS, SCENARIO_SKILLS, ScenarioSkills
 
 INSTRUCTIONS = """Play one WoW character toward the supplied goal using only
 the current observations. The goal describes desired results, not events that have
@@ -846,6 +847,8 @@ class QuestBaseline:
         goal: str,
         *,
         goal_hint: str | None = None,
+        scenario_skills: tuple[str, ...] = (),
+        observe_step: Callable[[dict], Awaitable[None]] | None = None,
         interrupt_after_accept: bool = False,
         required_rewards: int | None = None,
         telemetry: AgentTelemetry | None = None,
@@ -857,6 +860,7 @@ class QuestBaseline:
         self.player = player
         self.goal = goal
         self.goal_hint = goal_hint
+        self.observe_step = observe_step
         self.required_rewards = required_rewards
         self.completion_check = completion_check
         self.telemetry = telemetry or AgentTelemetry()
@@ -902,6 +906,13 @@ class QuestBaseline:
                 **{name: SKILL_SPECS[name] for name in shared_skills},
             }
         self.professions = ProfessionSkills(self.sightings) if profession_skills else None
+        self.scenario_skills = None
+        if scenario_skills:
+            self.scenario_skills = ScenarioSkills(self.sightings, player, scenario_skills)
+            self.skill_specs = {
+                **self.skill_specs,
+                **{name: SCENARIO_SKILLS[name] for name in scenario_skills},
+            }
         inspection_sources = {
             "sightings": lambda _: (
                 {"name": name, **sighting} for name, sighting in self.sightings.items()
@@ -921,6 +932,13 @@ class QuestBaseline:
             else INSTRUCTIONS
         )
         instructions += "\n" + REACTION_INSTRUCTIONS
+        if self.scenario_skills:
+            instructions += (
+                "\nUse the additional skill signatures and current observations for the goal. "
+                "For goals outside the quest log, finish once observations confirm the goal. "
+                "Additional skills: "
+                + _skill_signatures({name: SCENARIO_SKILLS[name] for name in scenario_skills})
+            )
         instructions += (
             "\nIf an observed fact is missing from the prompt, use "
             '{"action":"inspect_state","section":"inventory","match":"item name or ID",'
@@ -934,7 +952,13 @@ class QuestBaseline:
         if profession_skills:
             instructions += "\n" + GATHER_WATCH_EXAMPLE
         implementations = {
-            action: self._bind(action, getattr(quest_skills, action)) for action in self.skill_specs
+            action: self._bind(
+                action,
+                getattr(
+                    self.scenario_skills if action in scenario_skills else quest_skills, action
+                ),
+            )
+            for action in self.skill_specs
         }
         library = SkillLibrary(self.state_dir / "skills.sqlite", implementations)
         for action, spec in self.skill_specs.items():
@@ -949,6 +973,8 @@ class QuestBaseline:
             )
         self.library = library
         action_names = GAME_ACTIONS + PROFESSION_ACTIONS if profession_skills else GAME_ACTIONS
+        if self.scenario_skills:
+            action_names = tuple(dict.fromkeys((*action_names, *SCENARIO_ACTIONS)))
         actions = {name: getattr(player, name) for name in action_names}
         if interrupt_after_accept:
             actions["accept_quest"] = self._interrupting_accept
@@ -1182,6 +1208,11 @@ class QuestBaseline:
         self._observe_rewards()
         return {
             **({"goal_hint": self.goal_hint} if self.goal_hint else {}),
+            **(
+                self.scenario_skills.benchmark_observations(snapshot)
+                if self.scenario_skills
+                else {}
+            ),
             **({"described_skill": self.described_skill} if self.described_skill else {}),
             "temporarily_stalled_skills": sorted(self.stalled_skills),
             "goal_success_condition": {
@@ -1596,6 +1627,8 @@ class QuestBaseline:
                     "position": [round(p["x"]), round(p["y"])] if p else None,
                     **({"reaction": reaction_effect} if reaction_effect else {}),
                 }
+                if self.observe_step is not None:
+                    await self.observe_step(recent)
                 if _observations_changed(previous_snapshot, snapshot, action):
                     self.stalled_skills = frozenset()
                     rejected_inputs.clear()
@@ -1656,6 +1689,8 @@ async def run_evaluation(
     goal: str,
     *,
     goal_hint: str | None = None,
+    scenario_skills: tuple[str, ...] = (),
+    observe_step: Callable[[dict], Awaitable[None]] | None = None,
     journal_path: str | Path | None = None,
     interrupt_after_accept: bool = False,
     required_rewards: int | None = None,
@@ -1689,6 +1724,8 @@ async def run_evaluation(
             state,
             goal,
             goal_hint=goal_hint,
+            scenario_skills=scenario_skills,
+            observe_step=observe_step,
             interrupt_after_accept=interrupt_after_accept,
             required_rewards=required_rewards,
             telemetry=telemetry,

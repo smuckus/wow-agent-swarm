@@ -14,6 +14,7 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     baseline.rewards = {}
     baseline.required_rewards = None
     baseline.goal_hint = None
+    baseline.scenario_skills = None
     baseline.sightings = {}
     baseline.described_skill = None
     baseline.professions = None

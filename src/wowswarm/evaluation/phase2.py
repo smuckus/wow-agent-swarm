@@ -32,6 +32,10 @@ def preflight(row: str) -> str:
     return f"tests/server/test_phase2_preflight.py::test_scored_fixture[{row}]"
 
 
+def service(test: str) -> str:
+    return f"tests/server/test_phase2_services.py::{test}"
+
+
 SCENARIOS = (
     Scenario(
         "Q1",
@@ -50,9 +54,9 @@ SCENARIOS = (
     Scenario("T5", 1100, 0, preflight("T5")),
     Scenario("T6", 900, 0, preflight("T6")),
     Scenario("T7", 420, 0, preflight("T7")),
-    Scenario("T8", 300, 0, preflight("T8")),
-    Scenario("S1", 240, 0, preflight("S1")),
-    Scenario("S2", 180, 0, preflight("S2")),
+    Scenario("T8", 300, 0, preflight("T8"), service("test_t8_hearthstone")),
+    Scenario("S1", 240, 0, preflight("S1"), service("test_s1_vendor_cycle")),
+    Scenario("S2", 180, 0, preflight("S2"), service("test_s2_equipment_round_trip")),
     Scenario(
         "S3",
         300,
@@ -60,8 +64,8 @@ SCENARIOS = (
         preflight("S3"),
         "tests/server/test_phase2_planner.py::test_planner_repairs_weapon",
     ),
-    Scenario("S4", 240, 0, preflight("S4")),
-    Scenario("S5", 180, 0, preflight("S5")),
+    Scenario("S4", 240, 0, preflight("S4"), service("test_s4_paladin_training")),
+    Scenario("S5", 180, 0, preflight("S5"), service("test_s5_spend_talent_point")),
     Scenario("S6", 300, 0, preflight("S6"), isolated_realm=True),
     Scenario("S7", 480, 0, preflight("S7"), isolated_realm=True),
     Scenario(
@@ -232,11 +236,69 @@ def _score_row(scenario: Scenario, output: Path) -> dict:
     }
 
 
+def run_baseline(output: Path, ids: list[str], *, isolated_realm: bool) -> dict:
+    """Measure a diagnostic sweep and keep partial and failed results."""
+    report = {
+        "mode": "baseline",
+        "revision": revision(),
+        "manifest_sha256": manifest_digest(),
+        "realm": realm_endpoint(),
+        "complete": False,
+        "rows": [],
+    }
+    report_path = output / "baseline.json"
+    _checkpoint(report, report_path)
+    env = {
+        **os.environ,
+        "WOWSWARM_REQUIRE_SERVER": "1",
+        "WOWSWARM_PHASE2_PREFLIGHT": "1",
+        "WOWSWARM_PHASE2_AUDIT": "1",
+    }
+    if isolated_realm:
+        env["WOWSWARM_PHASE2_ISOLATED_REALM"] = "1"
+    for scenario in SCENARIOS:
+        if ids and scenario.id not in ids:
+            continue
+        row = {"id": scenario.id}
+        report["rows"].append(row)
+        if scenario.isolated_realm and not isolated_realm:
+            blocked = {"status": "blocked", "reason": "requires an isolated evaluation realm"}
+            row.update(scripted=blocked, planner=blocked)
+        else:
+            if scenario.scripted_test:
+                directory = output / f"{scenario.id}-scripted"
+                status, reason = _run_test(scenario.scripted_test, directory, env)
+                row["scripted"] = {
+                    "status": status,
+                    "reason": reason,
+                    "log": str(directory / "pytest.log"),
+                }
+            else:
+                row["scripted"] = {"status": "blocked", "reason": scenario.blocker}
+            _checkpoint(report, report_path)
+            if scenario.planner_test:
+                directory = output / f"{scenario.id}-planner"
+                row["planner"] = _score_row(scenario, directory)
+                row["planner"]["log"] = str(directory / "pytest.log")
+            else:
+                row["planner"] = {"status": "blocked", "reason": "missing real-planner adapter"}
+        print(
+            f"{scenario.id} scripted {row['scripted']['status']}, "
+            f"planner {row['planner']['status']}",
+            flush=True,
+        )
+        _checkpoint(report, report_path)
+    report["complete"] = True
+    _checkpoint(report, report_path)
+    return report
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("preflight", "score"))
+    parser.add_argument("mode", choices=("preflight", "score", "baseline"))
     parser.add_argument("--output", required=True, type=Path, help="new private result directory")
     parser.add_argument("--preflight-report", type=Path)
+    parser.add_argument("--scenario", action="append", choices=[row.id for row in SCENARIOS])
     parser.add_argument(
         "--isolated-realm",
         action="store_true",
@@ -245,6 +307,8 @@ def main() -> int:
     args = parser.parse_args()
     if not MANIFEST.is_file():
         parser.error("run from the repository root")
+    if args.scenario and args.mode != "baseline":
+        parser.error("--scenario is only available for a diagnostic baseline")
     if subprocess.run(("git", "diff", "--quiet", "HEAD", "--"), check=False).returncode:
         parser.error("commit tracked benchmark changes before running the gate")
     if args.mode == "score":
@@ -264,6 +328,15 @@ def main() -> int:
     if args.mode == "preflight":
         results = run_preflight(output, isolated_realm=args.isolated_realm)
         return int(any(row["status"] != "passed" for row in results["rows"]))
+    if args.mode == "baseline":
+        results = run_baseline(output, args.scenario or [], isolated_realm=args.isolated_realm)
+        return int(
+            any(
+                row[arm]["status"] != "passed"
+                for row in results["rows"]
+                for arm in ("scripted", "planner")
+            )
+        )
     report = {
         "mode": "score",
         "revision": revision(),

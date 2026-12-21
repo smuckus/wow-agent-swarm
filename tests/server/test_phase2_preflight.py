@@ -38,6 +38,8 @@ from test_m2_quest_objectives import test_use_targeted_quest_item_on_live_creatu
 from test_m2_quests import test_sarkoth_single_kill_baseline as sarkoth
 from test_m2_road_travel import test_follow_an_unknown_road_to_a_settlement as road
 from test_m2_talents import test_warrior_spends_a_talent_point as talent
+from test_m2_talents import warrior_talent_start as warrior_talent_start
+from test_m2_trainer import paladin_trainer_start as paladin_trainer_start
 from test_m2_trainer import test_paladin_trains_early_abilities_baseline as train
 from test_m2_transports import test_menethil_to_auberdine_innkeepers_by_ship as ship
 from test_m2_transports import test_orgrimmar_to_undercity_by_zeppelin as zeppelin
@@ -45,6 +47,7 @@ from test_m2_transports import transport_setup as transport_setup
 from test_m2_transports import zeppelin_setup as zeppelin_setup
 from test_m2_travel_graph import travel_graph_setup as travel_graph_setup
 from test_m2_vendor import test_vendor_purchase_sale_and_buyback_baseline as vendor
+from test_m2_vendor import vendor_start as vendor_start
 
 from wowswarm.evaluation.phase2 import SCENARIOS
 from wowswarm.player import PlayerAPI
