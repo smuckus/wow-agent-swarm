@@ -405,9 +405,10 @@ def test_q2_taming_the_beast(world, settings, tmp_path, taming_start, query, eve
             verify,
             goal_hint=(
                 "Yaw gives you the rod when you accept the quest. Adult Plainstriders roam "
-                "about 250 yards west of Yaw in Bloodhoof Village. Approach an Adult Plainstrider "
-                "within 20 yards, then activate the rod with use. When quest 6061 is complete, use "
-                "turn_in with Yaw Sharpmane to claim the reward."
+                "about 250 yards west of Yaw in Bloodhoof Village. The Plainstrider attacks "
+                "throughout the 20-second channel. Recover to full health out of combat before "
+                "using the rod within 20 yards. When quest 6061 is complete, use turn_in with "
+                "Yaw Sharpmane to claim the reward."
             ),
             completion_check=complete,
         )
