@@ -158,8 +158,8 @@ function plannerDecision(text) {
   if (!output || typeof output !== "object" || Array.isArray(output)) return null;
   const action = output.action ?? output.skill?.name ?? output.skill;
   if (typeof action !== "string") return null;
-  const { action: _action, skill: _skill, reason, inputs, ...fields } = output;
-  return { action, reason, fields: inputs ?? fields };
+  const { action: _action, skill: _skill, reason, inputs, args, reaction, ...fields } = output;
+  return { action, reason, fields: { ...(inputs ?? args ?? fields), ...(reaction ? { reaction } : {}) } };
 }
 function printJSON(text) {
   const value = parsedJSON(text);
@@ -241,22 +241,32 @@ function renderLlmFeed() {
   pause.textContent = llmPaused ? "Resume live" : "Pause feed";
   $("agent-llm-state").textContent = llmPaused ? "Paused" : (selectedCall?.status || "idle");
   const list = $("agent-llm-calls");
-  const rows = llmCalls.map(call => [
-    call.id, call.status, plannerDecision(call.text)?.action, call.started_at,
-  ]);
+  const rows = llmCalls.map(call => {
+    const decision = plannerDecision(call.text);
+    const args = Object.entries(decision?.fields || {}).map(([name, value]) => {
+      const display = name === "reaction" && value?.inputs?.target
+        ? value.inputs.target
+        : typeof value === "string" ? value : JSON.stringify(value);
+      return `${name}=${display}`;
+    }).join(" · ");
+    return [call.id, call.status, decision?.action, args, call.started_at];
+  });
   const signature = JSON.stringify([llmSelected, llmPaused, rows]);
   if (list.dataset.signature !== signature) {
     list.dataset.signature = signature;
     const focused = list.contains(document.activeElement) ? document.activeElement.dataset.call : null;
-    const entries = rows.map(([id, status, action, startedAt]) => {
+    const entries = rows.map(([id, status, action, args, startedAt]) => {
       const button = node("button", undefined, "agent-llm-call");
       button.type = "button";
       button.dataset.call = id;
       button.setAttribute("aria-pressed", String(id === llmSelected));
-      button.append(
-        node("strong", action || (status === "streaming" ? "Generating" : "Model response")),
-        node("span", `#${id} · ${formatClock(startedAt)} · ${status}`),
-      );
+      button.append(node("strong", action || (status === "streaming" ? "Generating" : "Model response")));
+      if (args) {
+        const preview = node("span", args, "agent-llm-args-preview");
+        preview.title = args;
+        button.append(preview);
+      }
+      button.append(node("span", `#${id} · ${formatClock(startedAt)} · ${status}`));
       button.addEventListener("click", () => {
         llmSelected = id;
         llmPaused = true;

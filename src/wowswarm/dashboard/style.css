@@ -159,6 +159,7 @@ main { display: flex; min-height: 0; flex: 1; position: relative; }
 .agent-llm-call[aria-pressed="true"] { border-color: #709579; background: #284332; }
 .agent-llm-call strong { font-size: 12px; overflow-wrap: anywhere; }
 .agent-llm-call span { color: var(--muted); font-size: 10px; }
+.agent-llm-call .agent-llm-args-preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; margin: 2px 0 4px; color: #c6dccd; font: 11px/1.35 ui-monospace, monospace; }
 .agent-llm-detail-card { padding: 13px; border: 1px solid #2d4033; border-radius: 6px; background: #101a14; }
 .agent-llm-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .agent-llm-head h4 { min-width: 0; overflow-wrap: anywhere; margin: 0; font: 700 16px/1.3 ui-monospace, monospace; }
