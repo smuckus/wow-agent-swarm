@@ -132,7 +132,7 @@ The two economic rows are blocked without an isolated realm.
 
 The scoring command requires a complete passing preflight report for the
 same code revision and manifest. It also checks for a real-planner adapter
-for every row. Sarkoth has one today. The other rows still need real-planner
+for every row. Sarkoth and repair have adapters. The other rows still need real-planner
 adapters that drive the same fixtures with the broader skill interface.
 
 ```sh

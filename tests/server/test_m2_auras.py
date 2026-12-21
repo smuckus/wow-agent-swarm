@@ -115,18 +115,43 @@ def test_own_buff_and_hostile_debuffs_are_observed_at_game_speed(
             unit = nearest_trapper()
             enemy_guid = int(unit["guid"], 16)
             position = unit["position"]
-            if unit["distance"] > 30:
-                result = await player.move_to(
-                    position["x"],
-                    position["y"],
-                    position["z"],
-                    max_yards=max(1.0, unit["distance"] - 27.0),
-                )
-                assert result["result"] in ("arrived", "partial"), result
-                await asyncio.sleep(1)
-            assert (await player.face(enemy_guid))["result"] == "sent"
             async with player.observe_events(("aura_applied", "aura_removed")) as roots:
-                await cast_when_ready(player, FIREBALL, enemy_guid)
+                if scored:
+                    for _ in range(3):
+                        current = next(
+                            row
+                            for row in player.snapshot(radius=80)["nearby"]
+                            if int(row["guid"], 16) == enemy_guid and row["alive"]
+                        )
+                        if current["distance"] > 22:
+                            position = current["position"]
+                            moved = await player.move_to(
+                                position["x"],
+                                position["y"],
+                                position["z"],
+                                max_yards=current["distance"] - 20,
+                            )
+                            assert moved["result"] in {"partial", "arrived"}, moved
+                        assert (await player.face(enemy_guid))["result"] == "sent"
+                        cast = await player.cast(FIREBALL, enemy_guid)
+                        if cast["result"] == "launched":
+                            break
+                        assert cast["reason"] in {"out_of_range", "not_ready"}, cast
+                        await asyncio.sleep(0.3)
+                    else:
+                        pytest.fail("could not pull the observed Trapper")
+                else:
+                    if unit["distance"] > 30:
+                        result = await player.move_to(
+                            position["x"],
+                            position["y"],
+                            position["z"],
+                            max_yards=max(1.0, unit["distance"] - 27.0),
+                        )
+                        assert result["result"] in ("arrived", "partial"), result
+                        await asyncio.sleep(1)
+                    assert (await player.face(enemy_guid))["result"] == "sent"
+                    await cast_when_ready(player, FIREBALL, enemy_guid)
                 net = await matching(roots, "aura_applied", self_guid, NET)
                 assert not net["helpful"] and not net["cancelable"]
                 assert net["remaining_ms"] > 0

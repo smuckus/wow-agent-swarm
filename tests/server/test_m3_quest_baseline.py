@@ -43,8 +43,12 @@ def test_sarkoth_quest_chain_with_real_model_and_restart(world, tmp_path, db, ev
     if tokenizer is None:
         pytest.skip("set WOWSWARM_BENCHMARK_TOKENIZER to the serving model's tokenizer.json")
     assert Path(tokenizer).is_file(), tokenizer
-    time_budget = os.environ.get("WOWSWARM_SARKOTH_TIME_BUDGET_SECONDS")
-    death_budget = os.environ.get("WOWSWARM_SARKOTH_DEATH_BUDGET")
+    time_budget = os.environ.get("WOWSWARM_PHASE2_TIME_BUDGET_SECONDS") or os.environ.get(
+        "WOWSWARM_SARKOTH_TIME_BUDGET_SECONDS"
+    )
+    death_budget = os.environ.get("WOWSWARM_PHASE2_DEATH_BUDGET") or os.environ.get(
+        "WOWSWARM_SARKOTH_DEATH_BUDGET"
+    )
     report_path = Path(
         os.environ.get("WOWSWARM_BENCHMARK_REPORT", tmp_path / "sarkoth-baseline.json")
     )

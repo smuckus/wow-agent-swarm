@@ -10,9 +10,8 @@ from wowswarm.player import PlayerAPI
 pytestmark = pytest.mark.server
 
 
-def test_repair_item_restores_durability_and_pays_the_server_cost(
-    world, query, eventually, saveall
-):
+@pytest.fixture
+def repair_fixture(query, eventually, saveall):
     repairer = query(
         "mangos",
         "SELECT c.position_x AS x, c.position_y AS y, c.position_z AS z "
@@ -59,7 +58,7 @@ def test_repair_item_restores_durability_and_pays_the_server_cost(
             character_guid,
         )
 
-    async def scenario(new_client):
+    async def setup(new_client):
         first = await new_client(class_="warrior")
         assert await first.wait_until(
             lambda: any(item.get("max_durability", 0) > 0 for item in first.inventory),
@@ -91,14 +90,14 @@ def test_repair_item_restores_durability_and_pays_the_server_cost(
             lambda: any(item.get("broken") is True for item in client.inventory),
             10,
         )
-        broken = next(item for item in client.inventory if item.get("broken") is True)
-        result = await PlayerAPI(client).repair_item(int(broken["guid"], 16))
-        assert result["result"] == "repaired", result
-        assert result["durability"] == state["weapon"]["max_durability"]
-        assert result["broken"] is False
-        assert 0 < result["money_spent"] <= 100
-        assert client.me.fields.get(int(F.PLAYER_FIELD_COINAGE), 0) == (100 - result["money_spent"])
-        assert client.journal.query(["items_repaired"])[-1]["repaired_count"] == 1
+        return client
+
+    async def verify(client):
+        [repaired] = client.journal.query(["items_repaired"])
+        assert repaired["repaired_count"] == 1
+        assert 0 < repaired["money_spent"] <= 100
+        assert int(repaired["item"], 16) & 0xFFFFFFFF == state["weapon"]["guid"]
+        balance = 100 - repaired["money_spent"]
 
         await asyncio.to_thread(
             eventually,
@@ -114,7 +113,29 @@ def test_repair_item_restores_durability_and_pays_the_server_cost(
             "characters",
             "SELECT money FROM characters WHERE guid = %s",
             state["character_guid"],
-        ) == [{"money": 100 - result["money_spent"]}]
+        ) == [{"money": balance}]
         assert not client.journal.query(["unparsed", "client_error"])
+        return {
+            "weapon_guid": state["weapon"]["guid"],
+            "durability": state["weapon"]["max_durability"],
+            "money_spent": repaired["money_spent"],
+            "balance": balance,
+        }
+
+    return setup, verify
+
+
+def test_repair_item_restores_durability_and_pays_the_server_cost(world, repair_fixture):
+    setup, verify = repair_fixture
+
+    async def scenario(new_client):
+        client = await setup(new_client)
+        broken = next(item for item in client.inventory if item.get("broken") is True)
+        result = await PlayerAPI(client).repair_item(int(broken["guid"], 16))
+        assert result["result"] == "repaired" and result["broken"] is False, result
+        evidence = await verify(client)
+        assert result["durability"] == evidence["durability"]
+        assert result["money_spent"] == evidence["money_spent"]
+        assert client.me.fields.get(int(F.PLAYER_FIELD_COINAGE), 0) == evidence["balance"]
 
     world(scenario)

@@ -51,7 +51,13 @@ SCENARIOS = (
     Scenario("T8", 300, 0, preflight("T8")),
     Scenario("S1", 240, 0, preflight("S1")),
     Scenario("S2", 180, 0, preflight("S2")),
-    Scenario("S3", 300, 0, preflight("S3")),
+    Scenario(
+        "S3",
+        300,
+        0,
+        preflight("S3"),
+        "tests/server/test_phase2_planner.py::test_planner_repairs_weapon",
+    ),
     Scenario("S4", 240, 0, preflight("S4")),
     Scenario("S5", 180, 0, preflight("S5")),
     Scenario("S6", 300, 0, preflight("S6"), isolated_realm=True),
@@ -178,10 +184,11 @@ def _score_row(scenario: Scenario, output: Path) -> dict:
         **os.environ,
         "WOWSWARM_REQUIRE_SERVER": "1",
         "WOWSWARM_PHASE2_AUDIT": "1",
+        "WOWSWARM_PHASE2_SCORE": "1",
         "WOWSWARM_MODEL_TEMPERATURE": "0",
         "WOWSWARM_BENCHMARK_REPORT": str(benchmark),
-        "WOWSWARM_SARKOTH_TIME_BUDGET_SECONDS": str(scenario.time_budget),
-        "WOWSWARM_SARKOTH_DEATH_BUDGET": str(scenario.death_budget),
+        "WOWSWARM_PHASE2_TIME_BUDGET_SECONDS": str(scenario.time_budget),
+        "WOWSWARM_PHASE2_DEATH_BUDGET": str(scenario.death_budget),
     }
     assert scenario.planner_test is not None
     status, reason = _run_test(scenario.planner_test, output, env)

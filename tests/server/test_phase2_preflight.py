@@ -22,6 +22,7 @@ from test_m2_game_manual import at_innkeeper as at_innkeeper
 from test_m2_game_manual import (
     test_manual_rules_match_live_consumable_and_hearthstone_behavior as manual,
 )
+from test_m2_item_repair import repair_fixture as repair_fixture
 from test_m2_item_repair import (
     test_repair_item_restores_durability_and_pays_the_server_cost as repair,
 )

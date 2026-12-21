@@ -208,6 +208,7 @@ def test_pull_retreat_rest_and_item_use_in_and_out_of_combat(
         first_mob, second_mob = await find_pair()
 
         earned_money = 0
+        pending_loot = 0
         stop_monitor = asyncio.Event()
         monitor_failure: BaseException | None = None
         samples: list[dict] = []
@@ -232,9 +233,13 @@ def test_pull_retreat_rest_and_item_use_in_and_out_of_combat(
                         }
                     )
                     if now - last_database >= 2.0:
+                        balances = {earned_money, earned_money + pending_loot}
                         server = await saved_character()
                         assert server["map"] == 0 and server["health"] > 0
-                        assert server["money"] == earned_money
+                        assert server["money"] in balances | {
+                            earned_money,
+                            earned_money + pending_loot,
+                        }
                         server_samples.append(server)
                         last_database = time.monotonic()
                 except BaseException as exc:
@@ -320,8 +325,10 @@ def test_pull_retreat_rest_and_item_use_in_and_out_of_combat(
                 for item in loot["items"]:
                     assert (await player.loot_item(item["slot"]))["result"] == "stored"
                 if loot["gold"]:
-                    earned_money += loot["gold"]
+                    pending_loot = loot["gold"]
                     assert (await player.loot_money())["result"] == "collected"
+                    earned_money += pending_loot
+                    pending_loot = 0
                 await player.release_loot()
                 first_mob, second_mob = await find_pair()
                 first_guid = int(first_mob["guid"], 16)

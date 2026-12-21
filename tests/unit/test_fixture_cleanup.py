@@ -30,7 +30,9 @@ def test_referee_failure_does_not_skip_temporary_account_cleanup(monkeypatch):
         pytest.fail("movement violation")
 
     monkeypatch.setattr(conftest, "_check_movement_referee", referee)
-    fixture = conftest.temp_account.__wrapped__(GM(), lambda *args: [], ServerSettings())
+    fixture = conftest.temp_account.__wrapped__(
+        GM(), lambda *args: [], ServerSettings(), lambda *args: []
+    )
     create = next(fixture)
     names = [create(), create()]
     with pytest.raises(pytest.fail.Exception, match="movement violation"):

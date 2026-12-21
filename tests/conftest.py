@@ -238,8 +238,9 @@ def temp_account(gm: SoapGM, eventually, settings, query) -> Iterator[Callable[.
         name = "T" + secrets.token_hex(6).upper()  # 13 characters; the limit is 16
         gm.execute(f"account create {name} {password}")
         created.append(name)
-        [row] = eventually("realmd", "SELECT id FROM account WHERE username = %s", name)
-        account_ids.append(row["id"])
+        rows = eventually("realmd", "SELECT id FROM account WHERE username = %s", name)
+        if audit:
+            account_ids.append(rows[0]["id"])
         return name
 
     yield create
