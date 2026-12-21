@@ -241,7 +241,13 @@ def test_c2_armor_and_net(
             if result.get("reason") == "not_ready":
                 await asyncio.sleep(1.5)
                 result = await player.use_item(int(prep_items[entry], 16))
-            assert result["result"] == "launched", result
+            assert result["result"] in {"started", "launched"}, result
+            assert await client.wait_until(
+                lambda: all(
+                    item["guid"] != prep_items[entry] for item in player.snapshot()["inventory"]
+                ),
+                timeout=5,
+            ), result
 
         def prepared():
             me = client.me
@@ -249,10 +255,6 @@ def test_c2_armor_and_net(
                 me
                 and me.fields[F.UNIT_HEALTH] == me.fields[F.UNIT_MAXHEALTH]
                 and me.fields[F.UNIT_POWER1] == me.fields[F.UNIT_MAXPOWER1]
-                and all(
-                    item["guid"] not in prep_items.values()
-                    for item in player.snapshot()["inventory"]
-                )
             )
 
         assert await client.wait_until(prepared, timeout=40), (
