@@ -18,7 +18,7 @@
     </div>
     <div class="connection"><span id="connection" role="status">Connecting…</span><small id="count">0 reporting</small></div>
   </header>
-  <main>
+  <main id="dashboard-layout">
     <aside id="characters-panel" aria-label="Reporting characters">
       <div class="characters-heading row">
         <h2>Characters</h2>
@@ -57,19 +57,25 @@
       <div class="inspector-tab-panels">
         <section id="tab-agent" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-agent">
           <div class="agent-page">
+            <section class="agent-stream" aria-labelledby="agent-llm-heading">
+              <div class="row agent-toolbar">
+                <div class="row"><h3 id="agent-llm-heading">LLM feed</h3><span id="agent-llm-state" class="badge">idle</span></div>
+                <div class="agent-controls">
+                  <button id="agent-llm-pause" type="button" disabled>Pause feed</button>
+                  <button id="agent-map-toggle" type="button" aria-controls="viewport">Show map</button>
+                </div>
+              </div>
+              <div id="agent-llm" class="agent-llm-layout" aria-label="LLM feed">
+                <nav id="agent-llm-calls" aria-label="Recent LLM calls"></nav>
+                <div id="agent-llm-detail" aria-label="Selected LLM call"></div>
+              </div>
+            </section>
             <section class="agent-stream" aria-labelledby="agent-journal-heading">
               <div class="row">
                 <h3 id="agent-journal-heading">Journal</h3>
                 <span id="agent-journal-count" class="badge">0</span>
               </div>
               <div id="agent-journal" class="agent-feed" role="log" aria-label="Agent journal"></div>
-            </section>
-            <section class="agent-stream" aria-labelledby="agent-llm-heading">
-              <div class="row">
-                <h3 id="agent-llm-heading">LLM feed</h3>
-                <span id="agent-llm-state" class="badge">idle</span>
-              </div>
-              <div id="agent-llm" class="agent-feed" role="log" aria-label="Streaming LLM feed"></div>
             </section>
           </div>
         </section>

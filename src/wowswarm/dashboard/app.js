@@ -8,7 +8,8 @@ let inventorySignature = null, gearSignature = null, tooltipAnchor = null;
 let characterListSignature = null;
 let viewerStatus = { configured: false, reachable: false };
 let viewerPending = null, viewerError = null;
-let activeTab = "agent";
+let activeTab = "agent", agentMapVisible = false;
+let llmLatest = [], llmCalls = [], llmSelected = null, llmPaused = false;
 let scale = 1, offset = { x: 0, y: 0 }, fitted = false, dragging = null;
 const zoneMap = new ZoneMap({ canvas: $("zone-map"), caption: $("zone-caption"), status: $("zone-status"), toggle: $("zone-toggle"), note: $("zone-note") });
 
@@ -145,13 +146,139 @@ function replaceAgentFeed(container, signature, entries, emptyText) {
   container.dataset.signature = signature;
   if (follow) container.scrollTop = container.scrollHeight;
 }
+function parsedJSON(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+function plannerDecision(text) {
+  const output = parsedJSON(text);
+  if (!output || typeof output !== "object" || Array.isArray(output)) return null;
+  const action = output.action ?? output.skill?.name ?? output.skill;
+  if (typeof action !== "string") return null;
+  const { action: _action, skill: _skill, reason, inputs, ...fields } = output;
+  return { action, reason, fields: inputs ?? fields };
+}
+function printJSON(text) {
+  const value = parsedJSON(text);
+  return value === null ? text : JSON.stringify(value, null, 2);
+}
+function promptGoal(text) {
+  const goal = parsedJSON(text)?.goal;
+  if (typeof goal === "string") return goal;
+  const excerpt = text.match(/"goal"\s*:\s*("(?:[^"\\]|\\.)*")/);
+  return excerpt ? parsedJSON(excerpt[1]) : null;
+}
+function disclosure(label, text, key, open) {
+  const section = node("details", undefined, "agent-llm-block");
+  section.dataset.disclosure = key;
+  section.open = open;
+  section.append(node("summary", label), node("pre", printJSON(text), "agent-llm-code"));
+  return section;
+}
+function renderLlmCall(call) {
+  const detail = $("agent-llm-detail");
+  const signature = JSON.stringify(call ?? null);
+  if (detail.dataset.signature === signature) return;
+  const open = new Set([...detail.querySelectorAll("details[open]")].map(item => item.dataset.disclosure));
+  const sameCall = detail.dataset.call === String(call?.id ?? "");
+  detail.dataset.signature = signature;
+  detail.dataset.call = String(call?.id ?? "");
+  if (!call) {
+    detail.replaceChildren(node("p", "No LLM calls reported.", "hint agent-empty"));
+    return;
+  }
+  const content = node("article", undefined, "agent-llm-detail-card");
+  const output = call.text || "";
+  const input = call.input || "";
+  const decision = plannerDecision(output);
+  const heading = node("div", undefined, "agent-llm-head");
+  heading.append(
+    node("h4", decision?.action || (call.status === "streaming" ? "Generating response" : "Model response")),
+    node("span", call.status || "completed", `badge agent-llm-status ${call.status}`),
+  );
+  const facts = [call.model || "LLM", formatClock(call.started_at || call.updated_at)];
+  if (Number(call.duration_seconds) > 0) facts.push(`${Number(call.duration_seconds).toFixed(2)}s`);
+  if (call.prompt_tokens || call.completion_tokens) {
+    facts.push(`${call.prompt_tokens || 0} in / ${call.completion_tokens || 0} out`);
+  }
+  content.append(heading, node("p", facts.join(" · "), "agent-llm-meta"));
+  if (decision) {
+    if (typeof decision.reason === "string" && decision.reason) {
+      content.append(node("p", decision.reason, "agent-llm-reason"));
+    }
+    if (decision.fields && Object.keys(decision.fields).length) {
+      const args = node("dl", undefined, "agent-llm-args");
+      for (const [name, value] of Object.entries(decision.fields)) {
+        args.append(node("dt", name), node("dd", typeof value === "string" ? value : JSON.stringify(value)));
+      }
+      content.append(args);
+    }
+  } else if (output) {
+    content.append(node("pre", printJSON(output), "agent-llm-code agent-llm-output"));
+  }
+  const goal = promptGoal(input);
+  if (goal) {
+    const context = node("div", undefined, "agent-llm-goal");
+    context.append(node("strong", "Goal"), node("p", goal));
+    content.append(context);
+  }
+  if (input) content.append(disclosure("Prompt", input, "prompt", sameCall && open.has("prompt")));
+  if (decision) content.append(disclosure("Response JSON", output, "response", sameCall && open.has("response")));
+  if (call.error) content.append(node("p", call.error, "error agent-llm-error"));
+  detail.replaceChildren(content);
+}
+function renderLlmFeed() {
+  if (!llmPaused) {
+    llmCalls = llmLatest;
+    llmSelected = llmCalls[0]?.id ?? null;
+  }
+  const selectedCall = llmCalls.find(call => call.id === llmSelected);
+  const pause = $("agent-llm-pause");
+  pause.disabled = !llmCalls.length;
+  pause.textContent = llmPaused ? "Resume live" : "Pause feed";
+  $("agent-llm-state").textContent = llmPaused ? "Paused" : (selectedCall?.status || "idle");
+  const list = $("agent-llm-calls");
+  const rows = llmCalls.map(call => [
+    call.id, call.status, plannerDecision(call.text)?.action, call.started_at,
+  ]);
+  const signature = JSON.stringify([llmSelected, llmPaused, rows]);
+  if (list.dataset.signature !== signature) {
+    list.dataset.signature = signature;
+    const focused = list.contains(document.activeElement) ? document.activeElement.dataset.call : null;
+    const entries = rows.map(([id, status, action, startedAt]) => {
+      const button = node("button", undefined, "agent-llm-call");
+      button.type = "button";
+      button.dataset.call = id;
+      button.setAttribute("aria-pressed", String(id === llmSelected));
+      button.append(
+        node("strong", action || (status === "streaming" ? "Generating" : "Model response")),
+        node("span", `${formatClock(startedAt)} · ${status}`),
+      );
+      button.addEventListener("click", () => {
+        llmSelected = id;
+        llmPaused = true;
+        renderLlmFeed();
+      });
+      return button;
+    });
+    list.hidden = !entries.length;
+    list.replaceChildren(...entries);
+    if (focused) list.querySelector(`[data-call="${focused}"]`)?.focus({ preventScroll: true });
+  }
+  renderLlmCall(selectedCall);
+}
 function clearAgentPane() {
   $("agent-journal-count").textContent = "0";
-  $("agent-llm-state").textContent = "idle";
-  for (const id of ["agent-journal", "agent-llm"]) {
-    $(id).replaceChildren();
-    $(id).dataset.signature = "";
-  }
+  $("agent-journal").replaceChildren();
+  $("agent-journal").dataset.signature = "";
+  llmLatest = [];
+  llmCalls = [];
+  llmSelected = null;
+  llmPaused = false;
+  renderLlmFeed();
 }
 function renderAgentPane(character) {
   const journal = Array.isArray(character.journal) ? character.journal : [];
@@ -169,43 +296,10 @@ function renderAgentPane(character) {
   });
   replaceAgentFeed($("agent-journal"), journalSignature, journalEntries, "No journal events reported.");
 
-  const feed = character.llm && typeof character.llm === "object" ? character.llm : {};
+  const feed = character.llm || {};
   const recent = Array.isArray(feed.recent) ? feed.recent : [];
-  const calls = [...recent, ...(feed.active ? [feed.active] : [])];
-  const llmSignature = JSON.stringify(calls);
-  $("agent-llm-state").textContent = feed.active
-    ? "streaming"
-    : calls.length
-      ? (calls[calls.length - 1].status || "idle")
-      : "idle";
-  const llmEntries = calls.map(call => {
-    const status = call.status || "streaming";
-    const card = node("article", undefined, `agent-llm-call status-${status}`);
-    const head = node("div", undefined, "agent-llm-head");
-    head.append(
-      node("strong", call.model || "LLM"),
-      node("span", `${call.kind || "call"} · ${status}`, `badge agent-llm-status ${status}`),
-    );
-    const facts = [formatClock(call.started_at || call.updated_at)];
-    if (Number(call.duration_seconds) > 0) facts.push(`${Number(call.duration_seconds).toFixed(2)}s`);
-    if (call.prompt_tokens || call.completion_tokens) {
-      facts.push(`${call.prompt_tokens || 0} in / ${call.completion_tokens || 0} out`);
-    }
-    card.append(head, node("div", facts.join(" · "), "agent-llm-meta"));
-    const input = call.input || "No input captured";
-    const output = call.text || (status === "streaming" ? "Waiting for model output…" : "No output");
-    for (const [label, text, className] of [
-      ["Input", input, "agent-llm-input"],
-      ["Output", output, "agent-llm-text"],
-    ]) {
-      const block = node("div", undefined, "agent-llm-block");
-      block.append(node("span", label, "agent-llm-label"), node("pre", text, className));
-      card.append(block);
-    }
-    if (call.error) card.append(node("p", call.error, "error agent-llm-error"));
-    return card;
-  });
-  replaceAgentFeed($("agent-llm"), llmSignature, llmEntries, "No LLM calls reported.");
+  llmLatest = [...(feed.active ? [feed.active] : []), ...[...recent].reverse()];
+  renderLlmFeed();
 }
 function select(character) {
   selected = character.guid;
@@ -227,14 +321,7 @@ function select(character) {
   $("search").value = "";
   $("roster").hidden = true;
   $("group").hidden = true;
-  const point = project(character);
-  requestAnimationFrame(() => {
-    if (point) {
-      scale = Math.max(scale, fitScale() * 2.5);
-      offset = { x: $("viewport").clientWidth / 2 - point.x * scale, y: $("viewport").clientHeight / 2 - point.y * scale };
-    }
-    renderMap();
-  });
+  if (!$("viewport").hidden) centerMapOn(character);
   refreshDetail();
 }
 function deselect() {
@@ -251,7 +338,19 @@ function deselect() {
   clearAgentPane();
   renderCharacterList();
   zoneMap.clear();
+  updateAgentLayout();
   renderMap();
+}
+function centerMapOn(character) {
+  requestAnimationFrame(() => {
+    if ($("viewport").hidden || selected !== character?.guid) return;
+    const point = project(character);
+    if (point) {
+      scale = Math.max(scale, fitScale() * 2.5);
+      offset = { x: $("viewport").clientWidth / 2 - point.x * scale, y: $("viewport").clientHeight / 2 - point.y * scale };
+    }
+    renderMap();
+  });
 }
 function fitScale() { return Math.min($("viewport").clientWidth / WORLD.width, $("viewport").clientHeight / WORLD.height) * 0.94; }
 function reset() {
@@ -587,6 +686,21 @@ function renderCharacterPane(character) {
   panel.replaceChildren(metrics, sheet);
 }
 
+function updateAgentLayout() {
+  const viewport = $("viewport");
+  const focus = Boolean(selected) && activeTab === "agent" && !agentMapVisible;
+  const reveal = viewport.hidden && !focus;
+  viewport.hidden = focus;
+  $("dashboard-layout").classList.toggle("agent-focus", focus);
+  const button = $("agent-map-toggle");
+  button.textContent = focus ? "Show map" : "Hide map";
+  button.setAttribute("aria-expanded", String(!focus));
+  if (reveal) {
+    const character = characters.find(item => item.guid === selected);
+    if (character) centerMapOn(character);
+    else reset();
+  }
+}
 function setTab(name, { interactive = true } = {}) {
   const requested = $(`tab-button-${name}`);
   const next = TAB_NAMES.includes(name) && requested && !requested.hidden ? name : "character";
@@ -599,6 +713,7 @@ function setTab(name, { interactive = true } = {}) {
     button.tabIndex = selected ? 0 : -1;
     panel.hidden = !selected;
   }
+  updateAgentLayout();
   if (interactive && changed) hideItemTooltip();
   if (activeTab === "location") requestAnimationFrame(() => zoneMap.draw());
 }
@@ -928,6 +1043,14 @@ $("search").addEventListener("keydown", event => {
 $("group-search").addEventListener("input", renderGroup);
 $("close-group").addEventListener("click", () => { $("group").hidden = true; });
 $("close-detail").addEventListener("click", deselect);
+$("agent-map-toggle").addEventListener("click", () => {
+  agentMapVisible = !agentMapVisible;
+  updateAgentLayout();
+});
+$("agent-llm-pause").addEventListener("click", () => {
+  llmPaused = !llmPaused;
+  renderLlmFeed();
+});
 $("zoom-in").addEventListener("click", () => zoom(1.4));
 $("zoom-out").addEventListener("click", () => zoom(1 / 1.4));
 $("reset").addEventListener("click", reset);
@@ -970,7 +1093,11 @@ $("viewport").addEventListener("pointermove", event => {
 for (const event of ["pointerup", "pointercancel"]) $("viewport").addEventListener(event, () => {
   dragging = null; $("viewport").classList.remove("dragging");
 });
-new ResizeObserver(() => { if (!fitted) reset(); else renderMap(); }).observe($("viewport"));
+new ResizeObserver(() => {
+  if ($("viewport").hidden) return;
+  if (!fitted) reset();
+  else renderMap();
+}).observe($("viewport"));
 setupTabs();
 drawContinents();
 loadMaps();

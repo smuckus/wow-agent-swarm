@@ -126,7 +126,7 @@ def main():
 
 def run_browser(base, bridge_requests):
 
-    def send(index, map_id=0, x=-10, o=0):
+    def send(index, map_id=0, x=-10, o=0, llm_text="Thinking about the next step"):
         report = {
             "guid": str(index),
             "name": f"Synthetic{index:03}",
@@ -248,7 +248,7 @@ def run_browser(base, bridge_requests):
                     "model": "qwen2.5:14b",
                     "status": "streaming",
                     "input": "planner context for the next step",
-                    "text": "Thinking about the next step",
+                    "text": llm_text,
                     "duration_seconds": 0.4,
                     "prompt_tokens": 900,
                     "completion_tokens": 12,
@@ -263,7 +263,9 @@ def run_browser(base, bridge_requests):
                         "kind": "planner",
                         "model": "qwen2.5:14b",
                         "status": "completed",
-                        "input": "planner context for talking",
+                        "input": json.dumps(
+                            {"goal": "Talk to Hana'zua", "observations": {"nearby": ["Hana'zua"]}}
+                        ),
                         "text": '{"action":"talk","target":"Hana\'zua","reason":"ask"}',
                         "duration_seconds": 1.2,
                         "prompt_tokens": 800,
@@ -346,14 +348,43 @@ def run_browser(base, bridge_requests):
             expect(page.locator("#agent-journal .agent-event")).to_have_count(2)
             expect(page.locator("#agent-journal")).to_contain_text("quest accepted")
             expect(page.locator("#agent-journal-count")).to_have_text("2")
+            expect(page.locator("#viewport")).to_be_hidden()
+            page.get_by_role("button", name="Show map").click()
+            expect(page.locator("#viewport")).to_be_visible()
+            page.get_by_role("button", name="Hide map").click()
+            expect(page.locator("#viewport")).to_be_hidden()
             expect(page.locator("#agent-llm .agent-llm-call")).to_have_count(2)
-            expect(page.locator("#agent-llm")).to_contain_text("Thinking about the next step")
-            expect(page.locator("#agent-llm .agent-llm-input")).to_have_count(2)
-            expect(page.locator("#agent-llm .agent-llm-text")).to_have_count(2)
-            expect(page.locator("#agent-llm .agent-llm-input").first).to_contain_text(
-                "planner context"
-            )
+            feed = page.locator("#agent-llm-detail")
+            expect(feed).to_contain_text("Thinking about the next step")
             expect(page.locator("#agent-llm-state")).to_have_text("streaming")
+            page.get_by_role("button", name="Pause feed").click()
+            expect(page.locator("#agent-llm-state")).to_have_text("Paused")
+            with page.expect_response(lambda resp: resp.url.endswith("/api/characters/99")):
+                send(99, llm_text="A new streamed token")
+            expect(feed).to_contain_text("Thinking about the next step")
+            expect(feed).not_to_contain_text("A new streamed token")
+            page.get_by_role("button", name="Resume live").click()
+            expect(feed).to_contain_text("A new streamed token")
+            page.locator('#agent-llm-calls button[data-call="1"]').click()
+            expect(page.locator("#agent-llm-state")).to_have_text("Paused")
+            expect(feed.locator("h4")).to_have_text("talk")
+            expect(feed.locator(".agent-llm-reason")).to_have_text("ask")
+            expect(feed.locator(".agent-llm-args dd")).to_have_text("Hana'zua")
+            expect(feed.locator(".agent-llm-goal p")).to_have_text("Talk to Hana'zua")
+            feed.get_by_text("Prompt", exact=True).click()
+            expect(feed.locator('details[data-disclosure="prompt"] pre')).to_contain_text(
+                '\n  "goal": "Talk to Hana\'zua"'
+            )
+            feed.get_by_text("Response JSON", exact=True).click()
+            expect(feed.locator('details[data-disclosure="response"] pre')).to_contain_text(
+                '\n  "action": "talk"'
+            )
+            page.screenshot(path="/tmp/wowswarm-agent-feed.png", full_page=True)
+            page.set_viewport_size({"width": 390, "height": 844})
+            expect(page.locator("#viewport")).to_be_hidden()
+            expect(feed.locator("h4")).to_be_visible()
+            assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
+            page.set_viewport_size({"width": 1440, "height": 1000})
             page.locator("#tab-button-character").click()
             expect(page.locator("#tab-button-character")).to_have_attribute("aria-selected", "true")
             expect(page.locator("#tab-character")).to_be_visible()

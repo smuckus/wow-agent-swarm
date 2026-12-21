@@ -133,30 +133,57 @@ main { display: flex; min-height: 0; flex: 1; position: relative; }
 .inspector-tab[aria-selected="true"] { color: #f2f7f3; background: #263e2e; border-color: #405d49; box-shadow: inset 0 -2px 0 var(--accent); }
 .inspector-tab:focus-visible { outline-offset: 1px; }
 .tab-panel > article, #quests > article { border-top: 0; padding-top: 0; }
-.agent-page { display: grid; gap: 16px; }
-.agent-stream { padding: 12px; border: 1px solid var(--line); border-radius: 7px; background: #17241c; }
-.agent-stream > .row { margin-bottom: 9px; }
+.agent-focus #inspector { position: relative; inset: auto; flex: 1; width: auto; min-width: 0; box-shadow: none; }
+#tab-agent { container-type: inline-size; }
+.agent-page { display: grid; gap: 16px; align-items: start; min-width: 0; }
+.agent-stream { min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 7px; background: #17241c; }
+.agent-stream > .row { margin-bottom: 12px; }
 .agent-stream h3 { margin: 0; }
-.agent-feed { display: grid; align-content: start; gap: 8px; max-height: 300px; min-height: 84px; overflow: auto; padding-right: 3px; }
+.agent-toolbar, .agent-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.agent-controls button { padding: 5px 10px; border: 1px solid #486153; border-radius: 5px; background: #22382b; font-size: 12px; }
+.agent-controls button:hover:not(:disabled), .agent-controls button:focus-visible { background: #2d4936; }
+.agent-controls button:disabled { opacity: .5; cursor: default; }
+.agent-feed { display: grid; align-content: start; gap: 8px; max-height: 440px; min-height: 84px; overflow: auto; padding-right: 3px; }
 .agent-empty { margin: 2px 0; }
 .agent-event { padding: 8px 0; border-top: 1px solid #293a2f; }
 .agent-event:first-child { padding-top: 0; border-top: 0; }
 .agent-event-head { display: flex; align-items: center; gap: 8px; }
-.agent-time, .agent-llm-meta { color: var(--muted); font: 9px/1.3 ui-monospace, SFMono-Regular, monospace; }
-.agent-kind { color: var(--accent); font-size: 8px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; }
-.agent-event-text { margin: 4px 0 0; color: #d6e1d8; font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
-.agent-llm-call { padding: 10px; border: 1px solid #2d4033; border-radius: 6px; background: #101a14; }
-.agent-llm-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.agent-llm-head strong { min-width: 0; overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.agent-time, .agent-llm-meta { color: var(--muted); font: 11px/1.4 ui-monospace, SFMono-Regular, monospace; }
+.agent-kind { color: var(--accent); font-size: 9px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; }
+.agent-event-text { margin: 4px 0 0; color: #d6e1d8; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.agent-llm-layout { display: grid; gap: 12px; }
+#agent-llm-calls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; gap: 5px; min-width: 0; }
+#agent-llm-detail { min-width: 0; }
+.agent-llm-call { display: grid; min-width: 0; text-align: left; padding: 7px 9px; border: 1px solid #33493a; border-radius: 5px; background: #16231b; }
+.agent-llm-call:hover, .agent-llm-call:focus-visible { border-color: #7ba58b; }
+.agent-llm-call[aria-pressed="true"] { border-color: #709579; background: #284332; }
+.agent-llm-call strong { font-size: 12px; overflow-wrap: anywhere; }
+.agent-llm-call span { color: var(--muted); font-size: 10px; }
+.agent-llm-detail-card { padding: 13px; border: 1px solid #2d4033; border-radius: 6px; background: #101a14; }
+.agent-llm-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.agent-llm-head h4 { min-width: 0; overflow-wrap: anywhere; margin: 0; font: 700 16px/1.3 ui-monospace, monospace; }
 .agent-llm-status.streaming { background: #284332; color: #b5dfbd; }
 .agent-llm-status.error { background: #453622; color: #ebc58e; }
-.agent-llm-meta { margin: 4px 0 7px; }
-.agent-llm-block { margin-top: 8px; }
-.agent-llm-label { display: block; margin: 0 0 3px 2px; color: var(--muted); font-size: 8px; font-weight: 700; letter-spacing: .7px; text-transform: uppercase; }
-.agent-llm-input, .agent-llm-text { max-height: 210px; margin: 0; padding: 8px; overflow: auto; border-radius: 4px; font: 10px/1.45 ui-monospace, SFMono-Regular, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
-.agent-llm-input { max-height: 150px; border-left: 2px solid #4d7891; background: #101b24; color: #c4d7e3; }
-.agent-llm-text { border-left: 2px solid #5f8b67; background: #0a110d; color: #dce8df; }
-.agent-llm-error { margin: 7px 0 0; font-size: 10px; }
+.agent-llm-meta { margin: 5px 0 12px; }
+.agent-llm-reason { margin: 10px 0; font-size: 15px; line-height: 1.55; }
+.agent-llm-args { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; padding: 9px 11px; margin: 10px 0; border-radius: 4px; background: #1a2a20; font: 12px/1.45 ui-monospace, monospace; }
+.agent-llm-args dt { color: var(--muted); }
+.agent-llm-args dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.agent-llm-goal { margin: 13px 0 10px; padding-left: 10px; border-left: 2px solid #4d7891; }
+.agent-llm-goal strong { color: var(--muted); font-size: 11px; }
+.agent-llm-goal p { margin: 2px 0 0; font-size: 13px; overflow-wrap: anywhere; }
+.agent-llm-block { margin-top: 9px; }
+.agent-llm-block summary { width: fit-content; cursor: pointer; color: var(--accent); font-size: 12px; }
+.agent-llm-code { max-height: 360px; margin: 6px 0 0; padding: 9px; overflow: auto; border-radius: 4px; background: #0a110d; color: #dce8df; font: 12px/1.5 ui-monospace, SFMono-Regular, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
+.agent-llm-output { border-left: 2px solid #5f8b67; }
+.agent-llm-error { margin: 7px 0 0; font-size: 12px; }
+@container (min-width: 700px) {
+  .agent-llm-layout:has(#agent-llm-calls:not([hidden])) { grid-template-columns: minmax(135px, 1fr) minmax(0, 4fr); }
+  #agent-llm-calls { grid-template-columns: minmax(0, 1fr); }
+}
+@container (min-width: 960px) {
+  .agent-page { grid-template-columns: minmax(0, 3fr) minmax(220px, 1fr); }
+}
 .character-sheet { padding-bottom: 0 !important; }
 .character-sheet-heading { margin-bottom: 10px; }
 .character-sheet-heading h3 { margin: 0; }
