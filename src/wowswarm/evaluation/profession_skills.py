@@ -346,8 +346,18 @@ class ProfessionSkills(QuestSkills):
     async def follow_road(self, ctx):
         heading = math.radians(HEADINGS[ctx.inputs["heading"]])
         result = await ctx.action("follow_road", heading, max_yards=ctx.inputs["yards"])
-        if result["result"] in {"arrived", "partial"} and result.get("road_distance", 0) > 0:
-            return SkillResult("done", f"followed the road for {result['road_distance']:g} yards")
+        distance = result.get("road_distance", 0)
+        stopped = result.get("stopped")
+        if result["result"] in {"arrived", "partial"} and distance > 0:
+            reached = {
+                "junction": " and reached a junction",
+                "end_of_road": " and reached the end of the road",
+            }.get(stopped, "")
+            return SkillResult("done", f"followed the road for {distance:g} yards{reached}")
+        if stopped == "end_of_road":
+            return SkillResult(
+                "needs_replan", "end_of_road. Check nearby landmarks or explore another direction."
+            )
         if result.get("reason") == "no_nearby_road":
             return SkillResult(
                 "needs_replan", "no_nearby_road. Scout toward the destination to find a road."
