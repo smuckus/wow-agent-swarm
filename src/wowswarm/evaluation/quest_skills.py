@@ -168,6 +168,18 @@ def combat_target(snapshot: dict, name: str) -> dict | None:
     )
 
 
+def self_target(snapshot: dict, name: str | None) -> bool:
+    if not name:
+        return True
+    character = snapshot.get("character") or {}
+    selector = name.strip().casefold()
+    return bool(selector) and selector in {
+        "self",
+        (character.get("name") or "").casefold(),
+        (character.get("guid") or "").casefold(),
+    }
+
+
 def active_attackers(snapshot: dict) -> list[dict]:
     character = snapshot.get("character") or {}
     guid = character.get("guid")
@@ -397,7 +409,7 @@ class QuestSkills:
             return SkillResult("needs_replan", "requested spell is not ready")
         guid = None
         name = ctx.inputs.get("target")
-        if name and name.strip().casefold() != "self":
+        if not self_target(snapshot, name):
             if spell.get("around_caster"):
                 return SkillResult("needs_replan", "this spell affects nearby enemies; target self")
             target = combat_target(snapshot, name)
@@ -762,7 +774,7 @@ class QuestSkills:
             return SkillResult("needs_replan", "requested item is absent or ambiguous")
         target_name = ctx.inputs.get("target")
         target = None
-        if target_name and target_name.strip().casefold() != "self":
+        if not self_target(snapshot, target_name):
             target = visible(snapshot, target_name)
             if target is None:
                 return SkillResult(

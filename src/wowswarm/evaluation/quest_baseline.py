@@ -309,6 +309,8 @@ REACTION_INSTRUCTIONS = """On movement or wait, you can optionally add one react
 run a skill locally on the first matching event during that action. Its fields
 are events (player-visible event kinds), match (exact event fields), skill, and
 inputs (the skill's arguments). It expires with the current action.
+Choose the skill as your action when it should run now. A reaction waits for an
+independent event, so it cannot start the action that would cause its own trigger.
 """
 GATHER_WATCH_EXAMPLE = (
     "While exploring for an herb you still need, attach a reaction to the same movement. "

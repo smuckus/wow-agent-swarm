@@ -756,7 +756,17 @@ class ScenarioSkills(ProfessionSkills):
                         facts["bound_innkeeper"] = unit["name"]
                         break
         if "cancel_aura" in self.skills:
-            facts["current_auras"] = snapshot["character"].get("auras", [])
+            character = snapshot["character"]
+            facts["current_auras"] = character.get("auras", [])
+            changes = self.player.events(("aura_applied", "aura_refreshed", "aura_removed"))
+            facts["recent_aura_changes"] = [
+                {
+                    "kind": row["kind"],
+                    "spell": row["aura"]["spell"],
+                    "name": row["aura"].get("name"),
+                }
+                for row in changes if row["guid"] == character["guid"]
+            ][-8:]
         if "release" in self.skills:
             facts["corpse"] = snapshot["corpse"]
         if "join_party" in self.skills:

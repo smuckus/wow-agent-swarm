@@ -149,7 +149,14 @@ def test_named_items_and_spells_reach_existing_id_actions():
 
         def snapshot(**_options):
             return {
-                "character": {"alive": True, "health": health, "max_health": 100},
+                "character": {
+                    "alive": True,
+                    "health": health,
+                    "max_health": 100,
+                    "name": "Scout",
+                    "guid": "0x01",
+                },
+                "nearby": [],
                 "inventory": inventory,
                 "spellbook": spells,
             }
@@ -167,14 +174,17 @@ def test_named_items_and_spells_reach_existing_id_actions():
         assert (await skill.cast(context)).status == "done"
         context.inputs = {"spell": 133, "target": "self"}
         assert (await skill.cast(context)).status == "done"
+        context.inputs = {"spell": 133, "target": "Scout"}
+        assert (await skill.cast(context)).status == "done"
         context.inputs = {"item": "Tough Jerky"}
         assert (await skill.rest(context)).status == "done"
-        context.inputs = {"item": "Tough Jerky", "target": "self"}
+        context.inputs = {"item": "Tough Jerky", "target": "0x01"}
         assert (await skill.use(context)).status == "done"
         inventory.append({"entry": 999, "name": "Tough Jerky", "guid": "0x08"})
         assert (await skill.use(context)).status == "needs_replan"
         assert calls == [
             ("cast", (143, None)),
+            ("cast", (133, None)),
             ("cast", (133, None)),
             ("use_item", (7,)),
             ("use_item", (7, None)),
