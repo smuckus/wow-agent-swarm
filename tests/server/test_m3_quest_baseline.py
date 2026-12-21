@@ -100,7 +100,7 @@ def test_sarkoth_quest_chain_with_real_model_and_restart(world, tmp_path, db, ev
             GOAL,
             "--goal-hint",
             "The claw comes from Sarkoth's corpse. When he is alive, fight with a ready class "
-            "ability from the spellbook. Gornek is in the Den, roughly 220 yards southwest "
+            "ability from the spellbook. Gornek is in the Den, roughly 220 yards SSE "
             "of Hana'zua.",
             "--tokenizer",
             tokenizer,

@@ -396,12 +396,12 @@ def test_q2_taming_the_beast(world, settings, tmp_path, taming_start, query, eve
             client,
             settings,
             tmp_path / "agent",
-            "Complete Taming the Beast for Yaw Sharpmane. Use the Taming Rod on an Adult "
+            "Accept Taming the Beast from Yaw Sharpmane. Use the quest's Taming Rod on an Adult "
             "Plainstrider, stay still while it channels, then return to Yaw for the reward.",
             verify,
             goal_hint=(
-                "Adult Plainstriders roam roughly 250 yards west and slightly north "
-                "of Yaw Sharpmane in Bloodhoof Village."
+                "Yaw Sharpmane gives you the Taming Rod when you accept the quest. Adult "
+                "Plainstriders roam about 250 yards west of Yaw in Bloodhoof Village."
             ),
             completion_check=complete,
         )
