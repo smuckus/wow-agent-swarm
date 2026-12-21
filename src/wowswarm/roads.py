@@ -29,6 +29,7 @@ DEFAULT_ROAD_SNAP = 12.0
 DEFAULT_ROAD_ROUTE_START_SNAP = 220.0
 DEFAULT_ROAD_ROUTE_GOAL_SNAP = 120.0
 DEFAULT_ROAD_JUNCTION_TURN = math.radians(60.0)
+ROAD_JUNCTION_ARRIVAL_RADIUS = 1.0
 
 
 def _finite(value: object) -> bool:
@@ -402,6 +403,31 @@ class RoadMap:
             return list(segment.points)
         return list(reversed(segment.points))
 
+    def _junction_departure(
+        self, node: RoadNode, heading: float, segment: int | None
+    ) -> tuple[RoadSegment, bool, float] | None:
+        choices = []
+        for segment_id in node.segments:
+            if segment is not None and segment_id != segment:
+                continue
+            branch = self.segments_by_id[segment_id]
+            toward_end = branch.start == node.id
+            points = self._oriented_segment_points(branch, node.id)
+            first_step = next(
+                (point for point in points[1:] if math.dist(points[0], point) > 1e-5),
+                None,
+            )
+            if first_step is None:
+                continue
+            bearing = _bearing(*points[0], *first_step)
+            difference = _angle_difference(heading, bearing)
+            if segment is not None or difference < math.pi / 2 - 1e-6:
+                choices.append((difference, segment_id, branch, toward_end, bearing))
+        if not choices:
+            return None
+        _, _, branch, toward_end, bearing = min(choices)
+        return branch, toward_end, bearing
+
     def trace(
         self,
         x: float,
@@ -426,20 +452,44 @@ class RoadMap:
                 return {"found": False, "reason": "segment_not_nearby"}
         else:
             nearest = found[0]
-        segment = nearest["segment"]
+        current_segment = nearest["segment"]
         forward = nearest["forward_bearing"]
         backward = nearest["backward_bearing"]
-        if heading is None:
-            toward_end = True
-        else:
-            toward_end = _angle_difference(heading, forward) <= _angle_difference(heading, backward)
+        toward_end = heading is None or (
+            _angle_difference(heading, forward) <= _angle_difference(heading, backward)
+        )
+        current_heading = heading if heading is not None else (forward if toward_end else backward)
+        if heading is not None:
+            # A snapped movement endpoint can land just short of a junction. Compare
+            # its outgoing branches before projecting onto the incoming segment again.
+            endpoints = (self.nodes.get(current_segment.start), self.nodes.get(current_segment.end))
+            junction = min(
+                (
+                    node
+                    for node in endpoints
+                    if node is not None
+                    and node.degree >= 3
+                    and math.hypot(node.x - x, node.y - y) <= ROAD_JUNCTION_ARRIVAL_RADIUS
+                ),
+                key=lambda node: math.hypot(node.x - x, node.y - y),
+                default=None,
+            )
+            if junction is not None:
+                departure = self._junction_departure(junction, heading, segment)
+                if departure is None:
+                    return {"found": False, "reason": "no_road_in_heading"}
+                current_segment, toward_end, current_heading = departure
+                nearest = {
+                    "piece": 0 if toward_end else len(current_segment.points) - 2,
+                    "x": junction.x,
+                    "y": junction.y,
+                    "distance": math.hypot(junction.x - x, junction.y - y),
+                }
 
         total = 0.0
         used_segments: list[int] = []
         visited: set[int] = set()
-        current_segment = segment
         current_projection = nearest
-        current_heading = heading if heading is not None else (forward if toward_end else backward)
         points: list[tuple[float, float]] = []
         stopped = "max_yards"
         stop_junction: dict | None = None

@@ -70,6 +70,32 @@ def test_road_trace_stops_at_junctions_and_continues_straight_when_asked(tmp_pat
     assert continued["segments"] == [0, 1]
 
 
+def test_road_trace_chooses_outgoing_branch_after_arriving_at_a_junction():
+    roads = RoadMap(0, road_payload())
+    first = roads.trace(10, 9, heading=-math.pi / 2)
+    assert first["stopped"] == "junction"
+    assert first["points"][-1] == [10.0, 0.0]
+
+    # Movement can stop just short of the node on the incoming branch.
+    eastbound = roads.trace(10, 0.4, heading=-math.pi / 2)
+    assert eastbound == {"found": False, "reason": "no_road_in_heading"}
+
+    westbound = roads.trace(10, 0.4, heading=math.pi / 2)
+    assert westbound["segments"] == [2]
+    assert westbound["points"] == [[10.0, 0.0], [10.0, 10.0]]
+
+    northbound = roads.trace(10, 0.4, heading=0)
+    assert northbound["segments"] == [1]
+    assert northbound["points"] == [[10.0, 0.0], [20.0, 0.0]]
+
+    southbound = roads.trace(10, 0, heading=math.pi)
+    assert southbound["segments"] == [0]
+
+    explicit_branch = roads.trace(10, 0.4, heading=-math.pi / 2, segment=2)
+    assert explicit_branch["segments"] == [2]
+    assert explicit_branch["points"][-1] == [10.0, 10.0]
+
+
 def test_road_trace_bounds_distance_and_returns_off_road_result(tmp_path):
     write_road(tmp_path)
     roads = RoadBook(tmp_path).map(0)
