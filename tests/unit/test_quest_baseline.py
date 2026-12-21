@@ -82,6 +82,21 @@ def test_decision_uses_skill_refs_and_accepts_legacy_action_shape():
     assert stripped.inputs == {"heading": "N", "yards": 30}
 
 
+def test_mail_receipts_remain_visible_when_the_inbox_closes():
+    receipts = {
+        "mail_sent": [{"recipient": "Peer", "subject": "Hello", "body": "Meet me at the gate"}],
+        "mail_read": [{"mail_id": 7, "subject": "Hello", "body": "On my way"}],
+        "mail_changed": [{"mail_id": 7, "operation": "delete_mail"}],
+    }
+    player = SimpleNamespace(events=lambda kinds: receipts[kinds[0]])
+    skills = ScenarioSkills({}, player, ("open_mail", "send_letter", "read_letter"), None)
+    assert skills.benchmark_observations({})["confirmed_mail"] == {
+        "sent": receipts["mail_sent"],
+        "read": [{"mail": 7, "subject": "Hello", "body": "On my way"}],
+        "deleted": [7],
+    }
+
+
 def test_gossip_resolves_menu_text_and_preserves_numeric_option_zero():
     async def scenario():
         skills = ScenarioSkills({}, None, ("gossip",), None)

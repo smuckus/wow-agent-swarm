@@ -66,7 +66,7 @@ SCENARIO_SKILLS = {
     "enter_portal": _spec("Walk into a nearby observed portal trigger.", trigger=ID),
     "open_mail": _spec("Open the inbox at a visible mailbox.", target=TARGET),
     "send_letter": _spec(
-        "Send a text-only letter from the open mailbox.",
+        "Send a text-only letter from the open mailbox. Check confirmed_mail for earlier sends.",
         recipient=TARGET,
         subject=TARGET,
         body=TARGET,
@@ -333,6 +333,8 @@ class ScenarioSkills(ProfessionSkills):
             ctx.inputs["subject"],
             ctx.inputs["body"],
         )
+        if result["result"] == "sent":
+            return SkillResult("done", f"Sent {ctx.inputs['subject']!r} to {recipient}")
         return action_result(result, "sent")
 
     async def read_letter(self, ctx):
@@ -424,6 +426,27 @@ class ScenarioSkills(ProfessionSkills):
             facts["transport_ride"] = snapshot["transport"]
         if "enter_portal" in self.skills:
             facts["nearby_portals"] = self.player.nearby_portals()[:8]
+        if self.skills & {"send_letter", "read_letter", "delete_letter"}:
+            deleted = [
+                row["mail_id"]
+                for row in self.player.events(("mail_changed",))
+                if row.get("operation") == "delete_mail"
+            ]
+            facts["confirmed_mail"] = {
+                "sent": [
+                    {
+                        "recipient": row["recipient"],
+                        "subject": row["subject"],
+                        "body": row["body"][:180],
+                    }
+                    for row in self.player.events(("mail_sent",))[-4:]
+                ],
+                "read": [
+                    {"mail": row["mail_id"], "subject": row["subject"], "body": row["body"][:180]}
+                    for row in self.player.events(("mail_read",))[-4:]
+                ],
+                "deleted": deleted[-8:],
+            }
         if "open_mail" in self.skills:
             facts["mail_inbox"] = self.inbox[:8]
             facts["read_letter"] = self.letter

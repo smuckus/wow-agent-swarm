@@ -89,7 +89,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "10"
+BUILTIN_SKILL_REVISION = "11"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -984,6 +984,12 @@ class QuestBaseline:
             + ", ".join(self.inspection_sections)
             + "."
         )
+        if "send_letter" in scenario_skills:
+            instructions += (
+                "\nA matching sent receipt in confirmed_mail completes the outgoing letter. "
+                "Use the inbox to find the reply, and use the read receipt to identify "
+                "the letter to delete."
+            )
         if profession_skills:
             instructions += "\n" + GATHER_WATCH_EXAMPLE
         implementations = {
