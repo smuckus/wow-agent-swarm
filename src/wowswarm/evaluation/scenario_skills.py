@@ -303,6 +303,12 @@ class ScenarioSkills(ProfessionSkills):
         result = await ctx.action("flight_map", guid)
         if "current_node" in result:
             count = len(result["destinations"])
+            if not count:
+                return SkillResult(
+                    "done",
+                    "Flight map opened with no known destinations. Reach another flight master "
+                    "overland to discover a destination.",
+                )
             return SkillResult("done", f"Flight map opened with {count} known destinations")
         return action_result(result, "opened")
 

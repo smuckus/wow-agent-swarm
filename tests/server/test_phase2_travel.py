@@ -268,9 +268,10 @@ def test_t3_taxi_round_trip(
             goal_hint=(
                 "At each flight master, open the flight map by selecting the NPC. Dungar "
                 "Longdrink is nearly due east (E) of Innkeeper Allison, on an upper platform. "
-                "A Stormwind City Guard can give Gryphon Master directions. Sentinel Hill is "
-                "in Westfall, southwest of Elwynn Forest. Reach an undiscovered destination "
-                "overland if it is missing from the flight map."
+                "A Stormwind City Guard can give Gryphon Master directions. On this character "
+                "the Stormwind map starts with no route to Sentinel Hill. Reach the Sentinel Hill "
+                "flight master overland to unlock the route. The road south out of Stormwind "
+                "leads through Elwynn Forest. Westfall is southwest of Elwynn."
             ),
             scenario_skills=("open_flight_map", "fly", "follow_road", "gossip"),
             observe_step=observe,
