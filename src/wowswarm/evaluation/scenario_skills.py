@@ -221,7 +221,11 @@ class ScenarioSkills(ProfessionSkills):
         guid, move = await self._near(ctx, "is_innkeeper")
         if move.status != "done":
             return move
-        return action_result(await ctx.action("bind_home", guid), "bound")
+        result = await ctx.action("bind_home", guid)
+        if result["result"] == "bound":
+            location = str(result.get("area") or "this inn").replace("_", " ").title()
+            return SkillResult("done", f"Home bound in {location} with {ctx.inputs['target']}")
+        return action_result(result, "bound")
 
     async def search_manual(self, ctx):
         self.manual_result = load_manual().search(ctx.inputs["query"], limit=4)
@@ -649,6 +653,20 @@ class ScenarioSkills(ProfessionSkills):
             local = self._local_transports(snapshot, transports)[:8]
             targets = [key for row in local for key in (row["name"], row["transport"]) if key]
             inputs["board"] = ("target", list(dict.fromkeys(targets)))
+        if "bind_home" in self.skills:
+            home = snapshot.get("home") or {}
+            character = snapshot["character"]
+            position = character.get("position")
+            bound_here = (
+                home.get("position") and position and home.get("map_id") == character["map_id"]
+                and math.dist(coordinates(home["position"]), coordinates(position)) < 2
+            )
+            innkeepers = self._visible_service(snapshot, "is_innkeeper")
+            targets = [
+                unit["name"] for unit in innkeepers
+                if not bound_here or unit["guid"] != home.get("binder")
+            ]
+            inputs["bind_home"] = ("target", list(dict.fromkeys(targets)))
         if "open_mail" in self.skills:
             boxes = self._visible_mailboxes(snapshot)
             inputs["open_mail"] = ("target", list(dict.fromkeys(box["name"] for box in boxes)))
@@ -690,6 +708,12 @@ class ScenarioSkills(ProfessionSkills):
             ][:24]
         if "bind_home" in self.skills:
             facts["home"] = snapshot["home"]
+            if snapshot["home"]:
+                binder = snapshot["home"].get("binder")
+                for unit in self._visible_service(snapshot, "is_innkeeper"):
+                    if unit["guid"] == binder:
+                        facts["bound_innkeeper"] = unit["name"]
+                        break
         if "cancel_aura" in self.skills:
             facts["current_auras"] = snapshot["character"].get("auras", [])
         if "release" in self.skills:
