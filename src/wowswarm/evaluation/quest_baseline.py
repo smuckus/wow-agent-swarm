@@ -310,10 +310,20 @@ SKILL_SPECS = {
 }
 
 
-INTERRUPTIBLE_ACTIONS = frozenset({
-    "scout", "search", "follow_road", "goto", "travel", "wait", "board", "wait_for_transport",
-})
-REACTION_INSTRUCTIONS = """On movement or wait, you can optionally add one reaction to
+INTERRUPTIBLE_ACTIONS = frozenset(
+    {
+        "scout",
+        "search",
+        "follow_road",
+        "goto",
+        "travel",
+        "wait",
+        "board",
+        "wait_for_transport",
+        "engage",
+    }
+)
+REACTION_INSTRUCTIONS = """On movement, engage, or wait, you can add one reaction to
 run a skill locally on the first matching event during that action. Its fields
 are events (player-visible event kinds), match (exact event fields), skill, and
 inputs (the skill's arguments). It expires with the current action.

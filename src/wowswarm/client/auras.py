@@ -74,7 +74,9 @@ class AuraMixin:
         return [self._describe_aura(aura, now) for aura in self._auras.get(guid, {}).values()]
 
     def _aura_event(self, kind: str, guid: int, aura: Aura, now: float) -> None:
-        self.journal.record(kind, guid=guid_text(guid), aura=self._describe_aura(aura, now))
+        self.journal.record(
+            kind, guid=guid_text(guid), spell=aura.spell, aura=self._describe_aura(aura, now)
+        )
 
     def _observe_auras(self, obj: WorldObject, *, created: bool = False) -> None:
         previous = self._auras.get(obj.guid, {})

@@ -353,7 +353,9 @@ def test_c2_armor_and_net(
                 "Cast Frost Armor on yourself. Check aura_activity. Two applications with "
                 "a refresh and a removal between them complete the armor requirement. Engage "
                 "the nearby Defias Trapper with that armor active. As soon as Net appears, "
-                "cast Escape Artist on yourself. The Net lasts about five seconds."
+                "cast Escape Artist on yourself. The five-second Net can trigger a cast "
+                "reaction during engage or wait. Its aura_applied event has spell 12024. "
+                "Escape Artist is spell 20589."
             ),
             scenario_skills=("cancel_aura", "engage"),
             completion_check=complete,

@@ -29,5 +29,6 @@ def test_aura_slots_unpack_applications_and_clear_timer_on_removal():
         "aura_removed",
         "aura_applied",
     ]
+    assert [event["spell"] for event in client.journal.events] == [11, 11, 12]
     client._forget(1)
     assert client.auras() == []
