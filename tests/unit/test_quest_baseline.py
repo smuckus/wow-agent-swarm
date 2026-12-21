@@ -399,7 +399,9 @@ def test_passenger_waits_for_next_stop_before_disembarking():
         skills = ScenarioSkills({}, None, ("board", "wait_for_transport", "disembark"), None)
         assert skills.observed_inputs(ctx.snapshot())["board"] == ("target", [])
         assert "disembark" in skills.unavailable_actions({})
+        assert "travel" not in skills.unavailable_actions({})
         assert "disembark" in skills.unavailable_actions(ctx.snapshot())
+        assert "travel" in skills.unavailable_actions(ctx.snapshot())
         assert (await skills.disembark(ctx)).status == "needs_replan"
         await skills.wait_for_transport(ctx)
         assert "disembark" not in skills.unavailable_actions(ctx.snapshot())

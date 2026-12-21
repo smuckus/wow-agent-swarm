@@ -450,11 +450,15 @@ class ScenarioSkills(ProfessionSkills):
         return None
 
     def unavailable_actions(self, snapshot):
-        if "disembark" in self.skills:
-            reason = self._disembark_blocker(snapshot.get("transport"))
-            if reason:
-                return {"disembark": reason}
-        return {}
+        ride = snapshot.get("transport")
+        unavailable = {}
+        if ride:
+            ground_skills = ("travel", "goto", "scout", "search", "follow_road", "enter_portal")
+            hint = "Wait for the next stop and disembark before using ground navigation."
+            unavailable.update(dict.fromkeys(ground_skills, hint))
+        if "disembark" in self.skills and (reason := self._disembark_blocker(ride)):
+            unavailable["disembark"] = reason
+        return unavailable
 
     async def disembark(self, ctx):
         ride = ctx.snapshot().get("transport")
