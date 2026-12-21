@@ -298,6 +298,16 @@ def test_boarding_choices_prioritize_scheduled_local_stops():
     assert asyncio.run(skills.wait_for_transport(ctx)) == SkillResult(
         "done", "Local Boat is docked. Use board to approach and board it."
     )
+    snapshot["travel"] = {"places": [{
+        "name": "Deeprun Tram",
+        "map_id": 0,
+        "position": {"x": 120, "y": 0},
+        "evidence": [{"source": "npc_gossip_poi"}],
+    }]}
+    ctx.inputs = {"target": "Deeprun Tram"}
+    assert asyncio.run(skills.wait_for_transport(ctx)) == SkillResult(
+        "needs_replan", "Deeprun Tram is a map pin. Check nearby portals or vessel names."
+    )
 
 
 def test_board_approaches_the_observed_dock_on_walkable_ground():

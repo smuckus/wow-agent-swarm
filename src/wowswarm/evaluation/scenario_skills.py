@@ -6,6 +6,7 @@ from wowswarm.client.mail import MAILBOX
 from wowswarm.client.transports import TRANSPORT_DOCK_VIEW_YARDS, TRANSPORT_PASSENGER_RANGE
 from wowswarm.reference import load_manual
 from wowswarm.runtime import SkillResult
+from wowswarm.runtime.context import learned_directions
 
 from .profession_skills import PROFESSION_SKILLS, ProfessionSkills
 from .quest_skills import (
@@ -397,6 +398,19 @@ class ScenarioSkills(ProfessionSkills):
                 timeout=30.0,
             )
         else:
+            selector = target.strip().casefold()
+            is_pin = any(
+                (pin.get("name") or "").casefold() == selector
+                for pin in learned_directions(snapshot)
+            )
+            has_service = any(
+                (row.get("name") or "").casefold() == selector
+                for row in snapshot.get("transports", ())
+            )
+            if is_pin and not has_service:
+                return SkillResult(
+                    "needs_replan", f"{target} is a map pin. Check nearby portals or vessel names."
+                )
             result = await ctx.action(
                 "wait_for_transport_stop",
                 target,
