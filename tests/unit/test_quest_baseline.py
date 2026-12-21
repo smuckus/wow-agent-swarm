@@ -90,7 +90,8 @@ def test_skill_results_bind_by_active_step_without_planner_input():
             return SkillResult("done", "finished")
 
         skill = baseline._bind("scout", run)({"heading": "N", "yards": 30})
-        result = await skill.run(SimpleNamespace(inputs={"heading": "N", "yards": 30}))
+        ctx = SimpleNamespace(inputs={"heading": "N", "yards": 30}, cause=None)
+        result = await skill.run(ctx)
         assert result == SkillResult("done", "finished")
         assert baseline.results == {"current-step": result}
 
@@ -455,3 +456,54 @@ def test_profession_observations_keep_recipe_materials_beyond_the_first_inventor
         {"item": 765, "name": "Silverleaf", "carried": 0},
         {"item": 118, "name": "Minor Healing Potion", "carried": 0},
     ]
+
+
+def test_planner_can_arm_a_skill_on_arbitrary_observation_kinds():
+    reaction = {
+        "events": ["weather_changed", "area_discovered"],
+        "match": {"weather": "rain"},
+        "skill": "search",
+        "inputs": {"target": "Shelter"},
+    }
+    plan = decision(
+        json.dumps({"action": "scout", "heading": "N", "yards": 50, "reaction": reaction})
+    )
+
+    assert plan.inputs == {"heading": "N", "yards": 50}
+    assert plan.reaction.events == ("weather_changed", "area_discovered")
+    assert plan.reaction.match == {"weather": "rain"}
+    assert plan.reaction.skill == SkillRef("search", "latest")
+    assert plan.reaction.inputs == {"target": "Shelter"}
+
+    with pytest.raises(ValueError, match="only movement and wait"):
+        decision(json.dumps({"action": "finish", "reaction": reaction}))
+
+
+def test_gather_retries_the_same_visible_node_on_try_again():
+    async def scenario():
+        node = {"guid": "0x42", "name": "Peacebloom", "distance": 1}
+        calls = []
+
+        async def action(name, *args):
+            calls.append((name, args))
+            if name == "gather" and len(calls) == 1:
+                return {"result": "failed", "reason": "try_again"}
+            if name == "gather":
+                return {"result": "opened", "items": [{"slot": 0}]}
+            return {"result": "stored"}
+
+        context = SimpleNamespace(
+            cause=SimpleNamespace(data={"type": "gameobject", "guid": "0x42"}),
+            inputs={"target": "Peacebloom"},
+            snapshot=lambda **_: {"character": {"in_combat": False}, "tracked_nodes": [node]},
+            action=action,
+        )
+        assert (await ProfessionSkills({}).gather(context)).status == "done"
+        assert calls == [
+            ("gather", (0x42,)),
+            ("gather", (0x42,)),
+            ("loot_item", (0,)),
+            ("release_loot", ()),
+        ]
+
+    asyncio.run(scenario())

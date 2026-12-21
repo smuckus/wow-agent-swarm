@@ -6,9 +6,11 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import time
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
+from contextlib import nullcontext
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -28,6 +30,7 @@ from wowswarm.runtime import (
     PlannerWakeup,
     PlannerWakeups,
     PlanState,
+    Reaction,
     ReactionScheduler,
     Skill,
     SkillLibrary,
@@ -74,7 +77,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "4"
+BUILTIN_SKILL_REVISION = "5"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -284,6 +287,41 @@ SKILL_SPECS = {
 }
 
 
+INTERRUPTIBLE_ACTIONS = frozenset({"scout", "search", "follow_road", "goto", "travel", "wait"})
+REACTION_INSTRUCTIONS = """On movement or wait, you can optionally add one reaction to
+run a skill locally on the first matching event during that action. Its fields
+are events (player-visible event kinds), match (exact event fields), skill, and
+inputs (the skill's arguments). It expires with the current action.
+"""
+GATHER_WATCH_EXAMPLE = (
+    "While exploring for an herb you still need, attach a reaction to the same movement. "
+    'Example: {"events":["appeared","identified"],"match":{"type":"gameobject",'
+    '"name":"Peacebloom"},"skill":"gather","inputs":{"target":"Peacebloom"}}. '
+    "Use the exact needed name and keep herb tracking active. "
+    "Set heading on a search or scout in the direction you want to explore."
+)
+REACTION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "events": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "items": {"type": "string", "minLength": 1, "maxLength": 64},
+        },
+        "match": {
+            "type": "object",
+            "maxProperties": 6,
+            "additionalProperties": {"type": ["string", "integer", "boolean"]},
+        },
+        "skill": {"type": "string", "minLength": 1, "maxLength": 96},
+        "inputs": {"type": "object"},
+    },
+    "required": ["events", "match", "skill", "inputs"],
+    "additionalProperties": False,
+}
+
+
 # Keep the built-in signatures available even when full cards exceed the context budget.
 def _skill_signatures(specs: Mapping) -> str:
     return ", ".join(
@@ -363,6 +401,8 @@ def _planner_response_schema(
             continue
         properties = {"reason": {"type": "string", "maxLength": 180}, "action": {"const": action}}
         required = ["reason", "action"]
+        if action in INTERRUPTIBLE_ACTIONS:
+            properties["reaction"] = REACTION_SCHEMA
         for name, schema in inputs.items():
             properties[name] = {key: value for key, value in schema.items() if key != "required"}
             if schema.get("required"):
@@ -492,11 +532,52 @@ def _write_json(path: Path, value: object) -> None:
 
 
 @dataclass(frozen=True, slots=True)
+class PlannerReaction:
+    events: tuple[str, ...]
+    match: dict[str, str | int | bool]
+    skill: SkillRef
+    inputs: dict
+
+
+def _planner_reaction(value) -> PlannerReaction | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {"events", "match", "skill", "inputs"}:
+        raise ValueError("reaction requires events, match, skill, and inputs")
+    events = value["events"]
+    if (
+        not isinstance(events, list)
+        or not 1 <= len(events) <= 4
+        or any(
+            not isinstance(event, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", event)
+            for event in events
+        )
+    ):
+        raise ValueError("reaction events must be one to four journal event kinds")
+    match = value["match"]
+    if (
+        not isinstance(match, dict)
+        or len(match) > 6
+        or any(
+            not key or len(key) > 64 or type(field) not in (str, int, bool)
+            for key, field in match.items()
+        )
+    ):
+        raise ValueError("reaction match must contain up to six exact event fields")
+    if not isinstance(value["inputs"], dict):
+        raise ValueError("reaction skill inputs must be an object")
+    return PlannerReaction(
+        tuple(dict.fromkeys(events)), match, _skill_ref(value["skill"]), value["inputs"]
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class PlannerDecision:
     kind: Literal["skill", "finish", "describe_skill"]
     skill: SkillRef | None = None
     inputs: dict = field(default_factory=dict)
     reason: str = ""
+    reaction: PlannerReaction | None = None
 
 
 def _skill_ref(value, fallback_revision: str | None = None) -> SkillRef:
@@ -544,6 +625,7 @@ def decision(content: str) -> PlannerDecision:
     reason = value.pop("reason", "")
     if not isinstance(reason, str):
         raise ValueError("reason must be a string")
+    reaction = _planner_reaction(value.pop("reaction", None))
 
     if "skill" in value and "action" not in value:
         raw_skill = value.pop("skill")
@@ -555,6 +637,8 @@ def decision(content: str) -> PlannerDecision:
             raise ValueError(f"unexpected skill fields: {sorted(value)}")
         ref = _skill_ref(raw_skill, revision)
         normalized_inputs = _normalize_inputs(inputs)
+        if reaction is not None and ref.name not in INTERRUPTIBLE_ACTIONS:
+            raise ValueError("only movement and wait can arm a reaction")
         if ref.name == "describe_skill":
             extra = set(normalized_inputs) - {"skill", "name", "revision"}
             if extra:
@@ -567,11 +651,13 @@ def decision(content: str) -> PlannerDecision:
                 _skill_ref(target, normalized_inputs.get("revision")),
                 reason=reason,
             )
-        return PlannerDecision("skill", ref, normalized_inputs, reason)
+        return PlannerDecision("skill", ref, normalized_inputs, reason, reaction)
 
     action = value.pop("action", None)
     if not isinstance(action, str) or not action:
         raise ValueError("planner reply must choose a skill or control action")
+    if reaction is not None and action not in INTERRUPTIBLE_ACTIONS:
+        raise ValueError("only movement and wait can arm a reaction")
     if action == "finish":
         if value:
             raise ValueError(f"unexpected finish fields: {sorted(value)}")
@@ -604,6 +690,7 @@ def decision(content: str) -> PlannerDecision:
         _skill_ref(action, revision),
         _normalize_inputs(inputs),
         reason,
+        reaction,
     )
 
 
@@ -736,12 +823,14 @@ class QuestBaseline:
         required_rewards: int | None = None,
         telemetry: AgentTelemetry | None = None,
         profession_skills: bool = False,
+        completion_check: Callable[[], str | None] | None = None,
     ) -> None:
         if required_rewards is not None and required_rewards < 1:
             raise ValueError("required_rewards must be positive")
         self.player = player
         self.goal = goal
         self.required_rewards = required_rewards
+        self.completion_check = completion_check
         self.telemetry = telemetry or AgentTelemetry()
         self.state_dir = Path(state_dir).resolve()
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -791,6 +880,9 @@ class QuestBaseline:
             if profession_skills
             else INSTRUCTIONS
         )
+        instructions += "\n" + REACTION_INSTRUCTIONS
+        if profession_skills:
+            instructions += "\n" + GATHER_WATCH_EXAMPLE
         implementations = {
             action: self._bind(action, getattr(quest_skills, action)) for action in self.skill_specs
         }
@@ -854,24 +946,60 @@ class QuestBaseline:
                         "args": record["args"],
                         "result": record["result"],
                         "position": record["position"],
+                        **({"reaction": record["reaction"]} if "reaction" in record else {}),
                     }
                 )
         return recent[-7:]
 
     def _bind(self, action, function):
-        def factory(_inputs):
+        def factory(inputs):
             async def execute(context):
                 try:
                     result = await function(context)
                 except TimeoutError:
                     result = SkillResult("needs_replan", "local skill timed out")
-                if self._active_step_id is not None:
+                if self._active_step_id is not None and context.cause is None:
                     self.results[self._active_step_id] = result
                 return result
 
-            return Skill(action, execute)
+            can_start = None
+            if action == "gather" and self.professions is not None:
+
+                def can_start(_snapshot, event):
+                    snapshot = self.player.snapshot(radius=RADIUS)
+                    return (
+                        self.professions.tracked_node(snapshot, inputs["target"], event) is not None
+                    )
+
+            movable = action in INTERRUPTIBLE_ACTIONS
+            return Skill(
+                action,
+                execute,
+                precondition=can_start,
+                interruptible=movable,
+                restart_on_interrupt=movable,
+            )
 
         return factory
+
+    def _reaction(self, request: PlannerReaction) -> Reaction:
+        ref = self._skill_card(request.skill).ref
+        inputs = self.library.validate_inputs(ref, request.inputs)
+        skill, inputs = self.library.resolve(ref, inputs)
+
+        def matches_event(event, _snapshot):
+            return all(
+                type(event.data.get(key)) is type(value) and event.data[key] == value
+                for key, value in request.match.items()
+            )
+
+        return Reaction(
+            "planner_reaction",
+            request.events,
+            matches_event,
+            replace(skill, timeout=skill.timeout or 45.0),
+            inputs=inputs,
+        )
 
     async def _interrupting_accept(self, guid: int, quest: int) -> dict:
         result = await self.player.accept_quest(guid, quest)
@@ -1060,6 +1188,10 @@ class QuestBaseline:
 
     def _finish_if_satisfied(self) -> bool:
         self._observe_rewards()
+        if self.completion_check and (reason := self.completion_check()) is not None:
+            self._audit("goal_satisfied", reason=reason)
+            self.tracker.finish(reason)
+            return True
         if not self._goal_satisfied():
             return False
         rewards = [reward["quest"] for reward in self.rewards.values()]
@@ -1241,6 +1373,7 @@ class QuestBaseline:
                         else ref
                     )
                     args = self.library.validate_inputs(schema_ref, plan.inputs)
+                    reaction = self._reaction(plan.reaction) if plan.reaction else None
                 except (KeyError, ValueError) as exc:
                     feedback = f"Invalid skill or inputs: {exc}"
                     self._audit("invalid_action", reason=str(exc), response=reply.content)
@@ -1293,14 +1426,55 @@ class QuestBaseline:
                     ),
                     replace_after=current.version,
                 )
-                result = await self._advance(step_id)
-                while result.status == "progress" and not result.outcome_unknown:
-                    if result.last_result is None or result.last_result.status != "progress":
-                        break
-                    advanced = await self._advance(step_id)
-                    if advanced.version == result.version:
-                        break
-                    result = advanced
+                trace = self.scheduler.trace if reaction else []
+                after = trace[-1]["sequence"] if trace else 0
+                if reaction:
+                    self._audit(
+                        "reaction_armed",
+                        action=action,
+                        events=reaction.kinds,
+                        match=plan.reaction.match,
+                        skill=reaction.skill.name,
+                        inputs=dict(reaction.inputs),
+                    )
+                with self.scheduler.armed(reaction) if reaction else nullcontext():
+                    result = await self._advance(step_id)
+                    while result.status == "progress" and not result.outcome_unknown:
+                        if result.last_result is None or result.last_result.status != "progress":
+                            break
+                        advanced = await self._advance(step_id)
+                        if advanced.version == result.version:
+                            break
+                        result = advanced
+                reaction_effect = None
+                if reaction:
+                    records = [row for row in self.scheduler.trace if row["sequence"] > after]
+                    self._audit("reaction_step", records=records)
+                    completed = next(
+                        (row for row in records if row["kind"] == "reaction_selected"), None
+                    )
+                    if completed:
+                        outcome = next(
+                            (
+                                row
+                                for row in records
+                                if row.get("invocation") == completed["invocation"]
+                                and row["kind"]
+                                in {"skill_completed", "skill_needs_replan", "skill_failed"}
+                            ),
+                            None,
+                        )
+                        reaction_effect = {
+                            "skill": reaction.skill.name,
+                            "inputs": dict(reaction.inputs),
+                            "succeeded": bool(outcome and outcome["kind"] == "skill_completed"),
+                            "reason": outcome.get("reason") if outcome else None,
+                        }
+                        self._audit(
+                            "reaction_outcome",
+                            **reaction_effect,
+                            cause_sequence=completed["cause_sequence"],
+                        )
                 snapshot = self.player.snapshot(radius=RADIUS)
                 self.tracker.observe(snapshot)
                 skill_result = result.last_result
@@ -1315,6 +1489,7 @@ class QuestBaseline:
                     "args": args,
                     "result": feedback,
                     "position": [round(p["x"]), round(p["y"])] if p else None,
+                    **({"reaction": reaction_effect} if reaction_effect else {}),
                 }
                 if _observations_changed(previous_snapshot, snapshot, action):
                     self.stalled_skills = frozenset()
@@ -1381,6 +1556,7 @@ async def run_evaluation(
     max_decisions: int = 64,
     client_factory=None,
     profession_skills: bool = False,
+    completion_check: Callable[[], str | None] | None = None,
 ) -> dict:
     """Run one process incarnation of the trial and return the durable report."""
     state = Path(state_dir).resolve()
@@ -1410,6 +1586,7 @@ async def run_evaluation(
             required_rewards=required_rewards,
             telemetry=telemetry,
             profession_skills=profession_skills,
+            completion_check=completion_check,
         )
         try:
             await baseline.run(max_decisions=max_decisions)

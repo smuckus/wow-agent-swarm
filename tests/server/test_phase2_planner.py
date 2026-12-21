@@ -11,12 +11,15 @@ from test_m2_item_repair import repair_fixture as repair_fixture
 from test_m2_professions import (
     ALCHEMY_SKILL,
     EMPTY_VIAL,
+    FIND_HERBS,
+    HERB_GATHERING,
     HERBALISM_SKILL,
     MINOR_HEALING_POTION,
     MINOR_HEALING_POTION_ITEM,
     PEACEBLOOM,
     SILVERLEAF,
     verify_saved_professions,
+    wait_skill,
 )
 from test_m2_professions import profession_setup as profession_setup
 
@@ -24,12 +27,15 @@ from wowswarm.client.journal import Journal
 from wowswarm.evaluation import write_report
 from wowswarm.evaluation.quest_baseline import run_evaluation
 from wowswarm.inference import InferenceSettings
+from wowswarm.navigation import Navigator
 from wowswarm.player import PlayerAPI
 
 pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 
 
-async def run_planner_fixture(client, settings, state, goal, verify, *, profession_skills=False):
+async def run_planner_fixture(
+    client, settings, state, goal, verify, *, profession_skills=False, completion_check=None
+):
     tokenizer = os.environ.get("WOWSWARM_BENCHMARK_TOKENIZER")
     assert tokenizer and Path(tokenizer).is_file(), "set the serving model's tokenizer.json"
     inference = InferenceSettings.from_env()
@@ -52,6 +58,7 @@ async def run_planner_fixture(client, settings, state, goal, verify, *, professi
             journal_path=client.journal.path,
             client_factory=already_connected,
             profession_skills=profession_skills,
+            completion_check=completion_check,
         )
     report["server"] = await verify(client)
     assert report["completed"] is True
@@ -149,6 +156,65 @@ def profession_evidence(events, observed_professions, setup):
     return professions, inventory
 
 
+def gather_reaction_evidence(decisions, events):
+    """Prove a planner-armed watch interrupted movement and looted its live sighting."""
+    observed = {row["sequence"]: row for row in events}
+    arm = None
+    for row in decisions:
+        if row["kind"] == "reaction_armed":
+            arm = row
+        elif row["kind"] in {"model_call", "planner", "step"}:
+            arm = None
+        if row["kind"] != "reaction_step" or not arm:
+            continue
+        if arm["skill"] != "gather" or arm["action"] not in {"scout", "search", "follow_road"}:
+            continue
+        trace = row["records"]
+        selected = next((event for event in trace if event["kind"] == "reaction_selected"), None)
+        if selected is None:
+            continue
+        sighting = observed[selected["cause_sequence"]]
+        assert sighting["kind"] in {"appeared", "identified"}
+        assert sighting["kind"] in arm["events"]
+        interrupted = next(
+            event
+            for event in trace
+            if event["kind"] == "skill_interrupted" and event.get("by") == selected["invocation"]
+        )
+        assert interrupted["skill"] == arm["action"]
+        assert interrupted["trigger_sequence"] == sighting["sequence"]
+        gathering = [event for event in trace if event.get("invocation") == selected["invocation"]]
+        completed = next((event for event in gathering if event["kind"] == "skill_completed"), None)
+        if completed is None:
+            continue
+        assert any(
+            event["kind"] == "action_returned"
+            and event["action"] == "loot_item"
+            and event["result"]["result"] == "stored"
+            for event in gathering
+        )
+        gathered = next(
+            event
+            for event in events
+            if sighting["sequence"] < event["sequence"] <= completed["event_sequence"]
+            and event["kind"] == "gather_opened"
+            and event["node"] == sighting["guid"]
+        )
+        assert arm["inputs"]["target"].casefold() in (
+            gathered["name"].casefold(),
+            gathered["node"].casefold(),
+        )
+        assert selected["sequence"] < interrupted["sequence"] < completed["sequence"]
+        return {
+            "herb": gathered["name"],
+            "node": gathered["node"],
+            "action": interrupted["skill"],
+            "sighting_sequence": sighting["sequence"],
+            "gather_sequence": gathered["sequence"],
+        }
+    raise AssertionError("no planner-armed reaction interrupted scouting and gathered a live herb")
+
+
 def test_planner_learns_gathers_and_crafts(
     world, settings, tmp_path, profession_setup, eventually, saveall
 ):
@@ -156,9 +222,11 @@ def test_planner_learns_gathers_and_crafts(
         pytest.skip("run via the Phase 2 score command")
 
     async def verify(client):
-        professions, inventory = profession_evidence(
-            Journal.load(client.journal.path), client.professions(), profession_setup
+        events = Journal.load(client.journal.path)
+        reactions = gather_reaction_evidence(
+            Journal.load(tmp_path / "agent" / "decisions.jsonl"), events
         )
+        professions, inventory = profession_evidence(events, client.professions(), profession_setup)
         await verify_saved_professions(
             client.guid,
             eventually,
@@ -167,7 +235,12 @@ def test_planner_learns_gathers_and_crafts(
             professions[ALCHEMY_SKILL],
             professions[HERBALISM_SKILL],
         )
-        return {"professions": professions, "inventory": inventory, "money": 0}
+        return {
+            "professions": professions,
+            "inventory": inventory,
+            "money": 0,
+            "gather_reaction": reactions,
+        }
 
     async def scenario(new_client):
         client = await new_client(
@@ -203,3 +276,104 @@ def test_planner_learns_gathers_and_crafts(
         )
 
     world(scenario, timeout=float(os.environ["WOWSWARM_PHASE2_TIME_BUDGET_SECONDS"]) + 75)
+
+
+def test_planner_gathers_spotted_herb(world, settings, tmp_path, query, eventually):
+    """Verify the natural-node reaction separately from the full S8 outcome."""
+    if os.environ.get("WOWSWARM_PHASE2_SCORE") != "1":
+        pytest.skip("run as a focused Phase 2 planner check")
+    navigator = Navigator(settings.navigation_url)
+    # The observer checks live meadows along the Goldshire route before goal release.
+    meadows = ((-9670.0, 147.0, 53.0), (-9410.0, -33.0, 64.0), (-9802.0, -386.0, 30.0))
+
+    def prepare(name, start):
+        guid = eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)[0][
+            "guid"
+        ]
+        query(
+            "characters",
+            "UPDATE characters SET level = 60, health = 65535, power1 = 65535, map = 0, "
+            "position_x = %s, position_y = %s, position_z = %s WHERE guid = %s",
+            *start,
+            guid,
+        )
+        query(
+            "characters",
+            "INSERT INTO character_skills (guid, skill, value, max) VALUES (%s, %s, 1, 75)",
+            guid,
+            HERBALISM_SKILL,
+        )
+        for spell in (HERB_GATHERING, FIND_HERBS):
+            query(
+                "characters",
+                "INSERT INTO character_spell (guid, spell, active, disabled) VALUES (%s, %s, 1, 0)",
+                guid,
+                spell,
+            )
+
+    async def login(new_client, start):
+        client = await new_client(class_="mage", before_login=lambda name: prepare(name, start))
+        await wait_skill(PlayerAPI(client), HERBALISM_SKILL, 1)
+        assert (await PlayerAPI(client).track(HERBALISM_SKILL))["result"] == "tracking"
+        return client
+
+    async def verify(client):
+        events = Journal.load(client.journal.path)
+        evidence = gather_reaction_evidence(
+            Journal.load(tmp_path / "agent" / "decisions.jsonl"), events
+        )
+        assert any(row["kind"] == "item_received" and row["item"] == PEACEBLOOM for row in events)
+        return {"focused": True, "gather_reaction": evidence}
+
+    async def scenario(new_client):
+        nodes = []
+        for meadow in meadows:
+            meadow_ground = await navigator.anearest(0, meadow, search=(5.0, 5.0, 20.0))
+            if meadow_ground is None:
+                continue
+            observer = await login(new_client, meadow_ground)
+            observer_player = PlayerAPI(observer)
+
+            def visible_peacebloom(observer_player=observer_player):
+                return [
+                    row for row in observer_player.tracked_nodes(90) if row["name"] == "Peacebloom"
+                ]
+
+            if await observer.wait_until(visible_peacebloom, timeout=5):
+                nodes = visible_peacebloom()
+            await observer.close()
+            if nodes:
+                break
+        assert nodes, "no live Peacebloom was visible from the test meadows"
+        node = nodes[0]
+        position = node["position"]
+        start = await navigator.anearest(
+            0, (position["x"] + 115, position["y"], position["z"]), search=(5.0, 5.0, 25.0)
+        )
+        assert start
+        client = await login(new_client, start)
+        player = PlayerAPI(client)
+        assert all(row["guid"] != node["guid"] for row in player.tracked_nodes(130))
+        decisions = tmp_path / "agent" / "decisions.jsonl"
+
+        def reached():
+            if not any(row["entry"] == PEACEBLOOM for row in player.snapshot()["inventory"]):
+                return None
+            audit = Journal.load(decisions) if decisions.exists() else []
+            if not any(row["kind"] == "reaction_outcome" and row["succeeded"] for row in audit):
+                return None
+            gather_reaction_evidence(audit, client.journal.query())
+            return "confirmed Peacebloom gathered by the armed reaction"
+
+        await run_planner_fixture(
+            client,
+            settings,
+            tmp_path / "agent",
+            "Scout south for a live Peacebloom. Arm a reaction on your scout to gather it when "
+            "it appears. Finish once you have gathered it.",
+            verify,
+            profession_skills=True,
+            completion_check=reached,
+        )
+
+    world(scenario, timeout=150)

@@ -198,3 +198,50 @@ def test_observation_gap_interrupts_foreground():
         ]
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=3))
+
+
+def test_temporary_reaction_uses_its_inputs_once_during_the_scoped_work():
+    async def scenario():
+        player = ObservedPlayer()
+        started, resumed, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        responses = []
+        attempts = 0
+
+        async def travel(_context):
+            nonlocal attempts
+            attempts += 1
+            (started if attempts == 1 else resumed).set()
+            await finish.wait()
+            return SkillResult("done")
+
+        async def respond(context):
+            responses.append((context.cause.kind, context.inputs["label"]))
+            return SkillResult("done")
+
+        scheduler = ReactionScheduler(player, {})
+        scout = Skill("scout", travel, interruptible=True, restart_on_interrupt=True)
+        watch = Reaction(
+            "weather",
+            ("weather_changed",),
+            lambda event, _snapshot: event.data["weather"] == "rain",
+            Skill("respond", respond),
+            inputs={"label": "shelter"},
+        )
+
+        async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+            with scheduler.armed(watch):
+                task = tasks.create_task(scheduler.run(scout))
+                await started.wait()
+                player.journal.record("weather_changed", weather="clear")
+                player.journal.record("weather_changed", weather="rain")
+                await resumed.wait()
+                player.journal.record("weather_changed", weather="rain")
+                finish.set()
+                assert (await task).status == "done"
+        assert responses == [("weather_changed", "shelter")]
+        selected = next(row for row in scheduler.trace if row["kind"] == "reaction_selected")
+        interrupted = next(row for row in scheduler.trace if row["kind"] == "skill_interrupted")
+        assert selected["cause_sequence"] == 2
+        assert interrupted["by"] == selected["invocation"]
+
+    asyncio.run(scenario())

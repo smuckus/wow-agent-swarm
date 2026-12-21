@@ -184,23 +184,45 @@ class ProfessionSkills(QuestSkills):
             )
         )
 
-    async def gather(self, ctx):
-        target = ctx.inputs["target"].casefold()
-        nodes = ctx.snapshot(radius=RADIUS)["tracked_nodes"]
-        node = next(
+    @staticmethod
+    def tracked_node(snapshot, target, event=None):
+        character = snapshot["character"]
+        if not character or character["in_combat"]:
+            return None
+        target = target.casefold()
+        guid = (
+            event.data.get("guid")
+            if event is not None and event.data.get("type") == "gameobject"
+            else None
+        )
+        return next(
             (
                 row
-                for row in nodes
+                for row in snapshot["tracked_nodes"]
                 if target in (row["guid"].casefold(), (row.get("name") or "").casefold())
+                and (guid is None or row["guid"] == guid)
             ),
             None,
         )
+
+    async def gather(self, ctx):
+        return await self._gather_node(
+            ctx, self.tracked_node(ctx.snapshot(radius=RADIUS), ctx.inputs["target"], ctx.cause)
+        )
+
+    async def _gather_node(self, ctx, node):
         if node is None:
             return SkillResult("needs_replan", "requested resource is not currently tracked")
         moved = await self._approach(ctx, node, distance=2)
         if moved.status != "done":
             return moved
-        result = await ctx.action("gather", int(node["guid"], 16))
+        guid = node["guid"]
+        for _ in range(3):
+            if self.tracked_node(ctx.snapshot(radius=RADIUS), guid) is None:
+                return SkillResult("needs_replan", "resource is no longer tracked")
+            result = await ctx.action("gather", int(guid, 16))
+            if result.get("reason") != "try_again":
+                break
         if result["result"] != "opened":
             return action_result(result, "opened")
         try:

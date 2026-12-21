@@ -6,7 +6,8 @@ import asyncio
 import sqlite3
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -49,6 +50,7 @@ class Reaction:
     skill: Skill
     priority: int = 1
     cooldown: float = 0.0
+    inputs: Mapping[str, Any] = field(default_factory=dict)
 
 
 class SkillContext:
@@ -189,6 +191,7 @@ class ReactionScheduler:
         if any(reaction.priority <= 0 or reaction.cooldown < 0 for reaction in self._reactions):
             raise ValueError("reaction priority must be positive and cooldown non-negative")
         self._kinds = frozenset(kind for reaction in self._reactions for kind in reaction.kinds)
+        self._temporary_reaction: Reaction | None = None
         self._max_pending = max_pending
         self._trace: deque[dict] = deque(maxlen=trace_limit)
         self._last_selected: dict[str, float] = {}
@@ -196,6 +199,21 @@ class ReactionScheduler:
         self._sequence = 0
         self._run_id = uuid4().hex
         self._running = False
+
+    @contextmanager
+    def armed(self, reaction: Reaction) -> Iterator[None]:
+        """Arm one trusted reaction for the surrounding work step, at most once."""
+        if self._running or self._temporary_reaction is not None:
+            raise RuntimeError("cannot arm a reaction while another is armed or running")
+        if reaction.priority <= 0 or reaction.cooldown != 0:
+            raise ValueError("a temporary reaction needs positive priority and no cooldown")
+        if any(existing.name == reaction.name for existing in self._reactions):
+            raise ValueError("temporary reaction name conflicts with a standing reaction")
+        self._temporary_reaction = reaction
+        try:
+            yield
+        finally:
+            self._temporary_reaction = None
 
     @property
     def trace(self) -> list[dict]:
@@ -442,7 +460,12 @@ class ReactionScheduler:
         snapshot = self._player.snapshot()
         now = asyncio.get_running_loop().time()
         selected = None
-        for reaction in self._reactions:
+        reactions = self._reactions
+        if self._temporary_reaction is not None:
+            reactions = sorted(
+                (*reactions, self._temporary_reaction), key=lambda reaction: -reaction.priority
+            )
+        for reaction in reactions:
             if event.kind not in reaction.kinds or not reaction.condition(event, snapshot):
                 continue
             evidence = {
@@ -531,9 +554,10 @@ class ReactionScheduler:
         active = None
         pending_event = None
         suspended: list[_Invocation] = []
-        async with self._player.observe_events(
-            self._kinds, max_pending=self._max_pending
-        ) as events:
+        kinds = self._kinds
+        if self._temporary_reaction is not None:
+            kinds = kinds.union(self._temporary_reaction.kinds)
+        async with self._player.observe_events(kinds, max_pending=self._max_pending) as events:
             try:
                 active = self._start(self._new_invocation(foreground, inputs=inputs))
                 pending_event = asyncio.create_task(anext(events))
@@ -565,8 +589,12 @@ class ReactionScheduler:
                         if match is None:
                             continue
                         reaction, state_version = match
+                        if reaction is self._temporary_reaction:
+                            self._temporary_reaction = None
                         previous, active = active, None
-                        invocation = self._new_invocation(reaction.skill, reaction.priority, event)
+                        invocation = self._new_invocation(
+                            reaction.skill, reaction.priority, event, inputs=dict(reaction.inputs)
+                        )
                         self._record_skill(
                             "reaction_selected",
                             invocation,
@@ -584,7 +612,10 @@ class ReactionScheduler:
                                 return SkillResult("needs_replan", "cannot_resume")
                         else:
                             suspended.append(previous.invocation)
-                            self._last_selected[reaction.name] = asyncio.get_running_loop().time()
+                            if reaction.cooldown:
+                                self._last_selected[reaction.name] = (
+                                    asyncio.get_running_loop().time()
+                                )
                 return SkillResult("needs_replan", "precondition")
             except ObservationGap as exc:
                 self._record("observation_stale", after=exc.after)
