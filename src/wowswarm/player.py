@@ -378,9 +378,9 @@ class PlayerAPI:
     async def leave_transport(self) -> dict:
         return await self._client.leave_transport()
 
-    def nearby_portals(self) -> list[dict]:
+    def nearby_portals(self, radius: float = 20.0) -> list[dict]:
         """Return nearby portal triggers the client can observe."""
-        return self._client.nearby_area_triggers()
+        return self._client.nearby_area_triggers(radius)
 
     async def enter_portal(self, trigger: int) -> dict:
         return await self._client.enter_area_trigger(trigger)

@@ -23,6 +23,7 @@ from .quest_skills import (
 
 TARGET = {"type": "string", "required": True, "minLength": 1}
 ID = {"type": "integer", "required": True, "minimum": 1}
+PORTAL_APPROACH_RADIUS = 40.0
 
 
 def _spec(description, **inputs):
@@ -466,7 +467,7 @@ class ScenarioSkills(ProfessionSkills):
         trigger = next(
             (
                 row
-                for row in self.player.nearby_portals()
+                for row in self.player.nearby_portals(PORTAL_APPROACH_RADIUS)
                 if row["trigger"] == ctx.inputs["trigger"]
             ),
             None,
@@ -697,9 +698,8 @@ class ScenarioSkills(ProfessionSkills):
                 "mail", [row["id"] for row in self.inbox if row.get("item")]
             )
         if "enter_portal" in self.skills:
-            inputs["enter_portal"] = (
-                "trigger", [portal["trigger"] for portal in self.player.nearby_portals()]
-            )
+            portals = self.player.nearby_portals(PORTAL_APPROACH_RADIUS)
+            inputs["enter_portal"] = ("trigger", [portal["trigger"] for portal in portals])
         return inputs
 
     def benchmark_observations(self, snapshot):
@@ -826,7 +826,7 @@ class ScenarioSkills(ProfessionSkills):
             local = self._local_transports(snapshot, snapshot["transports"])
             facts["observed_transports"] = local[:8]
         if "enter_portal" in self.skills:
-            facts["nearby_portals"] = self.player.nearby_portals()[:8]
+            facts["nearby_portals"] = self.player.nearby_portals(PORTAL_APPROACH_RADIUS)[:8]
         if self.skills & {"send_letter", "read_letter", "delete_letter"}:
             deleted = [
                 row["mail_id"]

@@ -394,8 +394,9 @@ def test_schedule_transport(route, request, world, settings, tmp_path, eventuall
                 "T6": (
                     "An Ironforge Guard can give a Deeprun Tram pin. If it is already in "
                     "learned_directions, travel to it. The portal is about 35 yards east of it. "
-                    "Look for Subway cars inside. Use the Stormwind exit after riding to the "
-                    "far platform, then walk to Innkeeper Allison."
+                    "Use enter_portal for the nearby trigger and look for Subway cars inside. "
+                    "Use the Stormwind exit after riding to the far platform, then walk to "
+                    "Innkeeper Allison."
                 ),
             }[route],
             scenario_skills=(
