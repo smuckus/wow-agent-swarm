@@ -50,6 +50,7 @@ from test_m2_travel_graph import travel_graph_setup as travel_graph_setup
 from test_m2_vendor import test_vendor_purchase_sale_and_buyback_baseline as vendor
 
 from wowswarm.evaluation.phase2 import SCENARIOS
+from wowswarm.player import PlayerAPI
 
 pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 
@@ -78,7 +79,7 @@ COMPARATORS = {
 }
 
 
-def normal_speed(world):
+def normal_speed(world, *, start_rested=False):
     """Give the source script ordinary movement on the scored fixture."""
 
     def run(scenario, timeout=120):
@@ -87,11 +88,25 @@ def normal_speed(world):
                 kwargs.pop("gm_speed", None)
                 client = await new_client(*args, **kwargs)
                 assert 6.8 <= client.run_speed <= 7.2, client.run_speed
+                if start_rested and not kwargs.get("reconnect"):
+                    player = PlayerAPI(client)
+
+                    def rested():
+                        character = player.snapshot()["character"]
+                        return (
+                            character["alive"]
+                            and not character["in_combat"]
+                            and character["health"] == character["max_health"]
+                        )
+
+                    assert await client.wait_until(rested, timeout=150), (
+                        "character did not reach ordinary full health before goal release"
+                    )
                 return client
 
             return await scenario(login)
 
-        return world(adapted, timeout=timeout)
+        return world(adapted, timeout=timeout + (150 if start_rested else 0))
 
     return run
 
@@ -106,10 +121,11 @@ def test_scored_fixture(scenario, request, world):
         pytest.skip("requires an isolated evaluation realm")
     selected = COMPARATORS[scenario.id]
     comparators = selected if isinstance(selected, tuple) else (selected,)
-    for comparator in comparators:
+    for leg, comparator in enumerate(comparators):
         fixtures = {
             name: request.getfixturevalue(name)
             for name, parameter in inspect.signature(comparator).parameters.items()
             if name != "world" and parameter.default is inspect.Parameter.empty
         }
-        comparator(world=normal_speed(world), **fixtures)
+        rested = scenario.id in {"C2", "Q2", "T1", "S8"} or (scenario.id == "C1" and leg == 1)
+        comparator(world=normal_speed(world, start_rested=rested), **fixtures)

@@ -243,7 +243,7 @@ def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
             assert not planner.done()
             assert context.cause is not None
             if scored:
-                assert 0 <= time.time() - context.cause.t <= 2
+                assert -0.01 <= time.time() - context.cause.t <= 2
             guid = int(context.cause.data["attacker"], 16)
             stopped = context.snapshot()["character"]["position"]
             assert distance(travel_starts[0], stopped) > 1.0

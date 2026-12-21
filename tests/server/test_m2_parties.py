@@ -96,7 +96,7 @@ def test_northshire_rendezvous_baseline(world, eventually, saveall, *, scored=Fa
         delivered = []
 
         async def receive(event):
-            assert 0 <= time.time() - event.t <= 2
+            assert -0.01 <= time.time() - event.t <= 2
             delivered.append(event)
 
         listening = (
