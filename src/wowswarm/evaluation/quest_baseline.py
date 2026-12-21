@@ -344,9 +344,11 @@ optional input. Use exact observed names and IDs.
 
 Compare learned professions and recipe_inventory with the goal before each choice.
 A carried count of one or more confirms the material is already in your bags.
-Use open_trainer or open_vendor to see offers. If that screen is already visible,
-select an available offer or look for a different trainer or vendor. Reopening
-the same offers will show the same information. Use the observed profession skill
+Learning a profession once completes its training requirement unless the goal
+asks for a higher rank. Choose trainers and vendors from the observed options.
+An empty trainer list means there is no new training to pursue nearby. If a
+needed vendor is out of sight, explore in the direction given by the goal.
+Use the observed profession skill
 ID for tracking, a visible tracked node for gathering, and the recipe ID for crafting.
 Active tracking can show an empty list when no nodes are in view. Explore new
 ground to find missing reagents or a vendor. Follow a nearby road or use scout.
@@ -1305,6 +1307,14 @@ class QuestBaseline:
                 observed_inputs = _observed_skill_inputs(snapshot, self.sightings)
                 if self.professions:
                     observed_inputs.update(self.professions.observed_inputs(snapshot))
+                    exhausted = self.professions.exhausted_local_trainer_targets(snapshot)
+                    if exhausted:
+                        for skill in ("goto", "travel"):
+                            key, names = observed_inputs[skill]
+                            observed_inputs[skill] = (
+                                key,
+                                [name for name in names if name.casefold() not in exhausted],
+                            )
                 self.response_schema = _planner_response_schema(
                     self.stalled_skills, observed_inputs, specs=self.skill_specs
                 )

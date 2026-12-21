@@ -81,12 +81,66 @@ class ProfessionSkills(QuestSkills):
     def __init__(self, sightings: dict) -> None:
         super().__init__(sightings)
         self.trainer = None
+        self.trainers = {}
         self.vendor = None
+
+    @staticmethod
+    def _training_state(snapshot):
+        return (
+            snapshot["character"].get("level"),
+            tuple(sorted(spell["id"] for spell in snapshot.get("spellbook", ()))),
+            tuple(sorted((row["id"], row["value"], row["max"]) for row in snapshot["professions"])),
+        )
+
+    @staticmethod
+    def _affordable_offers(trainer, snapshot):
+        money = snapshot["character"]["money"]
+        return [
+            row for row in trainer["offers"] if row["state"] != "known" and row["price"] <= money
+        ]
+
+    def _exhausted_trainer(self, guid, snapshot):
+        if (trainer := self.trainers.get(guid)) is None:
+            return False
+        offers = self._affordable_offers(trainer, snapshot)
+        return not offers or (
+            trainer["training_state"] == self._training_state(snapshot)
+            and all(row["state"] != "available" for row in offers)
+        )
+
+    def exhausted_local_trainer_targets(self, snapshot):
+        """Names and GUIDs whose nearby trainer screen has no usable new offer."""
+        return {
+            value.casefold()
+            for unit in snapshot["nearby"]
+            if unit.get("is_trainer")
+            and not unit.get("is_vendor")
+            and unit["distance"] <= 12
+            and self._exhausted_trainer(unit["guid"], snapshot)
+            for value in (unit.get("name"), unit["guid"])
+            if value
+        }
+
+    async def goto(self, ctx):
+        if ctx.inputs["target"].casefold() in self.exhausted_local_trainer_targets(
+            ctx.snapshot(radius=RADIUS)
+        ):
+            return SkillResult("needs_replan", "nearby trainer has no affordable new training")
+        return await super().goto(ctx)
+
+    async def search(self, ctx):
+        if ctx.inputs["target"].casefold() in self.exhausted_local_trainer_targets(
+            ctx.snapshot(radius=RADIUS)
+        ):
+            return SkillResult("needs_replan", "nearby trainer has no affordable new training")
+        return await super().search(ctx)
 
     async def open_trainer(self, ctx):
         unit = self._npc(ctx, "is_trainer")
         if unit is None:
             return SkillResult("needs_replan", "requested trainer is not visible")
+        if self._exhausted_trainer(unit["guid"], ctx.snapshot()):
+            return SkillResult("needs_replan", "trainer has no affordable new training")
         moved = await self._approach(ctx, unit)
         if moved.status != "done":
             return moved
@@ -96,22 +150,32 @@ class ProfessionSkills(QuestSkills):
             self.trainer = {
                 "target": unit["name"],
                 "guid": unit["guid"],
+                "training_state": self._training_state(ctx.snapshot()),
                 "offers": [
                     {key: row[key] for key in ("offer", "name", "state", "price", "rank")}
                     for row in result["offers"]
                 ],
             }
+            self.trainers[unit["guid"]] = self.trainer
         return action_result(result, "opened")
 
     async def train(self, ctx):
         if not self.trainer:
             return SkillResult("needs_replan", "open a trainer first")
         offer = ctx.inputs["offer"]
+        known = next(
+            (
+                row
+                for row in self._affordable_offers(self.trainer, ctx.snapshot())
+                if row["offer"] == offer and row["state"] == "available"
+            ),
+            None,
+        )
+        if known is None:
+            return SkillResult("needs_replan", "offer is not available and affordable")
         result = await ctx.action("train_spell", int(self.trainer["guid"], 16), offer)
         if result["result"] == "trained":
-            for row in self.trainer["offers"]:
-                if row["offer"] == offer:
-                    row["state"] = "known"
+            known["state"] = "known"
             await ctx.action("observe_recipes")
         return action_result(result, "trained")
 
@@ -241,11 +305,27 @@ class ProfessionSkills(QuestSkills):
         trainer = self.trainer if self.trainer and self.trainer["guid"] in nearby else None
         vendor = self.vendor if self.vendor and self.vendor["guid"] in nearby else None
         return {
-            "open_trainer": ("target", self._nearby_names(snapshot, "is_trainer", trainer)),
+            "open_trainer": (
+                "target",
+                list(
+                    dict.fromkeys(
+                        unit["name"]
+                        for unit in snapshot["nearby"]
+                        if unit.get("is_trainer")
+                        and unit.get("name")
+                        and (trainer is None or unit["guid"] != trainer["guid"])
+                        and not self._exhausted_trainer(unit["guid"], snapshot)
+                    )
+                )[:12],
+            ),
             "open_vendor": ("target", self._nearby_names(snapshot, "is_vendor", vendor)),
             "train": (
                 "offer",
-                [row["offer"] for row in trainer["offers"] if row["state"] == "available"]
+                [
+                    row["offer"]
+                    for row in self._affordable_offers(trainer, snapshot)
+                    if row["state"] == "available"
+                ]
                 if trainer
                 else [],
             ),
@@ -311,7 +391,14 @@ class ProfessionSkills(QuestSkills):
             ],
             "trainers_to_open": inputs["open_trainer"][1],
             "vendors_to_open": inputs["open_vendor"][1],
-            "open_trainer_offers": self.trainer,
+            "open_trainer_offers": {
+                "target": self.trainer["target"],
+                "offers": [
+                    row for row in self.trainer["offers"] if row["offer"] in inputs["train"][1]
+                ],
+            }
+            if self.trainer and inputs["train"][1]
+            else None,
             "open_vendor_stock": self.vendor,
         }
 

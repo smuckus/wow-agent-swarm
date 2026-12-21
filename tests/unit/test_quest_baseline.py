@@ -387,9 +387,13 @@ def test_profession_schema_uses_current_offers_and_craftable_recipes():
     skills = ProfessionSkills({})
     skills.trainer = {
         "guid": "0xA",
-        "offers": [{"offer": 42, "state": "available"}, {"offer": 43, "state": "known"}],
+        "offers": [
+            {"offer": 42, "state": "available", "price": 10},
+            {"offer": 43, "state": "known", "price": 10},
+        ],
     }
     snapshot = {
+        "character": {"money": 20},
         "nearby": [{"guid": "0xA", "distance": 3, "is_trainer": True, "name": "Trainer"}],
         "professions": [{"id": 182}],
         "tracked_resources": {"herbs": False},
@@ -505,5 +509,80 @@ def test_gather_retries_the_same_visible_node_on_try_again():
             ("loot_item", (0,)),
             ("release_loot", ()),
         ]
+
+    asyncio.run(scenario())
+
+
+def test_exhausted_trainer_screens_survive_switching_and_refresh_when_eligibility_changes():
+    async def scenario():
+        skills = ProfessionSkills({})
+        names = {"0xA": "Herbalist", "0xB": "Alchemist"}
+        snapshot = {
+            "character": {"level": 60, "money": 40},
+            "nearby": [
+                {"guid": guid, "distance": 3, "is_trainer": True, "alive": True, "name": name}
+                for guid, name in names.items()
+            ],
+            "professions": [],
+            "tracked_resources": {"herbs": False, "minerals": False},
+            "tracked_nodes": [],
+            "recipes": [],
+        }
+        calls = []
+
+        async def action(name, *args):
+            calls.append((name, args))
+            if name == "list_trainer":
+                trainer = args[0]
+                return {
+                    "result": "opened",
+                    "offers": [
+                        {
+                            "offer": trainer,
+                            "name": "Apprentice",
+                            "rank": "",
+                            "state": "available",
+                            "price": 10,
+                        },
+                        {
+                            "offer": trainer + 10,
+                            "name": "Journeyman",
+                            "rank": "",
+                            "state": "unavailable",
+                            "price": 50,
+                        },
+                    ],
+                }
+            if name == "train_spell":
+                snapshot["character"]["money"] -= 10
+                return {"result": "trained"}
+            assert name == "observe_recipes"
+            return []
+
+        ctx = SimpleNamespace(snapshot=lambda **_: snapshot, action=action, inputs={})
+        for guid, name in names.items():
+            ctx.inputs = {"target": name}
+            assert (await skills.open_trainer(ctx)).status == "done"
+            ctx.inputs = {"offer": int(guid, 16)}
+            assert (await skills.train(ctx)).status == "done"
+
+        assert skills.observed_inputs(snapshot)["open_trainer"] == ("target", [])
+        assert skills.observed_inputs(snapshot)["train"] == ("offer", [])
+        assert skills.exhausted_local_trainer_targets(snapshot) == {
+            "herbalist",
+            "alchemist",
+            "0xa",
+            "0xb",
+        }
+        ctx.inputs = {"target": "Herbalist"}
+        assert (await skills.goto(ctx)).status == "needs_replan"
+        assert (await skills.open_trainer(ctx)).status == "needs_replan"
+        assert len(calls) == 6
+
+        snapshot["character"]["money"] = 50
+        assert skills.observed_inputs(snapshot)["open_trainer"] == ("target", [])
+        snapshot["professions"] = [{"id": 182, "value": 50, "max": 75}]
+        assert skills.observed_inputs(snapshot)["open_trainer"] == ("target", ["Herbalist"])
+        assert (await skills.open_trainer(ctx)).status == "done"
 
     asyncio.run(scenario())
