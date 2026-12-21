@@ -395,10 +395,9 @@ def test_schedule_transport(route, request, world, settings, tmp_path, eventuall
                 ),
                 "T5": "The Undercity route is named Zeppelin - Orgrimmar to Undercity.",
                 "T6": (
-                    "An Ironforge Guard can give a Deeprun Tram pin. If it is already in "
-                    "learned_directions, travel to it. The portal is about 35 yards east of it. "
-                    "Use enter_portal when the entrance is nearby. A portal transfer to map "
-                    "369 confirms you are inside. Wait for and board a car named Subway. "
+                    "In Ironforge, a guard can give a Deeprun Tram pin. Travel to that pin "
+                    "while still in Ironforge. The entrance portal is about 35 yards east of it. "
+                    "Use enter_portal to reach map 369. Wait for and board a car named Subway. "
                     "The near exit goes to Ironforge. Ride to the far "
                     "platform and take the Stormwind exit before walking to Innkeeper Allison."
                 ),
