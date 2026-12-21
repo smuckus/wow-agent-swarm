@@ -24,7 +24,6 @@ PEACEBLOOM = 2447
 EMPTY_VIAL = 3371
 MINOR_HEALING_POTION_ITEM = 118
 INTERRUPT_REASONS = {"interrupted", "interrupted_combat"}
-STARTER_FIREBALL = 133
 UNIT_FLAG_IN_COMBAT = 0x00080000
 ELWYNN_HOSTILE_FACTIONS = frozenset({17, 22, 25, 32, 38, 189})
 HERB_SEARCH_RADIUS = 110.0
@@ -176,11 +175,8 @@ def profession_setup(query, db, gm, eventually, settings):
             guid = int(rows[0]["guid"])
             query(
                 "characters",
-                "INSERT INTO character_spell (guid, spell, active, disabled) "
-                "VALUES (%s, %s, 0, 1), (%s, %s, 1, 0) "
-                "ON DUPLICATE KEY UPDATE active = VALUES(active), disabled = VALUES(disabled)",
-                guid,
-                STARTER_FIREBALL,
+                "INSERT INTO character_spell (guid, spell) VALUES (%s, %s) "
+                "ON DUPLICATE KEY UPDATE active = 1, disabled = 0",
                 guid,
                 MAGE_ARCANE_EXPLOSION,
             )

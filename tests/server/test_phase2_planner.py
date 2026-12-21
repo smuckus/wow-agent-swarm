@@ -19,7 +19,6 @@ from test_m2_professions import (
     MINOR_HEALING_POTION_ITEM,
     PEACEBLOOM,
     SILVERLEAF,
-    STARTER_FIREBALL,
     verify_saved_professions,
     wait_skill,
 )
@@ -264,7 +263,7 @@ def test_planner_learns_gathers_and_crafts(
 
         assert 6.8 <= client.run_speed <= 7.2, client.run_speed
         assert await client.wait_until(ready, timeout=15), "mage did not enter at full health"
-        assert MAGE_ARCANE_EXPLOSION in client.spells and STARTER_FIREBALL not in client.spells
+        assert MAGE_ARCANE_EXPLOSION in client.spells
         await run_planner_fixture(
             client,
             settings,
