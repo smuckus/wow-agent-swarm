@@ -22,14 +22,21 @@ async def move(player, position):
     assert moved["result"] == "arrived", moved
 
 
-async def saved_position(client, query, saveall, target, tolerance):
-    await asyncio.to_thread(saveall)
+async def saved_position(client, eventually, saveall, target, tolerance):
     [row] = await asyncio.to_thread(
-        query,
+        eventually,
         "characters",
         "SELECT map, money, health, known_taxi_mask, position_x AS x, "
         "position_y AS y, position_z AS z FROM characters WHERE guid = %s",
         client.guid,
+        timeout=15,
+        before=saveall,
+        check=lambda rows: (
+            len(rows) == 1
+            and rows[0]["map"] == 0
+            and rows[0]["health"] > 0
+            and distance(rows[0], target) <= tolerance
+        ),
     )
     assert row["map"] == 0 and row["health"] > 0
     assert distance(row, target) <= tolerance
@@ -45,7 +52,7 @@ async def observed(player, predicate):
             await asyncio.sleep(0.15)
 
 
-def guard_and_sign(world, query, saveall, travel_graph_setup):
+def guard_and_sign(world, eventually, saveall, travel_graph_setup):
     fixture = travel_graph_setup
 
     async def scenario(new_client):
@@ -66,7 +73,7 @@ def guard_and_sign(world, query, saveall, travel_graph_setup):
             guard = await observed(player, lambda unit, guid=guard["guid"]: unit["guid"] == guid)
         assert guard["distance"] <= 5
         guid = int(guard["guid"], 16)
-        await saved_position(client, query, saveall, guard["position"], 5)
+        await saved_position(client, eventually, saveall, guard["position"], 5)
         menu = await player.talk_to(guid)
         tram = next(option for option in menu["options"] if "tram" in option["message"].casefold())
         selected = await player.select_gossip(guid, int(tram["id"]))
@@ -77,7 +84,7 @@ def guard_and_sign(world, query, saveall, travel_graph_setup):
 
         point = {**fixture["sign_floor"], "x": fixture["sign_floor"]["x"] + 2}
         await move(player, point)
-        await saved_position(client, query, saveall, fixture["sign_floor"], 5)
+        await saved_position(client, eventually, saveall, fixture["sign_floor"], 5)
         async with asyncio.timeout(15):
             while True:
                 sign_clues = [
@@ -98,7 +105,7 @@ def guard_and_sign(world, query, saveall, travel_graph_setup):
     world(scenario, timeout=600)
 
 
-def unseeded_taxi_round_trip(world, query, saveall, travel_graph_setup):
+def unseeded_taxi_round_trip(world, query, eventually, saveall, travel_graph_setup):
     fixture = travel_graph_setup
 
     def prepare(name):
@@ -114,7 +121,7 @@ def unseeded_taxi_round_trip(world, query, saveall, travel_graph_setup):
         client = await new_client(class_="warrior", before_login=prepare)
         player = PlayerAPI(client)
         assert not player.travel_graph(mode="flight")["connections"]
-        initial = await saved_position(client, query, saveall, fixture["start_spot"], 5)
+        initial = await saved_position(client, eventually, saveall, fixture["start_spot"], 5)
         assert initial["money"] == TOTAL_FLIGHT_COST
         assert all(
             not taxi_mask_has_node(initial["known_taxi_mask"], node)
@@ -155,7 +162,7 @@ def unseeded_taxi_round_trip(world, query, saveall, travel_graph_setup):
             assert result["result"] == "arrived", result
             verified = player.travel_connection(edge_id)
             assert verified["status"] == "verified" and verified["sources"]
-            final = await saved_position(client, query, saveall, landing, 6)
+            final = await saved_position(client, eventually, saveall, landing, 6)
             assert final["money"] == balance
             assert all(
                 taxi_mask_has_node(final["known_taxi_mask"], node)
