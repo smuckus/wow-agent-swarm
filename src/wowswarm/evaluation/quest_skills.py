@@ -800,7 +800,8 @@ class QuestSkills:
             target = visible(snapshot, target_name)
             if target is None:
                 return SkillResult(
-                    "needs_replan", "item target is not visible; self-use items take target self"
+                    "needs_replan",
+                    f"{target_name!r} is out of sight. Find it before using the item.",
                 )
         result = await ctx.action(
             "use_item", int(item["guid"], 16), int(target["guid"], 16) if target else None
