@@ -210,6 +210,14 @@ def test_s5_spend_talent_point(
                 before=saveall,
                 check=bool,
             )
+            await asyncio.to_thread(
+                eventually,
+                "characters",
+                "SELECT online FROM characters WHERE guid=%s",
+                client.guid,
+                before=saveall,
+                check=lambda rows: rows == [{"online": 0}],
+            )
             await client.reconnect()
             assert IMPROVED_HEROIC_STRIKE_SPELL in client.spells
             points = await talent_points(player, 0)
