@@ -199,7 +199,7 @@ function renderLlmCall(call) {
     node("h4", decision?.action || (call.status === "streaming" ? "Generating response" : "Model response")),
     node("span", call.status || "completed", `badge agent-llm-status ${call.status}`),
   );
-  const facts = [call.model || "LLM", formatClock(call.started_at || call.updated_at)];
+  const facts = [`Call #${call.id}`, call.model || "LLM", formatClock(call.started_at || call.updated_at)];
   if (Number(call.duration_seconds) > 0) facts.push(`${Number(call.duration_seconds).toFixed(2)}s`);
   if (call.prompt_tokens || call.completion_tokens) {
     facts.push(`${call.prompt_tokens || 0} in / ${call.completion_tokens || 0} out`);
@@ -255,7 +255,7 @@ function renderLlmFeed() {
       button.setAttribute("aria-pressed", String(id === llmSelected));
       button.append(
         node("strong", action || (status === "streaming" ? "Generating" : "Model response")),
-        node("span", `${formatClock(startedAt)} · ${status}`),
+        node("span", `#${id} · ${formatClock(startedAt)} · ${status}`),
       );
       button.addEventListener("click", () => {
         llmSelected = id;

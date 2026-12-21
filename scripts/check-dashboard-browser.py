@@ -368,6 +368,7 @@ def run_browser(base, bridge_requests):
             page.locator('#agent-llm-calls button[data-call="1"]').click()
             expect(page.locator("#agent-llm-state")).to_have_text("Paused")
             expect(feed.locator("h4")).to_have_text("talk")
+            expect(feed.locator(".agent-llm-meta")).to_contain_text("Call #1")
             expect(feed.locator(".agent-llm-reason")).to_have_text("ask")
             expect(feed.locator(".agent-llm-args dd")).to_have_text("Hana'zua")
             expect(feed.locator(".agent-llm-goal p")).to_have_text("Talk to Hana'zua")
