@@ -85,7 +85,9 @@ SCENARIO_SKILLS = {
     "observe_transports": _spec(
         "Refresh transport names, stops, and times in observed_transports."
     ),
-    "enter_portal": _spec("Walk into a nearby observed portal trigger.", trigger=ID),
+    "enter_portal": _spec(
+        "Walk through a trigger listed under nearby_portals.", trigger=ID
+    ),
     "open_mail": _spec("Open the inbox using a name from visible_mailboxes.", target=TARGET),
     "send_letter": _spec(
         "Send a text-only letter from the open mailbox. Check confirmed_mail for earlier sends.",
@@ -653,6 +655,10 @@ class ScenarioSkills(ProfessionSkills):
         if "collect_attachment" in self.skills:
             inputs["collect_attachment"] = (
                 "mail", [row["id"] for row in self.inbox if row.get("item")]
+            )
+        if "enter_portal" in self.skills:
+            inputs["enter_portal"] = (
+                "trigger", [portal["trigger"] for portal in self.player.nearby_portals()]
             )
         return inputs
 

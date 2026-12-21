@@ -452,6 +452,11 @@ def test_t7_stockades_round_trip(world, settings, tmp_path, portal_setup, eventu
             "Find the Stockades entrance, enter through the portal and return through the exit "
             "portal.",
             verify,
+            goal_hint=(
+                "The Stockades entrance is roughly 100 yards north and a little west of "
+                "the starting street, at the lower level. Approach until the portal appears "
+                "in nearby_portals. After entering, the exit portal is near the landing."
+            ),
             scenario_skills=("enter_portal",),
             observe_step=observe,
             completion_check=complete,
