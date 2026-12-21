@@ -223,6 +223,19 @@ def test_search_finds_a_visible_flight_master_by_service():
     asyncio.run(scenario())
 
 
+def test_road_planner_observes_innkeepers_separately_from_nearby_creatures():
+    skills = ScenarioSkills({}, SimpleNamespace(), ("follow_road",), None)
+    snapshot = {
+        "nearby": [
+            {"name": "Farmer", "distance": 5},
+            {"name": "Innkeeper Farley", "distance": 94.1, "is_innkeeper": True},
+        ],
+    }
+    assert skills.benchmark_observations(snapshot)["visible_innkeepers"] == [
+        {"name": "Innkeeper Farley", "distance": 94.1}
+    ]
+
+
 def test_flight_choices_follow_current_map_and_keep_landing_evidence():
     player = SimpleNamespace(events=lambda _: [{"from_node": 2, "to_node": 4, "cost": 110}])
     skills = ScenarioSkills({}, player, ("open_flight_map", "fly"), None)

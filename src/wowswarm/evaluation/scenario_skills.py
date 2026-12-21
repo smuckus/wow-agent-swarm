@@ -735,6 +735,13 @@ class ScenarioSkills(ProfessionSkills):
 
     def benchmark_observations(self, snapshot):
         facts = {}
+        if self.skills & {"follow_road", "board", "bind_home"}:
+            innkeepers = self._visible_service(snapshot, "is_innkeeper")
+            if innkeepers:
+                facts["visible_innkeepers"] = [
+                    {"name": unit["name"], "distance": unit["distance"]}
+                    for unit in innkeepers[:6]
+                ]
         if "open_vendor" in self.skills:
             facts["visible_vendors"] = [
                 {"name": unit["name"], "distance": unit["distance"]}
