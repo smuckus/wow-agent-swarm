@@ -302,7 +302,11 @@ def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
             planner.cancel()
             await asyncio.gather(planner, return_exceptions=True)
 
-        assert len(travel_starts) == 2, (scheduler.trace, player.events(("melee", "spell_damage")))
+        starts = len(travel_starts)
+        assert starts >= 2 if scored else starts == 2, (
+            scheduler.trace,
+            player.events(("melee", "spell_damage")),
+        )
         traces = scheduler.trace
         selected = next(record for record in traces if record["kind"] == "reaction_selected")
         interrupted = next(record for record in traces if record["kind"] == "skill_interrupted")
@@ -319,8 +323,25 @@ def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
         assert interrupted["invocation"] == resumed["invocation"]
         assert resumed["attempt"] == 2
         assert any(event["sequence"] == selected["cause_sequence"] for event in player.events())
-        [cancelled_move] = player.events(("move_cancelled",))
-        assert distance(cancelled_move["position"], travel_starts[1]) < 2.0
+        cancelled_moves = player.events(("move_cancelled",))
+        assert len(cancelled_moves) == starts - 1
+        for cancelled_move, restart in zip(cancelled_moves, travel_starts[1:], strict=True):
+            assert distance(cancelled_move["position"], restart) < 2.0
+        if scored:
+            continuations = [record for record in traces if record["kind"] == "skill_resumed"]
+            assert len(continuations) == starts - 1
+            completed_defenses = [
+                record
+                for record in traces
+                if record["kind"] == "skill_completed" and record["skill"] == "defend"
+            ]
+            assert len(completed_defenses) == len(continuations)
+            for attempt, (defense, continuation) in enumerate(
+                zip(completed_defenses, continuations, strict=True), start=2
+            ):
+                assert continuation["attempt"] == attempt
+                assert continuation["invocation"] == interrupted["invocation"]
+                assert defense["sequence"] < continuation["sequence"]
         if peer is not None:
             assert peer_cursor is not None
             peer_player = PlayerAPI(peer)
@@ -329,7 +350,7 @@ def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
                 return any(
                     event.get("guid") == own_guid_text
                     and event.get("position")
-                    and distance(event["position"], travel_starts[1]) > 2
+                    and distance(event["position"], travel_starts[-1]) > 2
                     for event in peer_player.events(("entity_moved",), after=peer_cursor)
                 )
 
