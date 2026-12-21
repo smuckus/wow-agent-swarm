@@ -347,7 +347,7 @@ class ScenarioSkills(ProfessionSkills):
                 )
                 if point is None or math.dist(point, dock) > TRANSPORT_PASSENGER_RANGE:
                     return SkillResult("needs_replan", "no walkable point near the observed dock")
-                moved = await ctx.action("move_to", *point, max_yards=150.0)
+                moved = await ctx.action("move_to", *point, max_yards=350.0)
                 if moved.get("stopped") == "step_limit":
                     return SkillResult("progress", f"Approaching the dock for {row['name']}")
                 if moved["result"] != "arrived":

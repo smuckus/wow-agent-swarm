@@ -302,7 +302,7 @@ def test_board_approaches_the_observed_dock_on_walkable_ground():
         assert calls == [
             ("transports", (), {}),
             ("project_walkable", (125, 0, 6), {"search": (20.0, 20.0, 15.0)}),
-            ("move_to", (120.0, 3.0, 6.0), {"max_yards": 150.0}),
+            ("move_to", (120.0, 3.0, 6.0), {"max_yards": 350.0}),
             ("board_transport", (3,), {}),
         ]
 
