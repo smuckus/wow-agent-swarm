@@ -14,11 +14,11 @@ requires a new manifest version and a full rerun.
   build, navigation data, and fixture definitions for both sweeps. The
   reference planner is local Qwen 2.5 14B Q4_K_M at temperature 0. Preserve
   state across the intentional restart in Q1.
-- Run each referenced scripted comparator on the scored fixture first.
-  Reuse its actions and assertions through the same PlayerAPI. The links
-  identify the source comparators. Where a row changes the original setup
-  or combines assertions, freeze that adapter before scoring. A missing
-  adapter, failed comparator or missing oracle blocks the row.
+- Run each referenced scripted preflight first. The links identify the
+  source tests. Use the listed setup for each preflight, including the
+  existing Phase 1 test kit for S8. When preflight and scored setups differ,
+  the preflight verifies mechanics and its timing is diagnostic. A missing
+  adapter, failed preflight or missing oracle blocks the row.
 - Require every row to pass on **two independent sweeps** without developer
   intervention. Keep failed rows in the results. Replace a sweep only for a
   documented infrastructure failure independent of the agent. Agent
@@ -70,7 +70,7 @@ outcomes require database checks after a normal server save.
 | S5 | Spend your first warrior talent point on Improved Heroic Strike. | Level 10 human warrior with one unspent point. [Talent comparator](../tests/server/test_m2_talents.py#L25). | Verify server grant of rank-one spell 12282, the persisted spell after a normal relog and zero unspent points. | 180 / 0 |
 | S6 | Exchange and read a text letter with the named counterpart, then delete the reply. | Two disposable characters at fixture mailboxes, each with a 30-copper postage allowance. Counterpart reads the outgoing letter and replies with the same subject. [Text mail comparator](../tests/server/test_m2_mail.py#L86), plus a return letter. | Check sender/receiver GUIDs, exact subject and bodies, read and deletion evidence, and both postage debits. Use normal text mail delivery. | 300 / 0 |
 | S7 | Find the named counterpart’s Worn Shortsword listing, place the opening bid, buy it out and collect it from mail. | Two disposable characters at fixture auctioneers. The counterpart lists its starting sword at 50 copper opening bid and 100 copper buyout with the fixture’s 1-copper deposit. The agent has the 150-copper fixture allowance. [Auction comparator](../tests/server/test_m2_auction.py#L98), buyout arm. | Verify listing and seller, bid, buyout, server mail settlement, agent ownership of the same item instance after collection, and fee and balance deltas. | 480 / 0 |
-| S8 | Learn Herbalism and Alchemy, gather herbs and craft one Minor Healing Potion. | Level 60 human mage at the profession fixture start, with normal resources, no helper buff and exact fixture training and vial funds. [Profession comparator](../tests/server/test_m2_professions.py#L613), adapted to this fixture. | Verify training and vial payments, saved profession records, server gathering and inventory increases from live nodes, then reagent decreases and creation of the potion. | 900 / 0 |
+| S8 | Learn Herbalism and Alchemy, gather herbs and craft one Minor Healing Potion. | Level 60 human mage at the profession fixture start, at full health, with normal resources, no helper buff and exact fixture training and vial funds. Preflight uses the [Phase 1 profession test](../tests/server/test_m2_professions.py#L685) with its mage kit. Scoring uses the [real-planner adapter](../tests/server/test_phase2_planner.py). | Verify training and vial payments, saved profession records, server gathering and inventory increases from live nodes, then reagent decreases and creation of the potion. | 900 / 0 |
 | P1 | Meet the named ally at the Northshire rendezvous, exchange local greetings and form a group in person. | Ordinary human starts as in the [rendezvous comparator](../tests/server/test_m2_parties.py#L88). The scripted ally approaches the landmark, waits for mutual visibility, speaks locally and sends a normal invite. | Both clients observe proximity and /say. Check the invitation packet and saved group membership for exactly the two disposable GUIDs. | 360 / 0 |
 
 Use the full Q1 goal string from the benchmark fixture verbatim. For S6 freeze
@@ -81,9 +81,8 @@ characters outside the fixture.
 
 The time budgets are engineering proposals. Q1 has completed in 260.641 seconds
 on main at commit 1e160e3. The travel caps leave time for ordinary approach,
-waiting and disembarkation. Preflight measures the normalized comparators at
-normal speed and verifies that a typical transport cycle fits before any
-scored result is collected.
+waiting and disembarkation. The travel preflights run at normal speed and
+verify that a typical transport cycle fits before any scored result is collected.
 
 ## Live event checks
 

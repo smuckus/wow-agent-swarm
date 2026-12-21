@@ -34,10 +34,6 @@ from test_m2_mail import test_text_mail_is_delivered_read_and_deleted as mail
 from test_m2_parties import test_northshire_rendezvous_baseline as rendezvous
 from test_m2_portals import portal_setup as portal_setup
 from test_m2_portals import test_stockades_portal_requirement_and_round_trip as portals
-from test_m2_professions import profession_setup as profession_setup
-from test_m2_professions import (
-    test_professions_learn_gather_and_craft_with_server_verified_state as professions,
-)
 from test_m2_quest_objectives import test_use_targeted_quest_item_on_live_creature as taming
 from test_m2_quests import test_sarkoth_single_kill_baseline as sarkoth
 from test_m2_road_travel import test_follow_an_unknown_road_to_a_settlement as road
@@ -75,7 +71,6 @@ COMPARATORS = {
     "S5": partial(talent, scored=True),
     "S6": partial(mail, scored=True),
     "S7": auction,
-    "S8": partial(professions, scored=True),
     "P1": partial(rendezvous, scored=True),
 }
 
@@ -113,7 +108,7 @@ def normal_speed(world, *, rest_timeout=0):
 
 
 @pytest.mark.parametrize(
-    "scenario", [row for row in SCENARIOS if row.scripted_test], ids=lambda row: row.id
+    "scenario", [row for row in SCENARIOS if row.id in COMPARATORS], ids=lambda row: row.id
 )
 def test_scored_fixture(scenario, request, world):
     if not os.environ.get("WOWSWARM_PHASE2_PREFLIGHT"):
@@ -128,8 +123,5 @@ def test_scored_fixture(scenario, request, world):
             for name, parameter in inspect.signature(comparator).parameters.items()
             if name != "world" and parameter.default is inspect.Parameter.empty
         }
-        rested = scenario.id in {"C2", "Q2", "T1", "S8"} or (scenario.id == "C1" and leg == 1)
-        rest_timeout = 0
-        if rested:
-            rest_timeout = 300 if scenario.id == "S8" else 150
-        comparator(world=normal_speed(world, rest_timeout=rest_timeout), **fixtures)
+        rested = scenario.id in {"C2", "Q2", "T1"} or (scenario.id == "C1" and leg == 1)
+        comparator(world=normal_speed(world, rest_timeout=150 if rested else 0), **fixtures)

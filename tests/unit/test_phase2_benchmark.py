@@ -39,3 +39,15 @@ def test_phase2_score_does_not_accept_skipped_incomplete_or_stale_preflight():
 
     report["rows"][-1]["status"] = "blocked"
     assert "every scripted preflight row must pass" in scoring_blockers(report, "r1", "manifest")
+
+
+def test_s8_preflight_uses_phase_one_and_scoring_has_its_own_entry_point():
+    row = next(row for row in SCENARIOS if row.id == "S8")
+
+    assert row.scripted_test == (
+        "tests/server/test_m2_professions.py::"
+        "test_professions_learn_gather_and_craft_with_server_verified_state"
+    )
+    assert row.planner_test == (
+        "tests/server/test_phase2_planner.py::test_planner_learns_gathers_and_crafts"
+    )

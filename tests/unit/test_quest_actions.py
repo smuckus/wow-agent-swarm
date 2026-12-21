@@ -15,6 +15,7 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     baseline.required_rewards = None
     baseline.sightings = {}
     baseline.described_skill = None
+    baseline.professions = None
     baseline.stalled_skills = frozenset()
     baseline.recent = []
     baseline._observe_rewards = lambda: None

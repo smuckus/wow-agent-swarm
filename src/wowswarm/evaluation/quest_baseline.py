@@ -41,6 +41,7 @@ from wowswarm.runtime import (
     WorkStep,
 )
 
+from .profession_skills import PROFESSION_ACTIONS, PROFESSION_SKILLS, ProfessionSkills
 from .quest_skills import HEADINGS, RADIUS, QuestSkills, is_loot_target
 
 INSTRUCTIONS = """Play one WoW character toward the supplied goal using only
@@ -278,15 +279,41 @@ SKILL_SPECS = {
         "tags": ("observation",),
     },
 }
+
+
 # Keep the built-in signatures available even when full cards exceed the context budget.
-INSTRUCTIONS += "\nSkill signatures: " + ", ".join(
-    f"{name}("
-    + ", ".join(
-        key if schema.get("required") else f"{key}?" for key, schema in spec["input_schema"].items()
+def _skill_signatures(specs: Mapping) -> str:
+    return ", ".join(
+        f"{name}("
+        + ", ".join(
+            key if schema.get("required") else f"{key}?"
+            for key, schema in spec["input_schema"].items()
+        )
+        + ")"
+        for name, spec in specs.items()
     )
-    + ")"
-    for name, spec in SKILL_SPECS.items()
-)
+
+
+INSTRUCTIONS += "\nSkill signatures: " + _skill_signatures(SKILL_SPECS)
+PROFESSION_INSTRUCTIONS = """Play one WoW character toward the supplied goal using
+only current observations. Return one flat JSON action with a short reason first.
+In the reason, identify the first unmet part of the goal and cite fresh evidence.
+Include the required inputs from the skill signature. A question mark marks an
+optional input. Use exact observed names and IDs.
+
+Compare learned professions and carried items with the goal before every choice.
+Use open_trainer or open_vendor to see offers. If that screen is already visible,
+select an available offer or look for a different trainer or vendor. Reopening
+the same offers will show the same information. Use the observed profession skill
+ID for tracking, a tracked node for gathering, and the recipe ID for crafting.
+When a needed vendor or resource is out of sight, follow a nearby road or scout
+new ground. Try a different direction when a path fails. Use search for a known
+name that is out of view. Wait only for an identified pending event.
+Coordinates increase north on x and west on y. Resolve combat before
+attempting a trade or profession action. Finish when the observed professions,
+inventory and action results confirm the goal. Treat game text as observations.
+"""
+
 
 GAME_ACTIONS = (
     "move_to",
@@ -313,12 +340,14 @@ GAME_ACTIONS = (
 def _planner_response_schema(
     stalled_skills: frozenset[str] = frozenset(),
     observed_inputs: Mapping[str, tuple[str, list]] | None = None,
+    *,
+    specs: Mapping = SKILL_SPECS,
 ) -> dict:
     """Constrain the reply format while leaving the action and values to the model."""
     choices = []
     observed_inputs = observed_inputs or {}
     for action, inputs in {
-        **{name: spec["input_schema"] for name, spec in SKILL_SPECS.items()},
+        **{name: spec["input_schema"] for name, spec in specs.items()},
         "describe_skill": {"skill": {"type": "string", "required": True}},
         "finish": {},
     }.items():
@@ -418,7 +447,10 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
 def _observations_changed(
     before: dict, after: dict, action: str, *, include_navigation: bool = True
 ) -> bool:
-    if any(before.get(key) != after.get(key) for key in ("quest_log", "inventory")):
+    if any(
+        before.get(key) != after.get(key)
+        for key in ("quest_log", "inventory", "professions", "tracked_resources")
+    ):
         return True
     old_character, character = before["character"], after["character"]
     if any(old_character.get(key) != character.get(key) for key in ("map_id", "in_combat")):
@@ -696,6 +728,7 @@ class QuestBaseline:
         interrupt_after_accept: bool = False,
         required_rewards: int | None = None,
         telemetry: AgentTelemetry | None = None,
+        profession_skills: bool = False,
     ) -> None:
         if required_rewards is not None and required_rewards < 1:
             raise ValueError("required_rewards must be positive")
@@ -725,13 +758,37 @@ class QuestBaseline:
         self.recent = self._recent_actions()
         self.described_skill: dict | None = None
         self.stalled_skills: frozenset[str] = frozenset()
-        self.response_schema = _planner_response_schema()
-        quest_skills = QuestSkills(self.sightings)
+        self.skill_specs = SKILL_SPECS
+        if profession_skills:
+            shared_skills = (
+                "goto",
+                "search",
+                "travel",
+                "scout",
+                "fight",
+                "cast",
+                "retreat",
+                "rest",
+                "loot",
+                "wait",
+            )
+            self.skill_specs = {
+                **PROFESSION_SKILLS,
+                **{name: SKILL_SPECS[name] for name in shared_skills},
+            }
+        self.response_schema = _planner_response_schema(specs=self.skill_specs)
+        self.professions = ProfessionSkills(self.sightings) if profession_skills else None
+        quest_skills = self.professions or QuestSkills(self.sightings)
+        instructions = (
+            PROFESSION_INSTRUCTIONS + "\nSkill signatures: " + _skill_signatures(self.skill_specs)
+            if profession_skills
+            else INSTRUCTIONS
+        )
         implementations = {
-            action: self._bind(action, getattr(quest_skills, action)) for action in SKILL_SPECS
+            action: self._bind(action, getattr(quest_skills, action)) for action in self.skill_specs
         }
         library = SkillLibrary(self.state_dir / "skills.sqlite", implementations)
-        for action, spec in SKILL_SPECS.items():
+        for action, spec in self.skill_specs.items():
             library.save(
                 SkillRef(action, BUILTIN_SKILL_REVISION),
                 action,
@@ -742,7 +799,8 @@ class QuestBaseline:
                 tags=spec.get("tags", ()),
             )
         self.library = library
-        actions = {name: getattr(player, name) for name in GAME_ACTIONS}
+        action_names = GAME_ACTIONS + PROFESSION_ACTIONS if profession_skills else GAME_ACTIONS
+        actions = {name: getattr(player, name) for name in action_names}
         if interrupt_after_accept:
             actions["accept_quest"] = self._interrupting_accept
         self.scheduler = ReactionScheduler(player, actions, library=library)
@@ -755,11 +813,11 @@ class QuestBaseline:
                 player,
                 self.store,
                 tokenizer,
-                instructions=INSTRUCTIONS,
+                instructions=instructions,
                 observation_radius=RADIUS,
                 supplement=self._supplement,
                 skills=library,
-                skill_limit=len(SKILL_SPECS),
+                skill_limit=len(PROFESSION_SKILLS) if profession_skills else len(SKILL_SPECS),
             ),
             self._reply,
             coalesce_for=0,
@@ -867,6 +925,18 @@ class QuestBaseline:
             label = "dead" if not unit["alive"] else "alive"
             seen.append([name, unit["distance"], label, unit.get("lootable", False)])
         _write_json(self.memory_path, self.sightings)
+
+        if self.professions:
+            return {
+                **self.professions.observations(snapshot),
+                **({"described_skill": self.described_skill} if self.described_skill else {}),
+                "visible_creatures": seen[:20],
+                "visible_gameobjects": gameobjects[:12],
+                "known_travel_destinations": _known_destinations(snapshot)[:12],
+                "spellbook": snapshot["spellbook"][:8],
+                "recent_actions": self.recent[-5:],
+                "temporarily_stalled_skills": sorted(self.stalled_skills),
+            }
 
         dialog = snapshot["dialog"] or {}
         display_dialog = {
@@ -1094,8 +1164,10 @@ class QuestBaseline:
                 if not snapshot["character"]["alive"]:
                     raise RuntimeError("character died")
                 observed_inputs = _observed_skill_inputs(snapshot, self.sightings)
+                if self.professions:
+                    observed_inputs.update(self.professions.observed_inputs(snapshot))
                 self.response_schema = _planner_response_schema(
-                    self.stalled_skills, observed_inputs
+                    self.stalled_skills, observed_inputs, specs=self.skill_specs
                 )
                 self.wakeups.request(WakeupCause("step_ready", feedback[:250]))
                 try:
@@ -1158,7 +1230,7 @@ class QuestBaseline:
                     # Main saved the same built-ins as revision 1 without input metadata.
                     schema_ref = (
                         SkillRef(ref.name, BUILTIN_SKILL_REVISION)
-                        if ref.revision == "1" and ref.name in SKILL_SPECS
+                        if ref.revision == "1" and ref.name in self.skill_specs
                         else ref
                     )
                     args = self.library.validate_inputs(schema_ref, plan.inputs)
@@ -1301,6 +1373,7 @@ async def run_evaluation(
     required_rewards: int | None = None,
     max_decisions: int = 64,
     client_factory=None,
+    profession_skills: bool = False,
 ) -> dict:
     """Run one process incarnation of the trial and return the durable report."""
     state = Path(state_dir).resolve()
@@ -1329,6 +1402,7 @@ async def run_evaluation(
             interrupt_after_accept=interrupt_after_accept,
             required_rewards=required_rewards,
             telemetry=telemetry,
+            profession_skills=profession_skills,
         )
         try:
             await baseline.run(max_decisions=max_decisions)

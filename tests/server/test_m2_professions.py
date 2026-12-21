@@ -158,7 +158,8 @@ def profession_setup(query, db, gm, eventually, settings):
             raise AssertionError(f"character {name!r} was not created")
         # Fund only the exact trainer fees and Empty Vial purchase. Every copper
         # is consumed by a normal game sink on this disposable character.
-        resources = "" if scored else "health = 65535, power1 = 65535, "
+        # The realm clamps saved health to the character's actual maximum at login.
+        resources = "health = 65535, " if scored else "health = 65535, power1 = 65535, "
         query(
             "characters",
             f"UPDATE characters SET level = 60, money = %s, {resources}"
@@ -612,6 +613,75 @@ async def try_gather_herb(
     return None, failures
 
 
+async def verify_saved_professions(
+    guid, eventually, saveall, expected_inventory, alchemy_value, herbalism_value
+):
+    await asyncio.to_thread(
+        eventually,
+        "characters",
+        "SELECT money FROM characters WHERE guid = %s",
+        guid,
+        check=lambda rows: rows == [{"money": 0}],
+        before=saveall,
+    )
+    await asyncio.to_thread(
+        eventually,
+        "characters",
+        "SELECT skill, value, max FROM character_skills "
+        "WHERE guid = %s AND skill IN (%s, %s) ORDER BY skill",
+        guid,
+        ALCHEMY_SKILL,
+        HERBALISM_SKILL,
+        check=lambda rows: (
+            rows
+            == [
+                {"skill": ALCHEMY_SKILL, "value": alchemy_value, "max": 75},
+                {"skill": HERBALISM_SKILL, "value": herbalism_value, "max": 75},
+            ]
+        ),
+        before=saveall,
+    )
+    await asyncio.to_thread(
+        eventually,
+        "characters",
+        "SELECT spell, active, disabled FROM character_spell "
+        "WHERE guid = %s AND spell IN (%s, %s) ORDER BY spell",
+        guid,
+        HERB_GATHERING,
+        ALCHEMY,
+        check=lambda rows: (
+            {row["spell"]: (row["active"], row["disabled"]) for row in rows}
+            == {
+                HERB_GATHERING: (1, 0),
+                ALCHEMY: (1, 0),
+            }
+        ),
+        before=saveall,
+    )
+    await asyncio.to_thread(
+        eventually,
+        "characters",
+        "SELECT ii.item_id, SUM(ii.count) AS count FROM character_inventory ci "
+        "JOIN item_instance ii ON ii.guid = ci.item_guid "
+        "WHERE ci.guid = %s AND ii.item_id IN (%s, %s, %s, %s) "
+        "GROUP BY ii.item_id ORDER BY ii.item_id",
+        guid,
+        MINOR_HEALING_POTION_ITEM,
+        SILVERLEAF,
+        PEACEBLOOM,
+        EMPTY_VIAL,
+        check=lambda rows, expected_inventory=expected_inventory: (
+            rows
+            == [
+                {"item_id": item, "count": count}
+                for item, count in sorted(expected_inventory.items())
+                if count
+            ]
+        ),
+        before=saveall,
+    )
+
+
 def test_professions_learn_gather_and_craft_with_server_verified_state(
     world, eventually, saveall, profession_setup, *, scored=False
 ):
@@ -949,69 +1019,8 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
             entry: inventory_counts().get(entry, 0) for entry in expected_inventory
         } == expected_inventory
 
-        await asyncio.to_thread(
-            eventually,
-            "characters",
-            "SELECT money FROM characters WHERE guid = %s",
-            client.guid,
-            check=lambda rows: rows == [{"money": 0}],
-            before=saveall,
-        )
-        await asyncio.to_thread(
-            eventually,
-            "characters",
-            "SELECT skill, value, max FROM character_skills "
-            "WHERE guid = %s AND skill IN (%s, %s) ORDER BY skill",
-            client.guid,
-            ALCHEMY_SKILL,
-            HERBALISM_SKILL,
-            check=lambda rows: (
-                rows
-                == [
-                    {"skill": ALCHEMY_SKILL, "value": alchemy_value, "max": 75},
-                    {"skill": HERBALISM_SKILL, "value": 3, "max": 75},
-                ]
-            ),
-            before=saveall,
-        )
-        await asyncio.to_thread(
-            eventually,
-            "characters",
-            "SELECT spell, active, disabled FROM character_spell "
-            "WHERE guid = %s AND spell IN (%s, %s) ORDER BY spell",
-            client.guid,
-            HERB_GATHERING,
-            ALCHEMY,
-            check=lambda rows: (
-                {row["spell"]: (row["active"], row["disabled"]) for row in rows}
-                == {
-                    HERB_GATHERING: (1, 0),
-                    ALCHEMY: (1, 0),
-                }
-            ),
-            before=saveall,
-        )
-        await asyncio.to_thread(
-            eventually,
-            "characters",
-            "SELECT ii.item_id, SUM(ii.count) AS count FROM character_inventory ci "
-            "JOIN item_instance ii ON ii.guid = ci.item_guid "
-            "WHERE ci.guid = %s AND ii.item_id IN (%s, %s, %s, %s) "
-            "GROUP BY ii.item_id ORDER BY ii.item_id",
-            client.guid,
-            MINOR_HEALING_POTION_ITEM,
-            SILVERLEAF,
-            PEACEBLOOM,
-            EMPTY_VIAL,
-            check=lambda rows, expected_inventory=expected_inventory: (
-                rows
-                == [
-                    {"item_id": item, "count": count}
-                    for item, count in sorted(expected_inventory.items())
-                    if count
-                ]
-            ),
-            before=saveall,
+        await verify_saved_professions(
+            client.guid, eventually, saveall, expected_inventory, alchemy_value, 3
         )
         if not scored:
             await asyncio.to_thread(

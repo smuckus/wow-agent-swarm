@@ -1,0 +1,281 @@
+"""Player-observed trainer, vendor and profession skills for planner evaluations."""
+
+import math
+
+from wowswarm.client.professions import TRACKING_RESOURCE_KEYS
+from wowswarm.runtime import SkillResult
+
+from .quest_skills import HEADINGS, RADIUS, QuestSkills, action_result, matches
+
+TARGET = {"type": "string", "required": True, "minLength": 1}
+ID = {"type": "integer", "required": True, "minimum": 1}
+PROFESSION_SKILLS = {
+    "open_trainer": {
+        "description": "Approach a visible trainer and show the server's offers.",
+        "input_schema": {"target": TARGET},
+        "expected_effects": ("trainer offers become visible",),
+        "tags": ("trainer", "profession"),
+    },
+    "train": {
+        "description": "Learn an available offer from the open trainer by its observed offer ID.",
+        "input_schema": {"offer": ID},
+        "expected_effects": ("the selected offer is learned",),
+        "tags": ("trainer", "profession"),
+    },
+    "open_vendor": {
+        "description": "Approach a visible vendor and show the server's stock and prices.",
+        "input_schema": {"target": TARGET},
+        "expected_effects": ("vendor stock becomes visible",),
+        "tags": ("vendor", "inventory"),
+    },
+    "buy": {
+        "description": "Buy one bundle of an item from the open vendor by observed item ID.",
+        "input_schema": {"item": ID},
+        "expected_effects": ("the selected item enters inventory",),
+        "tags": ("vendor", "inventory"),
+    },
+    "track": {
+        "description": "Enable resource tracking for an observed learned gathering skill ID.",
+        "input_schema": {"skill_id": ID},
+        "expected_effects": ("nearby resource nodes appear in tracking",),
+        "tags": ("profession", "gathering"),
+    },
+    "follow_road": {
+        "description": "Follow a locally observed road in a compass direction.",
+        "input_schema": {
+            "heading": {"type": "string", "required": True, "enum": list(HEADINGS)},
+            "yards": {"type": "integer", "required": True, "minimum": 20, "maximum": 150},
+        },
+        "expected_effects": ("character traverses part of the visible road",),
+        "tags": ("movement", "explore"),
+    },
+    "gather": {
+        "description": "Approach a currently tracked resource by name or GUID, gather and loot it.",
+        "input_schema": {"target": TARGET},
+        "expected_effects": ("loot from the selected node enters inventory",),
+        "tags": ("profession", "gathering"),
+    },
+    "craft": {
+        "description": "Craft one instance of an observed recipe ID using carried reagents.",
+        "input_schema": {"recipe": ID},
+        "expected_effects": ("reagents are consumed and the result enters inventory",),
+        "tags": ("profession", "crafting"),
+    },
+}
+PROFESSION_ACTIONS = (
+    "list_trainer",
+    "train_spell",
+    "list_vendor_stock",
+    "buy_item",
+    "track",
+    "gather",
+    "craft",
+    "follow_road",
+)
+
+
+class ProfessionSkills(QuestSkills):
+    def __init__(self, sightings: dict) -> None:
+        super().__init__(sightings)
+        self.trainer = None
+        self.vendor = None
+
+    async def open_trainer(self, ctx):
+        unit = self._npc(ctx, "is_trainer")
+        if unit is None:
+            return SkillResult("needs_replan", "requested trainer is not visible")
+        moved = await self._approach(ctx, unit)
+        if moved.status != "done":
+            return moved
+        result = await ctx.action("list_trainer", int(unit["guid"], 16))
+        self.trainer = None
+        if result["result"] == "opened":
+            self.trainer = {
+                "target": unit["name"],
+                "guid": unit["guid"],
+                "offers": [
+                    {key: row[key] for key in ("offer", "name", "state", "price", "rank")}
+                    for row in result["offers"]
+                ],
+            }
+        return action_result(result, "opened")
+
+    async def train(self, ctx):
+        if not self.trainer:
+            return SkillResult("needs_replan", "open a trainer first")
+        offer = ctx.inputs["offer"]
+        result = await ctx.action("train_spell", int(self.trainer["guid"], 16), offer)
+        if result["result"] == "trained":
+            for row in self.trainer["offers"]:
+                if row["offer"] == offer:
+                    row["state"] = "known"
+        return action_result(result, "trained")
+
+    async def open_vendor(self, ctx):
+        unit = self._npc(ctx, "is_vendor")
+        if unit is None:
+            return SkillResult("needs_replan", "requested vendor is not visible")
+        moved = await self._approach(ctx, unit)
+        if moved.status != "done":
+            return moved
+        result = await ctx.action("list_vendor_stock", int(unit["guid"], 16))
+        self.vendor = None
+        if result["result"] == "opened":
+            self.vendor = {
+                "target": unit["name"],
+                "guid": unit["guid"],
+                "items": [
+                    {key: row[key] for key in ("entry", "name", "price", "bundle_size")}
+                    for row in result["items"]
+                ],
+            }
+        return action_result(result, "opened")
+
+    async def buy(self, ctx):
+        if not self.vendor:
+            return SkillResult("needs_replan", "open a vendor first")
+        result = await ctx.action("buy_item", int(self.vendor["guid"], 16), ctx.inputs["item"])
+        return action_result(result, "bought")
+
+    @staticmethod
+    def _npc(ctx, flag):
+        return next(
+            (
+                unit
+                for unit in matches(ctx.snapshot(radius=RADIUS), ctx.inputs["target"])
+                if unit.get(flag) and unit.get("alive")
+            ),
+            None,
+        )
+
+    async def track(self, ctx):
+        return action_result(await ctx.action("track", ctx.inputs["skill_id"]), "tracking")
+
+    async def craft(self, ctx):
+        return action_result(await ctx.action("craft", ctx.inputs["recipe"]), "crafted")
+
+    async def follow_road(self, ctx):
+        heading = math.radians(HEADINGS[ctx.inputs["heading"]])
+        result = await ctx.action("follow_road", heading, max_yards=ctx.inputs["yards"])
+        if result["result"] in {"arrived", "partial"} and result.get("road_distance", 0) > 0:
+            return SkillResult("done", f"followed the road for {result['road_distance']:g} yards")
+        return SkillResult("needs_replan", result.get("reason") or "road movement made no progress")
+
+    @staticmethod
+    def _road_headings(snapshot):
+        road = snapshot.get("roads", {}).get("nearest")
+        if not road:
+            return []
+        return list(
+            dict.fromkeys(
+                min(
+                    HEADINGS,
+                    key=lambda label: abs(
+                        math.remainder(road[key] - math.radians(HEADINGS[label]), math.tau)
+                    ),
+                )
+                for key in ("bearing_to_start", "bearing_to_end")
+            )
+        )
+
+    async def gather(self, ctx):
+        target = ctx.inputs["target"].casefold()
+        nodes = ctx.snapshot(radius=RADIUS)["tracked_nodes"]
+        node = next(
+            (
+                row
+                for row in nodes
+                if target in (row["guid"].casefold(), (row.get("name") or "").casefold())
+            ),
+            None,
+        )
+        if node is None:
+            return SkillResult("needs_replan", "requested resource is not currently tracked")
+        moved = await self._approach(ctx, node, distance=2)
+        if moved.status != "done":
+            return moved
+        result = await ctx.action("gather", int(node["guid"], 16))
+        if result["result"] != "opened":
+            return action_result(result, "opened")
+        try:
+            if not result["items"]:
+                return SkillResult("needs_replan", "gathered node held no loot")
+            for item in result["items"]:
+                stored = await ctx.action("loot_item", item["slot"])
+                if stored["result"] != "stored":
+                    return action_result(stored, "stored")
+            return SkillResult("done", f"gathered and looted {node['name']}")
+        finally:
+            await ctx.action("release_loot")
+
+    def observed_inputs(self, snapshot):
+        nearby = {unit["guid"] for unit in snapshot["nearby"] if unit["distance"] <= 6}
+        trainer = self.trainer if self.trainer and self.trainer["guid"] in nearby else None
+        vendor = self.vendor if self.vendor and self.vendor["guid"] in nearby else None
+        return {
+            "open_trainer": ("target", self._nearby_names(snapshot, "is_trainer", trainer)),
+            "open_vendor": ("target", self._nearby_names(snapshot, "is_vendor", vendor)),
+            "train": (
+                "offer",
+                [row["offer"] for row in trainer["offers"] if row["state"] == "available"]
+                if trainer
+                else [],
+            ),
+            "buy": ("item", [row["entry"] for row in vendor["items"]] if vendor else []),
+            "follow_road": ("heading", self._road_headings(snapshot)),
+            "track": (
+                "skill_id",
+                [
+                    row["id"]
+                    for row in snapshot["professions"]
+                    if row["id"] in TRACKING_RESOURCE_KEYS
+                    and not snapshot["tracked_resources"][TRACKING_RESOURCE_KEYS[row["id"]]]
+                ],
+            ),
+            "gather": (
+                "target",
+                list(
+                    dict.fromkeys(
+                        label
+                        for row in snapshot["tracked_nodes"]
+                        for label in (row["name"], row["guid"])
+                        if label
+                    )
+                ),
+            ),
+            "craft": ("recipe", [row["recipe"] for row in snapshot["recipes"] if row["can_craft"]]),
+        }
+
+    def observations(self, snapshot):
+        inputs = self.observed_inputs(snapshot)
+        return {
+            "learned_professions": [
+                {"name": row["name"], "skill_id": row["id"], "rank": row["value"]}
+                for row in snapshot["professions"]
+            ],
+            "resource_tracking": snapshot["tracked_resources"],
+            "nearby_road_headings": inputs["follow_road"][1],
+            "tracked_nodes": [
+                [node["name"], node["guid"], node["distance"], node["required_skill"]]
+                for node in snapshot["tracked_nodes"][:12]
+            ],
+            "known_recipes": [
+                {key: row[key] for key in ("recipe", "name", "can_craft", "missing_reagents")}
+                for row in snapshot["recipes"][:8]
+            ],
+            "trainers_to_open": inputs["open_trainer"][1],
+            "vendors_to_open": inputs["open_vendor"][1],
+            "open_trainer_offers": self.trainer,
+            "open_vendor_stock": self.vendor,
+        }
+
+    @staticmethod
+    def _nearby_names(snapshot, flag, opened):
+        opened_guid = opened["guid"] if opened else None
+        return list(
+            dict.fromkeys(
+                unit["name"]
+                for unit in snapshot["nearby"]
+                if unit.get(flag) and unit.get("name") and unit["guid"] != opened_guid
+            )
+        )[:12]

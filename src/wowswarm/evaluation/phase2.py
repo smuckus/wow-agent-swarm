@@ -64,7 +64,14 @@ SCENARIOS = (
     Scenario("S5", 180, 0, preflight("S5")),
     Scenario("S6", 300, 0, preflight("S6"), isolated_realm=True),
     Scenario("S7", 480, 0, preflight("S7"), isolated_realm=True),
-    Scenario("S8", 900, 0, preflight("S8")),
+    Scenario(
+        "S8",
+        900,
+        0,
+        "tests/server/test_m2_professions.py::"
+        "test_professions_learn_gather_and_craft_with_server_verified_state",
+        "tests/server/test_phase2_planner.py::test_planner_learns_gathers_and_crafts",
+    ),
     Scenario("P1", 360, 0, preflight("P1")),
 )
 

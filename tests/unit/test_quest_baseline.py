@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from wowswarm.client.journal import Journal
+from wowswarm.evaluation.profession_skills import PROFESSION_SKILLS, ProfessionSkills
 from wowswarm.evaluation.quest_baseline import (
     BUILTIN_SKILL_REVISION,
     AuditedBackend,
@@ -379,3 +380,40 @@ def test_audited_streaming_backend_feeds_runtime_llm_telemetry():
         assert telemetry.llm()["recent"][0]["text"] == "ready"
 
     asyncio.run(scenario())
+
+
+def test_profession_schema_uses_current_offers_and_craftable_recipes():
+    skills = ProfessionSkills({})
+    skills.trainer = {
+        "guid": "0xA",
+        "offers": [{"offer": 42, "state": "available"}, {"offer": 43, "state": "known"}],
+    }
+    snapshot = {
+        "nearby": [{"guid": "0xA", "distance": 3, "is_trainer": True, "name": "Trainer"}],
+        "professions": [{"id": 182}],
+        "tracked_resources": {"herbs": False},
+        "tracked_nodes": [],
+        "recipes": [{"recipe": 12, "can_craft": True}, {"recipe": 13, "can_craft": False}],
+        "roads": {"nearest": {"bearing_to_start": 0, "bearing_to_end": 3.14}},
+    }
+
+    def choices():
+        observed = skills.observed_inputs(snapshot)
+        return {
+            option["properties"]["action"]["const"]: option["properties"]
+            for option in _planner_response_schema(
+                observed_inputs=observed, specs=PROFESSION_SKILLS
+            )["anyOf"]
+        }
+
+    assert choices()["train"]["offer"]["enum"] == [42]
+    assert choices()["track"]["skill_id"]["enum"] == [182]
+    assert choices()["craft"]["recipe"]["enum"] == [12]
+    assert "follow_road" in choices()
+    assert "buy" not in choices()
+    assert "gather" not in choices()
+    assert "open_trainer" not in choices()
+
+    snapshot["nearby"][0]["distance"] = 20
+    assert "train" not in choices()
+    assert "open_trainer" in choices()
