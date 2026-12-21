@@ -89,7 +89,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "25"
+BUILTIN_SKILL_REVISION = "26"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -294,7 +294,7 @@ SKILL_SPECS = {
 
 
 INTERRUPTIBLE_ACTIONS = frozenset({
-    "scout", "search", "follow_road", "goto", "travel", "wait", "wait_for_transport",
+    "scout", "search", "follow_road", "goto", "travel", "wait", "board", "wait_for_transport",
 })
 REACTION_INSTRUCTIONS = """On movement or wait, you can optionally add one reaction to
 run a skill locally on the first matching event during that action. Its fields
@@ -1788,7 +1788,10 @@ class QuestBaseline:
                 else:
                     repeated.append(recent)
                     repeated = repeated[-7:]
-                    if (action != "wait" or self.professions) and repeated.count(recent) >= 3:
+                    repeatable_wait = (
+                        action == "wait_for_transport" or action == "wait" and not self.professions
+                    )
+                    if not repeatable_wait and repeated.count(recent) >= 3:
                         self.stalled_skills = self.stalled_skills | {action}
                         self._audit("skill_stalled", action=action, inputs=args, result=feedback)
                         feedback = (

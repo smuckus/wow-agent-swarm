@@ -251,10 +251,11 @@ def test_boarding_choices_prioritize_scheduled_local_stops():
             offer("0x1", "Far Boat", 550),
             offer("0x2", "Other Map Boat", 1, map_id=1),
             offer("0x3", "Local Boat", 40),
+            offer("0x4", "Approachable Boat", 125),
         ],
     }
     assert skills.observed_inputs(snapshot)["board"] == (
-        "target", ["Local Boat", "0x3"],
+        "target", ["Local Boat", "0x3", "Approachable Boat", "0x4"],
     )
     observed = skills.benchmark_observations(snapshot)["observed_transports"]
     assert observed[0]["dock_distance_yards"] == 40
@@ -272,6 +273,40 @@ def test_boarding_choices_prioritize_scheduled_local_stops():
     assert asyncio.run(skills.wait_for_transport(ctx)) == SkillResult(
         "done", "Local Boat is stopped on the current map"
     )
+
+
+def test_board_approaches_the_observed_dock_on_walkable_ground():
+    async def scenario():
+        skills = ScenarioSkills({}, None, ("board",), None)
+        ship = {
+            "transport": "0x3",
+            "name": "Local Boat",
+            "next_local_stop": {"position": {"x": 125, "y": 0, "z": 0}},
+        }
+        calls = []
+
+        async def action(name, *args, **kwargs):
+            calls.append((name, args, kwargs))
+            if name == "transports":
+                return [ship]
+            if name == "project_walkable":
+                return (120.0, 3.0, 6.0)
+            return {"result": "arrived" if name == "move_to" else "boarded"}
+
+        ctx = SimpleNamespace(
+            inputs={"target": "Local Boat"},
+            snapshot=lambda: {"character": {"position": {"x": 0, "y": 0, "z": 0}}},
+            action=action,
+        )
+        assert (await skills.board(ctx)).status == "done"
+        assert calls == [
+            ("transports", (), {}),
+            ("project_walkable", (125, 0, 6), {"search": (20.0, 20.0, 15.0)}),
+            ("move_to", (120.0, 3.0, 6.0), {"max_yards": 150.0}),
+            ("board_transport", (3,), {}),
+        ]
+
+    asyncio.run(scenario())
 
 
 def test_engage_returns_control_after_the_server_starts_melee():

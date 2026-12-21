@@ -3,6 +3,7 @@
 import math
 
 from wowswarm.client.mail import MAILBOX
+from wowswarm.client.transports import TRANSPORT_PASSENGER_RANGE
 from wowswarm.reference import load_manual
 from wowswarm.runtime import SkillResult
 
@@ -74,7 +75,7 @@ SCENARIO_SKILLS = {
     ),
     "fly": _spec("Take a flight from the open flight map to an observed node.", node=ID),
     "board": _spec(
-        "Board a stopped transport by its observed game name or GUID when close to the dock.",
+        "Approach the observed transport dock and board when the transport is stopped.",
         target=TARGET,
     ),
     "wait_for_transport": _spec(
@@ -336,6 +337,21 @@ class ScenarioSkills(ProfessionSkills):
         row = await self._observe_transport(ctx)
         if not row:
             return SkillResult("needs_replan", "transport is not observed")
+        stop = row.get("next_local_stop")
+        position = ctx.snapshot()["character"].get("position")
+        if stop and position:
+            dock = coordinates(stop["position"])
+            if math.dist(coordinates(position), dock) > TRANSPORT_PASSENGER_RANGE:
+                point = await ctx.action(
+                    "project_walkable", dock[0], dock[1], dock[2] + 6, search=(20.0, 20.0, 15.0)
+                )
+                if point is None or math.dist(point, dock) > TRANSPORT_PASSENGER_RANGE:
+                    return SkillResult("needs_replan", "no walkable point near the observed dock")
+                moved = await ctx.action("move_to", *point, max_yards=150.0)
+                if moved.get("stopped") == "step_limit":
+                    return SkillResult("progress", f"Approaching the dock for {row['name']}")
+                if moved["result"] != "arrived":
+                    return action_result(moved, "arrived")
         return action_result(
             await ctx.action("board_transport", int(row["transport"], 16)), "boarded"
         )
