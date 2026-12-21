@@ -114,6 +114,32 @@ class AgentTelemetry:
         self._lock = threading.RLock()
         self._unsubscribe: Callable[[], None] | None = None
 
+    @classmethod
+    @contextlib.asynccontextmanager
+    async def session(cls, client, dashboard_url: str | None):
+        """Share one collector and publisher when a runtime uses a fixture client."""
+        existing = getattr(client, "_agent_telemetry_session", None)
+        if existing is not None:
+            yield existing
+            return
+        telemetry = cls().attach(client)
+        client._agent_telemetry_session = telemetry
+        publisher = (
+            asyncio.create_task(
+                telemetry.publish_loop(client, dashboard_url), name="agent-telemetry"
+            )
+            if dashboard_url
+            else None
+        )
+        try:
+            yield telemetry
+        finally:
+            if publisher is not None:
+                publisher.cancel()
+                await asyncio.gather(publisher, return_exceptions=True)
+            telemetry.detach()
+            del client._agent_telemetry_session
+
     def attach(self, client) -> AgentTelemetry:
         """Subscribe to a client journal and seed the feed with retained events."""
         self.detach()

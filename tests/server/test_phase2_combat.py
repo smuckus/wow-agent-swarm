@@ -25,6 +25,7 @@ from test_phase2_travel import rested
 from wowswarm.evaluation.support import write_report
 from wowswarm.inference import InferenceSettings, OpenAICompatibleBackend
 from wowswarm.player import PlayerAPI
+from wowswarm.runtime import AgentTelemetry
 
 pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 
@@ -155,10 +156,12 @@ def test_c1_combat_and_interrupted_travel(
         first_error = error
 
     backend = OpenAICompatibleBackend(InferenceSettings.from_env())
+    streamed = None
     model_calls = []
     started = None
 
-    async def ask(snapshot, goal):
+    async def ask(client, snapshot, goal):
+        nonlocal streamed
         visible = [
             {key: row[key] for key in ("guid", "type", "name", "distance")}
             for row in snapshot["nearby"]
@@ -172,17 +175,20 @@ def test_c1_combat_and_interrupted_travel(
             },
             {"role": "user", "content": json.dumps({"goal": goal, "nearby": visible})},
         ]
-        reply = await backend.complete(messages, max_tokens=130)
+        async with AgentTelemetry.session(client, settings.dashboard_url) as telemetry:
+            if streamed is None:
+                streamed = telemetry.wrap_backend(backend)
+            reply = await streamed.complete(messages, max_tokens=130)
         model_calls.append({"model": reply.model, "usage": reply.usage})
         return json.loads(reply.content)["target"]
 
-    async def select_target(snapshot):
+    async def select_target(client, snapshot):
         nonlocal started
         started = time.monotonic()
-        return await ask(snapshot, CRATE_GOAL)
+        return await ask(client, snapshot, CRATE_GOAL)
 
-    async def pending_call(snapshot):
-        await ask(snapshot, CRATE_GOAL)
+    async def pending_call(client, snapshot):
+        await ask(client, snapshot, CRATE_GOAL)
 
     second = reaction_comparator(
         normal_speed(world, rest_timeout=150),

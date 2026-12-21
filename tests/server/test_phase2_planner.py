@@ -3,7 +3,6 @@
 import asyncio
 import os
 from collections import Counter
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -60,7 +59,7 @@ async def run_planner_fixture(
     death_budget = int(os.environ["WOWSWARM_PHASE2_DEATH_BUDGET"])
     async with asyncio.timeout(time_budget):
         report = await run_evaluation(
-            settings if profession_skills else replace(settings, dashboard_url=None),
+            settings,
             inference,
             tokenizer,
             client.account,

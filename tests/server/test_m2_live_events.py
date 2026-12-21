@@ -172,7 +172,7 @@ def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
             assert int(visible_crate()["guid"], 16) & 0xFFFFFF == 30667
             if select_target is not None:
                 snapshot = player.snapshot(radius=130)
-                requested = await select_target(snapshot)
+                requested = await select_target(client, snapshot)
                 target = visible_crate()
                 assert requested.casefold() in {
                     target["name"].casefold(),
@@ -224,7 +224,7 @@ def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
         async def planner_call():
             planner_started.set()
             if pending_call is not None:
-                await pending_call(player.snapshot())
+                await pending_call(client, player.snapshot())
             await planner_reply.wait()
 
         async def travel(context: SkillContext) -> SkillResult:

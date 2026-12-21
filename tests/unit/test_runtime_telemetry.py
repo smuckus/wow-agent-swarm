@@ -144,3 +144,32 @@ def test_runtime_report_publishes_journal_and_llm_to_real_dashboard(monkeypatch)
         telemetry.detach()
 
     asyncio.run(scenario())
+
+
+def test_fixture_and_runtime_share_one_dashboard_publisher(monkeypatch):
+    async def scenario():
+        client = type("Client", (), {"journal": Journal(), "closed": asyncio.Event()})()
+        publishers = []
+
+        async def publish(telemetry, current, url):
+            publishers.append((telemetry, current, url))
+            await current.closed.wait()
+
+        monkeypatch.setattr(AgentTelemetry, "publish_loop", publish)
+        async with AgentTelemetry.session(client, "http://dashboard") as fixture_telemetry:
+            client.journal.record("quest_accepted", quest_id=790)
+            async with AgentTelemetry.session(client, "http://dashboard") as runtime_telemetry:
+                assert runtime_telemetry is fixture_telemetry
+                await asyncio.sleep(0)
+                assert publishers == [(fixture_telemetry, client, "http://dashboard")]
+                runtime_telemetry.set_inference({"active": {"id": 1}, "recent": []})
+                assert fixture_telemetry.llm()["active"] == {"id": 1}
+            client.journal.record("quest_rewarded", quest_id=790)
+            assert [row["kind"] for row in fixture_telemetry.journal()] == [
+                "quest_accepted",
+                "quest_rewarded",
+            ]
+        client.journal.record("quest_rewarded", quest_id=804)
+        assert len(fixture_telemetry.journal()) == 2
+
+    asyncio.run(scenario())

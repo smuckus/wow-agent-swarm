@@ -1720,48 +1720,38 @@ async def run_evaluation(
         client = await _connect(settings, account, password, character, journal)
     else:
         client = await client_factory(journal)
-    telemetry = AgentTelemetry().attach(client)
-    publisher = (
-        asyncio.create_task(
-            telemetry.publish_loop(client, settings.dashboard_url),
-            name="agent-telemetry",
-        )
-        if settings.dashboard_url
-        else None
-    )
     try:
-        baseline = QuestBaseline(
-            PlayerAPI(client),
-            OpenAICompatibleBackend(inference, response_schema=lambda: baseline.response_schema),
-            QwenChatTokens(tokenizer_path),
-            state,
-            goal,
-            goal_hint=goal_hint,
-            scenario_skills=scenario_skills,
-            scenario_counterpart=scenario_counterpart,
-            observe_step=observe_step,
-            death_budget=death_budget,
-            interrupt_after_accept=interrupt_after_accept,
-            required_rewards=required_rewards,
-            telemetry=telemetry,
-            profession_skills=profession_skills,
-            completion_check=completion_check,
-        )
-        try:
-            await baseline.run(max_decisions=max_decisions)
-        except BaseException as exc:
-            baseline.tracker.fail(exc)
-            with suppress(Exception):
-                _write_json(state / "report.json", baseline.report())
-            raise
-        report = baseline.report()
-        _write_json(state / "report.json", report)
-        return report
+        async with AgentTelemetry.session(client, settings.dashboard_url) as telemetry:
+            baseline = QuestBaseline(
+                PlayerAPI(client),
+                OpenAICompatibleBackend(
+                    inference, response_schema=lambda: baseline.response_schema
+                ),
+                QwenChatTokens(tokenizer_path),
+                state,
+                goal,
+                goal_hint=goal_hint,
+                scenario_skills=scenario_skills,
+                scenario_counterpart=scenario_counterpart,
+                observe_step=observe_step,
+                death_budget=death_budget,
+                interrupt_after_accept=interrupt_after_accept,
+                required_rewards=required_rewards,
+                telemetry=telemetry,
+                profession_skills=profession_skills,
+                completion_check=completion_check,
+            )
+            try:
+                await baseline.run(max_decisions=max_decisions)
+            except BaseException as exc:
+                baseline.tracker.fail(exc)
+                with suppress(Exception):
+                    _write_json(state / "report.json", baseline.report())
+                raise
+            report = baseline.report()
+            _write_json(state / "report.json", report)
+            return report
     finally:
-        if publisher is not None:
-            publisher.cancel()
-            await asyncio.gather(publisher, return_exceptions=True)
-        telemetry.detach()
         await client.close()
 
 

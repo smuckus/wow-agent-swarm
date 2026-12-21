@@ -14,6 +14,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import AsyncExitStack
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -25,6 +26,7 @@ from wowswarm.client.client import ClientError, HeadlessClient
 from wowswarm.client.telemetry import publish, report_loop, snapshot
 from wowswarm.config import ServerSettings
 from wowswarm.gm import GMCommandError, SoapGM
+from wowswarm.runtime import AgentTelemetry
 
 
 def _port_open(host: str, port: int, timeout: float = 1.0) -> bool:
@@ -429,6 +431,10 @@ def world(settings, gm, temp_account, tmp_path, pytestconfig):
         not watch_target or watch_target in current_test
     )
     dashboard = settings.dashboard_url
+    benchmark_telemetry = dashboard and (
+        os.environ.get("WOWSWARM_PHASE2_PREFLIGHT") == "1"
+        or os.environ.get("WOWSWARM_PHASE2_SCORE") == "1"
+    )
     if watch and not dashboard:
         pytest.fail("--watch-scenario needs a configured dashboard")
 
@@ -437,6 +443,7 @@ def world(settings, gm, temp_account, tmp_path, pytestconfig):
             created: list[HeadlessClient] = []
             reports: list[asyncio.Task] = []
             watchers: list[asyncio.Task] = []
+            telemetry = AsyncExitStack()
 
             async def new_client(
                 name: str | None = None,
@@ -485,9 +492,14 @@ def world(settings, gm, temp_account, tmp_path, pytestconfig):
                                 ),
                                 timeout=30.0,
                             ), client.run_speed
+                        if benchmark_telemetry:
+                            await telemetry.enter_async_context(
+                                AgentTelemetry.session(client, dashboard)
+                            )
                         if watch:
-                            reports.append(asyncio.create_task(report_loop(client, dashboard)))
-                            if len(reports) == 1 or watch_client:
+                            if not benchmark_telemetry:
+                                reports.append(asyncio.create_task(report_loop(client, dashboard)))
+                            if not watchers or watch_client:
                                 await _watch_first_character(client, dashboard)
                                 watchers.append(
                                     asyncio.create_task(
@@ -509,6 +521,7 @@ def world(settings, gm, temp_account, tmp_path, pytestconfig):
                 for task in (*reports, *watchers):
                     task.cancel()
                 await asyncio.gather(*reports, *watchers, return_exceptions=True)
+                await telemetry.aclose()
                 for client in created:
                     await client.close()
 
