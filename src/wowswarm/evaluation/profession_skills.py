@@ -82,6 +82,7 @@ class ProfessionSkills(QuestSkills):
         super().__init__(sightings)
         self.trainer = None
         self.trainers = {}
+        self._rejected_training = {}
         self.vendor = None
 
     @staticmethod
@@ -92,11 +93,15 @@ class ProfessionSkills(QuestSkills):
             tuple(sorted((row["id"], row["value"], row["max"]) for row in snapshot["professions"])),
         )
 
-    @staticmethod
-    def _affordable_offers(trainer, snapshot):
+    def _affordable_offers(self, trainer, snapshot):
         money = snapshot["character"]["money"]
+        state = self._training_state(snapshot)
         return [
-            row for row in trainer["offers"] if row["state"] != "known" and row["price"] <= money
+            row
+            for row in trainer["offers"]
+            if row["state"] != "known"
+            and row["price"] <= money
+            and self._rejected_training.get((trainer["guid"], row["offer"])) != state
         ]
 
     def _exhausted_trainer(self, guid, snapshot):
@@ -163,10 +168,11 @@ class ProfessionSkills(QuestSkills):
         if not self.trainer:
             return SkillResult("needs_replan", "open a trainer first")
         offer = ctx.inputs["offer"]
+        snapshot = ctx.snapshot()
         known = next(
             (
                 row
-                for row in self._affordable_offers(self.trainer, ctx.snapshot())
+                for row in self._affordable_offers(self.trainer, snapshot)
                 if row["offer"] == offer and row["state"] == "available"
             ),
             None,
@@ -177,6 +183,8 @@ class ProfessionSkills(QuestSkills):
         if result["result"] == "trained":
             known["state"] = "known"
             await ctx.action("observe_recipes")
+        elif result.get("reason") == "not_enough_skill":
+            self._rejected_training[self.trainer["guid"], offer] = self._training_state(snapshot)
         return action_result(result, "trained")
 
     async def open_vendor(self, ctx):
