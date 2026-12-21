@@ -926,7 +926,8 @@ class QuestBaseline:
             '{"action":"inspect_state","section":"inventory","match":"item name or ID",'
             '"reason":"why the fact matters"}. Match is optional and filters by name or ID. '
             "Read inspection_result in the next prompt. Use offset only if it returns next_offset. "
-            "You can inspect twice before taking a gameplay action. Sections: "
+            "Zero matches is an answer. Use facts already shown, such as missing reagents. "
+            "Use each query once before taking a gameplay action. Sections: "
             + ", ".join(self.inspection_sections)
             + "."
         )
@@ -1341,6 +1342,8 @@ class QuestBaseline:
 
         inspected: set[SkillRef] = set()
         state_queries: set[StateInspection] = set()
+        inspection_blocked = False
+        self.state_inspection = None
         rejected_inputs: dict[tuple[str, str | int | None], int] = {}
         repeated: list[dict] = []
         feedback = "Choose the first useful action."
@@ -1370,7 +1373,12 @@ class QuestBaseline:
                                 [name for name in names if name.casefold() not in exhausted],
                             )
                 self.response_schema = _planner_response_schema(
-                    self.stalled_skills | ({"inspect_state"} if len(state_queries) >= 2 else set()),
+                    self.stalled_skills
+                    | (
+                        {"inspect_state"}
+                        if inspection_blocked or len(state_queries) >= 2
+                        else set()
+                    ),
                     observed_inputs,
                     specs=self.skill_specs,
                     inspection_sections=self.inspection_sections,
@@ -1381,7 +1389,6 @@ class QuestBaseline:
                 except TimeoutError as exc:
                     raise RuntimeError(f"planner did not reply: {self.wakeups.trace[-4:]}") from exc
                 self._audit("planner", model=reply.model, usage=reply.usage, response=reply.content)
-                self.state_inspection = None
                 try:
                     plan = decision(reply.content)
                 except ValueError as exc:
@@ -1391,12 +1398,13 @@ class QuestBaseline:
                 if plan.kind == "inspect_state":
                     query = plan.inspection
                     assert query is not None
-                    if query.section not in self.inspection_sections:
-                        feedback = "Unknown inspect_state section. Use one of the listed sections."
-                    elif query in state_queries or len(state_queries) >= 2:
+                    if inspection_blocked or query in state_queries or len(state_queries) >= 2:
+                        inspection_blocked = True
                         feedback = (
-                            "Repeated or exhausted state inspection. Choose a gameplay skill."
+                            "Use the inspection result already shown. Choose a gameplay skill."
                         )
+                    elif query.section not in self.inspection_sections:
+                        feedback = "Unknown inspect_state section. Use one of the listed sections."
                     else:
                         state_queries.add(query)
                         self.state_inspection = query
@@ -1499,6 +1507,8 @@ class QuestBaseline:
                     self._audit("invalid_action", reason=feedback, response=reply.content)
                     continue
                 state_queries.clear()
+                inspection_blocked = False
+                self.state_inspection = None
                 previous_snapshot = snapshot
                 step_id = f"{snapshot['journal_id'][:8]}-{index}-{action}"
                 current = self.store.load()

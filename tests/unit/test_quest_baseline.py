@@ -220,9 +220,8 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
         read = {"name": "read", "revision": revision}
         replies = iter(
             (
-                {"action": "inspect_state", "section": "inventory", "match": "Hidden Relic"},
-                {"action": "inspect_state", "section": "inventory", "match": "hidden relic"},
                 {"action": "inspect_state", "section": "inventory", "match": "no such item"},
+                {"action": "inspect_state", "section": "inventory", "match": "NO SUCH ITEM"},
                 {"action": "inspect_state", "section": "character"},
                 {"action": "describe_skill", "skill": read},
                 {"action": "describe_skill", "skill": "read"},
@@ -236,10 +235,17 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
             )
         )
         contexts = []
+        can_inspect = []
 
         class Backend:
             async def complete(self, messages, **_options):
                 contexts.append(json.loads(messages[1]["content"]))
+                can_inspect.append(
+                    any(
+                        option["properties"]["action"]["const"] == "inspect_state"
+                        for option in baseline.response_schema["anyOf"]
+                    )
+                )
                 return ModelReply(json.dumps(next(replies)), model="test")
 
         def count_tokens(messages):
@@ -253,17 +259,16 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
         assert quest_reads == [790, 790, 790]
         assert all(context["goal"] == "Read a quest" for context in contexts)
         assert contexts[0]["task_observations"]["goal_hint"] == "Ask a guide"
-        first, relic, duplicate, no_match, exhausted, *remaining = contexts
+        first, no_match, duplicate, exhausted, *remaining = contexts
         assert "Hidden Relic" not in json.dumps(first)
-        assert relic["inspection_result"]["rows"] == [
-            {"name": "Hidden Relic", "entry": 500, "count": 2}
-        ]
-        assert "inspection_result" not in duplicate
-        assert "Repeated or exhausted" in duplicate["wakeup"]["causes"][0]["reason"]
         assert no_match["inspection_result"]["matches"] == 0
         assert no_match["inspection_result"]["rows"] == []
-        assert "Repeated or exhausted" in exhausted["wakeup"]["causes"][0]["reason"]
-        assert all("inspection_result" not in context for context in remaining)
+        assert duplicate["inspection_result"] == no_match["inspection_result"]
+        assert exhausted["inspection_result"] == no_match["inspection_result"]
+        assert "Choose a gameplay skill" in exhausted["wakeup"]["causes"][0]["reason"]
+        assert can_inspect[:4] == [True, True, False, False]
+        assert "inspection_result" not in contexts[-1]
+        assert can_inspect[-1]
         assert baseline.report()["invalid_actions"] == 7
         contexts = [exhausted, *remaining]
         cards = {card["name"]: card for card in contexts[0]["available_skills"]}
@@ -288,7 +293,7 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
         assert baseline.library.metrics(SkillRef("read", revision)).successes == 3
         assert contexts[-1]["task_observations"]["temporarily_stalled_skills"] == ["read"]
         audit = [json.loads(line) for line in baseline.audit_path.read_text().splitlines()]
-        assert sum(row["kind"] == "state_inspection" for row in audit) == 2
+        assert sum(row["kind"] == "state_inspection" for row in audit) == 1
         assert sum(row["kind"] == "skill_described" for row in audit) == 1
         assert sum(row["kind"] == "skill_description_repeated" for row in audit) == 2
         assert sum(row["kind"] == "skill_stalled" for row in audit) == 1
