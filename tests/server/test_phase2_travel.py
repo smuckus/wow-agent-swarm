@@ -266,12 +266,13 @@ def test_t3_taxi_round_trip(
             "Discover and fly the route between Stormwind and Sentinel Hill in both directions.",
             verify,
             goal_hint=(
-                "Open the map at each flight master to discover their node. From Innkeeper "
-                "Allison, look east and uphill for Dungar Longdrink. Sentinel Hill is in "
-                "Westfall, southwest of Elwynn Forest. Reach an undiscovered destination "
+                "At each flight master, open the flight map by selecting the NPC. Dungar "
+                "Longdrink is nearly due east (E) of Innkeeper Allison, on an upper platform. "
+                "A Stormwind City Guard can give Gryphon Master directions. Sentinel Hill is "
+                "in Westfall, southwest of Elwynn Forest. Reach an undiscovered destination "
                 "overland if it is missing from the flight map."
             ),
-            scenario_skills=("open_flight_map", "fly", "follow_road"),
+            scenario_skills=("open_flight_map", "fly", "follow_road", "gossip"),
             observe_step=observe,
             completion_check=complete,
             max_decisions=192,
