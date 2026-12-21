@@ -15,6 +15,7 @@ def test_phase2_catalog_matches_frozen_manifest():
         (name, int(seconds), int(deaths)) for name, seconds, deaths in rows
     ]
     assert sum(row.time_budget for row in SCENARIOS) == SUITE_TIME_BUDGET
+    assert all(row.scripted_test and row.planner_test for row in SCENARIOS)
 
 
 def test_phase2_score_does_not_accept_skipped_incomplete_or_stale_preflight():

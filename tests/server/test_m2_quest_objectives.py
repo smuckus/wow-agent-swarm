@@ -353,9 +353,8 @@ def test_use_quest_item_near_live_enemy(
     world(scenario, timeout=480 if scored else 180.0)
 
 
-def test_use_targeted_quest_item_on_live_creature(
-    world, settings, query, eventually, db, saveall, *, scored=False
-):
+@pytest.fixture
+def taming_start(settings, query, eventually, db):
     navigator = Navigator(settings.navigation_url or "http://127.0.0.1:8090")
     giver = query(
         "mangos",
@@ -382,7 +381,7 @@ def test_use_targeted_quest_item_on_live_creature(
     )
     assert giver_floor is not None and hunting_ground is not None
 
-    def prepare(name):
+    def prepare(name, *, scored=False):
         seed_character(
             name,
             eventually=eventually,
@@ -393,9 +392,19 @@ def test_use_targeted_quest_item_on_live_creature(
             ordinary_resources=scored,
         )
 
+    return prepare, giver_floor, hunting_ground
+
+
+def test_use_targeted_quest_item_on_live_creature(
+    world, query, eventually, saveall, taming_start, *, scored=False
+):
+    prepare, giver_floor, hunting_ground = taming_start
+
     async def scenario(new_client):
         race, class_ = "tauren", "hunter"
-        client = await new_client(race=race, class_=class_, before_login=prepare)
+        client = await new_client(
+            race=race, class_=class_, before_login=lambda name: prepare(name, scored=scored)
+        )
         player = PlayerAPI(client)
         yaw = await visible_unit(player, entry=3065, radius=20)
         quest = await accept_quest_by_title(player, int(yaw["guid"], 16), "Taming the Beast")

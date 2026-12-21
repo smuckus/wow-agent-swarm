@@ -39,9 +39,8 @@ async def cast_when_ready(player, spell, target=None):
             await asyncio.sleep(0.25)
 
 
-def test_own_buff_and_hostile_debuffs_are_observed_at_game_speed(
-    world, settings, query, eventually, saveall, *, scored=False
-):
+@pytest.fixture
+def trapper_approach(settings, query, eventually):
     # Start outside aggro range, including during the viewer attach countdown.
     # Neither the packet interface nor the reaction receives this database row.
     spawn = query(
@@ -54,7 +53,7 @@ def test_own_buff_and_hostile_debuffs_are_observed_at_game_speed(
     floor = navigator.nearest(0, (spawn["x"] + 55, spawn["y"], spawn["z"]), search=(6, 15, 6))
     assert floor is not None
 
-    def prepare(name):
+    def prepare(name, *, scored=False):
         eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
         resources = "" if scored else "health = 65535, power1 = 65535, "
         query(
@@ -65,6 +64,12 @@ def test_own_buff_and_hostile_debuffs_are_observed_at_game_speed(
             name,
         )
 
+    return prepare
+
+
+def test_own_buff_and_hostile_debuffs_are_observed_at_game_speed(
+    world, trapper_approach, eventually, saveall, *, scored=False
+):
     async def saved_aura(client, spell, present):
         await asyncio.to_thread(
             eventually,
@@ -77,7 +82,11 @@ def test_own_buff_and_hostile_debuffs_are_observed_at_game_speed(
         )
 
     async def scenario(new_client):
-        client = await new_client(race="gnome", class_="mage", before_login=prepare)
+        client = await new_client(
+            race="gnome",
+            class_="mage",
+            before_login=lambda name: trapper_approach(name, scored=scored),
+        )
         player = PlayerAPI(client)
         self_guid = player.snapshot()["character"]["guid"]
 

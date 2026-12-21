@@ -30,6 +30,9 @@ SCENARIO_SKILLS = {
         "Read a manual entry by the ID returned from search_manual.", entry=TARGET
     ),
     "cancel_aura": _spec("Remove a cancelable aura from yourself.", spell=ID),
+    "release": _spec("Release your spirit after death."),
+    "return_to_corpse": _spec("Move as a ghost to the observed corpse marker."),
+    "reclaim": _spec("Reclaim your corpse when you are nearby and the delay has passed."),
     "say": _spec("Speak locally so nearby characters can hear you.", message=TARGET),
     "join_party": _spec("Accept the currently observed party invitation."),
     "gossip": _spec(
@@ -46,6 +49,24 @@ SCENARIO_SKILLS = {
     "fly": _spec("Take a flight from the open flight map to an observed node.", node=ID),
     "board": _spec("Board the visible transport by its name or GUID.", target=TARGET),
     "disembark": _spec("Leave the transport currently being ridden."),
+    "observe_transports": _spec("Observe nearby ships, zeppelins, trams and platforms."),
+    "enter_portal": _spec("Walk into a nearby observed portal trigger.", trigger=ID),
+    "open_mail": _spec("Open the inbox at a visible mailbox.", target=TARGET),
+    "send_letter": _spec(
+        "Send a text-only letter from the open mailbox.",
+        recipient=TARGET,
+        subject=TARGET,
+        body=TARGET,
+    ),
+    "read_letter": _spec("Read a letter by its observed inbox ID.", mail=ID),
+    "delete_letter": _spec("Delete a read letter from the inbox.", mail=ID),
+    "collect_attachment": _spec("Collect the item attachment of an observed letter.", mail=ID),
+    "find_auction": _spec(
+        "Search for an item by name at a visible auctioneer.", target=TARGET, name=TARGET
+    ),
+    "bid": _spec(
+        "Bid or buy out an observed auction at the specified price.", auction=ID, price=ID
+    ),
 }
 
 SCENARIO_ACTIONS = (
@@ -60,6 +81,8 @@ SCENARIO_ACTIONS = (
     "learn_talent",
     "bind_home",
     "cancel_aura",
+    "release_spirit",
+    "reclaim_corpse",
     "say",
     "accept_invite",
     "select_gossip",
@@ -69,16 +92,32 @@ SCENARIO_ACTIONS = (
     "fly_to",
     "board_transport",
     "leave_transport",
+    "transports",
+    "enter_portal",
+    "mailbox",
+    "send_mail",
+    "read_mail",
+    "delete_mail",
+    "take_mail_item",
+    "open_auction",
+    "list_auctions",
+    "bid_auction",
 )
 
 
 class ScenarioSkills(ProfessionSkills):
-    def __init__(self, sightings, player, skills):
+    def __init__(self, sightings, player, skills, counterpart):
         super().__init__(sightings)
         self.player = player
         self.skills = frozenset(skills)
         self.manual_result = None
         self.flight = None
+        self.counterpart = counterpart
+        self.mailbox = None
+        self.inbox = []
+        self.letter = None
+        self.auctioneer = None
+        self.auctions = []
 
     async def _near(self, ctx, flag=None):
         unit = visible(ctx.snapshot(radius=RADIUS), ctx.inputs["target"])
@@ -155,6 +194,25 @@ class ScenarioSkills(ProfessionSkills):
     async def cancel_aura(self, ctx):
         return action_result(await ctx.action("cancel_aura", ctx.inputs["spell"]), "removed")
 
+    async def release(self, ctx):
+        return action_result(await ctx.action("release_spirit"), "sent")
+
+    async def return_to_corpse(self, ctx):
+        corpse = ctx.snapshot()["corpse"]
+        if not corpse or not all(axis in corpse for axis in ("x", "y", "z")):
+            return SkillResult("needs_replan", "no corpse position is observed")
+        return action_result(
+            await ctx.action("move_to", corpse["x"], corpse["y"], corpse["z"]), "arrived"
+        )
+
+    async def reclaim(self, ctx):
+        result = await ctx.action("reclaim_corpse")
+        if result["result"] == "delayed":
+            return SkillResult(
+                "needs_replan", f"corpse reclaim is available in {result['retry_after']} seconds"
+            )
+        return action_result(result, "resurrected")
+
     async def say(self, ctx):
         await ctx.action("say", ctx.inputs["message"])
         return SkillResult("done", "spoke locally")
@@ -196,15 +254,108 @@ class ScenarioSkills(ProfessionSkills):
 
     async def board(self, ctx):
         target = ctx.inputs["target"].casefold()
-        transports = ctx.snapshot()["transports"]
+        transports = await ctx.action("transports")
         for row in transports:
-            if target in {str(row.get("name", "")).casefold(), str(row["guid"]).casefold()}:
-                guid = int(row["guid"], 16) if isinstance(row["guid"], str) else row["guid"]
-                return action_result(await ctx.action("board_transport", guid), "boarded")
+            if target in {row["name"].casefold(), row["transport"].casefold()}:
+                return action_result(
+                    await ctx.action("board_transport", int(row["transport"], 16)), "boarded"
+                )
         return SkillResult("needs_replan", "transport is not observed")
 
     async def disembark(self, ctx):
-        return action_result(await ctx.action("leave_transport"), "disembarked")
+        return action_result(await ctx.action("leave_transport"), "left")
+
+    async def observe_transports(self, ctx):
+        rows = await ctx.action("transports")
+        return SkillResult("done", f"observed {len(rows)} nearby transports")
+
+    async def enter_portal(self, ctx):
+        trigger = next(
+            (
+                row
+                for row in self.player.nearby_portals()
+                if row["trigger"] == ctx.inputs["trigger"]
+            ),
+            None,
+        )
+        if trigger is None:
+            return SkillResult("needs_replan", "portal trigger is not nearby")
+        if not trigger["inside"]:
+            pos = trigger["position"]
+            moved = await ctx.action("move_to", pos["x"], pos["y"], pos["z"])
+            character = ctx.snapshot().get("character") or {}
+            if character.get("map_id") not in (None, trigger["map_id"]):
+                return SkillResult("done", "walked through portal")
+            if moved["result"] != "arrived":
+                return action_result(moved, "arrived")
+        result = await ctx.action("enter_portal", trigger["trigger"])
+        return action_result(result, "traversed")
+
+    async def open_mail(self, ctx):
+        guid, move = await self._near(ctx)
+        if move.status != "done":
+            return move
+        result = await ctx.action("mailbox", guid)
+        if result["result"] == "opened":
+            self.mailbox = guid
+            self.inbox = result["mails"]
+        return action_result(result, "opened")
+
+    async def send_letter(self, ctx):
+        if self.mailbox is None:
+            return SkillResult("needs_replan", "open a nearby mailbox first")
+        recipient = ctx.inputs["recipient"]
+        if self.counterpart is None or recipient.casefold() != self.counterpart[0].casefold():
+            return SkillResult("needs_replan", "recipient is outside this exchange")
+        result = await ctx.action(
+            "send_mail",
+            self.mailbox,
+            recipient,
+            ctx.inputs["subject"],
+            ctx.inputs["body"],
+        )
+        return action_result(result, "sent")
+
+    async def read_letter(self, ctx):
+        result = await ctx.action("read_mail", ctx.inputs["mail"])
+        if result["result"] == "read":
+            self.letter = result
+        return action_result(result, "read")
+
+    async def delete_letter(self, ctx):
+        result = await ctx.action("delete_mail", ctx.inputs["mail"])
+        if result["result"] == "done":
+            self.inbox = [row for row in self.inbox if row["id"] != ctx.inputs["mail"]]
+        return action_result(result, "done")
+
+    async def collect_attachment(self, ctx):
+        return action_result(await ctx.action("take_mail_item", ctx.inputs["mail"]), "done")
+
+    async def find_auction(self, ctx):
+        guid, move = await self._near(ctx, "is_auctioneer")
+        if move.status != "done":
+            return move
+        opened = await ctx.action("open_auction", guid)
+        if opened["result"] != "opened":
+            return action_result(opened, "opened")
+        result = await ctx.action("list_auctions", guid, ctx.inputs["name"])
+        if result["result"] == "found":
+            self.auctioneer = guid
+            self.auctions = result["auctions"]
+        return action_result(result, "found")
+
+    async def bid(self, ctx):
+        auction = next(
+            (row for row in self.auctions if row["auction_id"] == ctx.inputs["auction"]), None
+        )
+        if not auction or not self.counterpart or auction["owner"] != self.counterpart[1]:
+            return SkillResult("needs_replan", "auction is outside this exchange")
+        result = await ctx.action(
+            "bid_auction", self.auctioneer, auction["auction_id"], ctx.inputs["price"]
+        )
+        if result["result"] in {"bid_placed", "bought_out"}:
+            return SkillResult("done", result["result"])
+        return action_result(result, "bid_placed")
 
     def benchmark_observations(self, snapshot):
         facts = {}
@@ -236,6 +387,8 @@ class ScenarioSkills(ProfessionSkills):
             facts["home"] = snapshot["home"]
         if "cancel_aura" in self.skills:
             facts["current_auras"] = snapshot["character"].get("auras", [])
+        if "release" in self.skills:
+            facts["corpse"] = snapshot["corpse"]
         if "join_party" in self.skills:
             facts["party"] = snapshot["party"]
             facts["local_chat"] = self.player.events(("chat",))[-5:]
@@ -250,6 +403,17 @@ class ScenarioSkills(ProfessionSkills):
         if "board" in self.skills:
             facts["observed_transports"] = snapshot["transports"][:6]
             facts["transport_ride"] = snapshot["transport"]
+        if "enter_portal" in self.skills:
+            facts["nearby_portals"] = self.player.nearby_portals()[:8]
+        if "open_mail" in self.skills:
+            facts["mail_inbox"] = self.inbox[:8]
+            facts["read_letter"] = self.letter
+        if "find_auction" in self.skills:
+            facts["auctions"] = [
+                row
+                for row in self.auctions
+                if self.counterpart and row["owner"] == self.counterpart[1]
+            ][:8]
         if self.manual_result:
             facts["manual_result"] = self.manual_result
         return facts

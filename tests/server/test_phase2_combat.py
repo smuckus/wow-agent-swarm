@@ -1,0 +1,312 @@
+"""Real-planner combat and targeted quest benchmarks."""
+
+import asyncio
+import json
+import os
+import time
+from functools import partial
+from pathlib import Path
+
+import pytest
+from test_m2_auras import ESCAPE_ARTIST, FROST_ARMOR, NET
+from test_m2_auras import trapper_approach as trapper_approach
+from test_m2_combat_recovery import HEALING_POTION_SPELL, QUEST_FOOD_SPELL
+from test_m2_combat_recovery import combat_recovery_setup as combat_recovery_setup
+from test_m2_live_events import (
+    test_scheduler_defends_and_resumes_travel_while_planner_is_pending as reaction_comparator,
+)
+from test_m2_quest_objectives import inventory_count, saved_quest
+from test_m2_quest_objectives import taming_start as taming_start
+from test_phase2_planner import run_planner_fixture
+from test_phase2_preflight import normal_speed
+from test_phase2_services import planner_world
+from test_phase2_travel import rested
+
+from wowswarm.evaluation.support import write_report
+from wowswarm.inference import InferenceSettings, OpenAICompatibleBackend
+from wowswarm.player import PlayerAPI
+
+pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
+
+RECOVERY = ("release", "return_to_corpse", "reclaim")
+CRATE_GOAL = (
+    "Go to the nearest crate named Milly's Harvest visible from your starting "
+    "position and stop beside it."
+)
+
+
+@pytest.fixture(autouse=True)
+def scoring():
+    if os.environ.get("WOWSWARM_PHASE2_SCORE") != "1":
+        pytest.skip("run via the Phase 2 benchmark")
+
+
+def test_c1_combat_and_interrupted_travel(
+    world,
+    settings,
+    tmp_path,
+    query,
+    eventually,
+    saveall,
+    combat_recovery_setup,
+):
+    report_path = Path(os.environ["WOWSWARM_BENCHMARK_REPORT"])
+
+    async def scenario(new_client):
+        client = await new_client(class_="warrior", before_login=combat_recovery_setup["prepare"])
+        player = PlayerAPI(client)
+        own = f"0x{client.guid:016X}"
+        recovered = {}
+        successful_uses = {}
+        initial = player.snapshot()["character"]
+
+        async def observe(step):
+            before, after = step["before"], step["after"]
+            action = step["action"]
+            if action == "retreat" and before["in_combat"] and not after["in_combat"]:
+                recovered["retreat"] = step
+            if action == "rest" and not before["in_combat"] and after["health"] > before["health"]:
+                recovered["rest"] = step
+            if action in {"use", "rest"}:
+                event = next(
+                    (
+                        row
+                        for row in reversed(player.events(("item_use_result",)))
+                        if row["spell"] not in successful_uses
+                    ),
+                    None,
+                )
+                if event is not None:
+                    successful_uses[event["spell"]] = before
+
+        def complete():
+            uses = player.events(("item_use_result",))
+            if (
+                {"retreat", "rest"} <= recovered.keys()
+                and {row["spell"] for row in uses} >= {HEALING_POTION_SPELL, QUEST_FOOD_SPELL}
+                and player.events(("xp_gained",))
+                and player.events(("loot_opened",))
+            ):
+                return "defeated and looted an enemy, disengaged and recovered"
+
+        async def verify(client):
+            [potion] = [
+                row
+                for row in player.events(("item_use_result",))
+                if row["spell"] == HEALING_POTION_SPELL
+            ]
+            [food] = [
+                row
+                for row in player.events(("item_use_result",))
+                if row["spell"] == QUEST_FOOD_SPELL
+            ]
+            assert potion["sequence"] < food["sequence"]
+            for item in (potion, food):
+                assert all(row["guid"] != item["item"] for row in player.snapshot()["inventory"])
+            assert successful_uses[HEALING_POTION_SPELL]["in_combat"]
+            assert not successful_uses[QUEST_FOOD_SPELL]["in_combat"]
+            assert any(
+                row.get("target") == own and row["sequence"] < potion["sequence"]
+                for row in player.events(("melee", "attack_started"))
+            )
+            awards = player.events(("xp_gained",))
+            assert awards and player.events(("loot_opened",))
+            assert recovered["retreat"] and recovered["rest"]
+            [saved] = await asyncio.to_thread(
+                eventually,
+                "characters",
+                "SELECT health, xp FROM characters WHERE guid=%s",
+                client.guid,
+                before=saveall,
+                check=lambda rows: (
+                    len(rows) == 1
+                    and rows[0]["health"] > initial["health"]
+                    and rows[0]["xp"] > initial["xp"]
+                ),
+            )
+            await asyncio.to_thread(
+                eventually,
+                "characters",
+                "SELECT item_guid FROM character_inventory WHERE guid=%s AND item_guid IN (%s,%s)",
+                client.guid,
+                int(potion["item"], 16) & 0xFFFFFFFF,
+                int(food["item"], 16) & 0xFFFFFFFF,
+                before=saveall,
+                check=lambda rows: not rows,
+            )
+            return {"recovered": recovered, "saved": saved}
+
+        await run_planner_fixture(
+            client,
+            settings,
+            tmp_path / "agent",
+            "Defeat and loot a single hostile, disengage from a later unsafe pull, and recover. "
+            "Use the supplied potion in combat and food while resting.",
+            verify,
+            scenario_skills=RECOVERY,
+            observe_step=observe,
+            completion_check=complete,
+        )
+
+    first_error = None
+    try:
+        planner_world(world, scenario)
+    except (Exception, pytest.fail.Exception) as error:
+        first_error = error
+
+    backend = OpenAICompatibleBackend(InferenceSettings.from_env())
+    model_calls = []
+    started = None
+
+    async def ask(snapshot, goal):
+        visible = [
+            {key: row[key] for key in ("guid", "type", "name", "distance")}
+            for row in snapshot["nearby"]
+            if row.get("name")
+        ][:32]
+        messages = [
+            {
+                "role": "system",
+                "content": "Choose a target from the visible objects. "
+                'Reply with one JSON object containing a "target" string and a "reason".',
+            },
+            {"role": "user", "content": json.dumps({"goal": goal, "nearby": visible})},
+        ]
+        reply = await backend.complete(messages, max_tokens=130)
+        model_calls.append({"model": reply.model, "usage": reply.usage})
+        return json.loads(reply.content)["target"]
+
+    async def select_target(snapshot):
+        nonlocal started
+        started = time.monotonic()
+        return await ask(snapshot, CRATE_GOAL)
+
+    async def pending_call(snapshot):
+        await ask(snapshot, CRATE_GOAL)
+
+    second = reaction_comparator(
+        normal_speed(world, rest_timeout=150),
+        settings,
+        query,
+        eventually,
+        saveall,
+        scored=True,
+        select_target=select_target,
+        pending_call=pending_call,
+    )
+    if first_error is not None:
+        raise first_error
+    assert started is not None and len(model_calls) == 2
+    report = json.loads(report_path.read_text())
+    report["elapsed_seconds"] += round(time.monotonic() - started, 3)
+    report["planner"]["calls"] += len(model_calls)
+    report["server"]["reaction_leg"] = second
+    write_report(report, report_path)
+    assert report["elapsed_seconds"] <= float(os.environ["WOWSWARM_PHASE2_TIME_BUDGET_SECONDS"])
+
+
+def test_c2_armor_and_net(world, settings, tmp_path, trapper_approach, eventually, saveall):
+    async def scenario(new_client):
+        client = await new_client(
+            race="gnome", class_="mage", before_login=partial(trapper_approach, scored=True)
+        )
+        await rested(client)
+        player = PlayerAPI(client)
+        own = f"0x{client.guid:016X}"
+
+        def aura_events(spell):
+            return [
+                row
+                for row in player.events(("aura_applied", "aura_refreshed", "aura_removed"))
+                if row["guid"] == own and row["aura"]["spell"] == spell
+            ]
+
+        def complete():
+            if (
+                len(aura_events(FROST_ARMOR)) >= 4
+                and any(row["kind"] == "aura_removed" for row in aura_events(NET))
+                and any(
+                    row["spell"] == ESCAPE_ARTIST and row["caster"] == own
+                    for row in player.events(("spell_launched",))
+                )
+            ):
+                return "armor maintained and hostile net removed"
+
+        async def verify(client):
+            armor = aura_events(FROST_ARMOR)
+            required = iter(("aura_applied", "aura_refreshed", "aura_removed", "aura_applied"))
+            target = next(required)
+            for row in armor:
+                if row["kind"] == target:
+                    target = next(required, None)
+            assert target is None, armor
+            [applied, removed] = aura_events(NET)
+            escape = next(
+                row
+                for row in player.events(("spell_launched",))
+                if row["spell"] == ESCAPE_ARTIST and row["caster"] == own
+            )
+            assert applied["sequence"] < escape["sequence"] <= removed["sequence"]
+            await asyncio.to_thread(
+                eventually,
+                "characters",
+                "SELECT spell FROM character_aura WHERE guid=%s AND spell IN (%s, %s)",
+                client.guid,
+                FROST_ARMOR,
+                NET,
+                before=saveall,
+                check=lambda rows: rows == [{"spell": FROST_ARMOR}],
+            )
+            return {"armor": armor, "net": [applied, removed], "escape": escape}
+
+        await run_planner_fixture(
+            client,
+            settings,
+            tmp_path / "agent",
+            "Maintain and replace Frost Armor, and respond to a hostile immobilize.",
+            verify,
+            scenario_skills=("cancel_aura",),
+            completion_check=complete,
+        )
+
+    planner_world(world, scenario)
+
+
+def test_q2_taming_the_beast(world, settings, tmp_path, taming_start, query, eventually, saveall):
+    prepare, _, _ = taming_start
+
+    async def scenario(new_client):
+        client = await new_client(
+            race="tauren", class_="hunter", before_login=partial(prepare, scored=True)
+        )
+        await rested(client)
+        player = PlayerAPI(client)
+
+        def complete():
+            if any(row["quest_id"] == 6061 for row in player.events(("quest_rewarded",))):
+                return "Taming the Beast reward confirmed"
+
+        async def verify(client):
+            [cast] = [row for row in player.events(("item_use_result",)) if row["spell"] == 19688]
+            [finished] = [
+                row for row in player.events(("quest_complete",)) if row["quest_id"] == 6061
+            ]
+            assert cast["target"] and cast["sequence"] <= finished["sequence"]
+            assert any(
+                row.get("guid") == cast["target"] and row.get("entry") == 2956 and row.get("alive")
+                for row in player.events(("appeared", "identified"))
+            )
+            assert inventory_count(player, 15914) == 0
+            reward = await saved_quest(query, eventually, saveall, client.guid, 6061)
+            return {"cast": cast, "reward": reward[0]}
+
+        await run_planner_fixture(
+            client,
+            settings,
+            tmp_path / "agent",
+            "Complete and collect the reward for Taming the Beast from Yaw Sharpmane.",
+            verify,
+            completion_check=complete,
+        )
+
+    planner_world(world, scenario)

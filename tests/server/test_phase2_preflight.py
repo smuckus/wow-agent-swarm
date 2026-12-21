@@ -11,6 +11,7 @@ from phase2_travel_fixtures import guard_and_sign, unseeded_taxi_round_trip
 from test_m2_auction import at_auctioneer as at_auctioneer
 from test_m2_auction import test_auction_browse_bid_buyout_cancel_and_mail as auction
 from test_m2_auras import test_own_buff_and_hostile_debuffs_are_observed_at_game_speed as auras
+from test_m2_auras import trapper_approach as trapper_approach
 from test_m2_combat_recovery import combat_recovery_setup as combat_recovery_setup
 from test_m2_combat_recovery import (
     test_pull_retreat_rest_and_item_use_in_and_out_of_combat as combat,
@@ -34,9 +35,11 @@ from test_m2_mail import test_text_mail_is_delivered_read_and_deleted as mail
 from test_m2_parties import test_northshire_rendezvous_baseline as rendezvous
 from test_m2_portals import portal_setup as portal_setup
 from test_m2_portals import test_stockades_portal_requirement_and_round_trip as portals
+from test_m2_quest_objectives import taming_start as taming_start
 from test_m2_quest_objectives import test_use_targeted_quest_item_on_live_creature as taming
 from test_m2_quests import test_sarkoth_single_kill_baseline as sarkoth
 from test_m2_road_travel import test_follow_an_unknown_road_to_a_settlement as road
+from test_m2_road_travel import unknown_road_start as unknown_road_start
 from test_m2_talents import test_warrior_spends_a_talent_point as talent
 from test_m2_talents import warrior_talent_start as warrior_talent_start
 from test_m2_trainer import paladin_trainer_start as paladin_trainer_start

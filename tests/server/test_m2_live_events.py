@@ -104,7 +104,15 @@ def test_party_and_chat_callbacks_deliver_live_while_script_keeps_working(
 
 
 def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
-    world, settings, query, eventually, saveall, *, scored=False
+    world,
+    settings,
+    query,
+    eventually,
+    saveall,
+    *,
+    scored=False,
+    select_target=None,
+    pending_call=None,
 ):
     navigator = Navigator(settings.navigation_url or "http://127.0.0.1:8090")
     start = navigator.nearest(0, (-9079.0, -201.0, 72.0), search=(8.0, 10.0, 8.0))
@@ -138,6 +146,7 @@ def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
         return math.hypot(a["x"] - b["x"], a["y"] - b["y"])
 
     async def scenario(new_client):
+        nonlocal destination, goal
         client = await new_client(class_="mage", before_login=prepare)
         player = PlayerAPI(client)
         initial = player.snapshot()["character"]
@@ -161,6 +170,18 @@ def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
 
             assert await client.wait_until(visible_crate)
             assert int(visible_crate()["guid"], 16) & 0xFFFFFF == 30667
+            if select_target is not None:
+                snapshot = player.snapshot(radius=130)
+                requested = await select_target(snapshot)
+                target = visible_crate()
+                assert requested.casefold() in {
+                    target["name"].casefold(),
+                    target["guid"].casefold(),
+                }
+                pos = target["position"]
+                destination = await navigator.anearest(0, tuple(pos[axis] for axis in "xyz"))
+                assert destination is not None
+                goal = dict(zip("xyz", destination, strict=True))
             peer = await new_client(class_="mage", before_login=prepare)
         fireball = 133  # Rank 1 is supplied to the starting mage by the server.
 
@@ -202,6 +223,8 @@ def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
 
         async def planner_call():
             planner_started.set()
+            if pending_call is not None:
+                await pending_call(player.snapshot())
             await planner_reply.wait()
 
         async def travel(context: SkillContext) -> SkillResult:
@@ -298,6 +321,9 @@ def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
                 )
             assert result.status == "done", (result, scheduler.trace)
             assert not planner.done()
+            if pending_call is not None:
+                planner_reply.set()
+                await asyncio.wait_for(planner, timeout=35)
         finally:
             planner.cancel()
             await asyncio.gather(planner, return_exceptions=True)
@@ -377,8 +403,11 @@ def test_scheduler_defends_and_resumes_travel_while_planner_is_pending(
             assert saved[0]["map"] == crate["map"]
             assert distance(saved[0], crate) <= 5 and abs(saved[0]["z"] - crate["z"]) <= 3
         assert not player.events(("unparsed", "client_error"))
+        return {"arrival": saved[0], "interruptions": starts - 1, "peer_resume": peer is not None}
 
-    world(scenario, timeout=120.0)
+    result = world(scenario, timeout=120.0)
+    if pending_call is not None:
+        return result
 
 
 def test_range_condition_fires_when_an_already_visible_player_walks_closer(world):

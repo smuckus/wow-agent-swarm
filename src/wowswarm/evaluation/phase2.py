@@ -36,6 +36,18 @@ def service(test: str) -> str:
     return f"tests/server/test_phase2_services.py::{test}"
 
 
+def travel(test: str) -> str:
+    return f"tests/server/test_phase2_travel.py::{test}"
+
+
+def exchange(test: str) -> str:
+    return f"tests/server/test_phase2_exchange.py::{test}"
+
+
+def combat(test: str) -> str:
+    return f"tests/server/test_phase2_combat.py::{test}"
+
+
 SCENARIOS = (
     Scenario(
         "Q1",
@@ -44,16 +56,16 @@ SCENARIOS = (
         preflight("Q1"),
         "tests/server/test_m3_quest_baseline.py::test_sarkoth_quest_chain_with_real_model_and_restart",
     ),
-    Scenario("C1", 420, 1, preflight("C1")),
-    Scenario("C2", 300, 0, preflight("C2")),
-    Scenario("Q2", 480, 0, preflight("Q2")),
-    Scenario("T1", 1200, 1, preflight("T1")),
-    Scenario("T2", 600, 0, preflight("T2")),
-    Scenario("T3", 1800, 0, preflight("T3")),
-    Scenario("T4", 900, 0, preflight("T4")),
-    Scenario("T5", 1100, 0, preflight("T5")),
-    Scenario("T6", 900, 0, preflight("T6")),
-    Scenario("T7", 420, 0, preflight("T7")),
+    Scenario("C1", 420, 1, preflight("C1"), combat("test_c1_combat_and_interrupted_travel")),
+    Scenario("C2", 300, 0, preflight("C2"), combat("test_c2_armor_and_net")),
+    Scenario("Q2", 480, 0, preflight("Q2"), combat("test_q2_taming_the_beast")),
+    Scenario("T1", 1200, 1, preflight("T1"), travel("test_t1_unknown_road")),
+    Scenario("T2", 600, 0, preflight("T2"), travel("test_t2_guard_and_sign")),
+    Scenario("T3", 1800, 0, preflight("T3"), travel("test_t3_taxi_round_trip")),
+    Scenario("T4", 900, 0, preflight("T4"), travel("test_schedule_transport[T4]")),
+    Scenario("T5", 1100, 0, preflight("T5"), travel("test_schedule_transport[T5]")),
+    Scenario("T6", 900, 0, preflight("T6"), travel("test_schedule_transport[T6]")),
+    Scenario("T7", 420, 0, preflight("T7"), travel("test_t7_stockades_round_trip")),
     Scenario("T8", 300, 0, preflight("T8"), service("test_t8_hearthstone")),
     Scenario("S1", 240, 0, preflight("S1"), service("test_s1_vendor_cycle")),
     Scenario("S2", 180, 0, preflight("S2"), service("test_s2_equipment_round_trip")),
@@ -66,8 +78,8 @@ SCENARIOS = (
     ),
     Scenario("S4", 240, 0, preflight("S4"), service("test_s4_paladin_training")),
     Scenario("S5", 180, 0, preflight("S5"), service("test_s5_spend_talent_point")),
-    Scenario("S6", 300, 0, preflight("S6"), isolated_realm=True),
-    Scenario("S7", 480, 0, preflight("S7"), isolated_realm=True),
+    Scenario("S6", 300, 0, preflight("S6"), exchange("test_s6_text_mail"), isolated_realm=True),
+    Scenario("S7", 480, 0, preflight("S7"), exchange("test_s7_auction"), isolated_realm=True),
     Scenario(
         "S8",
         900,
@@ -76,7 +88,7 @@ SCENARIOS = (
         "test_professions_learn_gather_and_craft_with_server_verified_state",
         "tests/server/test_phase2_planner.py::test_planner_learns_gathers_and_crafts",
     ),
-    Scenario("P1", 360, 0, preflight("P1")),
+    Scenario("P1", 360, 0, preflight("P1"), exchange("test_p1_rendezvous")),
 )
 
 SUITE_TIME_BUDGET = 12_050
@@ -203,7 +215,7 @@ def scoring_blockers(report: dict, current_revision: str, digest: str) -> list[s
     return blockers
 
 
-def _score_row(scenario: Scenario, output: Path) -> dict:
+def _score_row(scenario: Scenario, output: Path, *, isolated_realm: bool = False) -> dict:
     benchmark = output / "benchmark.json"
     env = {
         **os.environ,
@@ -215,10 +227,22 @@ def _score_row(scenario: Scenario, output: Path) -> dict:
         "WOWSWARM_PHASE2_TIME_BUDGET_SECONDS": str(scenario.time_budget),
         "WOWSWARM_PHASE2_DEATH_BUDGET": str(scenario.death_budget),
     }
+    if isolated_realm:
+        env["WOWSWARM_PHASE2_ISOLATED_REALM"] = "1"
     assert scenario.planner_test is not None
     status, reason = _run_test(scenario.planner_test, output, env)
     if status != "passed":
-        return {"id": scenario.id, "status": status, "reason": reason}
+        row = {"id": scenario.id, "status": status, "reason": reason}
+        trial = next((output / "fixtures").glob("*/agent/report.json"), None)
+        if trial is not None:
+            details = json.loads(trial.read_text())
+            row.update(
+                elapsed_seconds=details["elapsed_seconds"],
+                deaths=details["deaths"],
+                planner_calls=details["planner"]["calls"],
+                report=str(trial),
+            )
+        return row
     if not benchmark.exists():
         return {"id": scenario.id, "status": "failed", "reason": "missing server-verified report"}
     details = json.loads(benchmark.read_text())
@@ -232,6 +256,7 @@ def _score_row(scenario: Scenario, output: Path) -> dict:
         "status": "passed" if passed else "failed",
         "elapsed_seconds": elapsed,
         "deaths": deaths,
+        "planner_calls": details["planner"]["calls"],
         "report": str(benchmark),
     }
 
@@ -278,7 +303,7 @@ def run_baseline(output: Path, ids: list[str], *, isolated_realm: bool) -> dict:
             _checkpoint(report, report_path)
             if scenario.planner_test:
                 directory = output / f"{scenario.id}-planner"
-                row["planner"] = _score_row(scenario, directory)
+                row["planner"] = _score_row(scenario, directory, isolated_realm=isolated_realm)
                 row["planner"]["log"] = str(directory / "pytest.log")
             else:
                 row["planner"] = {"status": "blocked", "reason": "missing real-planner adapter"}
@@ -352,7 +377,9 @@ def main() -> int:
         current = {"number": number, "rows": [], "passed": False}
         report["sweeps"].append(current)
         for scenario in SCENARIOS:
-            current["rows"].append(_score_row(scenario, sweep / scenario.id))
+            current["rows"].append(
+                _score_row(scenario, sweep / scenario.id, isolated_realm=args.isolated_realm)
+            )
             _checkpoint(report, report_path)
         current["elapsed_seconds"] = sum(row.get("elapsed_seconds", 0) for row in current["rows"])
         current["deaths"] = sum(row.get("deaths", 0) for row in current["rows"])

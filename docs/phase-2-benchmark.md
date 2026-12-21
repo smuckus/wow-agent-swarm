@@ -8,6 +8,12 @@ requires a new manifest version and a full rerun.
 
 ## Run and score
 
+- For one diagnostic baseline sweep, run
+  `python -m wowswarm.evaluation.phase2 baseline --output PATH`.
+  Repeat `--scenario ID` to limit the run. The runner records scripted and
+  real-planner outcomes independently and continues after failed rows.
+  An unconfirmed realm leaves the mail and auction rows blocked.
+
 - Run the rows in order as independent scenarios with one LLM agent. Start
   each row with a new disposable character and empty agent state. Freeze the
   agent build, prompts, initial skills, model digest and settings, server

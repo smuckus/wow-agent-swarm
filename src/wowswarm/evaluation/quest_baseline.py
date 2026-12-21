@@ -9,7 +9,7 @@ import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
@@ -848,7 +848,9 @@ class QuestBaseline:
         *,
         goal_hint: str | None = None,
         scenario_skills: tuple[str, ...] = (),
+        scenario_counterpart: tuple[str, str] | None = None,
         observe_step: Callable[[dict], Awaitable[None]] | None = None,
+        death_budget: int = 0,
         interrupt_after_accept: bool = False,
         required_rewards: int | None = None,
         telemetry: AgentTelemetry | None = None,
@@ -861,6 +863,7 @@ class QuestBaseline:
         self.goal = goal
         self.goal_hint = goal_hint
         self.observe_step = observe_step
+        self.death_budget = death_budget
         self.required_rewards = required_rewards
         self.completion_check = completion_check
         self.telemetry = telemetry or AgentTelemetry()
@@ -908,7 +911,9 @@ class QuestBaseline:
         self.professions = ProfessionSkills(self.sightings) if profession_skills else None
         self.scenario_skills = None
         if scenario_skills:
-            self.scenario_skills = ScenarioSkills(self.sightings, player, scenario_skills)
+            self.scenario_skills = ScenarioSkills(
+                self.sightings, player, scenario_skills, scenario_counterpart
+            )
             self.skill_specs = {
                 **self.skill_specs,
                 **{name: SCENARIO_SKILLS[name] for name in scenario_skills},
@@ -1390,8 +1395,8 @@ class QuestBaseline:
                     return
                 snapshot = self.player.snapshot(radius=RADIUS)
                 self.tracker.observe(snapshot)
-                if not snapshot["character"]["alive"]:
-                    raise RuntimeError("character died")
+                if self.tracker.data["deaths"] > self.death_budget:
+                    raise RuntimeError("character death budget exceeded")
                 observed_inputs = _observed_skill_inputs(snapshot, self.sightings)
                 if self.professions:
                     observed_inputs.update(self.professions.observed_inputs(snapshot))
@@ -1628,7 +1633,13 @@ class QuestBaseline:
                     **({"reaction": reaction_effect} if reaction_effect else {}),
                 }
                 if self.observe_step is not None:
-                    await self.observe_step(recent)
+                    await self.observe_step(
+                        {
+                            **recent,
+                            "before": previous_snapshot["character"],
+                            "after": snapshot["character"],
+                        }
+                    )
                 if _observations_changed(previous_snapshot, snapshot, action):
                     self.stalled_skills = frozenset()
                     rejected_inputs.clear()
@@ -1690,7 +1701,9 @@ async def run_evaluation(
     *,
     goal_hint: str | None = None,
     scenario_skills: tuple[str, ...] = (),
+    scenario_counterpart: tuple[str, str] | None = None,
     observe_step: Callable[[dict], Awaitable[None]] | None = None,
+    death_budget: int = 0,
     journal_path: str | Path | None = None,
     interrupt_after_accept: bool = False,
     required_rewards: int | None = None,
@@ -1725,7 +1738,9 @@ async def run_evaluation(
             goal,
             goal_hint=goal_hint,
             scenario_skills=scenario_skills,
+            scenario_counterpart=scenario_counterpart,
             observe_step=observe_step,
+            death_budget=death_budget,
             interrupt_after_accept=interrupt_after_accept,
             required_rewards=required_rewards,
             telemetry=telemetry,
@@ -1736,6 +1751,8 @@ async def run_evaluation(
             await baseline.run(max_decisions=max_decisions)
         except BaseException as exc:
             baseline.tracker.fail(exc)
+            with suppress(Exception):
+                _write_json(state / "report.json", baseline.report())
             raise
         report = baseline.report()
         _write_json(state / "report.json", report)
