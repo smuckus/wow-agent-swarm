@@ -30,6 +30,8 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     baseline.professions = None
     baseline.stalled_skills = frozenset()
     baseline.recent = []
+    item_use = {"item_name": "Minor Healing Potion", "entry": 118, "result": "started"}
+    baseline.player = SimpleNamespace(events=lambda _: [item_use])
     baseline._observe_rewards = lambda: None
     baseline.memory_path = tmp_path / "sightings.json"
     snapshot = {
@@ -70,6 +72,7 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     assert context["known_travel_destinations"] == ["Brill"]
     assert context["active_attackers"] == [{"name": "Defias Cutpurse", "guid": "02", "distance": 4}]
     assert context["spellbook"][0][:2] == [20589, "Escape Artist"]
+    assert context["confirmed_item_uses"] == [item_use]
 
 
 def test_loot_retries_a_matching_container_and_reports_failed_coin_collection():

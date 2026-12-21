@@ -645,6 +645,8 @@ class ItemMixin:
                 "item_use_result",
                 **{key: value for key, value in data.items() if key != "result"},
                 result=result,
+                entry=int(obj.entry),
+                item_name=self._item_info.get(obj.entry, {}).get("name") or obj.name,
                 position=self.position.rounded() if self.position else None,
             )
             self._travel_on_item_use(int(obj.entry), int(p.message.spell))

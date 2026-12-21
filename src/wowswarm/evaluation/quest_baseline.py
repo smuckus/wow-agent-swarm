@@ -1311,6 +1311,10 @@ class QuestBaseline:
             {"name": unit.get("name"), "guid": unit["guid"], "distance": unit["distance"]}
             for unit in active_attackers(snapshot)[:6]
         ]
+        confirmed_item_uses = [
+            {key: row[key] for key in ("item_name", "entry", "spell", "result") if key in row}
+            for row in self.player.events(("item_use_result",))[-8:]
+        ]
         for unit in snapshot["nearby"]:
             name = unit.get("name")
             if (
@@ -1338,6 +1342,7 @@ class QuestBaseline:
                 **({"active_attackers": attackers} if attackers else {}),
                 **self.professions.observations(snapshot),
                 **({"goal_hint": self.goal_hint} if self.goal_hint else {}),
+                **({"confirmed_item_uses": confirmed_item_uses} if confirmed_item_uses else {}),
                 **({"described_skill": self.described_skill} if self.described_skill else {}),
                 "visible_creatures": seen[:20],
                 "visible_gameobjects": gameobjects[:12],
@@ -1404,6 +1409,7 @@ class QuestBaseline:
         return {
             **({"active_attackers": attackers} if attackers else {}),
             **({"goal_hint": self.goal_hint} if self.goal_hint else {}),
+            **({"confirmed_item_uses": confirmed_item_uses} if confirmed_item_uses else {}),
             **(
                 self.scenario_skills.benchmark_observations(snapshot)
                 if self.scenario_skills
