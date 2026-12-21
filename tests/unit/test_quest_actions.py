@@ -347,6 +347,30 @@ def test_search_uses_heading_and_skips_off_mesh_or_previously_attempted_points()
     asyncio.run(scenario())
 
 
+def test_directed_search_can_step_around_a_walkable_bend():
+    async def scenario():
+        moves = []
+        character = {"map_id": 1, "position": position(0)}
+
+        async def action(name, x, y, z, **kwargs):
+            if name == "project_walkable":
+                return (0, -25, 0) if abs(x) < 0.01 and y == -25 else None
+            assert name == "move_to" and kwargs == {"max_yards": 150.0}
+            moves.append((x, y, z))
+            character["position"] = {"x": x, "y": y, "z": z}
+            return {"result": "arrived"}
+
+        ctx = SimpleNamespace(
+            inputs={"target": "Innkeeper", "heading": "NE"},
+            snapshot=lambda **_: {"character": character, "nearby": []},
+            action=action,
+        )
+        await QuestSkills({}).search(ctx)
+        assert moves == [(0, -25, 0)]
+
+    asyncio.run(scenario())
+
+
 def test_scout_only_moves_to_projected_ground():
     async def scenario():
         calls = []

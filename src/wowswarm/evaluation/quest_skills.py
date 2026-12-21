@@ -334,6 +334,18 @@ class QuestSkills:
                 ground = await ctx.action(
                     "project_walkable", *candidate, search=EXPLORATION_GROUND_SEARCH
                 )
+                if ground is None and heading is not None and self._search_index == 1:
+                    for turn in (-45, 45):
+                        bearing = math.radians(angle + turn)
+                        around_bend = (
+                            x + 25 * math.cos(bearing), y + 25 * math.sin(bearing), elevation
+                        )
+                        ground = await ctx.action(
+                            "project_walkable", *around_bend, search=EXPLORATION_GROUND_SEARCH
+                        )
+                        if ground is not None:
+                            candidate = around_bend
+                            break
             except NavigationError as exc:
                 self._search_key = None
                 return SkillResult("needs_replan", str(exc))
