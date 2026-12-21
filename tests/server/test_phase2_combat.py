@@ -350,8 +350,9 @@ def test_c2_armor_and_net(
             "the nearby Defias Trapper and use Escape Artist to clear Net while it is active.",
             verify,
             goal_hint=(
-                "Frost Armor is a spell you cast on yourself. The nearby Defias Trapper "
-                "will cast Net when engaged. Cast Escape Artist while Net is active."
+                "Cast Frost Armor on yourself. A recorded aura_refreshed means the refresh "
+                "is complete. The nearby Defias Trapper will cast Net when engaged. "
+                "Cast Escape Artist while Net is active."
             ),
             scenario_skills=("cancel_aura", "engage"),
             completion_check=complete,

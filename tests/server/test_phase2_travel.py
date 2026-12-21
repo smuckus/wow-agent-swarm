@@ -116,6 +116,10 @@ def test_t1_unknown_road(world, settings, tmp_path, unknown_road_start, eventual
             tmp_path / "agent",
             "Follow the road to a settlement and discover its innkeeper.",
             verify,
+            goal_hint=(
+                "Follow about 100 yards at a time while the route is open. The skill stops "
+                "early at a junction or road end. Check the new observations when it stops."
+            ),
             scenario_skills=("follow_road", "release", "return_to_corpse", "reclaim"),
             completion_check=complete,
         )
