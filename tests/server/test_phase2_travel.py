@@ -267,15 +267,16 @@ def test_t3_taxi_round_trip(
             client,
             settings,
             tmp_path / "agent",
-            "Discover and fly the route between Stormwind and Sentinel Hill in both directions.",
+            "Take one taxi flight between Stormwind and Sentinel Hill in each direction. "
+            "Discover both taxi nodes by visiting their flight masters overland first.",
             verify,
             goal_hint=(
-                "At each flight master, open the flight map by selecting the NPC. Dungar "
-                "Longdrink is nearly due east (E) of Innkeeper Allison, on an upper platform. "
-                "A Stormwind City Guard can give Gryphon Master directions. On this character "
-                "the Stormwind map starts with no route to Sentinel Hill. Reach the Sentinel Hill "
-                "flight master overland to unlock the route. The road south out of Stormwind "
-                "leads through Elwynn Forest. Westfall is southwest of Elwynn."
+                "A node in known_flight_nodes is already discovered. Open the flight map at "
+                "Dungar Longdrink, east of Innkeeper Allison on an upper platform, if Stormwind "
+                "is still missing. Once Stormwind is known, reach Thor at Sentinel Hill overland. "
+                "Take the road south through Elwynn and southwest into Westfall. Open Thor's "
+                "flight map to discover Sentinel Hill. Once both nodes are known, use the "
+                "destinations offered by the flight master at each departure."
             ),
             scenario_skills=("open_flight_map", "fly", "follow_road", "gossip"),
             observe_step=observe,
