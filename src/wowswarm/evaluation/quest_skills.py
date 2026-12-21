@@ -329,8 +329,8 @@ class QuestSkills:
             center = EXPLORATION_HEADINGS[heading]
             waypoints = [(35, center), (65, center), (95, center)]
             waypoints.extend((95, center + angle) for angle in (-30, 30))
-        end = min(self._search_index + 3, len(waypoints))
-        while self._search_index < end:
+        probes = 0
+        while self._search_index < len(waypoints) and probes < 3:
             radius, angle = waypoints[self._search_index]
             radians = math.radians(angle)
             elevation = (snapshot["character"].get("position") or {}).get("z", z)
@@ -342,6 +342,7 @@ class QuestSkills:
                 for area, previous in self._search_history
             ):
                 continue
+            probes += 1
             try:
                 ground = await ctx.action(
                     "project_walkable", *candidate, search=EXPLORATION_GROUND_SEARCH
@@ -390,9 +391,11 @@ class QuestSkills:
                 return SkillResult("progress", f"Paused search for {target} at movement limit.")
 
         reached = f"Reached {self._search_reached} of {self._search_attempted} walkable waypoints."
-        if end == len(waypoints):
+        if self._search_index == len(waypoints):
             self._search_key = None
             detail = f" Last obstacle was {self._search_failure}." if self._search_failure else ""
+            if self._search_reached == 0:
+                detail += " Scout from a different position or try a different heading."
             return SkillResult("needs_replan", f"{target} was not seen. {reached}{detail}")
         return SkillResult("progress", f"Searching for {target}. {reached}")
 

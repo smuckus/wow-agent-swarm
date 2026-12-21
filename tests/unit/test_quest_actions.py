@@ -365,8 +365,10 @@ def test_search_uses_heading_and_skips_off_mesh_or_previously_attempted_points()
         assert {round(x) for x, _, _ in requests} == {-35, -65, -82, -95}
         assert all(x != -65 and z == 8 for x, _, z in moves)
 
-        await skill.search(ctx)
-        await skill.search(ctx)
+        cached = await skill.search(ctx)
+        assert cached.status == "needs_replan"
+        assert "different position" in cached.reason
+        assert (await skill.search(ctx)) == cached
         assert len(requests) == 5
         assert len(moves) == 4
 
