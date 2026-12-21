@@ -136,7 +136,7 @@ for every row. Sarkoth and repair have adapters. The other rows still need real-
 adapters that drive the same fixtures with the broader skill interface.
 
 ```sh
-uv run --locked python -m wowswarm.evaluation.phase2 score \
+uv run --locked python -m wowswarm.evaluation.phase2 score --isolated-realm \
   --preflight-report "$run_dir/results/preflight.json" \
   --output "$run_dir/score"
 ```

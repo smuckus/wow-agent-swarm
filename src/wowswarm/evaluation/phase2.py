@@ -12,6 +12,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
+from wowswarm.config import ServerSettings
+
 from .support import write_report
 
 
@@ -79,6 +81,17 @@ def manifest_digest() -> str:
     return hashlib.sha256(MANIFEST.read_bytes()).hexdigest()
 
 
+def realm_endpoint() -> dict:
+    settings = ServerSettings.from_env()
+    return {
+        "host": settings.host,
+        "world_host": settings.world_host,
+        "database_port": settings.db_port,
+        "soap_port": settings.soap_port,
+        "navigation_url": settings.navigation_url,
+    }
+
+
 def _run_test(node: str, directory: Path, env: dict[str, str]) -> tuple[str, str | None]:
     directory.mkdir()
     xml = directory / "pytest.xml"
@@ -126,6 +139,7 @@ def run_preflight(output: Path, *, isolated_realm: bool) -> dict:
         "mode": "preflight",
         "revision": revision(),
         "manifest_sha256": manifest_digest(),
+        "realm": realm_endpoint(),
         "isolated_realm": isolated_realm,
         "complete": False,
         "rows": [],
@@ -231,6 +245,10 @@ def main() -> int:
             parser.error("score requires --preflight-report")
         report = json.loads(args.preflight_report.read_text())
         blockers = scoring_blockers(report, revision(), manifest_digest())
+        if report.get("realm") != realm_endpoint():
+            blockers.append("score must use the same realm endpoints as preflight")
+        if not args.isolated_realm or report.get("isolated_realm") is not True:
+            blockers.append("score requires the isolated evaluation realm from preflight")
         if blockers:
             print("\n".join(blockers), file=sys.stderr)
             return 1

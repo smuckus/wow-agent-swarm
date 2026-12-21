@@ -153,11 +153,12 @@ def test_pull_retreat_rest_and_item_use_in_and_out_of_combat(
                 character = player.snapshot()["character"]
                 assert character is not None and character["alive"]
                 goal = {"x": position.x, "y": position.y, "z": position.z}
-                if distance(character["position"], goal) > 4.0:
+                if distance(character["position"], goal) > (2.0 if scored else 4.0):
                     moved = await player.move_to(position.x, position.y, position.z)
                     assert moved["result"] == "arrived", moved
                 await player.face(guid)
                 await player.target(guid)
+                cursor = client.journal.sequence
                 last_result = await player.attack(guid)
                 if last_result["result"] != "started":
                     await asyncio.sleep(0.2)
@@ -168,6 +169,11 @@ def test_pull_retreat_rest_and_item_use_in_and_out_of_combat(
                     assert current is not None and current["alive"]
                     if current["in_combat"]:
                         return
+                    if scored and any(
+                        event.get("reason") == "notinrange"
+                        for event in player.events(("action_failed",), after=cursor)
+                    ):
+                        break
                     if (target := client.objects.get(guid)) is None or target.fields.get(
                         F.UNIT_HEALTH, 0
                     ) == 0:
