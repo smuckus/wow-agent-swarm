@@ -1,6 +1,9 @@
 """Temporary combat gear for disposable live-server fixture characters."""
 
 import asyncio
+from types import SimpleNamespace
+
+from wowswarm.evaluation.quest_skills import QuestSkills, active_attackers
 
 MAGE_GEAR = (
     (0, 22498),  # Frostfire Circlet
@@ -119,6 +122,9 @@ async def cast_arcane_explosion(player):
 
 async def clear_mobs_with_mage(player, client, *, cycles: int = 20) -> None:
     """Clear nearby attackers with Arcane Explosion for tests that are not about combat."""
+    if 1449 not in client.spells:
+        await defend_with_known_spells(player)
+        return
     for _ in range(cycles):
         character = player.snapshot(radius=20)["character"]
         if not character["in_combat"]:
@@ -129,3 +135,33 @@ async def clear_mobs_with_mage(player, client, *, cycles: int = 20) -> None:
         lambda: not player.snapshot()["character"]["in_combat"],
         timeout=15,
     )
+
+
+async def defend_with_known_spells(player) -> None:
+    """Use the ordinary spellbook for the profession fixture without a mage kit."""
+    skills = QuestSkills({})
+
+    async def act(name, *args, **kwargs):
+        return await getattr(player, name)(*args, **kwargs)
+
+    async with asyncio.timeout(60):
+        while True:
+            snapshot = player.snapshot(radius=75)
+            character = snapshot["character"]
+            assert character["alive"], character
+            if not character["in_combat"]:
+                return
+            attackers = active_attackers(snapshot)
+            if not attackers:
+                await asyncio.sleep(0.2)
+                continue
+            target = min(attackers, key=lambda unit: unit["distance"])
+            result = await skills.fight(
+                SimpleNamespace(
+                    inputs={"target": target["guid"]},
+                    snapshot=player.snapshot,
+                    action=act,
+                )
+            )
+            if result.status == "needs_replan":
+                assert not player.snapshot()["character"]["in_combat"], result
