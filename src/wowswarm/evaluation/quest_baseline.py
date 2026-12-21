@@ -89,7 +89,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "36"
+BUILTIN_SKILL_REVISION = "37"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -229,7 +229,10 @@ SKILL_SPECS = {
     "repair": {
         "description": "Repair equipped items using current funds at a visible named repairer.",
         "input_schema": {
-            "target": {"type": "string", "required": True, "minLength": 1},
+            "target": {
+                "type": "string", "required": True, "minLength": 1,
+                "description": "NPC name from visible_repairers.",
+            },
             "slot": SLOT_REFERENCE,
         },
         "expected_effects": ("selected equipment gains durability at the server's price",),

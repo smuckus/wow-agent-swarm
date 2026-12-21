@@ -94,12 +94,27 @@ def test_planner_repairs_weapon(world, settings, tmp_path, repair_fixture):
 
     async def scenario(new_client):
         client = await setup(new_client)
+        repairer = next(
+            (row["name"] for row in client.nearby(40) if row.get("can_repair") and row.get("name")),
+            None,
+        )
+
+        def complete():
+            if client.journal.query(("items_repaired",)):
+                return "The server confirmed the equipment repair"
+
         await run_planner_fixture(
             client,
             settings,
             tmp_path / "agent",
-            "Repair your broken weapon at a repair vendor.",
+            "Repair your broken main-hand weapon through a repair vendor.",
             verify,
+            goal_hint=(
+                f"{repairer} is a nearby repair vendor. Use the vendor's name as the repair target."
+                if repairer
+                else "Choose a name from visible_repairers as the repair target."
+            ),
+            completion_check=complete,
         )
 
     world(scenario, timeout=360)
