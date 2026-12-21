@@ -178,6 +178,10 @@ function disclosure(label, text, key, open) {
   section.append(node("summary", label), node("pre", printJSON(text), "agent-llm-code"));
   return section;
 }
+function failedPlannerCall(call) {
+  return call.status === "error"
+    || ["needs_replan", "rejected", "failed", "interrupted", "blocked"].includes(call.action_result?.status);
+}
 function renderLlmCall(call) {
   const detail = $("agent-llm-detail");
   const signature = JSON.stringify(call ?? null);
@@ -191,6 +195,7 @@ function renderLlmCall(call) {
     return;
   }
   const content = node("article", undefined, "agent-llm-detail-card");
+  content.classList.toggle("agent-llm-failed", failedPlannerCall(call));
   const output = call.text || "";
   const input = call.input || "";
   const decision = plannerDecision(output);
@@ -257,15 +262,16 @@ function renderLlmFeed() {
     }).join(" · ");
     const outcome = call.action_result;
     const result = outcome ? [outcome.status, outcome.reason].filter(Boolean).join(" · ") : "";
-    return [call.id, call.status, decision?.action, args, call.started_at, result];
+    return [call.id, call.status, decision?.action, args, call.started_at, result, failedPlannerCall(call)];
   });
   const signature = JSON.stringify([llmSelected, llmPaused, rows]);
   if (list.dataset.signature !== signature) {
     list.dataset.signature = signature;
     const focused = list.contains(document.activeElement) ? document.activeElement.dataset.call : null;
-    const entries = rows.map(([id, status, action, args, startedAt, result]) => {
+    const entries = rows.map(([id, status, action, args, startedAt, result, failed]) => {
       const button = node("button", undefined, "agent-llm-call");
       button.type = "button";
+      button.classList.toggle("agent-llm-failed", failed);
       button.dataset.call = id;
       button.setAttribute("aria-pressed", String(id === llmSelected));
       button.append(node("strong", action || (status === "streaming" ? "Generating" : "Model response")));

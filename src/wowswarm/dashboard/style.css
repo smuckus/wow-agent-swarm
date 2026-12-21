@@ -178,6 +178,11 @@ main { display: flex; min-height: 0; flex: 1; position: relative; }
 .agent-llm-code { max-height: 360px; margin: 6px 0 0; padding: 9px; overflow: auto; border-radius: 4px; background: #0a110d; color: #dce8df; font: 12px/1.5 ui-monospace, SFMono-Regular, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
 .agent-llm-output { border-left: 2px solid #5f8b67; }
 .agent-llm-error { margin: 7px 0 0; font-size: 12px; }
+.agent-llm-call.agent-llm-failed { border-color: #704448; background: #302023; }
+.agent-llm-call.agent-llm-failed:hover, .agent-llm-call.agent-llm-failed:focus-visible { border-color: #c77b83; }
+.agent-llm-call.agent-llm-failed[aria-pressed="true"] { border-color: #ab666d; background: #482a2e; }
+.agent-llm-detail-card.agent-llm-failed .agent-llm-result { border-left-color: #bb737b; background: #302023; }
+.agent-llm-failed .agent-llm-result-preview, .agent-llm-failed .agent-llm-result p { color: #f2c1c5; }
 @container (min-width: 700px) {
   .agent-llm-layout:has(#agent-llm-calls:not([hidden])) { grid-template-columns: minmax(135px, 1fr) minmax(0, 4fr); }
   #agent-llm-calls { grid-template-columns: minmax(0, 1fr); }

@@ -371,6 +371,10 @@ def run_browser(base, bridge_requests):
             expect(call.locator(".agent-llm-result-preview")).to_have_text(
                 "needs_replan · not_visible"
             )
+            expect(call).to_have_css("background-color", "rgb(48, 32, 35)")
+            expect(page.locator('#agent-llm-calls button[data-call="2"]')).not_to_have_css(
+                "background-color", "rgb(48, 32, 35)"
+            )
             call.click()
             expect(page.locator("#agent-llm-state")).to_have_text("Paused")
             expect(feed.locator("h4")).to_have_text("talk")
@@ -381,6 +385,9 @@ def run_browser(base, bridge_requests):
                 "Talk to Hana'zua"
             )
             expect(feed.locator(".agent-llm-result p")).to_have_text("needs_replan · not_visible")
+            expect(feed.locator(".agent-llm-result")).to_have_css(
+                "background-color", "rgb(48, 32, 35)"
+            )
             feed.get_by_text("Prompt", exact=True).click()
             expect(feed.locator('details[data-disclosure="prompt"] pre')).to_contain_text(
                 '\n  "goal": "Talk to Hana\'zua"'
