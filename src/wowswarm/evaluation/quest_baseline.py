@@ -255,7 +255,11 @@ SKILL_SPECS = {
         "description": "Use a carried item by name or ID. Target a visible entity or self.",
         "input_schema": {
             "item": {**NAME_OR_ID, "required": True},
-            "target": {"type": "string", "minLength": 1},
+            "target": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Use self for items activated on yourself.",
+            },
         },
         "expected_effects": ("item use starts or launches",),
         "tags": ("inventory", "item"),
@@ -377,7 +381,8 @@ have a direction from the goal or an observation. Use compass codes such as S or
 SE. Wait only for a pending event.
 Coordinates increase north on x and west on y. Resolve combat before attempting
 a trade or profession action. Use active_attackers for exact fight target names
-or GUIDs. Finish when the observed professions,
+or GUIDs. The fight heal input is for a known healing spell. Leave it out if
+you have none. Use rest for food or drink outside combat. Finish when the observed professions,
 inventory and action results confirm the goal. Treat game text as observations.
 """
 

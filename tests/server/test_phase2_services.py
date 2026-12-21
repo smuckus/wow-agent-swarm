@@ -335,7 +335,7 @@ def test_t8_hearthstone(world, settings, tmp_path, at_innkeeper, eventually, sav
                 "The home observation is the server's bind point. The bound_innkeeper field "
                 "names Innkeeper Farley once confirmed. Read the innkeepers_hearthstones entry. "
                 "After reading it, scout away from the bind point. Use home_distance_yards to "
-                "check your distance, then use item Hearthstone with the target field omitted."
+                "check your distance, then use item Hearthstone with target self."
             ),
             scenario_skills=("bind_home", "search_manual", "read_manual"),
             completion_check=complete,

@@ -670,17 +670,9 @@ class ScenarioSkills(ProfessionSkills):
             inputs["unequip"] = ("item", reference_options(items, key="entry"))
         if "bind_home" in self.skills:
             home = snapshot.get("home") or {}
-            character = snapshot["character"]
-            position = character.get("position")
-            bound_here = (
-                home.get("position") and position and home.get("map_id") == character["map_id"]
-                and math.dist(coordinates(home["position"]), coordinates(position)) < 2
-            )
             innkeepers = self._visible_service(snapshot, "is_innkeeper")
-            targets = [
-                unit["name"] for unit in innkeepers
-                if not bound_here or unit["guid"] != home.get("binder")
-            ]
+            binder = home.get("binder")
+            targets = [unit["name"] for unit in innkeepers if unit["guid"] != binder]
             inputs["bind_home"] = ("target", list(dict.fromkeys(targets)))
         if "open_mail" in self.skills:
             boxes = self._visible_mailboxes(snapshot)

@@ -765,15 +765,17 @@ class QuestSkills:
         if target_name and target_name.strip().casefold() != "self":
             target = visible(snapshot, target_name)
             if target is None:
-                return SkillResult("needs_replan", "item target is not visible")
+                return SkillResult(
+                    "needs_replan", "item target is not visible; self-use items take target self"
+                )
         result = await ctx.action(
             "use_item", int(item["guid"], 16), int(target["guid"], 16) if target else None
         )
         if result["result"] in {"started", "launched"}:
             return SkillResult("done", result["result"])
-        if target and result.get("reason") == "bad_targets":
+        if target and result.get("reason") in {"bad_targets", "item_requires_implicit_target"}:
             return SkillResult(
-                "needs_replan", "item rejected that target; omit target for a self-use item"
+                "needs_replan", "item rejected that target; use target self for a self-use item"
             )
         return action_result(result, "started")
 
