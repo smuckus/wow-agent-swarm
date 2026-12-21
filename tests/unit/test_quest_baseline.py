@@ -8,6 +8,7 @@ from wowswarm.client.journal import Journal
 from wowswarm.evaluation.profession_skills import PROFESSION_SKILLS, ProfessionSkills
 from wowswarm.evaluation.quest_baseline import (
     BUILTIN_SKILL_REVISION,
+    SKILL_SPECS,
     AuditedBackend,
     PlannerDecision,
     QuestBaseline,
@@ -80,6 +81,24 @@ def test_decision_uses_skill_refs_and_accepts_legacy_action_shape():
         '"inputs":{"heading":"N","yards":30,"_step":"runtime-only"},"reason":"explore"}'
     )
     assert stripped.inputs == {"heading": "N", "yards": 30}
+
+
+def test_service_schema_lists_real_npcs_and_keeps_goto_names_free_form():
+    schema = _planner_response_schema(
+        observed_inputs={
+            "repair": ("target", ["Dermot Johns"]),
+            "goto": ("target", ["Dermot Johns"]),
+            "open_flight_map": ("target", ["Dungar Longdrink"]),
+        },
+        specs={**SKILL_SPECS, "open_flight_map": SCENARIO_SKILLS["open_flight_map"]},
+    )
+    choices = {
+        choice["properties"]["action"]["const"]: choice["properties"]
+        for choice in schema["anyOf"]
+    }
+    assert choices["repair"]["target"]["enum"] == ["Dermot Johns"]
+    assert choices["open_flight_map"]["target"]["enum"] == ["Dungar Longdrink"]
+    assert "enum" not in choices["goto"]["target"]
 
 
 def test_auction_search_uses_item_text_and_an_observed_counterpart():

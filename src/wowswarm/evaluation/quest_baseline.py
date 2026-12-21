@@ -401,6 +401,12 @@ GAME_ACTIONS = (
 )
 
 
+SERVICE_TARGET_ACTIONS = frozenset({
+    "repair", "open_flight_map", "open_mail", "find_auction", "open_vendor", "open_trainer",
+    "bind_home",
+})
+
+
 def _planner_response_schema(
     stalled_skills: frozenset[str] = frozenset(),
     observed_inputs: Mapping[str, tuple[str, list]] | None = None,
@@ -432,9 +438,11 @@ def _planner_response_schema(
             properties[name] = {key: value for key, value in schema.items() if key != "required"}
             if schema.get("required"):
                 required.append(name)
-        # Leave names free-form so decoding cannot replace an intended target
-        # with a different observed name. Validate the selection before dispatch.
-        if observed_key is not None and properties[observed_key]["type"] != "string":
+        # Service actions select from an observed list, such as the visible repair NPCs.
+        # Free-form travel and interaction names are validated before dispatch.
+        if observed_key is not None and (
+            properties[observed_key]["type"] != "string" or action in SERVICE_TARGET_ACTIONS
+        ):
             properties[observed_key]["enum"] = observed_values
         choices.append(
             {
