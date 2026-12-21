@@ -22,6 +22,7 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline.rewards = {}
     baseline.required_rewards = None
+    baseline.goal = "Clear Net with Escape Artist."
     baseline.goal_hint = None
     baseline.scenario_skills = None
     baseline.sightings = {}
@@ -51,7 +52,10 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
         },
         "quest_log": {790: {"counts": [1], "complete": False}},
         "quests": {790: {"objective_text": "Return to Hana'zua", "objectives": []}},
-        "spellbook": [],
+        "spellbook": [
+            {"id": spell, "name": "Passive", "passive": True, "power_cost": 0}
+            for spell in range(1, 20)
+        ] + [{"id": 20589, "name": "Escape Artist", "power_cost": 0, "ready": True}],
         "travel": {
             "places": [{"name": "Brill", "position": position(50)}, {"name": "Unknown endpoint"}]
         },
@@ -65,6 +69,7 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     assert "targets" not in accepted
     assert context["known_travel_destinations"] == ["Brill"]
     assert context["active_attackers"] == [{"name": "Defias Cutpurse", "guid": "02", "distance": 4}]
+    assert context["spellbook"][0][:2] == [20589, "Escape Artist"]
 
 
 def test_loot_retries_a_matching_container_and_reports_failed_coin_collection():

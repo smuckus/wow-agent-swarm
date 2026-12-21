@@ -1268,6 +1268,16 @@ class QuestBaseline:
     def _supplement(self, snapshot):
         seen, gameobjects, names = [], [], set()
         map_id = snapshot["character"]["map_id"]
+        task_text = f"{self.goal} {self.goal_hint or ''}".casefold()
+        spellbook = sorted(
+            snapshot["spellbook"],
+            key=lambda spell: (
+                not (spell.get("name") and spell["name"].casefold() in task_text),
+                spell.get("passive") is True,
+                not spell.get("ready"),
+                not spell.get("direct_damage"),
+            ),
+        )
         attackers = [
             {"name": unit.get("name"), "guid": unit["guid"], "distance": unit["distance"]}
             for unit in active_attackers(snapshot)[:6]
@@ -1303,9 +1313,7 @@ class QuestBaseline:
                 "visible_creatures": seen[:20],
                 "visible_gameobjects": gameobjects[:12],
                 "known_travel_destinations": _known_destinations(snapshot)[:12],
-                "spellbook": sorted(
-                    snapshot["spellbook"], key=lambda spell: not spell.get("direct_damage")
-                )[:8],
+                "spellbook": spellbook[:8],
                 "recent_actions": self.recent[-5:],
                 "temporarily_stalled_skills": sorted(self.stalled_skills),
             }
@@ -1381,6 +1389,16 @@ class QuestBaseline:
             },
             "reward_confirmations": list(self.rewards.values()),
             "quests_and_directions": current_quests[:4],
+            "spellbook": [
+                [
+                    spell["id"],
+                    spell["name"],
+                    spell["power_cost"],
+                    spell.get("ready"),
+                    spell.get("max_range_yards"),
+                ]
+                for spell in spellbook[:14]
+            ],
             "current_dialog": display_dialog,
             "dialog_quest_choices": [
                 {**offer, "accepted": offer.get("quest_id") in quest_log} for offer in offers
@@ -1411,16 +1429,6 @@ class QuestBaseline:
             "recent_actions": self.recent[-7:],
             "known_travel_destinations": _known_destinations(snapshot)[:16],
             "previously_seen_names": sorted(self.sightings)[-48:],
-            "spellbook": [
-                [
-                    spell["id"],
-                    spell["name"],
-                    spell["power_cost"],
-                    spell.get("ready"),
-                    spell.get("max_range_yards"),
-                ]
-                for spell in snapshot["spellbook"][:14]
-            ],
         }
 
     async def _reply(self, wakeup: PlannerWakeup, reply: ModelReply) -> None:
