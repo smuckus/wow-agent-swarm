@@ -126,6 +126,8 @@ def main():
 
 def run_browser(base, bridge_requests):
 
+    history_page = 25
+
     def send(index, map_id=0, x=-10, o=0, llm_text="Thinking about the next step"):
         report = {
             "guid": str(index),
@@ -278,6 +280,28 @@ def run_browser(base, bridge_requests):
                     }
                 ],
             }
+        if report.get("llm") and llm_text == "A new streamed token":
+            recent = report["llm"]["recent"][0]
+            for index in range(history_page):
+                older = {
+                    **recent,
+                    "id": 100 + index,
+                    "started_at": float(10 + index),
+                    "updated_at": float(10 + index),
+                    "text": json.dumps(
+                        {"action": "scout", "heading": "E", "reason": f"Pass {index}"}
+                    ),
+                    "action_result": {"status": "done", "reason": "arrived"},
+                }
+                report["llm"]["recent"] = [older]
+                history_request = urllib.request.Request(
+                    base + "/api/telemetry",
+                    data=json.dumps(report).encode(),
+                    headers={"Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(history_request, timeout=2):
+                    pass
+            report["llm"]["recent"] = [recent]
         request = urllib.request.Request(
             base + "/api/telemetry",
             data=json.dumps(report).encode(),
@@ -396,6 +420,21 @@ def run_browser(base, bridge_requests):
             expect(feed.locator('details[data-disclosure="response"] pre')).to_contain_text(
                 '\n  "action": "talk"'
             )
+            page.get_by_role("button", name="History", exact=True).click()
+            expect(page.locator("#agent-llm-state")).to_have_text("History")
+            expect(page.locator("#agent-llm-calls button")).to_have_count(20)
+            page.get_by_role("button", name="Load older calls").click()
+            expect(page.locator("#agent-llm-calls button")).to_have_count(26)
+            page.get_by_role("searchbox", name="Search calls").fill("not_visible")
+            expect(page.locator("#agent-llm-calls button")).to_have_count(1)
+            page.get_by_role("combobox", name="Outcome", exact=True).select_option("successful")
+            expect(page.get_by_role("status").filter(has_text="No calls match")).to_be_visible()
+            page.get_by_role("combobox", name="Outcome", exact=True).select_option("failed")
+            expect(page.locator("#agent-llm-calls button")).to_have_count(1)
+            expect(feed.locator(".agent-llm-result p")).to_have_text("needs_replan · not_visible")
+            page.get_by_role("button", name="Back to live").click()
+            expect(page.locator("#agent-llm-calls button")).to_have_count(2)
+            call.click()
             page.screenshot(path="/tmp/wowswarm-agent-feed.png", full_page=True)
             page.set_viewport_size({"width": 390, "height": 844})
             expect(page.locator("#viewport")).to_be_hidden()

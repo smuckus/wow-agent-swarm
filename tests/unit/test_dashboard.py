@@ -283,6 +283,43 @@ def test_runtime_journal_and_llm_feed_are_validated_and_only_sent_in_detail():
     assert "journal" not in roster and "llm" not in roster
 
 
+def test_llm_history_retains_outcomes_and_paginates_multiple_sessions():
+    store = Store()
+    character = report()
+    call = runtime_llm()["recent"][0]
+    for index in range(24):
+        character["llm"] = {
+            "active": None,
+            "recent": [
+                {
+                    **call,
+                    "id": 1,
+                    "started_at": float(index),
+                    "updated_at": float(index + 1),
+                    "text": '{"action":"scout","target":"Goldshire"}',
+                    "action_result": {
+                        "status": "needs_replan" if index == 0 else "done",
+                        "reason": "no_nearby_road" if index == 0 else "arrived",
+                    },
+                }
+            ],
+        }
+        store.put(character)
+
+    first = store.read_llm_history("42", search="goldshire", outcome="all", before=None)
+    assert len(first["calls"]) == 20
+    timestamp, call_id = first["next_before"].split(",")
+    second = store.read_llm_history(
+        "42", search="goldshire", outcome="all", before=(float(timestamp), int(call_id))
+    )
+    assert [row["started_at"] for row in second["calls"]] == [3.0, 2.0, 1.0, 0.0]
+    failed = store.read_llm_history(
+        "42", search="scout no_nearby_road", outcome="failed", before=None
+    )
+    assert [row["started_at"] for row in failed["calls"]] == [0.0]
+    assert store.read_llm_history("43", search="", outcome="all", before=None)["calls"] == []
+
+
 @pytest.mark.parametrize(
     "key,value",
     [

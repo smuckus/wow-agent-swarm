@@ -153,7 +153,14 @@ main { display: flex; min-height: 0; flex: 1; position: relative; }
 .agent-event-text { margin: 4px 0 0; color: #d6e1d8; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
 .agent-llm-layout { display: grid; gap: 12px; }
 #agent-llm-calls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; gap: 5px; min-width: 0; }
-#agent-llm-detail { min-width: 0; }
+#agent-llm-detail, .agent-llm-list { min-width: 0; }
+.agent-llm-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin: 8px 0 12px; }
+.agent-llm-filters label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+.agent-llm-filters input, .agent-llm-filters select { width: 100%; max-width: 100%; min-width: 0; color: #d9eadf; background: #101a14; border: 1px solid #33493a; border-radius: 4px; padding: 6px 8px; }
+.agent-llm-filters label:first-child { flex: 1 1 12rem; min-width: 0; }
+#agent-llm-history-status { margin: 0; flex-basis: 100%; color: var(--muted); font-size: 12px; }
+#agent-llm-history-status:empty { display: none; }
+#agent-llm-older { width: 100%; margin-top: 8px; }
 .agent-llm-call { display: grid; min-width: 0; text-align: left; padding: 7px 9px; border: 1px solid #33493a; border-radius: 5px; background: #16231b; }
 .agent-llm-call:hover, .agent-llm-call:focus-visible { border-color: #7ba58b; }
 .agent-llm-call[aria-pressed="true"] { border-color: #709579; background: #284332; }
@@ -184,7 +191,7 @@ main { display: flex; min-height: 0; flex: 1; position: relative; }
 .agent-llm-detail-card.agent-llm-failed .agent-llm-result { border-left-color: #bb737b; background: #302023; }
 .agent-llm-failed .agent-llm-result-preview, .agent-llm-failed .agent-llm-result p { color: #f2c1c5; }
 @container (min-width: 700px) {
-  .agent-llm-layout:has(#agent-llm-calls:not([hidden])) { grid-template-columns: minmax(135px, 1fr) minmax(0, 4fr); }
+  .agent-llm-layout:has(.agent-llm-list:not([hidden])) { grid-template-columns: minmax(135px, 1fr) minmax(0, 4fr); }
   #agent-llm-calls { grid-template-columns: minmax(0, 1fr); }
 }
 @container (min-width: 960px) {

@@ -14,7 +14,7 @@ import math
 import os
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from wowswarm.dashboard.areas import AreaLookup
 
@@ -36,6 +36,10 @@ MAX_JOURNAL_TEXT = 240
 MAX_LLM_INPUT = 4000
 MAX_LLM_TEXT = 6000
 MAX_LLM_RECENT = 4
+MAX_LLM_HISTORY = 320
+MAX_LLM_HISTORY_TOTAL = 4096
+LLM_HISTORY_PAGE = 20
+LLM_FAILURES = {"needs_replan", "rejected", "failed", "interrupted", "blocked"}
 EQUIPMENT_SLOT_COUNT = 19
 STALE_AFTER = 5
 EXPIRE_AFTER = 120
@@ -373,6 +377,8 @@ class Store:
     def __init__(self, areas: AreaLookup | None = None):
         self.areas = areas
         self.entries: dict[str, tuple[float, float, dict]] = {}
+        self.llm_history: dict[tuple[str, float, int], dict] = {}
+        self.llm_calls_by_agent: dict[str, dict[tuple[str, float, int], None]] = {}
 
     def prune(self, now: float) -> None:
         for guid, (seen, _, _) in list(self.entries.items()):
@@ -388,6 +394,73 @@ class Store:
         if data["guid"] not in self.entries and len(self.entries) >= MAX_CHARACTERS:
             raise OverflowError("character limit reached")
         self.entries[data["guid"]] = (now, received, data)
+        for call in (data.get("llm") or {}).get("recent", []):
+            if call is None:
+                continue
+            guid = data["guid"]
+            key = (guid, call["started_at"], call["id"])
+            previous = self.llm_history.get(key)
+            if previous is not None and previous["updated_at"] > call["updated_at"]:
+                continue
+            # An outcome can arrive after generation finished without changing updated_at.
+            self.llm_history[key] = {**(previous or {}), **call}
+            agent_calls = self.llm_calls_by_agent.setdefault(guid, {})
+            agent_calls[key] = None
+            if len(agent_calls) > MAX_LLM_HISTORY:
+                self._remove_llm_call(next(iter(agent_calls)))
+            if len(self.llm_history) > MAX_LLM_HISTORY_TOTAL:
+                self._remove_llm_call(next(iter(self.llm_history)))
+
+    def _remove_llm_call(self, key: tuple[str, float, int]) -> None:
+        del self.llm_history[key]
+        calls = self.llm_calls_by_agent[key[0]]
+        del calls[key]
+        if not calls:
+            del self.llm_calls_by_agent[key[0]]
+
+    def read_llm_history(
+        self, guid: str, *, search: str, outcome: str, before: tuple[float, int] | None
+    ) -> dict:
+        terms = search.casefold().split()
+        keys = self.llm_calls_by_agent.get(guid, {})
+        found = []
+        for key in sorted(keys, reverse=True):
+            if before is not None and key[1:] >= before:
+                continue
+            call = self.llm_history[key]
+            result = call.get("action_result") or {}
+            status = result.get("status")
+            if call["status"] == "error" or status in LLM_FAILURES:
+                category = "failed"
+            elif status == "done":
+                category = "successful"
+            elif status in {"running", "progress"}:
+                category = "pending"
+            else:
+                category = "all"
+            if outcome != "all" and outcome != category:
+                continue
+            searchable = " ".join(
+                (
+                    call["text"],
+                    call["input"],
+                    call["model"],
+                    call["error"],
+                    status or "",
+                    result.get("reason", ""),
+                )
+            ).casefold()
+            if any(term not in searchable for term in terms):
+                continue
+            found.append(call)
+            if len(found) > LLM_HISTORY_PAGE:
+                break
+        page = found[:LLM_HISTORY_PAGE]
+        next_before = None
+        if len(found) > len(page):
+            last = page[-1]
+            next_before = f"{last['started_at']},{last['id']}"
+        return {"calls": page, "next_before": next_before}
 
     def read(self, guid: str | None = None) -> list[dict] | dict | None:
         now = time.monotonic()
@@ -488,7 +561,8 @@ class Dashboard:
     async def route(self, reader):
         raw = await reader.readuntil(b"\r\n\r\n")
         lines = raw.decode("ascii").split("\r\n")
-        method, path, version = lines[0].split()
+        method, target, version = lines[0].split()
+        path, _, query = target.partition("?")
         if version != "HTTP/1.1":
             raise ValueError("unsupported HTTP version")
         headers = {}
@@ -565,6 +639,24 @@ class Dashboard:
                 art = self.zone_art(path.removeprefix("/zone-art/"))
                 if art is not None:
                     return 200, "image/jpeg", art
+            if path.startswith("/api/characters/") and path.endswith("/llm-history"):
+                guid = path.removeprefix("/api/characters/").removesuffix("/llm-history")
+                options = parse_qs(query, max_num_fields=3)
+                search = options.get("q", [""])[0]
+                outcome = options.get("outcome", ["all"])[0]
+                cursor = options.get("before", [""])[0]
+                if len(search) > 160 or outcome not in {"all", "failed", "successful", "pending"}:
+                    raise ValueError("invalid LLM history filter")
+                before = None
+                if cursor:
+                    timestamp, call_id = cursor.split(",", 1)
+                    before = float(timestamp), int(call_id)
+                    if not math.isfinite(before[0]) or not 0 < before[1] < 2**32:
+                        raise ValueError("invalid LLM history cursor")
+                result = self.store.read_llm_history(
+                    guid, search=search, outcome=outcome, before=before
+                )
+                return 200, "application/json", json.dumps(result).encode()
             if path.startswith("/api/characters/"):
                 data = self.store.read(path.removeprefix("/api/characters/"))
                 if data is not None:

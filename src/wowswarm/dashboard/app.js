@@ -10,6 +10,7 @@ let viewerStatus = { configured: false, reachable: false };
 let viewerPending = null, viewerError = null;
 let activeTab = "agent", agentMapVisible = false;
 let llmLatest = [], llmCalls = [], llmSelected = null, llmPaused = false;
+let llmHistory = false, llmBefore = null, llmHistoryRequest = 0, llmSearchTimer = null;
 let scale = 1, offset = { x: 0, y: 0 }, fitted = false, dragging = null;
 const zoneMap = new ZoneMap({ canvas: $("zone-map"), caption: $("zone-caption"), status: $("zone-status"), toggle: $("zone-toggle"), note: $("zone-note") });
 
@@ -182,14 +183,54 @@ function failedPlannerCall(call) {
   return call.status === "error"
     || ["needs_replan", "rejected", "failed", "interrupted", "blocked"].includes(call.action_result?.status);
 }
+function plannerCallKey(call) {
+  return call ? `${call.started_at}:${call.id}` : "";
+}
+async function loadLlmHistory(older = false) {
+  if (!llmHistory || !selected || (older && !llmBefore)) return;
+  const guid = selected;
+  const request = ++llmHistoryRequest;
+  const status = $("agent-llm-history-status");
+  const more = $("agent-llm-older");
+  const params = new URLSearchParams({
+    q: $("agent-llm-search").value.trim(),
+    outcome: $("agent-llm-outcome").value,
+  });
+  if (older) params.set("before", llmBefore);
+  else {
+    llmBefore = null;
+    llmCalls = [];
+    llmSelected = null;
+    renderLlmFeed();
+  }
+  more.disabled = true;
+  status.textContent = "Loading history…";
+  try {
+    const response = await fetch(`/api/characters/${encodeURIComponent(guid)}/llm-history?${params}`, {
+      cache: "no-store",
+    });
+    if (!response.ok) throw new Error("History request failed");
+    const data = await response.json();
+    if (request !== llmHistoryRequest || guid !== selected || !llmHistory) return;
+    llmCalls = older ? [...llmCalls, ...data.calls] : data.calls;
+    llmBefore = data.next_before;
+    llmSelected ??= plannerCallKey(llmCalls[0]);
+    status.textContent = llmCalls.length ? "" : "No calls match these filters.";
+    renderLlmFeed();
+  } catch {
+    if (request === llmHistoryRequest) status.textContent = "Unable to load history.";
+  } finally {
+    if (request === llmHistoryRequest) more.disabled = false;
+  }
+}
 function renderLlmCall(call) {
   const detail = $("agent-llm-detail");
   const signature = JSON.stringify(call ?? null);
   if (detail.dataset.signature === signature) return;
   const open = new Set([...detail.querySelectorAll("details[open]")].map(item => item.dataset.disclosure));
-  const sameCall = detail.dataset.call === String(call?.id ?? "");
+  const sameCall = detail.dataset.call === plannerCallKey(call);
   detail.dataset.signature = signature;
-  detail.dataset.call = String(call?.id ?? "");
+  detail.dataset.call = plannerCallKey(call);
   if (!call) {
     detail.replaceChildren(node("p", "No LLM calls reported.", "hint agent-empty"));
     return;
@@ -242,15 +283,19 @@ function renderLlmCall(call) {
   detail.replaceChildren(content);
 }
 function renderLlmFeed() {
-  if (!llmPaused) {
+  if (!llmHistory && !llmPaused) {
     llmCalls = llmLatest;
-    llmSelected = llmCalls[0]?.id ?? null;
+    llmSelected = plannerCallKey(llmCalls[0]);
   }
-  const selectedCall = llmCalls.find(call => call.id === llmSelected);
+  const selectedCall = llmCalls.find(call => plannerCallKey(call) === llmSelected);
   const pause = $("agent-llm-pause");
-  pause.disabled = !llmCalls.length;
+  pause.disabled = llmHistory || !llmCalls.length;
   pause.textContent = llmPaused ? "Resume live" : "Pause feed";
-  $("agent-llm-state").textContent = llmPaused ? "Paused" : (selectedCall?.status || "idle");
+  $("agent-llm-history").setAttribute("aria-pressed", String(llmHistory));
+  $("agent-llm-history").textContent = llmHistory ? "Back to live" : "History";
+  $("agent-llm-filters").hidden = !llmHistory;
+  $("agent-llm-older").hidden = !llmHistory || !llmBefore;
+  $("agent-llm-state").textContent = llmHistory ? "History" : llmPaused ? "Paused" : (selectedCall?.status || "idle");
   const list = $("agent-llm-calls");
   const rows = llmCalls.map(call => {
     const decision = plannerDecision(call.text);
@@ -262,18 +307,19 @@ function renderLlmFeed() {
     }).join(" · ");
     const outcome = call.action_result;
     const result = outcome ? [outcome.status, outcome.reason].filter(Boolean).join(" · ") : "";
-    return [call.id, call.status, decision?.action, args, call.started_at, result, failedPlannerCall(call)];
+    return [plannerCallKey(call), call.id, call.status, decision?.action, args, call.started_at, result, failedPlannerCall(call)];
   });
   const signature = JSON.stringify([llmSelected, llmPaused, rows]);
   if (list.dataset.signature !== signature) {
     list.dataset.signature = signature;
-    const focused = list.contains(document.activeElement) ? document.activeElement.dataset.call : null;
-    const entries = rows.map(([id, status, action, args, startedAt, result, failed]) => {
+    const focused = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+    const entries = rows.map(([key, id, status, action, args, startedAt, result, failed]) => {
       const button = node("button", undefined, "agent-llm-call");
       button.type = "button";
       button.classList.toggle("agent-llm-failed", failed);
       button.dataset.call = id;
-      button.setAttribute("aria-pressed", String(id === llmSelected));
+      button.dataset.key = key;
+      button.setAttribute("aria-pressed", String(key === llmSelected));
       button.append(node("strong", action || (status === "streaming" ? "Generating" : "Model response")));
       if (args) {
         const preview = node("span", args, "agent-llm-args-preview");
@@ -287,15 +333,16 @@ function renderLlmFeed() {
       }
       button.append(node("span", `#${id} · ${formatClock(startedAt)} · ${status}`));
       button.addEventListener("click", () => {
-        llmSelected = id;
-        llmPaused = true;
+        llmSelected = key;
+        if (!llmHistory) llmPaused = true;
         renderLlmFeed();
       });
       return button;
     });
     list.hidden = !entries.length;
+    list.parentElement.hidden = !entries.length;
     list.replaceChildren(...entries);
-    if (focused) list.querySelector(`[data-call="${focused}"]`)?.focus({ preventScroll: true });
+    if (focused) list.querySelector(`[data-key="${focused}"]`)?.focus({ preventScroll: true });
   }
   renderLlmCall(selectedCall);
 }
@@ -307,6 +354,13 @@ function clearAgentPane() {
   llmCalls = [];
   llmSelected = null;
   llmPaused = false;
+  llmHistory = false;
+  llmBefore = null;
+  llmHistoryRequest += 1;
+  clearTimeout(llmSearchTimer);
+  $("agent-llm-search").value = "";
+  $("agent-llm-outcome").value = "all";
+  $("agent-llm-history-status").textContent = "";
   renderLlmFeed();
 }
 function renderAgentPane(character) {
@@ -1046,7 +1100,7 @@ async function poll() {
     if (!document.hidden) {
       characters = await get("/api/characters");
       await refreshViewerStatus();
-      if (selected && !characters.some(c => c.guid === selected)) deselect();
+      if (selected && !llmHistory && !characters.some(c => c.guid === selected)) deselect();
       renderCharacterList();
       search();
       if (!$("group").hidden) renderGroup();
@@ -1080,6 +1134,28 @@ $("agent-llm-pause").addEventListener("click", () => {
   llmPaused = !llmPaused;
   renderLlmFeed();
 });
+$("agent-llm-history").addEventListener("click", () => {
+  llmHistory = !llmHistory;
+  llmPaused = false;
+  llmHistoryRequest += 1;
+  if (llmHistory) {
+    loadLlmHistory();
+    $("agent-llm-search").focus();
+  } else if (!characters.some(character => character.guid === selected)) {
+    deselect();
+  } else {
+    renderLlmFeed();
+  }
+});
+$("agent-llm-search").addEventListener("input", () => {
+  clearTimeout(llmSearchTimer);
+  llmSearchTimer = setTimeout(() => loadLlmHistory(), 180);
+});
+$("agent-llm-outcome").addEventListener("change", () => {
+  clearTimeout(llmSearchTimer);
+  loadLlmHistory();
+});
+$("agent-llm-older").addEventListener("click", () => loadLlmHistory(true));
 $("zoom-in").addEventListener("click", () => zoom(1.4));
 $("zoom-out").addEventListener("click", () => zoom(1 / 1.4));
 $("reset").addEventListener("click", reset);

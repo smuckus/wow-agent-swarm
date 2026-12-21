@@ -62,11 +62,25 @@
                 <div class="row"><h3 id="agent-llm-heading">LLM feed</h3><span id="agent-llm-state" class="badge">idle</span></div>
                 <div class="agent-controls">
                   <button id="agent-llm-pause" type="button" disabled>Pause feed</button>
+                  <button id="agent-llm-history" type="button" aria-pressed="false">History</button>
                   <button id="agent-map-toggle" type="button" aria-controls="viewport">Show map</button>
                 </div>
               </div>
+              <div id="agent-llm-filters" class="agent-llm-filters" hidden>
+                <label>Search calls<input id="agent-llm-search" type="search" maxlength="160" placeholder="Action, target, error"></label>
+                <label>Outcome<select id="agent-llm-outcome" aria-label="Outcome">
+                  <option value="all">All outcomes</option>
+                  <option value="failed">Failed or rejected</option>
+                  <option value="successful">Successful</option>
+                  <option value="pending">Pending</option>
+                </select></label>
+                <p id="agent-llm-history-status" role="status"></p>
+              </div>
               <div id="agent-llm" class="agent-llm-layout" aria-label="LLM feed">
-                <nav id="agent-llm-calls" aria-label="Recent LLM calls"></nav>
+                <div class="agent-llm-list">
+                  <nav id="agent-llm-calls" aria-label="LLM calls"></nav>
+                  <button id="agent-llm-older" type="button" hidden>Load older calls</button>
+                </div>
                 <div id="agent-llm-detail" aria-label="Selected LLM call"></div>
               </div>
             </section>
