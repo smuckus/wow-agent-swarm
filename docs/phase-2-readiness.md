@@ -107,6 +107,8 @@ zero deaths, used 19 planner calls and made no invalid actions. The command and
 report fields are documented in
 [server setup](server-setup.md#phase-2-single-agent-baseline).
 
-The full Phase 2 exit gate is still open: the remaining Phase 1 capabilities
-need a frozen benchmark manifest, agreed elapsed-time and death budgets, and
-fresh-versus-experienced trials with the code and prompts frozen.
+The [Phase 2 benchmark manifest](phase-2-benchmark.md) freezes the scenario
+set, comparator sources and server checks, and proposes time and death
+budgets. The full exit gate remains open pending budget approval, fixture
+preflight and two real-planner sweeps. Fresh-versus-experienced trials are
+part of the [Phase 3 exit gate](../REQUIREMENTS.md#phase-3-structured-memory-and-measured-learning).
