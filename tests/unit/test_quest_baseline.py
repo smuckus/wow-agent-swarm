@@ -104,7 +104,7 @@ def test_gossip_resolves_menu_text_and_preserves_numeric_option_zero():
 
         async def action(name, *args):
             actions.append((name, args))
-            return {"result": "opened"}
+            return {"result": "opened", "directions": [{"name": "The Deeprun Tram"}]}
 
         def schema():
             observed = _observed_skill_inputs(snapshot, {})
@@ -119,7 +119,9 @@ def test_gossip_resolves_menu_text_and_preserves_numeric_option_zero():
         ctx = SimpleNamespace(snapshot=lambda: snapshot, action=action)
         for option in (f" {label.lower()} ", 0):
             ctx.inputs = {"option": option}
-            assert (await skills.gossip(ctx)).status == "done"
+            assert (await skills.gossip(ctx)).reason == (
+                "Learned directions from the NPC: The Deeprun Tram"
+            )
         ctx.inputs = {"option": "Train me"}
         assert (await skills.gossip(ctx)).status == "needs_replan"
         snapshot["dialog"] = None

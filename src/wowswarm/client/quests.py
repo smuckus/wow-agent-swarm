@@ -445,12 +445,15 @@ class QuestMixin:
                 "selected_at": time.monotonic(),
             }
             try:
-                return await self._dialog_action(
+                result = await self._dialog_action(
                     "select_gossip",
                     packets.CMSG_GOSSIP_SELECT_OPTION,
                     guid,
                     packets.gossip_option(guid, option, code),
                 )
+                if directions := (self._travel_gossip_pending or {}).get("directions"):
+                    result["directions"] = directions
+                return result
             finally:
                 self._travel_gossip_pending = None
 
@@ -629,10 +632,15 @@ class QuestMixin:
 
     def _on_SMSG_GOSSIP_POI(self, m):
         selected = copy.deepcopy(self._travel_gossip_pending)
+        position = {"x": round(float(m.position.x), 2), "y": round(float(m.position.y), 2)}
+        if self._travel_gossip_pending is not None:
+            self._travel_gossip_pending.setdefault("directions", []).append(
+                {"name": m.location_name or selected.get("message"), "position": position}
+            )
         self.journal.record(
             "gossip_poi",
             flags=int(m.flags),
-            position={"x": round(float(m.position.x), 2), "y": round(float(m.position.y), 2)},
+            position=position,
             icon=int(m.icon),
             data=int(m.data),
             location_name=m.location_name,

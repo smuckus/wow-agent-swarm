@@ -72,8 +72,7 @@ input. Use exact observed names and IDs.
 Talk opens a dialog. Opening the same dialog again does not make progress.
 A map pin in observations.learned_directions confirms that an NPC gave directions.
 If that satisfies the current part of the goal, move on to the next part.
-If a
-request_items dialog says not_completable, check the remaining requirements in
+If a request_items dialog says not_completable, check the remaining requirements in
 quests_and_directions and the observed inventory before attempting a turn-in.
 A living target still needs to be defeated before it can be looted. Fight can use
 melee attacks without a spell input. If the named target is neither visible nor
@@ -90,7 +89,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "9"
+BUILTIN_SKILL_REVISION = "10"
 SKILL_SPECS = {
     "talk": {
         "description": (

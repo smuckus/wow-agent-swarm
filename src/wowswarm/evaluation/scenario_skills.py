@@ -49,7 +49,7 @@ SCENARIO_SKILLS = {
     "say": _spec("Speak locally so nearby characters can hear you.", message=TARGET),
     "join_party": _spec("Accept the currently observed party invitation."),
     "gossip": _spec(
-        "Select an option from the open gossip menu by its displayed text or ID.",
+        "Select an open gossip option by text or ID and report any map pin it provides.",
         option={**NAME_OR_ID, "minimum": 0, "required": True},
     ),
     "read_object": _spec("Read a visible sign or other readable object.", target=TARGET),
@@ -240,9 +240,11 @@ class ScenarioSkills(ProfessionSkills):
             return SkillResult(
                 "needs_replan", "option is missing or ambiguous in the open gossip menu"
             )
-        return action_result(
-            await ctx.action("select_gossip", dialog["guid"], option["id"]), "opened"
-        )
+        result = await ctx.action("select_gossip", dialog["guid"], option["id"])
+        if directions := result.get("directions"):
+            names = ", ".join(pin["name"] for pin in directions if pin.get("name"))
+            return SkillResult("done", f"Learned directions from the NPC: {names or 'map pin'}")
+        return action_result(result, "opened")
 
     async def read_object(self, ctx):
         guid, move = await self._near(ctx)

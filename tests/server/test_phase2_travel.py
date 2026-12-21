@@ -195,7 +195,10 @@ def test_t2_guard_and_sign(world, settings, tmp_path, travel_graph_setup, eventu
             "Get a map pin for any destination from a Stormwind guard. Then go to Goldshire "
             "in Elwynn Forest, read the signpost labeled Westfall, and identify where it points.",
             verify,
-            goal_hint="Goldshire is southeast of Stormwind along the road.",
+            goal_hint=(
+                "Any map pin from the guard completes the first step. "
+                "Take the road out of Stormwind toward Goldshire to the southeast."
+            ),
             scenario_skills=("gossip", "read_object", "follow_road"),
             observe_step=observe,
             completion_check=complete,
