@@ -383,7 +383,11 @@ def test_schedule_transport(route, request, world, settings, tmp_path, eventuall
                     "From the Auberdine pier, head east toward town for Innkeeper Shaussiy."
                 ),
                 "T5": "The Undercity route is named Zeppelin - Orgrimmar to Undercity.",
-                "T6": "Enter the Deeprun Tram portal in Ironforge's Tinker Town to see the cars.",
+                "T6": (
+                    "From Innkeeper Firebrew, head east to Tinker Town and enter the Deeprun "
+                    "Tram portal. Look for Subway cars inside. Use the Stormwind exit after "
+                    "riding to the far platform, then walk to Innkeeper Allison."
+                ),
             }[route],
             scenario_skills=(
                 "observe_transports", "wait_for_transport", "board", "disembark",

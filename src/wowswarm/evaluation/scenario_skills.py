@@ -321,17 +321,19 @@ class ScenarioSkills(ProfessionSkills):
             return SkillResult("needs_replan", "destination is not on the current flight map")
         return action_result(await ctx.action("fly_to", flight["guid"], node), "arrived")
 
-    @staticmethod
-    async def _observe_transport(ctx):
+    async def _observe_transport(self, ctx):
         target = ctx.inputs["target"].strip().casefold()
         transports = await ctx.action("transports")
-        return next(
-            (
-                row for row in transports
-                if target and target in {row["name"].casefold(), row["transport"].casefold()}
-            ),
-            None,
-        )
+        matches = [
+            row for row in transports
+            if target and target in {row["name"].casefold(), row["transport"].casefold()}
+        ]
+        if len(matches) < 2:
+            return matches[0] if matches else None
+        local = self._local_transports(ctx.snapshot(), matches)
+        if not local:
+            return None
+        return next(row for row in matches if row["transport"] == local[0]["transport"])
 
     async def board(self, ctx):
         row = await self._observe_transport(ctx)
@@ -371,7 +373,10 @@ class ScenarioSkills(ProfessionSkills):
             )
         else:
             result = await ctx.action(
-                "wait_for_transport_stop", target, map_id=snapshot["character"]["map_id"],
+                "wait_for_transport_stop",
+                target,
+                map_id=snapshot["character"]["map_id"],
+                max_distance=TRANSPORT_DOCK_VIEW_YARDS,
                 timeout=30.0,
             )
         if result["result"] == "stopped":

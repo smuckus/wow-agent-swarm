@@ -1204,6 +1204,7 @@ class TransportMixin:
         *,
         map_id: int | None = None,
         after_node: int | None = None,
+        max_distance: float | None = None,
         timeout: float = 600.0,
     ) -> dict:
         """Wait for an entry, observed name, or GUID to stop on the requested map."""
@@ -1214,6 +1215,12 @@ class TransportMixin:
                 return False
             if after_node is not None and row.get("node_index") == after_node:
                 return False
+            if max_distance is not None:
+                point = row.get("transport_position") or row["position"]
+                if self.position is None or self.position.distance_to(
+                    Position(point["x"], point["y"], point["z"])
+                ) > max_distance:
+                    return False
             if name is None:
                 return row["entry"] == entry
             return bool(name and name in {row["name"].casefold(), row["transport"].casefold()})

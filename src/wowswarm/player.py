@@ -364,10 +364,11 @@ class PlayerAPI:
         *,
         map_id: int | None = None,
         after_node: int | None = None,
+        max_distance: float | None = None,
         timeout: float = 600.0,
     ) -> dict:
         return await self._client.wait_for_transport_stop(
-            entry, map_id=map_id, after_node=after_node, timeout=timeout
+            entry, map_id=map_id, after_node=after_node, max_distance=max_distance, timeout=timeout
         )
 
     async def board_transport(self, guid: int) -> dict:

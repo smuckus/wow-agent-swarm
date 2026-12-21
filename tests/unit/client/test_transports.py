@@ -664,6 +664,7 @@ def test_worldport_fresh_self_fields_override_carried_state(tmp_path):
 def test_wait_for_transport_by_name_keeps_polling_until_it_stops_on_the_requested_map():
     async def scenario():
         client = HeadlessClient(ServerSettings(), "test", "test")
+        client.position = Position(0, 0, 0)
         ship = {
             "entry": TRANSPORT_ENTRY,
             "name": "Serenity's Shore",
@@ -671,15 +672,20 @@ def test_wait_for_transport_by_name_keeps_polling_until_it_stops_on_the_requeste
             "map_id": 0,
             "stopped": True,
             "node_index": 7,
+            "position": {"x": 25, "y": 0, "z": 0},
         }
-        samples = iter([[{**ship, "map_id": 1}], [{**ship, "node_index": 5}], [ship]])
+        samples = iter([
+            [{**ship, "map_id": 1}, {**ship, "node_index": 5}],
+            [{**ship, "position": {"x": 800, "y": 0, "z": 0}}],
+            [ship],
+        ])
 
         async def observe():
             return next(samples)
 
         client.observe_transports = observe
         result = await PlayerAPI(client).wait_for_transport_stop(
-            "serenity's shore", map_id=0, after_node=5, timeout=2.0
+            "serenity's shore", map_id=0, after_node=5, max_distance=500, timeout=2.0
         )
         assert result == {"result": "stopped", **ship}
 

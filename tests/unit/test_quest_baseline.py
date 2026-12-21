@@ -268,7 +268,7 @@ def test_boarding_choices_prioritize_scheduled_local_stops():
     async def action(name, *args, **kwargs):
         assert name == "wait_for_transport_stop"
         assert args == ("Local Boat",)
-        assert kwargs == {"map_id": 0, "timeout": 30.0}
+        assert kwargs == {"map_id": 0, "max_distance": 500.0, "timeout": 30.0}
         return {"result": "stopped"}
 
     ctx = SimpleNamespace(
