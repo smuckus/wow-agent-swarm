@@ -91,7 +91,7 @@ same target name when choosing a different skill. Use observed directions;
 coordinates increase north on x and west on y. After an unchanged result, choose
 an action that can produce new evidence rather than repeating the blocked action.
 Goto moves toward a visible or remembered target. A progress result means the move
-is still underway. Travel uses only discovered destinations, not NPC names.
+is still underway. Travel uses discovered destination names, including learned map pins.
 
 Finish when the observed reward confirmations satisfy the goal. Skill metadata
 inspection is only for a missing input schema and does not change game state.
@@ -1720,7 +1720,15 @@ class QuestBaseline:
                             f"{action} cannot use {key} {value!r} in the current observations."
                         )
                         if action == "goto":
-                            feedback += " Use search for that target along the known bearing."
+                            if isinstance(value, str) and any(
+                                value.strip().casefold() == name.casefold()
+                                for name in observed_inputs["travel"][1]
+                            ):
+                                feedback += " Use travel to approach that learned destination."
+                            else:
+                                feedback += " Use search for that target along the known bearing."
+                        elif action == "travel":
+                            feedback += " Follow a road or scout to discover the destination."
                         elif action == "turn_in":
                             feedback += " Find the reward giver by name before turning in."
                         elif action == "loot" and isinstance(value, str) and combat_target(
