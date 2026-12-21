@@ -428,9 +428,10 @@ def test_profession_schema_uses_current_offers_and_craftable_recipes():
 
 
 def test_profession_observations_keep_recipe_materials_beyond_the_first_inventory_rows():
+    missing = {"item": 765, "name": "Silverleaf", "missing": 1}
     snapshot = {
         "nearby": [],
-        "professions": [],
+        "professions": [{"name": "Alchemy", "id": 171, "value": 1}],
         "tracked_resources": {"mask": 0, "herbs": False, "minerals": False},
         "tracked_nodes": [],
         "recipes": [
@@ -443,11 +444,11 @@ def test_profession_observations_keep_recipe_materials_beyond_the_first_inventor
                 ],
                 "outputs": [{"item": 118, "name": "Minor Healing Potion"}],
                 "can_craft": False,
-                "missing_reagents": [{"item": 765}],
+                "missing_reagents": [missing],
             },
         ],
         "inventory": [
-            *({"entry": entry, "count": 1} for entry in range(30, 38)),
+            *({"entry": entry, "count": 1} for entry in range(30, 48)),
             {"entry": 3371, "count": 3},
             {"entry": 3371, "count": 2},
         ],
@@ -455,10 +456,20 @@ def test_profession_observations_keep_recipe_materials_beyond_the_first_inventor
 
     observations = ProfessionSkills({}).observations(snapshot)
 
-    assert observations["recipe_inventory"] == [
-        {"item": 3371, "name": "Empty Vial", "carried": 5},
-        {"item": 765, "name": "Silverleaf", "carried": 0},
-        {"item": 118, "name": "Minor Healing Potion", "carried": 0},
+    assert next(iter(observations)) == "current_profession_state"
+    current = observations["current_profession_state"]
+    assert current["learned_professions"] == [
+        {"name": "Alchemy", "skill_id": 171, "skill_value": 1}
+    ]
+    assert current["carried_items"][0] == {"item": 3371, "name": "Empty Vial", "count": 5}
+    assert len(current["carried_items"]) == 12
+    assert current["recipes"] == [
+        {
+            "name": "Minor Healing Potion",
+            "recipe": 2330,
+            "can_craft": False,
+            "missing_reagents": [missing],
+        }
     ]
 
 

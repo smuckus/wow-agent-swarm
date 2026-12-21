@@ -358,23 +358,46 @@ class ProfessionSkills(QuestSkills):
         inputs = self.observed_inputs(snapshot)
         recipes = snapshot["recipes"][:8]
         counts: Counter[int] = Counter()
+        item_names = {}
         for item in snapshot["inventory"]:
-            counts[item["entry"]] += item["count"]
+            entry = item["entry"]
+            counts[entry] += item["count"]
+            item_names[entry] = item.get("name")
         recipe_items = {
             item["item"]: item["name"]
             for recipe in recipes
             for items in (recipe["reagents"], recipe["outputs"])
             for item in items
         }
+        carried = [
+            {
+                "name": recipe_items.get(entry) or item_names[entry],
+                "item": entry,
+                "count": counts[entry],
+            }
+            for entry in sorted(counts, key=lambda entry: entry not in recipe_items)
+            if counts[entry] > 0
+        ]
         return {
-            "recipe_inventory": [
-                {"item": entry, "name": name, "carried": counts[entry]}
-                for entry, name in recipe_items.items()
-            ],
-            "learned_professions": [
-                {"name": row["name"], "skill_id": row["id"], "skill_value": row["value"]}
-                for row in snapshot["professions"]
-            ],
+            "current_profession_state": {
+                "learned_professions": [
+                    {"name": row["name"], "skill_id": row["id"], "skill_value": row["value"]}
+                    for row in snapshot["professions"]
+                ],
+                "carried_items": carried[:12],
+                "recipes": [
+                    {
+                        "name": recipe["name"],
+                        "recipe": recipe["recipe"],
+                        "can_craft": recipe["can_craft"],
+                        "missing_reagents": [
+                            {key: row[key] for key in ("name", "item", "missing")}
+                            for row in recipe["missing_reagents"]
+                        ],
+                    }
+                    for recipe in recipes
+                ],
+            },
             "active_resource_tracking": [
                 name
                 for name in TRACKING_RESOURCE_KEYS.values()
@@ -384,10 +407,6 @@ class ProfessionSkills(QuestSkills):
             "visible_tracked_nodes": [
                 [node["name"], node["guid"], node["distance"], node["required_skill"]]
                 for node in snapshot["tracked_nodes"][:12]
-            ],
-            "known_recipes": [
-                {key: row[key] for key in ("recipe", "name", "can_craft", "missing_reagents")}
-                for row in recipes
             ],
             "trainers_to_open": inputs["open_trainer"][1],
             "vendors_to_open": inputs["open_vendor"][1],

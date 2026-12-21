@@ -342,8 +342,9 @@ In the reason, identify the first unmet part of the goal and cite fresh evidence
 Include the required inputs from the skill signature. A question mark marks an
 optional input. Use exact observed names and IDs.
 
-Compare learned professions and recipe_inventory with the goal before each choice.
-A carried count of one or more confirms the material is already in your bags.
+Read current_profession_state before choosing an action. It groups learned
+professions, carried items, and the remaining reagents of each known recipe.
+Use current carried counts even if the goal still names an item to acquire.
 Learning a profession once completes its training requirement unless the goal
 asks for a higher rank. Choose trainers and vendors from the observed options.
 An empty trainer list means there is no new training to pursue nearby. If a
