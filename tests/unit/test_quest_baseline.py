@@ -615,7 +615,7 @@ def test_planner_schema_uses_observed_dialog_targets_and_travel_endpoints():
             "connections": [{"destination": {"name": "Unknown"}}],
         },
     }
-    sightings = {"merchant": {"map_id": 7}, "sailor": {"map_id": 8}}
+    sightings = {"merchant": {"map_id": 7, "type": "creature"}, "sailor": {"map_id": 8}}
     observed = _observed_skill_inputs(snapshot, sightings)
     options = {
         option["properties"]["action"]["const"]: option["properties"]
@@ -625,7 +625,7 @@ def test_planner_schema_uses_observed_dialog_targets_and_travel_endpoints():
     assert observed["talk"] == ("target", ["Guide"])
     assert observed["goto"] == ("target", ["Guide", "Marker", "merchant"])
     assert observed["travel"] == ("destination", ["Crossroads"])
-    assert observed["turn_in"] == ("target", ["Guide"])
+    assert observed["turn_in"] == ("target", ["Guide", "merchant"])
     assert observed["loot"] == ("target", ["Corpse"])
     assert options["loot"]["target"]["enum"] == ["Corpse"]
     assert "enum" not in options["goto"]["target"]
@@ -870,15 +870,17 @@ def test_turn_in_reuses_an_open_reward_offer_and_honors_reward_choice():
         actions = []
 
         class Context:
-            def __init__(self, choice=None, *, incomplete=False):
+            def __init__(self, choice=None, *, incomplete=False, away=False):
                 self.incomplete = incomplete
+                self.away = away
                 self.inputs = {"target": "Hana'zua", "quest": 790}
                 if choice is not None:
                     self.inputs["choice"] = choice
 
             def snapshot(self, **_options):
                 return {
-                    "nearby": [
+                    "character": {"map_id": 1},
+                    "nearby": [] if self.away else [
                         {
                             "guid": "0x0000000000000010",
                             "name": "Hana'zua",
@@ -897,20 +899,26 @@ def test_turn_in_reuses_an_open_reward_offer_and_honors_reward_choice():
                     },
                 }
 
-            async def action(self, name, *args):
+            async def action(self, name, *args, **kwargs):
                 actions.append((name, *args))
+                if name == "move_to":
+                    assert kwargs == {"max_yards": 150.0}
+                    self.away = False
+                    return {"result": "arrived"}
                 if name == "complete_quest":
                     return {"kind": "request_items", "completable": "not_completable"}
                 return {"result": "rewarded", "quest_id": 790}
 
-        skill = QuestSkills({})
+        skill = QuestSkills(
+            {"hana'zua": {"position": {"x": 1.0, "y": 2.0, "z": 3.0}, "map_id": 1}}
+        )
         needs_choice = await skill.turn_in(Context())
         assert needs_choice.status == "needs_replan"
         assert actions == []
 
-        rewarded = await skill.turn_in(Context(choice=1))
+        rewarded = await skill.turn_in(Context(choice=1, away=True))
         assert rewarded.status == "done"
-        assert actions == [("choose_reward", 16, 790, 1)]
+        assert actions == [("move_to", 1.0, 2.0, 3.0), ("choose_reward", 16, 790, 1)]
 
         blocked = await skill.turn_in(Context(incomplete=True))
         assert blocked.status == "needs_replan"

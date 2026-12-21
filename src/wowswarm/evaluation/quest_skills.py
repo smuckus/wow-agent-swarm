@@ -792,14 +792,14 @@ class QuestSkills:
         return action_result(result, "started")
 
     async def turn_in(self, ctx) -> SkillResult:
+        moved = await self.goto(ctx)
+        if moved.status != "done":
+            return moved
         snapshot = ctx.snapshot(radius=RADIUS)
         quest = ctx.inputs["quest"]
         unit = visible(snapshot, ctx.inputs["target"], alive=True)
         if unit is None:
-            return SkillResult("needs_replan", "reward giver is not visible; travel there first")
-        moved = await self._approach(ctx, unit)
-        if moved.status != "done":
-            return moved
+            return SkillResult("needs_replan", "reward giver is no longer visible")
         guid = int(unit["guid"], 16)
         dialog = snapshot["dialog"] or {}
         if (

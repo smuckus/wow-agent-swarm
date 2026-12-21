@@ -552,6 +552,13 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
     inventory = snapshot.get("inventory", ())
     equipped = {row["guid"] for row in snapshot.get("equipment", ()) if row}
     auras = (snapshot.get("character") or {}).get("auras", ())
+    nearby_names = {name.casefold() for name in npcs}
+    remembered_npcs = [
+        name for name, seen in sightings.items()
+        if seen.get("type") == "creature"
+        and seen["map_id"] == snapshot["character"]["map_id"]
+        and name not in nearby_names
+    ]
     return {
         "read": ("quest", sorted({*snapshot.get("quests", {}), *snapshot["quest_log"]})),
         "equip": (
@@ -582,7 +589,7 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
         "gossip": ("option", reference_options(options, key="id")),
         "goto": ("target", known),
         "travel": ("destination", _known_destinations(snapshot)),
-        "turn_in": ("target", npcs if snapshot["quest_log"] else []),
+        "turn_in": ("target", [*npcs, *remembered_npcs] if snapshot["quest_log"] else []),
         "loot": (
             "target",
             list(
@@ -1258,6 +1265,7 @@ class QuestBaseline:
                 self.sightings[name.casefold()] = {
                     "position": unit["position"],
                     "map_id": map_id,
+                    "type": unit["type"],
                 }
             if unit["type"] == "gameobject":
                 gameobjects.append([name, unit["distance"], unit.get("gameobject_type")])
@@ -1691,6 +1699,8 @@ class QuestBaseline:
                         )
                         if action == "goto":
                             feedback += " Use search for that target along the known bearing."
+                        elif action == "turn_in":
+                            feedback += " Find the reward giver by name before turning in."
                         elif action == "loot" and isinstance(value, str) and combat_target(
                             snapshot, value
                         ):
