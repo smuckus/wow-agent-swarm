@@ -86,6 +86,7 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     assert context["current_dialog"]["source_name"] == "Gornek"
     assert context["quest_progress"] == [{
         "quest": 790, "title": None, "quest_level": 5, "complete": False,
+        "stage": "objectives_pending",
         "objective": "Return to Hana'zua",
         "quest_details": "Follow the road south.",
         "remaining_objectives": [{"kill": "Wolf", "current": 1, "needed": 3, "remaining": 2}],
@@ -106,6 +107,11 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     ]
     assert context["spellbook"][0][:2] == [20589, "Escape Artist"]
     assert context["confirmed_item_uses"] == [item_use]
+    snapshot["quest_log"][790]["counts"] = [1, 3]
+    snapshot["quests"][790]["objectives"][1]["server_count"] = 3
+    met = baseline._supplement(snapshot)["quest_progress"][0]
+    assert met["stage"] == "requirements_met_check_turn_in"
+    assert "complete" not in met
 
     snapshot["character"].update({"position": position(5), "alive": True})
     for alive in (True, False, True, False, True):

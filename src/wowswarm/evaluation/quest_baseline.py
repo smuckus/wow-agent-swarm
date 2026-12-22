@@ -18,7 +18,7 @@ from typing import Literal
 
 from wowswarm.client.client import ClientError, HeadlessClient
 from wowswarm.client.objects import UNIT_NPC_FLAG_QUESTGIVER
-from wowswarm.client.quests import observed_quest_level
+from wowswarm.client.quests import observed_quest_level, quest_objectives_satisfied
 from wowswarm.config import ServerSettings
 from wowswarm.inference import (
     InferenceSettings,
@@ -101,7 +101,8 @@ which work advances the goal. Reconsider the current plan when new evidence arri
 
 For a quest you decide to advance, use quest_progress.remaining_objectives and
 their exact target names and counts. Satisfied objectives already have enough
-credit. A quest marked ready_to_turn_in needs the recipient interaction.
+credit. A quest marked ready_to_turn_in or requirements_met_check_turn_in needs
+the recipient interaction. Check the server dialog when readiness is unconfirmed.
 Item requirements describe what to obtain. Read the quest details for the source:
 if it says enemies carry the item, fight and loot the named enemies.
 For quests without structured requirements, use the quest text and dialog.
@@ -1749,17 +1750,27 @@ class QuestBaseline:
                             kind: requirement.get(name_key) or requirement[id_key],
                             "current": current, "needed": needed, "remaining": outstanding,
                         })
-                complete = quest_log[quest].get("complete", False)
+                server_complete = quest_log[quest].get("complete", False)
+                requirements_met = quest_objectives_satisfied(
+                    quest_log[quest], observed, snapshot.get("inventory", ()),
+                )
+                stage = (
+                    "ready_to_turn_in" if server_complete else
+                    "requirements_met_check_turn_in" if requirements_met else
+                    "objectives_pending"
+                )
                 quest_progress.append({
                     "quest": quest,
                     "title": observed.get("title"),
                     **level,
-                    "complete": complete,
-                    **({"stage": "ready_to_turn_in"} if complete else {}),
-                    "objective": (observed.get("objective_text") or "")[:180],
-                    **({"quest_details": details[:420]} if details and not complete else {}),
+                    "stage": stage,
                     "remaining_objectives": remaining,
                     "satisfied_objectives": satisfied,
+                    **({"complete": server_complete} if not requirements_met or server_complete
+                       else {}),
+                    "objective": (observed.get("objective_text") or "")[:180],
+                    **({"quest_details": details[:420]} if details and stage == "objectives_pending"
+                       else {}),
                     **(
                         {"last_reward_offer_source": observed["last_reward_offer_source"]}
                         if observed.get("last_reward_offer_source")
