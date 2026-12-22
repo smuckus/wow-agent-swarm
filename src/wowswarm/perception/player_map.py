@@ -28,6 +28,7 @@ def compose_player_map(bundle_path: Path, explored: set[int]) -> Image.Image:
 
 def player_map_inputs(
     character: dict, flags: list[int], origin: tuple, waypoints: list[dict] | None = None,
+    traversed: list[tuple[int, int]] | None = None,
 ) -> list[tuple[dict, str]]:
     data_dir = load_env().get("WOWSWARM_DATA_DIR")
     lookup, art_dir = _lookup(data_dir), _art_dir(data_dir)
@@ -53,7 +54,9 @@ def player_map_inputs(
             "west_right_yards": round(frame.right - origin[1]),
         }
         if kind == "zone" and waypoints:
-            image, bounds = _marked_zone(image, bounds, character["position"], origin, waypoints)
+            image, bounds = _marked_zone(
+                image, bounds, character["position"], origin, waypoints, traversed or [],
+            )
         else:
             image.thumbnail((640, 430), Image.Resampling.LANCZOS)
         output = io.BytesIO()
@@ -63,7 +66,7 @@ def player_map_inputs(
     return images if images and images[0][0]["image"] == "zone" else []
 
 
-def _marked_zone(image, bounds, position, origin, waypoints):
+def _marked_zone(image, bounds, position, origin, waypoints, traversed):
     north = position["x"] - origin[0]
     west = position["y"] - origin[1]
     top, bottom = bounds["north_top_yards"], bounds["north_bottom_yards"]
@@ -80,10 +83,22 @@ def _marked_zone(image, bounds, position, origin, waypoints):
     )
     bounds.update(north_top_yards=round(north_top), north_bottom_yards=round(north_bottom),
                   west_left_yards=round(west_left), west_right_yards=round(west_right))
+    def project(north, west):
+        return ((west_left - west) / (west_left - west_right) * image.width,
+                (north_top - north) / (north_top - north_bottom) * image.height)
+
+    if traversed:
+        overlay = Image.new("RGBA", image.size)
+        trail = ImageDraw.Draw(overlay)
+        for x, y in traversed:
+            north, west = x - origin[0], y - origin[1]
+            top_left = project(north + 12.5, west + 12.5)
+            bottom_right = project(north - 12.5, west - 12.5)
+            trail.rectangle((*top_left, *bottom_right), fill=(54, 201, 215, 85))
+        image.alpha_composite(overlay)
     draw = ImageDraw.Draw(image)
     for point in [{"north": north, "west": west, "number": "You"}, *waypoints]:
-        x = (west_left - point["west"]) / (west_left - west_right) * image.width
-        y = (north_top - point["north"]) / (north_top - north_bottom) * image.height
+        x, y = project(point["north"], point["west"])
         label = str(point["number"])
         draw.ellipse((x - 11, y - 11, x + 11, y + 11), fill="#142120", outline="#ffd169")
         draw.text((x, y), label, anchor="mm", fill="white")

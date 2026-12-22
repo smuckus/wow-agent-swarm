@@ -7,6 +7,7 @@ import os
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_m2_quests import approach_visible_npc
@@ -17,7 +18,8 @@ from wowswarm.evaluation.quest_experience import QuestExperienceBaseline
 from wowswarm.inference import InferenceSettings, OpenAICompatibleBackend, QwenChatTokens
 from wowswarm.player import PlayerAPI
 from wowswarm.runtime import AgentTelemetry
-from wowswarm.runtime.search_learning import VISION_WAYPOINT_SCHEMA, WAYPOINT_SCHEMA
+from wowswarm.runtime.search_learning import VISION_WAYPOINT_SCHEMA, WAYPOINT_SCHEMA, SearchLearner
+from wowswarm.runtime.search_map import SearchMap, road_clue
 
 pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 
@@ -196,3 +198,46 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
         assert arms[1]["server"]["xp"] > arms[1]["server_before"]["xp"]
 
     world(scenario, timeout=LIMIT + 100)
+
+
+def test_vision_checks_reachable_ground_without_a_road_clue(world, tmp_path):
+    model = os.environ.get("WOWSWARM_SEARCH_VISION_MODEL")
+    if not model or os.environ.get("WOWSWARM_PHASE3_SCORE") != "1":
+        pytest.skip("requires the real vision learner")
+    inference = replace(InferenceSettings.from_env(), model=model, temperature=0,
+                        reasoning_effort="none", timeout=85)
+    if vision_url := os.environ.get("WOWSWARM_SEARCH_VISION_URL"):
+        inference = replace(inference, base_url=vision_url)
+
+    async def scenario(new_client):
+        client = await new_client(race="undead", class_="mage")
+        player = PlayerAPI(client)
+        giver = await approach_visible_npc(player, "Undertaker Mordo")
+        assert (await player.talk_to(giver))["result"] == "opened"
+        await player.quest_info(363)
+        assert (await player.accept_quest(giver, 363))["result"] == "accepted"
+        snapshot = player.snapshot(radius=None)
+        target = "Shadow Priest Sarvis"
+        assert not any(unit.get("name") == target for unit in snapshot["nearby"])
+        assert road_clue(snapshot["quests"][363]) is None
+
+        async def action(name, *args, **kwargs):
+            return await getattr(player, name)(*args, **kwargs)
+
+        trace = []
+        search = SearchMap(player, tmp_path / "search-map.json", SearchLearner(
+            CapturedVisionBackend(inference, tmp_path),
+            lambda kind, **fields: trace.append({"kind": kind, **fields}),
+            player_view=True,
+        ))
+        assert "Rude Awakening" in search.available(snapshot)
+        result = await search.search(SimpleNamespace(
+            inputs={"quest": 363, "target": target}, snapshot=player.snapshot, action=action,
+        ))
+        write_report({"result": result.reason, "trace": trace}, tmp_path / "landmark-search.json")
+        assert any(row["kind"] == "search_waypoint_proposed" and row["player_map_images"] > 0
+                   for row in trace), result.reason
+        assert any(row["kind"] == "search_waypoint_checked" and row["status"] == "done"
+                   for row in trace), result.reason
+
+    world(scenario, timeout=150)

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import math
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 from wowswarm.inference.backend import ModelReply
@@ -50,7 +51,7 @@ def test_vision_search_learner_sends_a_native_map_as_image_input():
 
 def test_numbered_waypoints_stay_local_and_exclude_failed_cells():
     search = SearchMap(None)
-    search.active = (42, "recipient")
+    search.active = (0, 42, "recipient")
     search.failed[search.active].add((4, 11))
     options = search._visual_waypoints((100, 200), (100, 200), "west")
     assert [point["number"] for point in options] == [1, 2]
@@ -99,7 +100,7 @@ def test_map_keeps_giver_origin_and_marks_only_sampled_travel(tmp_path):
     assert first["world_map"]["landmarks"] == [
         {"name": "Camp", "source": "map pin", "north_west": [10, 105]},
     ]
-    search.active = (42, "recipient")
+    search.active = (0, 42, "recipient")
     search.checking = True
     player.events_seen.append(
         {"kind": "move_sample", "sequence": 3, "position": {"x": 100, "y": 230}},
@@ -109,3 +110,64 @@ def test_map_keeps_giver_origin_and_marks_only_sampled_travel(tmp_path):
     second = search.observations(state)
     assert second["origin"] == "Giver" and second["player_north_west"] == [0, 60]
     assert any("+" in row for row in second["local_map"]["rows"])
+
+
+def test_landmark_clue_is_available_without_bearing_or_quest_giver_position():
+    player = Mock(events=Mock(return_value=[]), nearby_roads=Mock(return_value={}))
+    snapshot = {
+        "character": {"map_id": 0, "position": {"x": 100, "y": 200, "z": 20}},
+        "nearby": [], "event_sequence": 0, "journal_id": "session",
+        "quest_log": {42: {}}, "quests": {42: {
+            "title": "Introduction", "objective_text": "Speak with the Recipient.",
+            "details": "The Recipient is in the chapel at the base of the hill.",
+        }},
+    }
+    search = SearchMap(player)
+    assert search.available(snapshot) == ["Introduction"]
+    assert search.matching_quest(snapshot, "Recipient") == 42
+    report = search.observations(snapshot)
+    assert report["origin"] == "Search start"
+    assert report["next_waypoint_source"] == "coverage"
+    assert "chapel" in report["clue"]
+
+
+def test_coverage_search_offers_new_reachable_ground_for_a_stalled_nonquest_target(monkeypatch):
+    async def scenario():
+        player = Mock(events=Mock(return_value=[]), nearby_roads=Mock(return_value={}))
+        character = {"map_id": 0, "alive": True, "position": {"x": 100, "y": 200, "z": 20}}
+        snapshot = {"character": character, "nearby": [], "quests": {}, "quest_log": {},
+                    "event_sequence": 0, "journal_id": "session"}
+        model = Mock(complete=AsyncMock(return_value=ModelReply('{"waypoint": 1}')))
+        search = SearchMap(player, learner=SearchLearner(model, Mock(), player_view=True))
+        search.traversed[0].add((4, 11))
+        image = Mock(return_value=[({"image": "zone"}, "data:image/jpeg;base64,example")])
+        monkeypatch.setattr("wowswarm.runtime.search_map.player_map_inputs", image)
+        attempts = [
+            {"action": "search", "args": {"target": "Merchant"}, "status": "needs_replan"},
+            {"action": "search", "args": {"target": "Merchant"}, "status": "progress"},
+        ]
+        assert search.stalled_targets(snapshot, attempts) == ["Merchant"]
+        unreachable = (100, 255, 20)
+        moved = []
+
+        async def action(name, *args, **_options):
+            if name == "project_walkable":
+                return args
+            if name == "can_route_to":
+                return args[0] != unreachable
+            assert name == "move_to"
+            moved.append(args)
+            snapshot["nearby"].append({"name": "Merchant"})
+            return {"result": "arrived"}
+
+        result = await search.search(SimpleNamespace(
+            inputs={"target": "Merchant"}, snapshot=lambda **_: snapshot, action=action,
+        ))
+        assert result.status == "done" and moved and unreachable not in moved
+        input_text = json.loads(model.complete.await_args.args[0][-1]["content"][0]["text"])
+        assert input_text["clue"] == "" and input_text["local_map"]["rows"]
+        assert (100, 275) in image.call_args.args[-1]
+        assert (0, 55) not in [(p["north"], p["west"]) for p in input_text["waypoints"]]
+        assert search.stalled_targets(snapshot, attempts) == []
+
+    asyncio.run(scenario())

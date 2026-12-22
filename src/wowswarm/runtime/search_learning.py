@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable
 
 from wowswarm.inference import ModelBackend
+from wowswarm.inference.admission import InferenceAdmission
 
 WAYPOINT_SCHEMA = {
     "type": "object",
@@ -25,10 +26,15 @@ VISION_WAYPOINT_SCHEMA = {
 
 
 class SearchLearner:
-    def __init__(self, backend: ModelBackend, record: Callable, *, player_view: bool = False):
+    def __init__(
+        self, backend: ModelBackend, record: Callable, *, player_view: bool = False,
+        admission: InferenceAdmission | None = None, agent: str = "",
+    ):
         self.backend = backend
         self.record = record
         self.player_view = player_view
+        self.admission = admission
+        self.agent = agent
 
     async def propose(self, target, coverage, images=()):
         instructions = (
@@ -39,13 +45,12 @@ class SearchLearner:
         )
         content = json.dumps({"target": target, **coverage})
         if self.player_view:
-            if not images:
-                raise ValueError("The player-view zone map is unavailable.")
             instructions = (
-                "Pick one of the numbered waypoints on the zoomed player map. "
+                "Pick one of the numbered reachable waypoints. "
                 "Return only a JSON object with the integer waypoint number. "
-                "Use the quest clue to choose a direction to explore. If the clue mentions a road, "
-                "look for a waypoint along the visible road, including where it bends. "
+                "Use the masked coverage grid and the map when provided. Cyan marks traversed "
+                "ground. Prefer a visible point of interest in an unchecked area. "
+                "Treat quest wording as an optional hint. Follow a road when the clue names one. "
                 "The map is north up and west left. Use the second map only for wider context."
             )
             content = [{"type": "text", "text": content}]
@@ -68,9 +73,22 @@ class SearchLearner:
             {"role": "user", "content": content},
         ]
         started = time.monotonic()
-        try:
+        queue_seconds = 0.0
+
+        async def infer():
             async with asyncio.timeout(90 if self.player_view else 40):
-                reply = await self.backend.complete(messages, max_tokens=100)
+                return await self.backend.complete(messages, max_tokens=100)
+
+        try:
+            if self.admission is None:
+                reply = await infer()
+            else:
+                async with self.admission.lease(self.agent, planner=False) as slot:
+                    queue_seconds = slot.queue_seconds
+                    self.record(
+                        "inference_admitted", role="map_search", queue_seconds=queue_seconds,
+                    )
+                    reply = await slot.run(infer)
             guess = json.loads(reply.content)
             if self.player_view:
                 number = guess.get("waypoint") if isinstance(guess, dict) else None
@@ -89,4 +107,5 @@ class SearchLearner:
         finally:
             self.record("search_learner_call", target=target,
                         player_map_images=len(images),
+                        queue_seconds=round(queue_seconds, 3),
                         duration_seconds=round(time.monotonic() - started, 3))

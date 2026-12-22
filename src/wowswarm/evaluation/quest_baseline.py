@@ -67,7 +67,12 @@ from wowswarm.runtime.navigation_recovery import (
     repeats_blocked_route,
 )
 from wowswarm.runtime.search_learning import VISION_WAYPOINT_SCHEMA, WAYPOINT_SCHEMA, SearchLearner
-from wowswarm.runtime.search_map import MAP_SEARCH_INSTRUCTIONS, MAP_SEARCH_SPEC, SearchMap
+from wowswarm.runtime.search_map import (
+    MAP_SEARCH_INSTRUCTIONS,
+    MAP_SEARCH_REVISION,
+    MAP_SEARCH_SPEC,
+    SearchMap,
+)
 
 from .profession_skills import PROFESSION_ACTIONS, PROFESSION_SKILLS, ProfessionSkills
 from .quest_skills import (
@@ -1286,7 +1291,11 @@ class QuestBaseline:
         self.search_map = (
             SearchMap(
                 player, self.state_dir / "search-map.json",
-                SearchLearner(map_search_backend, self._audit, player_view=player_view_search),
+                SearchLearner(
+                    map_search_backend, self._audit, player_view=player_view_search,
+                    admission=inference_admission, agent=self.character,
+                ),
+                journal_path=memory_journal,
             ) if map_search_backend is not None else None
         )
         self.skill_specs = SKILL_SPECS
@@ -1415,7 +1424,8 @@ class QuestBaseline:
         library = SkillLibrary(self.state_dir / "skills.sqlite", implementations)
         for action, spec in self.skill_specs.items():
             library.save(
-                SkillRef(action, BUILTIN_SKILL_REVISION),
+                SkillRef(action, MAP_SEARCH_REVISION if action == "map_search" else
+                         BUILTIN_SKILL_REVISION),
                 action,
                 defaults=spec.get("defaults"),
                 expected_effects=spec.get("expected_effects", ()),
@@ -1588,7 +1598,8 @@ class QuestBaseline:
         ref = card.ref
         # Main saved the same built-ins as revision 1 without input metadata.
         schema_ref = (
-            SkillRef(ref.name, BUILTIN_SKILL_REVISION)
+            SkillRef(ref.name, MAP_SEARCH_REVISION if ref.name == "map_search" else
+                     BUILTIN_SKILL_REVISION)
             if ref.revision == "1" and ref.name in self.skill_specs else ref
         )
         if schema_ref != ref:
@@ -1684,6 +1695,7 @@ class QuestBaseline:
     def _supplement(self, snapshot):
         search_map = getattr(self, "search_map", None)
         search = search_map.available(snapshot) if search_map is not None else []
+        search_recovery = search_map.stalled_targets(snapshot, self.recent) if search_map else []
         seen, gameobjects, names = [], [], set()
         quest_markers = [
             {key: unit[key] for key in ("name", "distance", "quest_status", "quest_marker")}
@@ -1899,6 +1911,7 @@ class QuestBaseline:
             **({"reward_choice": reward_choice} if reward_choice else {}),
             **({"quest_progress": quest_progress[:10]} if quest_progress else {}),
             **({"search_available": search} if search else {}),
+            **({"map_search_recovery": search_recovery} if search_recovery else {}),
             **reflection,
             **({"reward_confirmations": reward_confirmations} if reward_confirmations else {}),
             **({"recent_deaths": recent_deaths} if recent_deaths else {}),
@@ -2394,21 +2407,32 @@ class QuestBaseline:
                     self._audit("invalid_action", reason=str(exc), response=reply.content)
                     continue
                 action = ref.name
-                if action == "goto" and self.search_map is not None and reaction is None:
+                if (
+                    action in {"goto", "search"}
+                    and self.search_map is not None and reaction is None
+                ):
                     target = args["target"]
-                    known = observed_inputs["goto"][1]
-                    if (
+                    quest = self.search_map.matching_quest(snapshot, target)
+                    stalled_search = target.casefold() in {
+                        name.casefold()
+                        for name in self.search_map.stalled_targets(snapshot, self.recent)
+                    }
+                    unknown_destination = (
+                        action == "goto" and quest is not None and
                         not any(
                             isinstance(name, str) and target.strip().casefold() == name.casefold()
-                            for name in known
+                            for name in observed_inputs["goto"][1]
                         )
-                        and (quest := self.search_map.matching_quest(snapshot, target)) is not None
-                    ):
+                    )
+                    if stalled_search or unknown_destination:
                         action = "map_search"
-                        ref = SkillRef(action, BUILTIN_SKILL_REVISION)
+                        ref = SkillRef(action, MAP_SEARCH_REVISION)
                         card = self.library.card(ref)
-                        args = {"quest": quest, "target": target}
-                        self._audit("search_delegated", quest=quest, target=target)
+                        args = {"target": target, **({"quest": quest} if quest is not None else {})}
+                        self._audit(
+                            "search_delegated", quest=quest, target=target,
+                            reason="repeated_search" if stalled_search else "unseen_quest_target",
+                        )
                 if action == "turn_in" and args["quest"] not in turn_in_quests:
                     feedback = "Turn in a quest from the current quest log."
                     self.telemetry.record_action_result(reply.call_id, "rejected", feedback)

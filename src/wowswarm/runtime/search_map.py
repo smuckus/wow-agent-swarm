@@ -23,11 +23,12 @@ _COMPASS = {
 _DIRECTIONS = re.compile(r"\b(" + "|".join(_COMPASS) + r")\b", re.IGNORECASE)
 _ROAD = re.compile(r"\b(?:road|path|trail|highway)\b", re.IGNORECASE)
 _EVENTS = ("move_sample", "move_finished", "entered_world", "teleported", "quest_accepted")
+MAP_SEARCH_REVISION = "44"
 
 MAP_SEARCH_SPEC = {
-    "description": "Have the search learner investigate a quest clue for an unseen target.",
+    "description": "Explore unchecked areas to find a target that is out of sight.",
     "input_schema": {
-        "quest": {"type": "integer", "required": True},
+        "quest": {"type": "integer"},
         "target": {"type": "string", "required": True, "minLength": 1},
     },
     "tags": ("exploration", "navigation"),
@@ -35,8 +36,9 @@ MAP_SEARCH_SPEC = {
 
 MAP_SEARCH_INSTRUCTIONS = """
 For an unseen target with a quest listed in search_available, use
-map_search(quest,target). The search learner chooses and tests waypoints.
-Once the target appears, approach it and complete the quest normally.
+map_search(target,quest). Include the quest if it has relevant clues. For a
+stalled search in map_search_recovery, use map_search(target) to check unexplored
+ground with the learner. Once the target appears, approach it by name.
 """
 
 
@@ -66,6 +68,7 @@ def _tile(point, size=_CELL):
 class SearchMap:
     def __init__(
         self, player, report_path: Path | None = None, learner: SearchLearner | None = None,
+        *, journal_path: Path | None = None,
     ):
         self.player = player
         self.report_path = report_path
@@ -89,7 +92,35 @@ class SearchMap:
         self.checked = defaultdict(set)
         self.failed = defaultdict(set)
         self.active = None
+        self.origins = {}
         self.checking = False
+        if journal_path:
+            self.restore_traversal(journal_path)
+
+    def restore_traversal(self, path):
+        """Restore recent movement observations from prior client sessions."""
+        with suppress(OSError), path.open("rb") as stream:
+            if (offset := max(0, stream.seek(0, 2) - 2 * 1024 * 1024)):
+                stream.seek(offset)
+                stream.readline()
+            else:
+                stream.seek(0)
+            map_id = None
+            journal = None
+            for line in stream:
+                try:
+                    row = json.loads(line)
+                except (UnicodeError, ValueError):
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                if row.get("journal_id") != journal:
+                    journal, map_id = row.get("journal_id"), None
+                if row.get("kind") in {"entered_world", "teleported"}:
+                    map_id = row.get("map", map_id)
+                if (map_id is not None and row.get("kind") in _EVENTS
+                    and (position := row.get("position"))):
+                    self._visit(map_id, _xy(position))
 
     def observe(self, snapshot):
         char = snapshot.get("character") or {}
@@ -123,7 +154,7 @@ class SearchMap:
     def _visit(self, map_id, point):
         self.traversed[map_id].add(_tile(point))
         self.world[map_id].add(_tile(point, 500))
-        if self.checking and self.active and self.anchors[self.active[0]][0] == map_id:
+        if self.checking and self.active and self.active[0] == map_id:
             self.checked[self.active].add(_tile(point))
 
     def observations(self, snapshot, quest_filter=None):
@@ -132,42 +163,56 @@ class SearchMap:
         if not char or not char.get("position"):
             return {}
         map_id, here = char["map_id"], _xy(char["position"])
-        for quest_id in snapshot["quest_log"]:
-            if quest_filter is not None and quest_id != quest_filter:
-                continue
-            quest = snapshot["quests"].get(quest_id, {})
-            clue, anchor = road_clue(quest), self.anchors.get(quest_id)
-            if not clue or not anchor or anchor[0] != map_id:
-                continue
-            direction, quote = clue
-            _, origin, giver = anchor
-            key = self.active if self.active and self.active[0] == quest_id else None
-            checked = self.checked.get(key, set())
-            failed = self.failed.get(key, set())
-            roads = self._roads(self.player.nearby_roads(125), here)
-            local = self._render(here, origin, map_id, roads, checked)
-            waypoints, waypoint_source = self._waypoints(
-                here, origin, direction, roads, checked, failed,
+        key = self.active if self.active and self.active[0] == map_id else None
+        if key and (quest_filter is None or key[1] == quest_filter):
+            _, quest_id, _ = key
+        else:
+            key = None
+            quest_id = quest_filter if quest_filter is not None else next(
+                iter(self._eligible_quests(snapshot)), None,
             )
-            report = {
-                "quest": quest.get("title"), "objective": quest.get("objective_text"),
-                "clue": quote, "origin": giver,
-                "player_north_west": self._offset(here, origin),
-                "legend": "@ player, G giver, . traversed, + checked, = nearby road, ? unvisited",
-                "local_map": local,
-                "world_map": self._world_map(snapshot, here, map_id, origin),
-                "next_waypoints": waypoints, "next_waypoint_source": waypoint_source,
-            }
-            self._save(report, quest_id, origin, here, char)
-            return report
-        return {}
+            if quest_id is None:
+                return {}
+        if quest_id is not None and quest_id not in snapshot["quest_log"]:
+            return {}
+        quest = snapshot["quests"].get(quest_id, {})
+        anchor = self.anchors.get(quest_id)
+        bearing, quote = road_clue(quest) or (None, (quest.get("details") or "")[:480])
+        # A compass bearing only has a meaning relative to its observed quest giver.
+        if anchor and anchor[0] == map_id:
+            _, origin, label = anchor
+        else:
+            bearing = None
+            origin = self.origins.setdefault(key, here) if key else here
+            label = "Search start"
+        checked = self.checked.get(key, set())
+        failed = self.failed.get(key, set())
+        roads = self._roads(self.player.nearby_roads(125), here)
+        if bearing:
+            waypoints, source = self._waypoints(
+                here, origin, bearing, roads, checked | self.traversed[map_id], failed,
+            )
+        else:
+            waypoints = self._visual_waypoints(here, origin, None, map_id)
+            source = "coverage"
+        report = {
+            "quest": quest.get("title"), "objective": quest.get("objective_text"),
+            "clue": quote, "origin": label,
+            "player_north_west": self._offset(here, origin),
+            "legend": "@ player, G origin, . traversed, + checked, = nearby road, ? unvisited",
+            "local_map": self._render(here, origin, map_id, roads, checked),
+            "world_map": self._world_map(snapshot, here, map_id, origin),
+            "next_waypoints": waypoints, "next_waypoint_source": source,
+        }
+        self._save(report, key, origin, here, char)
+        return report
 
-    def _save(self, report, quest_id, origin, here, character):
+    def _save(self, report, key, origin, here, character):
         if self.report_path is None:
             return
         center = _tile(here)
         pins = []
-        for guess in self.guesses[quest_id][-8:]:
+        for guess in self.guesses.get(key, ())[-8:]:
             coordinate = (origin[0] + guess["north"], origin[1] + guess["west"])
             x, y = _tile(coordinate)
             pins.append({**guess, "cell": [center[0] + 4 - x, y - center[1] + 3]})
@@ -271,59 +316,98 @@ class SearchMap:
             for north, west in (self._offset(point, origin) for point in chosen)
         ], source
 
-    def _available_quests(self, snapshot):
-        self.observe(snapshot)
+    def _eligible_quests(self, snapshot):
         map_id = (snapshot.get("character") or {}).get("map_id")
         return {
-            quest: snapshot["quests"][quest] for quest in snapshot["quest_log"]
-            if quest in self.anchors and self.anchors[quest][0] == map_id
-            and road_clue(snapshot["quests"].get(quest, {}))
+            quest_id: quest for quest_id in snapshot["quest_log"]
+            if (quest := snapshot["quests"].get(quest_id, {})).get("objective_text")
+            and (quest_id not in self.anchors or self.anchors[quest_id][0] == map_id)
         }
 
     def available(self, snapshot):
-        return [quest.get("title") for quest in self._available_quests(snapshot).values()]
+        self.observe(snapshot)
+        return [quest.get("title") for quest in self._eligible_quests(snapshot).values()]
 
     def matching_quest(self, snapshot, target):
         if not isinstance(target, str) or not target.strip():
             return None
         text = re.compile(rf"(?<!\w){re.escape(target.strip())}(?!\w)", re.IGNORECASE)
         matches = [
-            quest_id for quest_id, quest in self._available_quests(snapshot).items()
-            if text.search(quest.get("objective_text") or "")
+            quest_id for quest_id, quest in self._eligible_quests(snapshot).items()
+            if any(text.search(quest.get(field) or "") for field in ("objective_text", "details"))
         ]
         return matches[0] if len(matches) == 1 else None
 
+    def stalled_targets(self, snapshot, recent):
+        attempts = {}
+        for row in recent:
+            target = row.get("args", {}).get("target")
+            if not isinstance(target, str) or not target.strip():
+                continue
+            key = target.strip().casefold()
+            if row.get("action") == "map_search":
+                attempts.pop(key, None)
+            elif row.get("action") == "search":
+                if row.get("status") in {"needs_replan", "progress"}:
+                    count, _ = attempts.get(key, (0, target))
+                    attempts[key] = (count + 1, target)
+                else:
+                    attempts.pop(key, None)
+        return [target for key, (count, target) in attempts.items()
+                if count >= 2 and not self._seen(key, snapshot)]
+
     async def search(self, ctx):
-        quest, target = ctx.inputs["quest"], ctx.inputs["target"]
+        quest, target = ctx.inputs.get("quest"), ctx.inputs["target"].strip()
         if self.learner is None:
             return SkillResult("needs_replan", "No search learner is configured.")
-        self.active = (quest, target.casefold())
-        for _ in range(7):
+        snapshot = ctx.snapshot(radius=None)
+        character = snapshot["character"]
+        if not target or not character.get("position"):
+            return SkillResult("needs_replan", "Search requires a target name and a location.")
+        map_id = character["map_id"]
+        self.active = key = (map_id, quest, target.casefold())
+        anchor = self.anchors.get(quest)
+        if anchor and anchor[0] == map_id:
+            origin = anchor[1]
+            bearing, _ = road_clue(snapshot["quests"].get(quest, {})) or (None, None)
+        else:
+            origin = self.origins.setdefault(key, _xy(character["position"]))
+            bearing = None
+        for _ in range(7 if bearing else 1):
             snapshot = ctx.snapshot(radius=None)
+            character = snapshot["character"]
+            if not character["alive"] or character["map_id"] != map_id or snapshot.get("transport"):
+                return SkillResult("needs_replan", "Search needs a living player on the same map.")
             if self._seen(target.casefold(), snapshot):
                 return SkillResult("done", "Search target is now observed. Approach it by name.")
+            if character.get("in_combat"):
+                return SkillResult("needs_replan", "Combat interrupted the search.")
             coverage = self.observations(snapshot, quest)
             if not coverage:
-                return SkillResult("needs_replan", "No anchored clue for this quest and map.")
-            guesses = self.guesses[quest]
-            evidence = {**coverage, "previous_guesses": [
-                guess for guess in guesses if guess["target"].casefold() == self.active[1]
-            ]}
+                return SkillResult("needs_replan", "The supplied quest is no longer observed.")
+            guesses = self.guesses[key]
+            evidence = {**coverage, "previous_guesses": guesses}
             images = []
+            grounds = {}
             if self.learner.player_view:
-                character = snapshot["character"]
-                _, origin, _ = self.anchors[quest]
                 here = _xy(character["position"])
-                bearing, _ = road_clue(snapshot["quests"][quest])
-                waypoints = self._visual_waypoints(here, origin, bearing)
+                try:
+                    waypoints, grounds = await self._reachable_waypoints(
+                        ctx, character, origin, bearing, key,
+                    )
+                except NavigationError as error:
+                    return SkillResult("needs_replan", str(error))
                 if not waypoints:
-                    return SkillResult("needs_replan", "No unchecked waypoint nearby.")
+                    return SkillResult("needs_replan", "No reachable unchecked waypoint nearby.")
+                traversed = [(x * _CELL, y * _CELL) for x, y in self.traversed[map_id]
+                             if abs(x * _CELL - here[0]) <= 220 and abs(y * _CELL - here[1]) <= 220]
                 images = await asyncio.to_thread(
                     player_map_inputs, character, snapshot.get("explored_area_flags") or [], origin,
-                    waypoints,
+                    waypoints, traversed,
                 )
                 evidence = {key: evidence[key] for key in (
                     "quest", "objective", "clue", "origin", "player_north_west", "previous_guesses",
+                    "local_map", "legend",
                 )}
                 evidence["waypoints"] = waypoints
             try:
@@ -332,10 +416,12 @@ class SearchMap:
                 return SkillResult("needs_replan", str(error) or "Search learner timed out.")
             guess = {**point, "target": target, "status": "checking"}
             guesses.append(guess)
-            self.guesses[quest] = guesses[-8:]
+            self.guesses[key] = guesses[-8:]
             self.observations(ctx.snapshot(), quest)
             try:
-                outcome = await self._search(ctx, point)
+                outcome = await self._search(
+                    ctx, point, key, origin, grounds.get((point["north"], point["west"])),
+                )
             except BaseException:
                 guess["status"] = "interrupted"
                 raise
@@ -351,23 +437,31 @@ class SearchMap:
                 return SkillResult("done", "Search target is now observed. Approach it by name.")
             if not snapshot["character"]["alive"] or snapshot.get("transport"):
                 return outcome
-        return SkillResult("done", "Search checked several waypoints. Reassess the current area.")
+        return SkillResult("needs_replan", "The target is still out of sight. Reassess the area.")
 
     @staticmethod
     def _seen(name, snapshot):
         return any((unit.get("name") or "").casefold() == name for unit in snapshot["nearby"])
 
-    def _visual_waypoints(self, here, origin, bearing):
-        north, west = _COMPASS[bearing]
-        angle = math.atan2(north, west)
+    def _visual_waypoints(self, here, origin, bearing, map_id=0):
+        if bearing:
+            north, west = _COMPASS[bearing]
+            angle = math.atan2(north, west)
+            groups = ((0, 1, -1), (2, -2, 3, -3, 4))
+        else:
+            angle = 0
+            groups = (range(8),)
         excluded = (self.checked[self.active] | self.failed[self.active]
-                    | {_tile(here)})
-        for headings in ((0, 1, -1), (2, -2, 3, -3, 4)):
+                    | self.traversed[map_id] | {_tile(here)})
+        for headings in groups:
             options = []
             for index in headings:
                 direction = angle + index * math.pi / 4
-                probe = (here[0] + 80 * math.sin(direction), here[1] + 80 * math.cos(direction))
-                if _tile(probe) in excluded:
+                probes = [(here[0] + radius * math.sin(direction),
+                           here[1] + radius * math.cos(direction))
+                          for radius in ((80,) if bearing else (80, 55, 110))]
+                probe = next((point for point in probes if _tile(point) not in excluded), None)
+                if probe is None:
                     continue
                 x, y = self._offset(probe, origin)
                 options.append({"number": len(options) + 1, "north": x, "west": y})
@@ -375,33 +469,61 @@ class SearchMap:
                 return options
         return []
 
-    async def _search(self, ctx, offsets):
+    async def _project_waypoint(self, ctx, character, point):
+        ground = await ctx.action(
+            "project_walkable", *point, character["position"]["z"], search=(5, 5, 22),
+        )
+        if (ground is not None and math.dist(ground[:2], point) <= 8
+            and await ctx.action("can_route_to", ground)):
+            return ground
+        return None
+
+    async def _reachable_waypoints(self, ctx, character, origin, bearing, key):
+        here = _xy(character["position"])
+        options, grounds = [], {}
+        for direction in dict.fromkeys((bearing, None)):
+            for waypoint in self._visual_waypoints(here, origin, direction, character["map_id"]):
+                point = (origin[0] + waypoint["north"], origin[1] + waypoint["west"])
+                ground = await self._project_waypoint(ctx, character, point)
+                if ground is None:
+                    self.failed[key].add(_tile(point))
+                    continue
+                excluded = self.traversed[key[0]] | self.checked[key] | self.failed[key]
+                if _tile(ground[:2]) in excluded:
+                    continue
+                x, y = self._offset(ground[:2], origin)
+                if (x, y) not in grounds:
+                    grounds[(x, y)] = ground
+                    options.append({"north": x, "west": y, "number": len(options) + 1})
+            if options:
+                break
+        return options, grounds
+
+    async def _search(self, ctx, offsets, key, origin, ground):
         snapshot = ctx.snapshot(radius=None)
         char = snapshot["character"]
-        quest, name = ctx.inputs["quest"], ctx.inputs["target"].casefold()
-        anchor = self.anchors.get(quest)
-        if quest not in snapshot["quest_log"] or not anchor or anchor[0] != char["map_id"]:
-            return SkillResult("needs_replan", "No observed search anchor on this map.")
+        map_id, quest, name = key
+        if (quest is not None and quest not in snapshot["quest_log"]) or map_id != char["map_id"]:
+            return SkillResult("needs_replan", "The search no longer matches current observations.")
+        if not char["alive"] or char.get("in_combat") or snapshot.get("transport"):
+            return SkillResult("needs_replan", "Cannot move to search while in combat or transit.")
         if self._seen(name, snapshot):
             return SkillResult("done", "Search target is now observed. Approach it by name.")
-        self.active = (quest, name)
-        _, origin, _ = anchor
         point = (origin[0] + offsets["north"], origin[1] + offsets["west"])
         here = _xy(char["position"])
         if not 10 <= math.dist(here, point) <= 170:
             return SkillResult("needs_replan", "Choose a waypoint within 170 yards.")
-        if _tile(point) in self.checked[self.active] | self.failed[self.active]:
+        if _tile(point) in self.checked[key] | self.failed[key] | self.traversed[map_id]:
             return SkillResult("needs_replan", "Waypoint already checked or blocked.")
         start_map = char["map_id"]
         try:
-            ground = await ctx.action(
-                "project_walkable", *point, char["position"]["z"], search=(5, 5, 22),
-            )
+            if ground is None:
+                ground = await self._project_waypoint(ctx, char, point)
         except NavigationError as exc:
             return SkillResult("needs_replan", str(exc))
-        if ground is None or math.dist(ground[:2], point) > 8:
-            self.failed[self.active].add(_tile(point))
-            return SkillResult("needs_replan", "No walkable ground near the waypoint.")
+        if ground is None:
+            self.failed[key].add(_tile(point))
+            return SkillResult("needs_replan", "No complete route to the waypoint.")
         self.checking = True
         try:
             moved = await ctx.action("move_to", *ground, max_yards=120)
@@ -419,6 +541,6 @@ class SearchMap:
             _xy(snapshot["character"]["position"]), here,
         ) > 5:
             return SkillResult("done", "Checked new ground. The target remains out of sight.")
-        self.failed[self.active].add(_tile(point))
+        self.failed[key].add(_tile(point))
         reason = moved.get("reason", moved["result"])
         return SkillResult("needs_replan", f"Waypoint was not reached: {reason}.")
