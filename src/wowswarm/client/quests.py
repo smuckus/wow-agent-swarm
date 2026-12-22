@@ -13,6 +13,7 @@ import wow_world_messages.vanilla as wm
 from wowswarm.client import packets
 from wowswarm.client.gameplay import reason_name
 from wowswarm.client.objects import UNIT_NPC_FLAG_QUESTGIVER, WorldObject
+from wowswarm.reference.matching import numeric_reference, ranked_name_matches
 
 QUEST_LOG_START = int(wm.UpdateMaskValue.PLAYER_QUEST_LOG_1_1)
 QUEST_LOG_SLOTS = 20
@@ -518,10 +519,12 @@ class QuestMixin:
             ):
                 return self._failure("choose_reward", "no_reward_offer")
             choices = self._reward_choices(d)
-            if type(choice) is int and 0 <= choice < max(1, len(choices)):
-                slot = choice
+            number = numeric_reference(choice)
+            if number is not None and 0 <= number < max(1, len(choices)):
+                slot = number
             else:
-                if isinstance(choice, str) and choices and any(not row["name"] for row in choices):
+                named = number is None and isinstance(choice, str)
+                if named and any(not row["name"] for row in choices):
                     await self.wait_until(
                         lambda: self.dialog is not d
                         or all(row["name"] for row in self._reward_choices(d)),
@@ -534,14 +537,10 @@ class QuestMixin:
                         return self._failure(
                             "choose_reward", "reward_names_unavailable", choices=choices
                         )
-                matches = [
-                    row["choice_index"] for row in choices
-                    if (
-                        type(choice) is int and choice == row["item"]
-                        or isinstance(choice, str) and row["name"]
-                        and choice.strip().casefold() == row["name"].casefold()
-                    )
-                ]
+                matches = (
+                    ranked_name_matches(choice, ((row["name"],) for row in choices))
+                    if named else [row["choice_index"] for row in choices if number == row["item"]]
+                )
                 if len(matches) != 1:
                     reason = "ambiguous_reward" if matches else "no_such_choice"
                     return self._failure("choose_reward", reason, choices=choices)

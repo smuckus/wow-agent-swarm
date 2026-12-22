@@ -26,6 +26,7 @@ from wowswarm.inference import (
     QwenChatTokens,
 )
 from wowswarm.player import PlayerAPI
+from wowswarm.reference.matching import numeric_reference, ranked_name_matches
 from wowswarm.runtime import (
     AgentTelemetry,
     PlannerContext,
@@ -1377,6 +1378,15 @@ class QuestBaseline:
         )
         if schema_ref != ref:
             card = self.library.card(schema_ref)
+        inputs = dict(inputs)
+        for key, value in inputs.items():
+            expected = card.inputs.get(key, {}).get("type")
+            if (
+                isinstance(value, str)
+                and (expected == "integer" or isinstance(expected, list) and "integer" in expected)
+                and (number := numeric_reference(value)) is not None
+            ):
+                inputs[key] = number
         if "quest" in card.inputs and isinstance(inputs.get("quest"), str):
             quest_id = _resolve_quest_label(inputs["quest"], quest_names)
             inputs = {**inputs, "quest": quest_id}
@@ -2000,6 +2010,17 @@ class QuestBaseline:
                 if action in observed_inputs:
                     key, allowed = observed_inputs[action]
                     value = args.get(key)
+                    input_type = card.inputs.get(key, {}).get("type")
+                    # Canonicalize observed name/ID selectors, never movement or NPC targets.
+                    if (
+                        key != "target" and isinstance(value, str)
+                        and isinstance(input_type, list)
+                        and set(input_type) == {"integer", "string"}
+                    ):
+                        names = [name for name in allowed if isinstance(name, str)]
+                        candidates = ranked_name_matches(value, ((name,) for name in names))
+                        if len(candidates) == 1:
+                            args[key] = value = names[candidates[0]]
                     matches_observation = (
                         any(
                             isinstance(name, str) and value.strip().casefold() == name.casefold()

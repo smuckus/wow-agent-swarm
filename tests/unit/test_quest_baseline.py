@@ -21,7 +21,7 @@ from wowswarm.evaluation.quest_baseline import (
     _resolve_quest_label,
     decision,
 )
-from wowswarm.evaluation.quest_skills import QuestSkills
+from wowswarm.evaluation.quest_skills import QuestSkills, observed_reference
 from wowswarm.evaluation.scenario_skills import SCENARIO_SKILLS, ScenarioSkills
 from wowswarm.inference import ModelReply
 from wowswarm.player import PlayerAPI
@@ -872,12 +872,26 @@ def test_reactive_turn_in_resolves_the_quest_label_and_checks_fresh_reward_evide
     )
     reaction = baseline._reaction(request, {42: "A Delivery"})
     assert reaction.inputs == {"target": "Recipient", "quest": 42}
+    assert baseline._planner_skill_inputs(
+        baseline.library.card(ref), {"target": "Recipient", "quest": "42", "choice": "0"},
+        {42: "A Delivery"},
+    ) == {"target": "Recipient", "quest": 42, "choice": 0}
     event = SimpleNamespace(data={})
     assert not reaction.condition(event, snapshot)
     recipient["quest_marker"] = "yellow_question_mark"
     assert reaction.condition(event, snapshot)
     snapshot["quest_log"].clear()
     assert not reaction.condition(event, snapshot)
+
+
+def test_generic_observed_names_accept_unique_typos_and_numeric_text():
+    cloak = {"entry": 10, "name": "Linen Cloak"}
+    rows = [cloak, {"entry": 11, "name": "Woolen Gloves"}]
+    assert observed_reference(rows, " 10 ", key="entry") is cloak
+    assert observed_reference(rows, "Linen Clok", key="entry") is cloak
+    rows.append({"entry": 12, "name": "Linen Cloaks"})
+    assert observed_reference(rows, "Linen Clok", key="entry") is None
+    assert observed_reference(rows, "Linen Cloak", key="entry") is cloak
 
 
 def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):

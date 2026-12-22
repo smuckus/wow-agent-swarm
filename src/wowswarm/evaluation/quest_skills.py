@@ -6,6 +6,7 @@ from collections import deque
 
 from wowswarm.client.items import EQUIPMENT_SLOT_NAMES
 from wowswarm.navigation import NavigationError
+from wowswarm.reference.matching import numeric_reference, ranked_name_matches
 from wowswarm.roads import DEFAULT_ROAD_SNAP
 from wowswarm.runtime import SkillResult
 from wowswarm.runtime.context import learned_directions
@@ -106,13 +107,14 @@ def reference_names(row: dict) -> tuple[str, ...]:
 
 
 def observed_reference(rows, reference: int | str, *, key: str) -> dict | None:
-    if isinstance(reference, str):
-        name = reference.strip().casefold()
-        matches = [
-            row for row in rows if any(label.casefold() == name for label in reference_names(row))
-        ]
-        return matches[0] if len({row[key] for row in matches}) == 1 else None
-    return next((row for row in rows if row[key] == reference), None)
+    number = numeric_reference(reference)
+    if number is not None:
+        return next((row for row in rows if row[key] == number), None)
+    if not isinstance(reference, str):
+        return None
+    rows = list(rows)
+    candidates = ranked_name_matches(reference, map(reference_names, rows))
+    return rows[candidates[0]] if len({rows[index][key] for index in candidates}) == 1 else None
 
 
 def reference_options(rows, *, key: str) -> list[int | str]:
@@ -139,19 +141,17 @@ def equipment_slot(value: str | int | None) -> int | None:
 
 
 def known_spell(rows: list[dict], reference: int | str | None) -> dict | None:
-    if not isinstance(reference, str):
-        return next((row for row in rows if row["id"] == reference), None)
-    name = reference.strip().casefold()
-    if not name:
-        return None
+    number = numeric_reference(reference)
+    if number is not None or not isinstance(reference, str):
+        return next((row for row in rows if row["id"] == number), None)
 
     def priority(row):
         rank = (row.get("rank") or "").rsplit(maxsplit=1)
         return bool(row.get("ready")), int(rank[-1]) if rank and rank[-1].isdigit() else 0
 
-    matching = [
-        row for row in rows if any(label.casefold() == name for label in reference_names(row))
-    ]
+    matching = [rows[index] for index in ranked_name_matches(reference, map(reference_names, rows))]
+    if len({row["name"].casefold() for row in matching}) > 1:
+        return None
     best = max(matching, key=priority, default=None)
     if best is None or sum(priority(row) == priority(best) for row in matching) > 1:
         return None

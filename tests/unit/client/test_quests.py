@@ -40,15 +40,19 @@ def test_player_can_select_an_observed_reward_by_name_id_or_slot():
         assert [(row["name"], row["choice_index"]) for row in choices] == [
             ("Small Pumpkin", 0), ("Refreshing Spring Water", 1),
         ]
-        for choice in (" refreshing spring WATER ", 159, 1):
+        for choice in (" refreshing spring WATER ", "Refreshng Spring Watr", 159, "159", 1, "1"):
             assert (await player.choose_reward(10, 2158, choice))["result"] == "rewarded"
-        assert selections == [packets.quest_reward(10, 2158, 1)] * 3
+        assert selections == [packets.quest_reward(10, 2158, 1)] * 6
         assert (await player.choose_reward(10, 2158, "Water"))["reason"] == "no_such_choice"
+        client._item_info[4656]["name"] = "Refreshing Spring Waters"
+        assert (await player.choose_reward(10, 2158, "Refreshng Spring Watr"))["reason"] == (
+            "ambiguous_reward"
+        )
         client._item_info[4656]["name"] = "Refreshing Spring Water"
         assert (await player.choose_reward(10, 2158, "Refreshing Spring Water"))["reason"] == (
             "ambiguous_reward"
         )
-        assert len(selections) == 3
+        assert len(selections) == 6
 
     asyncio.run(scenario())
 

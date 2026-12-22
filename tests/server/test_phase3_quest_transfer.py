@@ -161,7 +161,7 @@ def test_find_held_out_recipient(
     ("quest", "race", "start", "giver", "destination", "recipient", "reward_choice"),
     (
         pytest.param(*RUDE_AWAKENING, None, id="rude-awakening"),
-        pytest.param(*REST_AND_RELAXATION, "Small Pumpkin", id="rest-and-relaxation"),
+        pytest.param(*REST_AND_RELAXATION, "1", id="rest-and-relaxation"),
     ),
 )
 def test_reward_preview_without_recipient_marker(
