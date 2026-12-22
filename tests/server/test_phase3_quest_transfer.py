@@ -132,9 +132,12 @@ def test_repeated_quest_transfer(
 
 
 def test_find_held_out_recipient(world, settings, tmp_path, db, eventually, saveall, monkeypatch):
+    repetitions = int(os.environ.get("WOWSWARM_PHASE3_RECIPIENT_PAIRS", REPETITIONS))
+    assert repetitions > 0
     run_transfer(
         *REST_AND_RELAXATION,
         world, settings, tmp_path, db, eventually, saveall, monkeypatch, find_recipient=True,
+        repetitions=repetitions,
     )
 
 
@@ -189,6 +192,7 @@ def test_reward_preview_without_recipient_marker(
 def run_transfer(
     quest, race, start, giver, destination, recipient, world, settings, tmp_path, db,
     eventually, saveall, monkeypatch, *, turn_in_only=False, find_recipient=False,
+    repetitions=REPETITIONS,
 ):
     source_var = (
         "WOWSWARM_PHASE3_RECIPIENT_SOURCE" if find_recipient else "WOWSWARM_PHASE3_TRANSFER_SOURCE"
@@ -222,7 +226,7 @@ def run_transfer(
         "tokenizer_sha256": tokenizer_sha,
         "time_limit_seconds": TIME_LIMIT,
         "decision_limit": DECISION_LIMIT,
-        "repetitions": REPETITIONS,
+        "repetitions": repetitions,
         "pairs": [],
     }
 
@@ -381,7 +385,7 @@ def run_transfer(
         write_report(report, report_path)
 
         # Alternate first arm within quests and reverse the pattern on odd IDs.
-        for trial in range(1, REPETITIONS + 1):
+        for trial in range(1, repetitions + 1):
             roles = ("fresh", "experienced")
             if (trial + quest[0]) % 2:
                 roles = roles[::-1]
@@ -412,6 +416,6 @@ def run_transfer(
                 assert fresh[key] == experienced[key]
 
     try:
-        world(scenario, timeout=2 * REPETITIONS * (TIME_LIMIT + 60) + 120)
+        world(scenario, timeout=2 * repetitions * (TIME_LIMIT + 60) + 120)
     finally:
         write_report(report, report_path)
