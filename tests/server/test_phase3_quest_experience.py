@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import math
 import os
 import subprocess
 import time
@@ -74,7 +75,7 @@ async def scored_arm(
             OpenAICompatibleBackend(inference, response_schema=lambda: baseline.response_schema),
             tokenizer,
             state,
-            f"Earn the quest reward for {title}.",
+            f"Accept {title} and earn its quest reward.",
             completion_check=complete,
             telemetry=telemetry,
             experience=experience,
@@ -159,12 +160,16 @@ def test_held_out_quest_with_and_without_experience(
     }
 
     def prepare(name):
-        with db("characters").cursor() as cursor:
+        [character] = eventually(
+            "characters", "SELECT guid FROM characters WHERE name=%s", name
+        )
+        with db.lock, db("characters").cursor() as cursor:
             cursor.execute(
                 "UPDATE characters SET level=6,position_x=%s,position_y=%s,position_z=%s,"
-                "orientation=0 WHERE name=%s",
-                (*HELD_OUT_START, name),
+                "orientation=0 WHERE guid=%s AND online=0",
+                (*HELD_OUT_START, character["guid"]),
             )
+            assert cursor.rowcount == 1
 
     async def scenario(new_client):
         async def held_out_client():
@@ -174,6 +179,9 @@ def test_held_out_quest_with_and_without_experience(
                 timeout=35.0,
             )
             assert 6.8 <= client.run_speed <= 7.2
+            assert client.me.describe()["level"] == 6
+            position = client.position
+            assert math.dist((position.x, position.y, position.z), HELD_OUT_START) < 0.5
             return client
 
         # Scripted comparator has a separate character and no shared knowledge.
