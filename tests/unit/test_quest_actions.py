@@ -63,7 +63,10 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
             "objective_text": "Return to Hana'zua",
             "details": "Follow the road south.",
             "last_reward_offer_source": "Gornek",
-            "objectives": [],
+            "objectives": [
+                {"target_name": "Young Wolf", "creature_id": 1, "kill_count": 1, "server_count": 1},
+                {"target_name": "Wolf", "creature_id": 2, "kill_count": 3, "server_count": 1},
+            ],
         }},
         "spellbook": [
             {"id": spell, "name": "Passive", "passive": True, "power_cost": 0}
@@ -83,7 +86,11 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     assert context["current_dialog"]["source_name"] == "Gornek"
     assert context["quest_progress"] == [{
         "quest": 790, "title": None, "quest_level": 5, "complete": False,
-        "objective": "Return to Hana'zua", "counts": [],
+        "objective": "Return to Hana'zua",
+        "remaining_objectives": [{"kill": "Wolf", "current": 1, "needed": 3, "remaining": 2}],
+        "satisfied_objectives": [
+            {"kill": "Young Wolf", "current": 1, "needed": 1, "remaining": 0},
+        ],
         "last_reward_offer_source": "Gornek",
     }]
     assert "next_objective" not in context

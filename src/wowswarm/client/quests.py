@@ -678,6 +678,19 @@ class QuestMixin:
         self.quests.setdefault(m.quest_id, {}).update(info)
         self.journal.record("quest_info", **info)
         for requirement in info.get("objectives") or ():
+            creature = requirement.get("creature_id", 0)
+            if creature & 0x80000000:
+                entry = creature & 0x7FFFFFFF
+                if entry and entry not in self._gameobject_names:
+                    self._query(
+                        "gameobject", entry, packets.CMSG_GAMEOBJECT_QUERY,
+                        packets.gameobject_query(entry, 0),
+                    )
+            elif creature and creature not in self._creature_names:
+                self._query(
+                    "creature", creature, packets.CMSG_CREATURE_QUERY,
+                    packets.creature_query(creature, 0),
+                )
             item = requirement.get("required_item_id")
             if item and item not in self._item_info:
                 self._query(

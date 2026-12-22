@@ -98,6 +98,10 @@ already happened. Compare it with the accepted quests, inventory, and confirmed
 rewards before each choice. Use the quest text and observed outcomes to decide
 which work advances the goal. Reconsider the current plan when new evidence arrives.
 
+For a quest you decide to advance, use quest_progress.remaining_objectives and
+their exact target names and counts. Satisfied objectives already have enough
+credit. For quests without structured requirements, use the quest text and dialog.
+
 Return one flat JSON object with reason, action, and that action's inputs.
 In one short sentence, name the next unmet part of the goal and cite the observation
 that supports the chosen action. Include the required inputs from the signatures.
@@ -1391,7 +1395,7 @@ class QuestBaseline:
                 instructions=instructions,
                 observation_radius=RADIUS,
                 supplement=self._supplement,
-                supplement_row_sections=(VISIBLE_CREATURES,),
+                supplement_row_sections=("quest_progress", VISIBLE_CREATURES),
                 skills=library,
                 skill_limit=min(100, (
                     len(self.skill_specs)
@@ -1720,19 +1724,23 @@ class QuestBaseline:
             if not details and observed.get("texts"):
                 details = " ".join(text for text in observed["texts"] if text)
             if quest in quest_log:
-                counts = []
+                remaining = []
+                satisfied = []
                 for requirement in objectives:
-                    if needed := requirement.get("kill_count"):
-                        counts.append({
-                            "kill": requirement.get("target_name") or requirement["creature_id"],
-                            "current": requirement.get("server_count", 0),
-                            "needed": needed,
-                        })
-                    if needed := requirement.get("required_item_count"):
-                        counts.append({
-                            "item": requirement.get("item_name") or requirement["required_item_id"],
-                            "carried": requirement.get("inventory_count", 0),
-                            "needed": needed,
+                    for kind, count_key, name_key, id_key, current_key in (
+                        ("kill", "kill_count", "target_name", "creature_id", "server_count"),
+                        ("item", "required_item_count", "item_name", "required_item_id",
+                         "inventory_count"),
+                        ("interact", "gameobject_count", "target_name", "gameobject_id",
+                         "server_count"),
+                    ):
+                        if not (needed := requirement.get(count_key)):
+                            continue
+                        current = requirement.get(current_key, 0)
+                        outstanding = max(0, needed - current)
+                        (remaining if outstanding else satisfied).append({
+                            kind: requirement.get(name_key) or requirement[id_key],
+                            "current": current, "needed": needed, "remaining": outstanding,
                         })
                 complete = quest_log[quest].get("complete", False)
                 quest_progress.append({
@@ -1741,7 +1749,8 @@ class QuestBaseline:
                     **level,
                     "complete": complete,
                     "objective": (observed.get("objective_text") or "")[:180],
-                    "counts": counts,
+                    "remaining_objectives": remaining,
+                    "satisfied_objectives": satisfied,
                     **(
                         {"last_reward_offer_source": observed["last_reward_offer_source"]}
                         if observed.get("last_reward_offer_source")
@@ -1777,13 +1786,13 @@ class QuestBaseline:
         road_directions = _quest_road_directions(snapshot)
         reward_npcs = _visible_reward_npcs(snapshot)
         return {
+            **({"quest_progress": quest_progress[:10]} if quest_progress else {}),
             **({"search_available": search} if search else {}),
             **reflection,
             **({"reward_confirmations": reward_confirmations} if reward_confirmations else {}),
             **({"recent_deaths": recent_deaths} if recent_deaths else {}),
             **({"visible_quest_markers": quest_markers} if quest_markers else {}),
             **({"visible_reward_npcs": reward_npcs} if reward_npcs else {}),
-            **({"quest_progress": quest_progress[:10]} if quest_progress else {}),
             **({"recent_turn_ins": recent_turn_ins} if recent_turn_ins else {}),
             **({"active_attackers": attackers} if attackers else {}),
             **({"quest_road_directions": road_directions} if road_directions else {}),
