@@ -37,6 +37,38 @@ def test_fight_keeps_the_selected_target_with_multiple_attackers_and_low_health(
     assert actions == [("face", 2), ("attack", 2)]
 
 
+@pytest.mark.parametrize("spell", ["Attack", 6603, "6603"])
+def test_explicit_attack_stays_in_basic_melee(spell):
+    enemy = {"name": "Wolf", "guid": "02", "type": "creature", "alive": True, "distance": 3}
+    snapshot = {
+        "character": {"guid": "01", "alive": True, "health": 30, "max_health": 60},
+        "nearby": [enemy],
+        "spellbook": [
+            {"id": 6603, "name": "Attack", "ready": True},
+            {"id": 133, "name": "Fireball", "ready": True, "direct_damage": True,
+             "max_range_yards": 30, "min_range_yards": 0},
+        ],
+    }
+    actions = []
+
+    def observe(**_kwargs):
+        if actions.count(("face", 2)) == 3:
+            enemy["alive"] = False
+        return snapshot
+
+    async def action(name, guid):
+        assert name in {"face", "attack"}
+        actions.append((name, guid))
+        return {"result": "started" if name == "attack" else "faced"}
+
+    ctx = SimpleNamespace(
+        inputs={"target": "Wolf", "spell": spell}, snapshot=observe, action=action,
+    )
+    result = asyncio.run(QuestSkills({}).fight(ctx))
+    assert result.status == "done" and result.reason == "defeated Wolf"
+    assert actions.count(("attack", 2)) == 1
+
+
 def test_fight_self_heals_and_stops_retrying_a_rejected_weapon_spell():
     async def scenario():
         enemy = {

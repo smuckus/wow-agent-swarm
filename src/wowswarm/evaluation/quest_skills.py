@@ -12,6 +12,7 @@ from wowswarm.runtime import SkillResult
 from wowswarm.runtime.context import learned_directions
 
 RADIUS = 130.0
+BASIC_MELEE_SPELL = 6603
 RETREAT_YARDS = 45.0
 EXPLORATION_GROUND_SEARCH = (4.0, 4.0, 10.0)
 EXPLORATION_MAX_PATH_YARDS = 150.0
@@ -604,18 +605,26 @@ class QuestSkills:
         target_guid = target["guid"]
         guid = int(target_guid, 16)
         spellbook = snapshot["spellbook"]
-        attack = known_spell(spellbook, ctx.inputs.get("spell"))
+        spell_reference = ctx.inputs.get("spell")
+        attack = known_spell(spellbook, spell_reference)
+        basic_melee = (
+            numeric_reference(spell_reference) == BASIC_MELEE_SPELL
+            or (isinstance(spell_reference, str) and spell_reference.strip().casefold() == "attack")
+            or (attack is not None and attack["id"] == BASIC_MELEE_SPELL)
+        )
         heal = known_spell(spellbook, ctx.inputs.get("heal"))
         for key, spell in (("spell", attack), ("heal", heal)):
+            if key == "spell" and basic_melee:
+                continue
             if key in ctx.inputs and (spell is None or spell.get("passive")):
                 return SkillResult("needs_replan", f"{key} must identify a known active spell")
-        attack_spell = attack["id"] if attack else None
+        attack_spell = attack["id"] if attack and not basic_melee else None
         heal_spell = heal["id"] if heal else None
         ranged = next(
             (
                 entry
                 for entry in spellbook
-                if entry.get("ready")
+                if not basic_melee and entry.get("ready")
                 and not entry.get("around_caster")
                 and entry.get("max_range_yards", 0) > 8
                 and (
