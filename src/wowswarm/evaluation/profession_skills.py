@@ -1,16 +1,14 @@
 """Player-observed trainer, vendor and profession skills for planner evaluations."""
 
-import math
 from collections import Counter
 
 from wowswarm.client.professions import TRACKING_RESOURCE_KEYS
-from wowswarm.roads import DEFAULT_ROAD_SNAP
 from wowswarm.runtime import SkillResult
 
 from .quest_skills import (
-    HEADINGS,
     NAME_OR_ID,
     RADIUS,
+    ROAD_FOLLOW_SKILL,
     QuestSkills,
     action_result,
     matches,
@@ -51,15 +49,7 @@ PROFESSION_SKILLS = {
         "expected_effects": ("nearby resource nodes appear in tracking",),
         "tags": ("profession", "gathering"),
     },
-    "follow_road": {
-        "description": "Follow a locally observed road in a compass direction.",
-        "input_schema": {
-            "heading": {"type": "string", "required": True, "enum": list(HEADINGS)},
-            "yards": {"type": "integer", "required": True, "minimum": 20, "maximum": 150},
-        },
-        "expected_effects": ("character traverses part of the visible road",),
-        "tags": ("movement", "explore"),
-    },
+    "follow_road": ROAD_FOLLOW_SKILL,
     "gather": {
         "description": "Approach an observed resource by name or GUID, gather and loot it.",
         "input_schema": {"target": TARGET},
@@ -82,7 +72,6 @@ PROFESSION_ACTIONS = (
     "track",
     "gather",
     "craft",
-    "follow_road",
 )
 
 
@@ -352,46 +341,6 @@ class ProfessionSkills(QuestSkills):
         if recipe is None:
             return SkillResult("needs_replan", "recipe is unknown or ambiguous")
         return action_result(await ctx.action("craft", recipe["recipe"]), "crafted")
-
-    async def follow_road(self, ctx):
-        heading = math.radians(HEADINGS[ctx.inputs["heading"]])
-        result = await ctx.action("follow_road", heading, max_yards=ctx.inputs["yards"])
-        distance = result.get("road_distance", 0)
-        stopped = result.get("stopped")
-        if result["result"] in {"arrived", "partial"} and distance > 0:
-            reached = {
-                "junction": " and reached a junction",
-                "end_of_road": " and reached the end of the road",
-            }.get(stopped, "")
-            return SkillResult("done", f"followed the road for {distance:g} yards{reached}")
-        if stopped == "end_of_road":
-            return SkillResult(
-                "needs_replan", "end_of_road. Check nearby landmarks or explore another direction."
-            )
-        if result.get("reason") == "no_nearby_road":
-            return SkillResult(
-                "needs_replan", "no_nearby_road. Scout toward the destination to find a road."
-            )
-        return SkillResult("needs_replan", result.get("reason") or "road movement made no progress")
-
-    @staticmethod
-    def _road_headings(snapshot):
-        roads = snapshot.get("roads", {})
-        road = roads.get("nearest")
-        distance = roads.get("distance")
-        if not road or distance is None or distance > DEFAULT_ROAD_SNAP:
-            return []
-        return list(
-            dict.fromkeys(
-                min(
-                    HEADINGS,
-                    key=lambda label: abs(
-                        math.remainder(road[key] - math.radians(HEADINGS[label]), math.tau)
-                    ),
-                )
-                for key in ("bearing_to_start", "bearing_to_end")
-            )
-        )
 
     @staticmethod
     def resource_nodes(snapshot):

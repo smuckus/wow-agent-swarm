@@ -264,6 +264,34 @@ def test_road_planner_observes_innkeepers_separately_from_nearby_creatures():
     ]
 
 
+def test_ordinary_quest_planner_can_follow_road_directions_with_one_bounded_leg():
+    snapshot = {
+        "character": {"map_id": 0}, "nearby": [], "quest_log": {},
+        "roads": {"distance": 2, "nearest": {"bearing_to_start": 0, "bearing_to_end": 2.3}},
+    }
+
+    def actions():
+        schema = _planner_response_schema(observed_inputs=_observed_skill_inputs(snapshot, {}))
+        return {choice["properties"]["action"]["const"]: choice["properties"]
+                for choice in schema["anyOf"]}
+
+    # A sign can give a general heading even when the local road bends.
+    assert "S" in actions()["follow_road"]["heading"]["enum"]
+    assert actions()["follow_road"]["yards"]["maximum"] == 150
+    snapshot["roads"]["distance"] = 30
+    assert "follow_road" not in actions()
+
+    async def follow(name, heading, **options):
+        assert name == "follow_road" and heading > 3
+        assert options == {"max_yards": 100, "stop_at_junction": False}
+        return {"result": "arrived", "road_distance": 100}
+
+    result = asyncio.run(QuestSkills({}).follow_road(SimpleNamespace(
+        inputs={"heading": "S", "yards": 100, "stop_at_junction": False}, action=follow,
+    )))
+    assert result == SkillResult("done", "followed the road for 100 yards")
+
+
 def test_party_planner_can_approach_visible_players_and_join_a_pending_invitation():
     skills = ScenarioSkills({}, None, ("say", "join_party"), None)
     snapshot = {

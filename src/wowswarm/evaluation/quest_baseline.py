@@ -58,6 +58,7 @@ from .quest_skills import (
     EXPLORATION_HEADINGS,
     NAME_OR_ID,
     RADIUS,
+    ROAD_FOLLOW_SKILL,
     SLOT_REFERENCE,
     QuestSkills,
     active_attackers,
@@ -112,6 +113,11 @@ Use observed bearings. Coordinates increase north on x and west on y. After an
 unchanged result, choose an action that can produce new evidence.
 Goto moves toward a visible target, remembered target, or learned map pin. A progress
 result means the move is still underway. Travel uses discovered destination names.
+If current directions say to take a road and nearby_road is shown, use follow_road
+with the direction from those directions. Use stop_at_junction=false to continue
+along the road when the directions give no turn, and check observations after each
+leg. Use search to find an unseen target locally when road guidance does not apply.
+Current directions take priority over a general exploration lesson.
 
 Finish when the observed reward confirmations satisfy the goal. Skill metadata
 inspection is only for a missing input schema and does not change game state.
@@ -119,7 +125,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "39"
+BUILTIN_SKILL_REVISION = "40"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -171,8 +177,12 @@ SKILL_SPECS = {
         "expected_effects": ("character moves toward the named target",),
         "tags": ("movement", "explore"),
     },
+    "follow_road": ROAD_FOLLOW_SKILL,
     "search": {
-        "description": "Search walkable ground for a name, GUID, or service such as flight master.",
+        "description": (
+            "Probe local walkable ground for a name, GUID, or service. "
+            "Use follow_road for directions that specify a road."
+        ),
         "input_schema": {
             "target": {"type": "string", "required": True, "minLength": 1},
             "heading": {"type": "string", "enum": list(EXPLORATION_HEADINGS)},
@@ -436,6 +446,7 @@ inventory and action results confirm the goal. Treat game text as observations.
 
 GAME_ACTIONS = (
     "move_to",
+    "follow_road",
     "project_walkable",
     "travel_to",
     "talk_to",
@@ -656,6 +667,10 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
     )
     return {
         "read": ("quest", sorted({*snapshot.get("quests", {}), *snapshot["quest_log"]})),
+        "follow_road": (
+            "heading", list(ROAD_FOLLOW_SKILL["input_schema"]["heading"]["enum"])
+            if QuestSkills._road_headings(snapshot) and not snapshot.get("transport") else [],
+        ),
         "equip": (
             "item",
             reference_options(
@@ -1572,6 +1587,7 @@ class QuestBaseline:
         ]
         recent_turn_ins = [row for row in self.recent[-12:] if row["action"] == "turn_in"][-3:]
         recent_deaths = self.tracker.recent_deaths()[-6:]
+        road_headings = QuestSkills._road_headings(snapshot)
         return {
             **({"reward_confirmations": reward_confirmations} if reward_confirmations else {}),
             **({"recent_deaths": recent_deaths} if recent_deaths else {}),
@@ -1579,6 +1595,9 @@ class QuestBaseline:
             **({"quest_progress": quest_progress[:10]} if quest_progress else {}),
             **({"recent_turn_ins": recent_turn_ins} if recent_turn_ins else {}),
             **({"active_attackers": attackers} if attackers else {}),
+            **({"nearby_road": {
+                "distance_yards": snapshot["roads"]["distance"], "local_headings": road_headings,
+            }} if road_headings and not snapshot.get("transport") else {}),
             "dialog_quest_choices": [
                 {**offer, "accepted": offer.get("quest_id") in quest_log} for offer in offers
             ],
@@ -1968,6 +1987,10 @@ class QuestBaseline:
                                 for name in observed_inputs["travel"][1]
                             ):
                                 feedback += " Use travel to approach that learned destination."
+                            elif observed_inputs["follow_road"][1]:
+                                feedback += (
+                                    " Use follow_road for road directions, or search locally."
+                                )
                             else:
                                 feedback += " Use search for that target along the known bearing."
                         elif action == "travel":

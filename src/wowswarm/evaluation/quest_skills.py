@@ -6,6 +6,7 @@ from collections import deque
 
 from wowswarm.client.items import EQUIPMENT_SLOT_NAMES
 from wowswarm.navigation import NavigationError
+from wowswarm.roads import DEFAULT_ROAD_SNAP
 from wowswarm.runtime import SkillResult
 from wowswarm.runtime.context import learned_directions
 
@@ -24,6 +25,19 @@ SEARCH_SERVICES = {
     "vendor": "is_vendor",
 }
 HEADINGS = {"N": 0, "NE": -45, "E": -90, "SE": -135, "S": 180, "SW": 135, "W": 90, "NW": 45}
+ROAD_FOLLOW_SKILL = {
+    "description": "Stay on a nearby road and follow it in the direction of travel.",
+    "input_schema": {
+        "heading": {"type": "string", "required": True, "enum": list(HEADINGS)},
+        "yards": {"type": "integer", "required": True, "minimum": 20, "maximum": 150},
+        "stop_at_junction": {
+            "type": "boolean",
+            "description": "Stop to choose a branch (defaults to true). False continues ahead.",
+        },
+    },
+    "expected_effects": ("character traverses part of the visible road",),
+    "tags": ("movement", "explore"),
+}
 EXPLORATION_HEADINGS = {
     **HEADINGS,
     "NNE": -22.5,
@@ -299,6 +313,49 @@ class QuestSkills:
         self.sightings.pop(key, None)
         return SkillResult(
             "needs_replan", f"{target} was not visible at its last observed position"
+        )
+
+    async def follow_road(self, ctx):
+        heading = math.radians(HEADINGS[ctx.inputs["heading"]])
+        result = await ctx.action(
+            "follow_road", heading, max_yards=ctx.inputs["yards"],
+            stop_at_junction=ctx.inputs.get("stop_at_junction", True),
+        )
+        distance = result.get("road_distance", 0)
+        stopped = result.get("stopped")
+        if result["result"] in {"arrived", "partial"} and distance > 0:
+            reached = {
+                "junction": " and reached a junction",
+                "end_of_road": " and reached the end of the road",
+            }.get(stopped, "")
+            return SkillResult("done", f"followed the road for {distance:g} yards{reached}")
+        if stopped == "end_of_road":
+            return SkillResult(
+                "needs_replan", "end_of_road. Check nearby landmarks or explore another direction."
+            )
+        if result.get("reason") == "no_nearby_road":
+            return SkillResult(
+                "needs_replan", "no_nearby_road. Scout toward the destination to find a road."
+            )
+        return SkillResult("needs_replan", result.get("reason") or "road movement made no progress")
+
+    @staticmethod
+    def _road_headings(snapshot):
+        roads = snapshot.get("roads", {})
+        road = roads.get("nearest")
+        distance = roads.get("distance")
+        if not road or distance is None or distance > DEFAULT_ROAD_SNAP:
+            return []
+        return list(
+            dict.fromkeys(
+                min(
+                    HEADINGS,
+                    key=lambda label: abs(
+                        math.remainder(road[key] - math.radians(HEADINGS[label]), math.tau)
+                    ),
+                )
+                for key in ("bearing_to_start", "bearing_to_end")
+            )
         )
 
     async def search(self, ctx) -> SkillResult:
