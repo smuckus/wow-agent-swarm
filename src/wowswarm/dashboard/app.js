@@ -361,10 +361,69 @@ function lifecycleText(value) {
   return String(value || "").replaceAll("_", " ");
 }
 
+function renderSearchMap(data) {
+  const panel = $("agent-search-map");
+  const content = $("agent-search-map-content");
+  panel.hidden = !data?.local_map?.rows?.length;
+  if (panel.hidden) {
+    content.replaceChildren();
+    delete content.dataset.signature;
+    return;
+  }
+  const signature = JSON.stringify(data);
+  if (content.dataset.signature === signature) return;
+  content.dataset.signature = signature;
+  const states = {
+    "@": "player", G: "origin", ".": "traversed", "+": "checked", "=": "road", "?": "unknown",
+  };
+  const guesses = data.guesses || [];
+  const offset = guess => `${Math.abs(guess.north)} yd ${guess.north < 0 ? "south" : "north"} · `
+    + `${Math.abs(guess.west)} yd ${guess.west < 0 ? "east" : "west"}`;
+  const draw = (chart, label, markers = []) => {
+    const area = node("section", undefined, "search-map-chart");
+    const grid = node("div", undefined, "search-map-grid");
+    grid.setAttribute("role", "img");
+    grid.setAttribute("aria-label", label);
+    grid.style.setProperty("--search-columns", Math.max(...chart.rows.map(row => row.length)));
+    chart.rows.forEach((row, y) => [...row].forEach((symbol, x) => {
+      const cell = node("span", symbol === "@" ? "●" : symbol === "G" ? "G" : "",
+        `search-map-cell ${states[symbol]}`);
+      const guess = markers.findLast(item => item.cell[0] === y && item.cell[1] === x);
+      cell.title = states[symbol];
+      if (guess) {
+        cell.classList.add("guess");
+        cell.title = `${guess.target} · ${offset(guess)} · ${lifecycleText(guess.status)}`;
+      }
+      grid.append(cell);
+    }));
+    area.append(node("h4", label), grid, node("p", `${chart.cell_yards} yd per cell`, "hint"));
+    return area;
+  };
+  const charts = node("div", undefined, "search-map-charts");
+  charts.append(draw(data.local_map, "Local search · North ↑ West →", guesses));
+  if (data.world_map?.rows?.length) {
+    charts.append(draw(data.world_map, data.world_map.zone || "World coverage"));
+  }
+  const children = [node("p", data.quest, "agent-skill-name"), node("p", data.clue), charts];
+  children.push(node("p", "● Player · G Clue origin · Gold border Model waypoint · "
+    + "Green Checked · Dark Unvisited", "hint"));
+  if (guesses.length) {
+    const list = node("ol", undefined, "search-map-guesses");
+    for (const guess of guesses.toReversed()) {
+      const item = node("li", `${guess.target} · ${offset(guess)} from ${data.origin}`);
+      item.append(node("span", guess.result || lifecycleText(guess.status), "hint"));
+      list.append(item);
+    }
+    children.push(list);
+  }
+  content.replaceChildren(...children);
+}
+
 function renderAgentLifecycle(character) {
   const panel = $("agent-lifecycle");
   const data = character?.lifecycle;
   panel.hidden = !data;
+  renderSearchMap(data?.search_map);
   if (!data) {
     loopAngle = null;
     for (const id of ["agent-lifecycle-main", "agent-lifecycle-events", "agent-lifecycle-learning"]) {

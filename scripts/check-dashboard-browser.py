@@ -367,6 +367,14 @@ def run_browser(base, bridge_requests):
                     "skill": "safe_search", "revision": "authored-example", "evidence": [41, 45],
                 }],
                 "memory": {"world": 14, "episode": 2, "social": 3},
+                "search_map": {
+                    "quest": "Deliver the necklace", "origin": "The guide",
+                    "clue": "West down the road",
+                    "local_map": {"cell_yards": 25, "rows": ["G@=", "?+?"]},
+                    "world_map": {"cell_yards": 500, "rows": ["?@?"]},
+                    "guesses": [{"target": "Recipient", "north": 0, "west": 50,
+                                 "status": "done", "cell": [0, 2], "result": "Checked ground."}],
+                },
             },
         }
         request = urllib.request.Request(
@@ -448,6 +456,9 @@ def run_browser(base, bridge_requests):
             expect(lifecycle.locator(".agent-loop-arguments")).to_have_text([
                 "heading=S · yards=45", "scout · yards=15", "heading=S · avoid_combat=true",
             ])
+            lifecycle.get_by_text("Search map", exact=True).click()
+            expect(lifecycle.locator(".search-map-cell.guess")).to_be_visible()
+            expect(lifecycle.locator(".search-map-guesses")).to_contain_text("50 yd west")
             lifecycle.get_by_text("Recent activity", exact=True).click()
             expect(lifecycle.get_by_text("Out of combat", exact=False)).to_be_visible()
             lifecycle.locator("#agent-lifecycle-learning-label").click()

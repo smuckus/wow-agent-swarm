@@ -365,6 +365,44 @@ def validate_lifecycle(value) -> dict:
             return []
         return [record(row, fields, numeric) for row in data[:limit] if isinstance(row, dict)]
 
+    def search_chart(data):
+        if not isinstance(data, dict):
+            return {}
+        chart = record(data, "zone", ("cell_yards",))
+        if isinstance(lines := data.get("rows"), list):
+            chart["rows"] = [
+                line[:32] for line in lines[:20]
+                if isinstance(line, str) and line and set(line) <= set("@G.+=?")
+            ]
+        return chart
+
+    def search_report(data):
+        if not isinstance(data, dict):
+            return {}
+        local = search_chart(data.get("local_map"))
+        if not local.get("rows"):
+            return {}
+        item = record(data, "quest clue origin")
+        item.update(local_map=local, world_map=search_chart(data.get("world_map")))
+        if isinstance(guesses := data.get("guesses"), list):
+            item["guesses"] = []
+            for guess in guesses[:8]:
+                if not isinstance(guess, dict):
+                    continue
+                cell = guess.get("cell")
+                if not isinstance(cell, list) or len(cell) != 2 or any(
+                    type(axis) is not int or abs(axis) > 100 for axis in cell
+                ):
+                    continue
+                point = record(guess, "target status result")
+                for axis in ("north", "west"):
+                    offset = guess.get(axis)
+                    if type(offset) is int and abs(offset) <= 1000:
+                        point[axis] = offset
+                if {"north", "west"} <= point.keys():
+                    item["guesses"].append({**point, "cell": cell})
+        return item
+
     plan = record(value.get("plan"), "goal step skill revision status reason evidence arguments",
                   ("version", "attempts"))
     if plan and isinstance(value["plan"].get("outcome_unknown"), bool):
@@ -386,6 +424,7 @@ def validate_lifecycle(value) -> dict:
         "timeline": rows("timeline", 8, "kind phase title detail", ("time",)),
         "episodes": episodes,
         "memory": record(value.get("memory"), "", ("world", "episode", "social")),
+        "search_map": search_report(value.get("search_map")),
     }
 
 

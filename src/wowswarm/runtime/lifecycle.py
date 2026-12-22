@@ -231,6 +231,7 @@ def agent_lifecycle(directory: Path, trace: Sequence[dict] = ()) -> dict:
         "decision": _decision(records),
         "active_skills": _active_skills(trace),
         "timeline": _timeline(records),
+        "search_map": _read_json(directory / "search-map.json"),
         "episodes": _learning(directory),
         "memory": dict(_query(
             directory / "memory.sqlite", "SELECT scope, count(*) FROM memory GROUP BY scope",
