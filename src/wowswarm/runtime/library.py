@@ -583,6 +583,15 @@ class SkillLibrary:
             ).fetchone()
         return SkillRef(*row) if row else None
 
+    def reject_trial(self, ref: SkillRef) -> bool:
+        """Close a pending trial while preserving its source and recorded attempts."""
+        with closing(sqlite3.connect(self._path)) as db, db:
+            return db.execute(
+                "UPDATE skill_trial SET status = 'rejected' "
+                "WHERE name = ? AND revision = ? AND status = 'pending'",
+                (ref.name, ref.revision),
+            ).rowcount == 1
+
     def assess_trial(
         self, ref: SkillRef, attempt_id: str, *, died: bool, proof: dict | None,
     ) -> str | None:

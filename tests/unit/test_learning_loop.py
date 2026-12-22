@@ -217,6 +217,25 @@ def test_expired_workspace_releases_next_candidate_and_retains_unattempted_draft
     assert library.publish_workspace({newer: definition}, newer, episode="newer.json") == newer
 
 
+def test_reject_pending_workspace_retains_exact_source_and_allows_revision(tmp_path):
+    library = SkillLibrary(tmp_path / "skills.sqlite", {})
+    definition = {
+        "name": "scout_safely", "description": "Prototype",
+        "input_schema": {},
+        "body": [{"return": {"status": "needs_replan", "reason": "Stop."}}],
+    }
+    rejected = SkillRef("scout_safely", "authored-" + "a" * 40)
+    revision = SkillRef("scout_safely", "authored-" + "b" * 40)
+    library.publish_workspace({rejected: definition}, rejected, episode="original.json")
+    assert not library.reject_trial(revision)
+    assert library.reject_trial(rejected)
+    assert library.authored_definition(rejected) == definition
+    assert library.trial_status(rejected) == "rejected"
+    library.publish_workspace({revision: definition}, revision, episode="revised.json")
+    assert not library.reject_trial(rejected)
+    assert library.trial_status(revision) == "pending"
+
+
 def test_workspace_child_edit_changes_call_at_new_commit_without_editing_parent(tmp_path):
     async def scenario():
         player = Player()

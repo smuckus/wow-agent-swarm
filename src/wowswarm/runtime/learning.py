@@ -382,6 +382,10 @@ class LearningLoop:
                 ),
             }
         combat_trial = episode.get("kind") == "combat_trial"
+        previous_combat = (
+            evidence["episode"].get("previous_authored_revision") if combat_trial else None
+        )
+        combat_entry = previous_combat["definition"]["name"] if previous_combat else None
         if combat_trial:
             evidence = {
                 **evidence, "combat_trial_requirements": (
@@ -390,9 +394,19 @@ class LearningLoop:
                     "in the supplied spellbook. In the spellbook power_cost and character.rage "
                     "are both in raw units. Use fight to verify the enemy was defeated. "
                     "If a cast is unavailable or rejected, continue safely with the starter. "
-                    "Keep the target parameterized. A single conditional ability is sufficient."
+                    "Keep the target parameterized. A single conditional ability is sufficient. "
+                    "Use engage or fight for basic attacks. Do not cast Attack as a spell."
                 ),
             }
+            if combat_entry:
+                evidence["revision_task"] = (
+                    f"Revise {combat_entry} and use it as the trial entry. Fix the observed "
+                    "failed cast in that revision. A watch on cast cannot delay the cast. "
+                    "Read live readiness or use a resource lower bound, not exact equality. "
+                    "You can watch a bounded wait while basic attacks continue, then cast "
+                    "and finish the fight in the watch branch. Preserve a starter fallback "
+                    "for a rejected cast. Only claim the ability landed if live evidence proves it."
+                )
             combat_children = {"engage", "cast", "fight", "wait", "retreat"}
             cards = [row for row in cards if row["name"] in combat_children]
 
@@ -404,12 +418,23 @@ class LearningLoop:
             ):
                 raise ValueError(f"Revise {child_name} and use {parent} as the entry_skill")
             if combat_trial:
+                if combat_entry and proposal["entry_skill"] != combat_entry:
+                    raise ValueError(f"Revise {combat_entry} as the entry_skill")
                 entry = next((edit for edit in proposal["edits"]
                               if edit["name"] == proposal["entry_skill"]), None)
                 if entry is None or set(entry["input_schema"]) != {"target"}:
                     raise ValueError("the combat trial requires a target-only entry edit")
-                if not any(call["skill"] == "cast" for call in child_calls(entry["body"])):
+                casts = [call for call in child_calls(entry["body"]) if call["skill"] == "cast"]
+                if not casts:
                     raise ValueError("the new combat entry must contain a conditional cast")
+                if any(call["inputs"].get("spell") in (6603, "6603", "Attack") for call in casts):
+                    raise ValueError("Use engage or fight for basic attacks. Do not cast Attack.")
+                if any(step.get("call", {}).get("skill") == "cast" and "watch" in step
+                       for step in entry["body"]):
+                    raise ValueError(
+                        "A readiness watch belongs on a wait call. A watch on cast either "
+                        "starts the cast immediately or interrupts it when the condition is met."
+                    )
             self._report_activity(path.name, "validating")
             try:
                 candidate = await asyncio.to_thread(
