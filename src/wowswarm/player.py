@@ -359,7 +359,19 @@ class PlayerAPI:
             return {"result": "teleported", "position": self.snapshot()["character"]["position"]}
         return {"result": "failed", "reason": "Server did not confirm an Unstuck relocation"}
 
-    async def find_walkable_escape(self) -> tuple[float, float, float] | None:
+    async def can_route_to(self, destination: tuple[float, float, float]) -> bool:
+        client = self._client
+        position = client.position
+        if client.navigator is None or client.map_id is None or position is None:
+            return False
+        path = await client.navigator.apath(
+            client.map_id, (position.x, position.y, position.z), destination,
+        )
+        return path.status == "complete"
+
+    async def find_walkable_escape(
+        self, destination: tuple[float, float, float] | None = None,
+    ) -> tuple[float, float, float] | None:
         """Find a bounded, complete mesh route out of the current local area."""
         client = self._client
         navigator, map_id, position = client.navigator, client.map_id, client.position
@@ -367,9 +379,9 @@ class PlayerAPI:
             return None
         start = (position.x, position.y, position.z)
         failures = self.events(("move_failed",))
-        destination = failures[-1].get("to") if failures else None
-        if destination:
-            bearing = math.atan2(start[1] - destination["y"], start[0] - destination["x"])
+        failed_target = failures[-1].get("to") if failures else None
+        if failed_target:
+            bearing = math.atan2(start[1] - failed_target["y"], start[0] - failed_target["x"])
         else:
             bearing = position.orientation + math.pi
 
@@ -381,6 +393,10 @@ class PlayerAPI:
                 return None
             route = await navigator.apath(map_id, start, ground)
             if route.status == "complete" and route.found and route.length <= 45:
+                if destination is not None:
+                    onward = await navigator.apath(map_id, ground, destination)
+                    if onward.status != "complete":
+                        return None
                 return ground
             return None
 

@@ -244,6 +244,7 @@ class PlannerContext:
         observation_radius: float | None = None,
         supplement: Callable[[dict], Mapping[str, Any]] | None = None,
         supplement_row_sections: tuple[str, ...] = (),
+        priority_supplement_sections: tuple[str, ...] = (),
         skills: SkillLibrary | None = None,
         skill_limit: int = 12,
         skill_query: str | None = None,
@@ -262,6 +263,7 @@ class PlannerContext:
         self._radius = observation_radius
         self._supplement = supplement
         self._supplement_row_sections = supplement_row_sections
+        self._priority_supplement_sections = priority_supplement_sections
         self._skills = skills
         self._skill_limit = skill_limit
         self._skill_query = skill_query
@@ -421,6 +423,7 @@ class PlannerContext:
         }
         context = {
             "goal": _brief(state.plan.goal, text=240) if state is not None else None,
+            **({"task_observations": {}} if extra else {}),
             "plan": plan,
             "observations": observations,
             "wakeup": triggers,
@@ -472,6 +475,23 @@ class PlannerContext:
             if not keep():
                 triggers["causes"].pop()
                 triggers["omitted_causes"] += 1
+
+        def save_supplement(key: str, value: Any) -> None:
+            task_observations = context["task_observations"]
+            task_observations[key] = value
+            if keep():
+                return
+            if key in self._supplement_row_sections and isinstance(value, list):
+                while len(value) > 1:
+                    value = value[:len(value) // 2]
+                    task_observations[key] = value
+                    if keep():
+                        return
+            del task_observations[key]
+
+        for key in self._priority_supplement_sections:
+            if key in extra:
+                save_supplement(key, extra[key])
 
         if authored_updates:
             updates = context["authored_skill_updates"] = []
@@ -581,23 +601,12 @@ class PlannerContext:
                 del observations[group]
 
         if extra:
-            task_observations = context["task_observations"] = {}
             for key, value in extra.items():
-                task_observations[key] = value
-                if keep():
-                    continue
-                if key in self._supplement_row_sections and isinstance(value, list):
-                    while len(value) > 1:
-                        value = value[:len(value) // 2]
-                        task_observations[key] = value
-                        if keep():
-                            break
-                    else:
-                        del task_observations[key]
-                else:
-                    del task_observations[key]
-            if not task_observations:
+                if key not in self._priority_supplement_sections:
+                    save_supplement(key, value)
+            if not context["task_observations"]:
                 del context["task_observations"]
+                keep()
 
         if recalled:
             memory = context["recalled_memory"] = {}

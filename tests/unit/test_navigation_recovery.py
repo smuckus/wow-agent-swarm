@@ -75,3 +75,28 @@ def test_geometry_recovery_uses_unstuck_during_hearthstone_cooldown():
             return {"result": "teleported"}
 
     assert asyncio.run(recover_geometry(Context())).status == "done"
+
+
+def test_geometry_recovery_checks_that_relocation_reconnects_the_goal():
+    class Context:
+        inputs = {"destination": (130, 0, 0)}
+        x = 0
+
+        def snapshot(self):
+            return {"character": {"map_id": 0, "alive": True, "position": {
+                "x": self.x, "y": 0, "z": 0,
+            }}, "inventory": []}
+
+        async def action(self, name, *args):
+            if name == "find_walkable_escape":
+                assert args == (self.inputs["destination"],)
+                return None
+            if name == "unstuck":
+                self.x = 18
+                return {"result": "teleported"}
+            assert name == "can_route_to" and args == (self.inputs["destination"],)
+            return False
+
+    result = asyncio.run(recover_geometry(Context()))
+    assert result.status == "needs_replan"
+    assert "route remains blocked" in result.reason

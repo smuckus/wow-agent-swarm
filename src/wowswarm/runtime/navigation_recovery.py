@@ -64,8 +64,20 @@ async def recover_geometry(ctx) -> SkillResult:
     ):
         return SkillResult("needs_replan", "Movement recovery is temporarily unavailable.")
     map_id, start = _point(snapshot)
+    destination = getattr(ctx, "inputs", {}).get("destination")
+
+    async def connected(end_map: int) -> bool:
+        if destination is None or end_map != map_id:
+            return True
+        try:
+            return await ctx.action("can_route_to", destination)
+        except NavigationError:
+            return False
+
     try:
-        escape = await ctx.action("find_walkable_escape")
+        escape = await ctx.action(
+            "find_walkable_escape", *((destination,) if destination is not None else ()),
+        )
     except NavigationError as exc:
         return SkillResult("needs_replan", str(exc))
     if escape is not None:
@@ -74,9 +86,9 @@ async def recover_geometry(ctx) -> SkillResult:
             return SkillResult("needs_replan", "Escape movement was interrupted.")
         snapshot = ctx.snapshot()
         char = snapshot["character"]
-        _, end = _point(snapshot)
+        end_map, end = _point(snapshot)
         yards = math.dist(start[:2], end[:2])
-        if yards >= _ESCAPE_YARDS:
+        if yards >= _ESCAPE_YARDS and await connected(end_map):
             return SkillResult("done", f"Escaped the blocked area on foot ({yards:.1f} yards).")
         if char.get("in_combat"):
             return SkillResult("needs_replan", "Escape route stopped short during combat.")
@@ -98,12 +110,20 @@ async def recover_geometry(ctx) -> SkillResult:
                         return SkillResult("needs_replan", "Died during the Hearthstone cast.")
                     end_map, end = _point(updated)
                     if end_map != map_id or math.dist(start[:2], end[:2]) >= _ESCAPE_YARDS:
-                        return SkillResult("done", "Escaped the blocked area with the Hearthstone.")
+                        if await connected(end_map):
+                            return SkillResult(
+                                "done", "Escaped the blocked area with the Hearthstone.",
+                            )
+                        break
 
     unstuck = await ctx.action("unstuck")
     end_map, end = _point(ctx.snapshot())
     relocated = end_map != map_id or math.dist(start[:2], end[:2]) >= 3
     if unstuck["result"] == "teleported" and relocated:
-        return SkillResult("done", "Escaped the blocked area with the realm's Unstuck action.")
+        if await connected(end_map):
+            return SkillResult("done", "Escaped the blocked area with the realm's Unstuck action.")
+        return SkillResult(
+            "needs_replan", "Unstuck relocated the player, but the route remains blocked.",
+        )
     reason = unstuck.get("reason") or "Unstuck did not clear the blocked position."
     return SkillResult("needs_replan", reason)

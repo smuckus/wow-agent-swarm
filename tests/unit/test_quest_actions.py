@@ -87,6 +87,7 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     assert context["quest_progress"] == [{
         "quest": 790, "title": None, "quest_level": 5, "complete": False,
         "objective": "Return to Hana'zua",
+        "quest_details": "Follow the road south.",
         "remaining_objectives": [{"kill": "Wolf", "current": 1, "needed": 3, "remaining": 2}],
         "satisfied_objectives": [
             {"kill": "Young Wolf", "current": 1, "needed": 1, "remaining": 0},

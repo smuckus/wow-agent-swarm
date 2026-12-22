@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 import re
 import time
@@ -100,7 +101,10 @@ which work advances the goal. Reconsider the current plan when new evidence arri
 
 For a quest you decide to advance, use quest_progress.remaining_objectives and
 their exact target names and counts. Satisfied objectives already have enough
-credit. For quests without structured requirements, use the quest text and dialog.
+credit. A quest marked ready_to_turn_in needs the recipient interaction.
+Item requirements describe what to obtain. Read the quest details for the source:
+if it says enemies carry the item, fight and loot the named enemies.
+For quests without structured requirements, use the quest text and dialog.
 
 Return one flat JSON object with reason, action, and that action's inputs.
 In one short sentence, name the next unmet part of the goal and cite the observation
@@ -1372,7 +1376,8 @@ class QuestBaseline:
         self.geometry_recovery = Skill("recover_geometry", recover_geometry, timeout=45)
         actions.update(
             release_spirit=player.release_spirit, reclaim_corpse=player.reclaim_corpse,
-            find_walkable_escape=player.find_walkable_escape, item_cooldowns=item_cooldowns,
+            find_walkable_escape=player.find_walkable_escape, can_route_to=player.can_route_to,
+            item_cooldowns=item_cooldowns,
             unstuck=player.unstuck,
         )
         if interrupt_after_accept:
@@ -1397,6 +1402,7 @@ class QuestBaseline:
                 observation_radius=RADIUS,
                 supplement=self._supplement,
                 supplement_row_sections=("quest_progress", VISIBLE_CREATURES),
+                priority_supplement_sections=("quest_progress",),
                 skills=library,
                 skill_limit=min(100, (
                     len(self.skill_specs)
@@ -1749,7 +1755,9 @@ class QuestBaseline:
                     "title": observed.get("title"),
                     **level,
                     "complete": complete,
+                    **({"stage": "ready_to_turn_in"} if complete else {}),
                     "objective": (observed.get("objective_text") or "")[:180],
+                    **({"quest_details": details[:420]} if details and not complete else {}),
                     "remaining_objectives": remaining,
                     "satisfied_objectives": satisfied,
                     **(
@@ -2032,7 +2040,24 @@ class QuestBaseline:
                     and not snapshot.get("active_cast") and not snapshot.get("channel")
                     and time.monotonic() >= next_geometry_at
                 ):
-                    recovery = await self.scheduler.run(self.geometry_recovery)
+                    destination = None
+                    for row in blocked:
+                        name = row["args"].get("target")
+                        sighting = (
+                            self.sightings.get(name.casefold()) if isinstance(name, str) else None
+                        )
+                        if sighting and sighting["map_id"] == character["map_id"]:
+                            goal_position = sighting["position"]
+                            if math.dist(
+                                (position["x"], position["y"]),
+                                (goal_position["x"], goal_position["y"]),
+                            ) <= 250:
+                                destination = tuple(goal_position[axis] for axis in ("x", "y", "z"))
+                                break
+                    recovery = await self.scheduler.run(
+                        self.geometry_recovery,
+                        **({"destination": destination} if destination is not None else {}),
+                    )
                     feedback = recovery.reason or recovery.status
                     snapshot = self.player.snapshot(radius=RADIUS)
                     self.tracker.observe(snapshot)
@@ -2042,7 +2067,7 @@ class QuestBaseline:
                     )
                     next_geometry_at = time.monotonic() + (180 if recovery.status == "done" else 90)
                     if recovery.status == "done":
-                        bypassed_routes = blocked
+                        bypassed_routes = blocked if destination is None else []
                         blocked = []
                         targets = sorted({
                             row["args"]["target"] for row in bypassed_routes
