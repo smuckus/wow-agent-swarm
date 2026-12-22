@@ -218,13 +218,14 @@ def test_held_out_quest_with_and_without_experience(
             quest_id=TRAINING[0],
         )
         memory = QuestExperience.from_reply(
-            memory_path.read_text(), len(evidence), confirmed_step=confirmed,
+            memory_path.read_text(), evidence, confirmed_step=confirmed,
         )
         report["confirmed_reward_step"] = confirmed
         report["reflection"] = json.loads(memory_path.read_text())
         report["reflection_evidence"] = [evidence[index - 1] for index in memory.evidence_steps]
         lesson = {
-            **memory.observations(),
+            "when": memory.when,
+            "strategy": memory.strategy,
             "source": TRAINING[1],
             "evidence": [
                 {

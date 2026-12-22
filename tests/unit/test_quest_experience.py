@@ -41,6 +41,7 @@ def test_reflection_requires_the_numbered_server_confirmed_step(tmp_path):
     evidence = episode_evidence(audit)
     lesson = {
         "when": "Turning in an accepted delivery quest.",
+        "action": "turn_in",
         "strategy": "Read the objective for the recipient, then verify the reward.",
         "evidence_steps": [2],
     }
@@ -60,7 +61,7 @@ def test_reflection_requires_the_numbered_server_confirmed_step(tmp_path):
         reflect_on_quest(SimpleNamespace(complete=complete), evidence, path, quest_id=783)
     )
     assert json.loads(path.read_text()) == lesson
-    assert result.observations() == {key: lesson[key] for key in ("when", "strategy")}
+    assert result.observations() == {key: lesson[key] for key in ("when", "action", "strategy")}
 
 
 @pytest.mark.parametrize("steps", [[], [0], [3], [True], [1, 1], [1]])
@@ -68,9 +69,22 @@ def test_quest_reflection_rejects_missing_or_invalid_confirmation_references(ste
     with pytest.raises(ValueError, match="evidence|server-confirmed"):
         QuestExperience.from_reply(
             json.dumps({
-                "when": "Delivery", "strategy": "Read the objective", "evidence_steps": steps,
+                "when": "Delivery", "action": "turn_in", "strategy": "Read the objective",
+                "evidence_steps": steps,
             }),
-            step_count=2,
+            [{"action": "talk"}, {"action": "turn_in"}],
+            confirmed_step=2,
+        )
+
+
+def test_quest_reflection_rejects_a_different_action_even_with_a_valid_citation():
+    with pytest.raises(ValueError, match="confirmed player action"):
+        QuestExperience.from_reply(
+            json.dumps({
+                "when": "Delivery", "action": "talk", "strategy": "Repeat the conversation",
+                "evidence_steps": [2],
+            }),
+            [{"action": "talk"}, {"action": "turn_in"}],
             confirmed_step=2,
         )
 

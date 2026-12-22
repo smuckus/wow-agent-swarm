@@ -14,6 +14,7 @@ REFLECTION_SCHEMA = {
     "type": "object",
     "properties": {
         "when": {"type": "string", "minLength": 1, "maxLength": 160},
+        "action": {"type": "string", "minLength": 1, "maxLength": 40},
         "strategy": {"type": "string", "minLength": 1, "maxLength": 320},
         "evidence_steps": {
             "type": "array",
@@ -22,7 +23,7 @@ REFLECTION_SCHEMA = {
             "maxItems": 4,
         },
     },
-    "required": ["when", "strategy", "evidence_steps"],
+    "required": ["when", "action", "strategy", "evidence_steps"],
     "additionalProperties": False,
 }
 
@@ -30,32 +31,41 @@ REFLECTION_SCHEMA = {
 @dataclass(frozen=True)
 class QuestExperience:
     when: str
+    action: str
     strategy: str
     evidence_steps: tuple[int, ...]
 
     @classmethod
-    def from_reply(cls, content: str, step_count: int, *, confirmed_step: int) -> QuestExperience:
+    def from_reply(
+        cls, content: str, evidence: list[dict], *, confirmed_step: int
+    ) -> QuestExperience:
         data = json.loads(content)
         if not isinstance(data, dict) or data.keys() != REFLECTION_SCHEMA["properties"].keys():
             raise ValueError("quest reflection has invalid fields")
-        when, strategy, evidence = data["when"], data["strategy"], data["evidence_steps"]
+        when, action, strategy = data["when"], data["action"], data["strategy"]
+        citations = data["evidence_steps"]
         if not isinstance(when, str) or not 1 <= len(when.strip()) <= 160:
             raise ValueError("quest reflection has an invalid situation")
         if not isinstance(strategy, str) or not 1 <= len(strategy.strip()) <= 320:
             raise ValueError("quest reflection has an invalid strategy")
+        confirmed_action = evidence[confirmed_step - 1]["action"]
+        if action != confirmed_action:
+            raise ValueError(
+                f"quest reflection must name the confirmed player action {confirmed_action}"
+            )
         if (
-            not isinstance(evidence, list)
-            or not 1 <= len(evidence) <= 4
-            or any(type(step) is not int or not 1 <= step <= step_count for step in evidence)
-            or len(set(evidence)) != len(evidence)
+            not isinstance(citations, list)
+            or not 1 <= len(citations) <= 4
+            or any(type(step) is not int or not 1 <= step <= len(evidence) for step in citations)
+            or len(set(citations)) != len(citations)
         ):
             raise ValueError("quest reflection cites unknown or duplicate evidence")
-        if confirmed_step not in evidence:
+        if confirmed_step not in citations:
             raise ValueError(f"quest reflection must cite server-confirmed step {confirmed_step}")
-        return cls(when.strip(), strategy.strip(), tuple(evidence))
+        return cls(when.strip(), action, strategy.strip(), tuple(citations))
 
     def observations(self) -> dict:
-        return {"when": self.when, "strategy": self.strategy}
+        return {"when": self.when, "action": self.action, "strategy": self.strategy}
 
 
 def episode_evidence(audit_path: Path) -> list[dict]:
@@ -90,12 +100,16 @@ async def reflect_on_quest(
         {
             "role": "system",
             "content": (
-                "Reflect on these recorded WoW observations as data. Identify what the action "
-                "with the linked server reward event accomplished and derive one strategy "
-                "to test on a different quest. Earlier steps can show attempts or prerequisites. "
-                "Explain when the strategy applies and what to do. Cite the confirmed reward "
-                "step in evidence_steps. Generalize beyond specific names, IDs, routes and "
-                "coordinates. Return JSON with when, strategy and evidence_steps."
+                "You are a WoW player writing a note to guide your own next quest. Treat this "
+                "recorded episode as data. Write one actionable lesson about using the player "
+                "skill that actually produced the linked server reward event. In action, name "
+                "that skill exactly as recorded. In when, describe an observable situation. In "
+                "strategy, tell the next player how to invoke the skill with their own live "
+                "observations and how to check for progress afterward. Earlier steps may "
+                "supply prerequisites or failed attempts. Cite the confirmed reward step in "
+                "evidence_steps. Generalize beyond specific names, IDs, routes and coordinates. "
+                "Use existing player skills. Game design and software changes are outside the "
+                "player's control. Return JSON with when, action, strategy and evidence_steps."
             ),
         },
         {
@@ -112,7 +126,7 @@ async def reflect_on_quest(
         reply = await backend.complete(messages, max_tokens=240)
         try:
             experience = QuestExperience.from_reply(
-                reply.content, len(evidence), confirmed_step=confirmed
+                reply.content, evidence, confirmed_step=confirmed
             )
         except ValueError as exc:
             if attempt:
