@@ -33,6 +33,8 @@ class PlayerAPI:
         character = me.describe() if me is not None else None
         location = client.current_location()
         if character is not None:
+            character["alive"] = not client.dead
+            character["ghost"] = client.ghost
             character["position"] = client.position.rounded() if client.position else None
             character["map_id"] = client.map_id
             character["location"] = location
@@ -52,7 +54,7 @@ class PlayerAPI:
             "active_cast": client.cast_state(),
             "channel": client.channel_state(),
             "nearby": client.nearby(radius),
-            "dialog": deepcopy(client.dialog),
+            "dialog": client.quest_dialog_snapshot(),
             "readable": deepcopy(client.readable),
             "page_texts": deepcopy(client.page_texts),
             "professions": client.professions(),
@@ -445,7 +447,7 @@ class PlayerAPI:
     async def abandon_quest(self, quest: int) -> dict:
         return await self._client.abandon_quest(quest)
 
-    async def choose_reward(self, guid: int, quest: int, choice: int = 0) -> dict:
+    async def choose_reward(self, guid: int, quest: int, choice: int | str = 0) -> dict:
         return await self._client.choose_reward(guid, quest, choice)
 
     async def list_vendor_stock(self, vendor: int) -> dict:

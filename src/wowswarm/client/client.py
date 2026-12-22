@@ -562,6 +562,7 @@ class HeadlessClient(
                     self._identify_item(obj)
                 elif obj.kind in ("creature", "player", "gameobject", "corpse", "dynamicobject"):
                     self._identify(obj)
+                    self._observe_questgiver(obj)
                     self.journal.record("appeared", **obj.describe(self.position))
             elif t == wm.UpdateType.VALUES:
                 obj, changed = self.objects.update_values(update.guid1, update.mask1)
@@ -570,6 +571,8 @@ class HeadlessClient(
                     self._refresh_professions()
                     self._observe_corpse_state()
                 if obj is not None and obj.is_unit:
+                    if wm.UpdateMaskValue.UNIT_NPC_FLAGS in changed:
+                        self._observe_questgiver(obj)
                     if any(field in AURA_FIELDS for field in changed):
                         self._observe_auras(obj)
                     stats = obj.unit_stats()
@@ -616,6 +619,7 @@ class HeadlessClient(
         self._forget(m.guid)
 
     def _forget(self, guid: int) -> None:
+        self.questgiver_statuses.pop(guid, None)
         self._forget_trade_peer(guid)
         self._forget_party_observation(guid)
         self._auras.pop(guid, None)

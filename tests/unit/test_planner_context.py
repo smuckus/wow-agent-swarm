@@ -70,6 +70,40 @@ def test_requested_observations_take_priority_and_paginate_within_budget(tmp_pat
     assert "inventory" not in body["observations"]
 
 
+def test_compact_creature_rows_shrink_to_fit_alongside_quest_directions(tmp_path):
+    player = PlayerAPI(SimpleNamespace(journal=Journal()))
+    player.snapshot = lambda: {
+        "journal_id": "live",
+        "event_sequence": 1,
+        "state_version": 1,
+        "character": {"guid": GUID, "level": 4},
+    }
+
+    def count(messages):
+        task = json.loads(messages[1]["content"]).get("task_observations", {})
+        return 10 + 10 * ("quest_directions" in task) + 10 * len(task.get("creatures", []))
+
+    context = PlannerContext(
+        player,
+        WorkPlanStore(tmp_path / "plan.sqlite"),
+        count,
+        budget=PlannerBudget(input_tokens=40),
+        supplement=lambda _: {
+            "quest_directions": {"quest_level": 6, "text": "Follow the road south."},
+            "creatures": [["Wolf", 5], ["Kobold", 9], ["Boar", 4], ["Bear", 12]],
+        },
+        supplement_row_sections=("creatures",),
+    )
+    prompt = asyncio.run(context(PlannerWakeup(1, 1, (WakeupCause("step_ready"),))))
+    body = json.loads(prompt.messages[1]["content"])
+    assert prompt.input_tokens == 40
+    assert body["observations"]["self"]["level"] == 4
+    assert body["task_observations"] == {
+        "quest_directions": {"quest_level": 6, "text": "Follow the road south."},
+        "creatures": [["Wolf", 5], ["Kobold", 9]],
+    }
+
+
 def test_planner_sees_saved_npc_directions_after_dialog_closes(tmp_path):
     journal = Journal()
     player = PlayerAPI(SimpleNamespace(journal=journal))
@@ -157,6 +191,7 @@ def test_bounded_prompt_keeps_the_plan_and_relevant_observations(tmp_path, chat_
         "character": {
             "guid": GUID,
             "name": "Traveler",
+            "level": 4,
             "health": 43,
             "mana": 37,
             "location": {"zone": "Elwynn Forest"},
@@ -167,10 +202,14 @@ def test_bounded_prompt_keeps_the_plan_and_relevant_observations(tmp_path, chat_
         ]
         + [
             {"guid": questgiver, "distance": 26, "name": "Deputy Willem"},
-            {"guid": attacker, "distance": 19, "target": GUID, "name": "Kobold"},
+            {"guid": attacker, "distance": 19, "target": GUID, "name": "Kobold", "level": 7},
         ],
         "quest_log": {783: {"complete": False, "counts": [0]}},
-        "quests": {783: {"title": "A Threat Within", "text": "excluded long walkthrough" * 2000}},
+        "quests": {783: {
+            "title": "A Threat Within",
+            "quest_level": 1,
+            "text": "excluded long walkthrough" * 2000,
+        }},
         "dialog": {"kind": "quest_details", "quest_id": 783, "title": "A Threat Within"},
         "travel": {"private_for_context": "the entire discovered graph"},
     }
@@ -219,6 +258,9 @@ def test_bounded_prompt_keeps_the_plan_and_relevant_observations(tmp_path, chat_
     assert context["plan"]["step"]["id"] == "talk-to-deputy"
     assert context["plan"]["step"]["skill"]["revision"] == "2"
     assert context["observations"]["self"]["health"] == 43
+    assert context["observations"]["self"]["level"] == 4
+    assert context["observations"]["nearby"][0]["level"] == 7
+    assert context["observations"]["quests"][0]["quest_level"] == 1
     assert context["observations"]["self"]["location"]["zone"] == "Elwynn Forest"
     assert context["observations"]["dialog"]["title"] == "A Threat Within"
     assert context["wakeup"]["causes"][0]["reason"] == "quest interaction unavailable"

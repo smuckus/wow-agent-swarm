@@ -1,5 +1,6 @@
 """Player-facing controls shared by the live benchmark adapters."""
 
+import asyncio
 import math
 
 from wowswarm.client.mail import MAILBOX
@@ -25,6 +26,7 @@ from .quest_skills import (
 TARGET = {"type": "string", "required": True, "minLength": 1}
 ID = {"type": "integer", "required": True, "minimum": 1}
 PORTAL_APPROACH_RADIUS = 40.0
+CORPSE_APPROACH_YARDS = 10.0
 
 
 def _spec(description, **inputs):
@@ -59,6 +61,7 @@ SCENARIO_SKILLS = {
     "release": _spec("Release your spirit after death."),
     "return_to_corpse": _spec("Move as a ghost to the observed corpse marker."),
     "reclaim": _spec("Reclaim your corpse when you are nearby and the delay has passed."),
+    "recover_corpse": _spec("Release if needed, return to the observed corpse, and reclaim it."),
     "say": _spec("Speak locally so nearby characters can hear you.", message=TARGET),
     "join_party": _spec("Accept the currently observed party invitation."),
     "gossip": _spec(
@@ -279,6 +282,43 @@ class ScenarioSkills(ProfessionSkills):
             )
         return action_result(result, "resurrected")
 
+    async def recover_corpse(self, ctx):
+        snapshot = ctx.snapshot()
+        if snapshot["character"]["alive"]:
+            return SkillResult("done", "character is alive")
+        if not snapshot["character"]["ghost"]:
+            released = await self.release(ctx)
+            if released.status != "done":
+                return released
+            for _ in range(20):
+                snapshot = ctx.snapshot()
+                if snapshot["character"]["ghost"]:
+                    break
+                if snapshot["character"]["alive"]:
+                    return SkillResult("done", "character is alive")
+                await asyncio.sleep(0.25)
+            else:
+                return SkillResult("needs_replan", "spirit release was not confirmed")
+
+        for _ in range(20):
+            corpse = snapshot.get("corpse")
+            if corpse and corpse.get("result") == "found":
+                break
+            if snapshot["character"]["alive"]:
+                return SkillResult("done", "character is alive")
+            await asyncio.sleep(0.25)
+            snapshot = ctx.snapshot()
+        else:
+            return SkillResult("needs_replan", "server did not provide a corpse marker")
+        if corpse.get("map") != snapshot["character"]["map_id"]:
+            return SkillResult("needs_replan", "corpse marker is on a different map")
+        if corpse.get("distance_yards", math.inf) > CORPSE_APPROACH_YARDS:
+            moved = await self.return_to_corpse(ctx)
+            corpse = ctx.snapshot().get("corpse") or {}
+            if corpse.get("distance_yards", math.inf) > CORPSE_APPROACH_YARDS:
+                return SkillResult("needs_replan", f"could not reach corpse: {moved.reason}")
+        return await self.reclaim(ctx)
+
     async def say(self, ctx):
         await ctx.action("say", ctx.inputs["message"])
         return SkillResult("done", "spoke locally")
@@ -452,6 +492,9 @@ class ScenarioSkills(ProfessionSkills):
     def unavailable_actions(self, snapshot):
         ride = snapshot.get("transport")
         unavailable = {}
+        character = snapshot.get("character") or {}
+        if "recover_corpse" in self.skills and character.get("alive"):
+            unavailable["recover_corpse"] = "Corpse recovery is available after death."
         if ride:
             ground_skills = ("travel", "goto", "scout", "search", "follow_road", "enter_portal")
             hint = "Wait for the next stop and disembark before using ground navigation."

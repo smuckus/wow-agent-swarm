@@ -324,7 +324,22 @@ async def report_to_gornek(player: PlayerAPI) -> dict:
     gornek = await approach_visible_npc(player, "Gornek")
     turn_in = await player.complete_quest(gornek, 804)
     assert turn_in["kind"] == "offer_reward", turn_in
-    return await player.choose_reward(gornek, 804)
+    assert len(turn_in["choice_item_rewards"]) > 1
+    async with asyncio.timeout(5):
+        while True:
+            choices = player.snapshot()["dialog"]["choice_item_rewards"]
+            if all(row["name"] for row in choices):
+                break
+            await asyncio.sleep(0.1)
+    chosen = choices[0]
+    reward = await player.choose_reward(gornek, 804, chosen["name"])
+    assert reward["result"] == "rewarded", reward
+    async with asyncio.timeout(5):
+        while not any(
+            row["entry"] == chosen["item"] for row in player.snapshot()["inventory"]
+        ):
+            await asyncio.sleep(0.1)
+    return reward
 
 
 def test_sarkoth_single_kill_baseline(world, db, eventually, saveall):

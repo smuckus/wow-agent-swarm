@@ -6,6 +6,7 @@ import pytest
 from wowswarm.evaluation.quest_baseline import (
     SKILL_SPECS,
     QuestBaseline,
+    TrialTracker,
     _observed_skill_inputs,
     _planner_response_schema,
     decision,
@@ -34,26 +35,36 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     baseline.player = SimpleNamespace(events=lambda _: [item_use])
     baseline._observe_rewards = lambda: None
     baseline.memory_path = tmp_path / "sightings.json"
+    baseline.tracker = TrialTracker(tmp_path)
     snapshot = {
-        "character": {"map_id": 0, "guid": "01", "in_combat": True},
+        "character": {"map_id": 0, "guid": "01", "level": 4, "in_combat": True},
         "nearby": [
             {
                 "type": "creature",
                 "name": "Defias Cutpurse",
                 "guid": "02",
                 "alive": True,
+                "level": 7,
                 "target": "01",
                 "distance": 4,
-            }
+            },
+            {"type": "creature", "name": "Gornek", "guid": "03", "distance": 2, "alive": True},
         ],
         "dialog": {
             "kind": "request_items",
             "completable": "not_completable",
             "quest_id": 790,
-            "quests": [{"quest_id": 790}, {"quest_id": 804}],
+            "guid": 3,
+            "quests": [{"quest_id": 790, "level": 3}, {"quest_id": 804, "level": 11}],
         },
         "quest_log": {790: {"counts": [1], "complete": False}},
-        "quests": {790: {"objective_text": "Return to Hana'zua", "objectives": []}},
+        "quests": {790: {
+            "quest_level": 5,
+            "objective_text": "Return to Hana'zua",
+            "details": "Follow the road south.",
+            "last_reward_offer_source": "Gornek",
+            "objectives": [],
+        }},
         "spellbook": [
             {"id": spell, "name": "Passive", "passive": True, "power_cost": 0}
             for spell in range(1, 20)
@@ -65,14 +76,117 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     context = baseline._supplement(snapshot)
     accepted, offered = context["quests_and_directions"]
     assert accepted["accepted"] is True and accepted["state"]["counts"] == [1]
+    assert accepted["quest_level"] == 5
     assert offered["accepted"] is False and offered["state"] is None
+    assert offered["quest_level"] == 11
     assert context["current_dialog"]["completable"] == "not_completable"
+    assert context["current_dialog"]["source_name"] == "Gornek"
+    assert context["quest_progress"] == [{
+        "quest": 790, "title": None, "quest_level": 5, "complete": False,
+        "objective": "Return to Hana'zua", "counts": [],
+        "last_reward_offer_source": "Gornek",
+    }]
     assert "next_objective" not in context
     assert "targets" not in accepted
     assert context["known_travel_destinations"] == ["Brill"]
-    assert context["active_attackers"] == [{"name": "Defias Cutpurse", "guid": "02", "distance": 4}]
+    assert context["active_attackers"] == [
+        {"name": "Defias Cutpurse", "guid": "02", "distance": 4, "level": 7},
+    ]
+    assert context["visible_creatures_name_distance_state_lootable_level"] == [
+        ["Defias Cutpurse", 4, "alive", False, 7],
+        ["Gornek", 2, "alive", False, None],
+    ]
     assert context["spellbook"][0][:2] == [20589, "Escape Artist"]
     assert context["confirmed_item_uses"] == [item_use]
+
+    snapshot["character"].update({"position": position(5), "alive": True})
+    for alive in (True, False, True, False, True):
+        snapshot["character"]["alive"] = alive
+        baseline.tracker.observe(snapshot)
+    snapshot["quests"][790]["quest_level"] = 7
+    snapshot["quests"][790]["title"] = "A finished scouting quest"
+    snapshot["quest_log"][790]["complete"] = True
+    snapshot["quests"][804] = {"title": "A difficult fight", "quest_level": 8}
+    snapshot["quest_log"][804] = {"complete": False}
+    snapshot["quests"][805] = {"title": "An easier collection", "quest_level": 4}
+    snapshot["quest_log"][805] = {"complete": False}
+    baseline.rewards[806] = {"quest": 806, "xp": 225}
+    snapshot["quests"][806] = {"title": "An already rewarded quest", "quest_level": 4}
+    review = baseline._supplement(snapshot)
+    assert review["reward_confirmations"] == [
+        {"quest": 806, "xp": 225, "title": "An already rewarded quest"},
+    ]
+    assert [(row["map"], row["x"], row["y"]) for row in review["recent_deaths"]] == [
+        (0, 5, 0), (0, 5, 0),
+    ]
+    assert "quest_reconsideration" not in review
+    assert "named_recipient" not in review["quest_progress"][0]
+    assert {row["quest"]: row["complete"] for row in review["quest_progress"]} == {
+        790: True, 804: False, 805: False,
+    }
+
+
+def test_turn_in_passes_the_selected_reward_name_to_the_player_api():
+    async def scenario():
+        snapshot = {
+            "nearby": [
+                {"name": "Innkeeper", "guid": "0x0A", "alive": True, "distance": 1},
+            ],
+            "dialog": {
+                "kind": "offer_reward", "guid": 10, "quest_id": 2158,
+                "choice_item_rewards": [{"item": 4656}, {"item": 159}],
+            },
+        }
+        calls = []
+
+        async def action(name, *args):
+            calls.append((name, args))
+            return {"result": "rewarded"}
+
+        ctx = SimpleNamespace(
+            inputs={"target": "Innkeeper", "quest": 2158, "choice": "Small Pumpkin"},
+            snapshot=lambda **_: snapshot, action=action,
+        )
+        skills = QuestSkills({})
+        assert (await skills.turn_in(ctx)).status == "done"
+        assert calls == [("choose_reward", (10, 2158, "Small Pumpkin"))]
+        ctx.inputs.pop("choice")
+        assert (await skills.turn_in(ctx)).status == "needs_replan"
+        assert len(calls) == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("pending_action", "message"),
+    [
+        ("complete_quest", "Requesting the quest 2158 reward from Innkeeper timed out."),
+        (
+            "choose_reward",
+            "Claiming the quest 2158 reward from Innkeeper timed out after an offer.",
+        ),
+    ],
+)
+def test_turn_in_reports_which_reward_action_timed_out(pending_action, message):
+    async def scenario():
+        async def action(name, *_):
+            if name == pending_action:
+                return {"result": "failed", "reason": "timeout"}
+            return {"kind": "offer_reward"}
+
+        ctx = SimpleNamespace(
+            inputs={"target": "Innkeeper", "quest": 2158},
+            snapshot=lambda **_: {
+                "nearby": [{"name": "Innkeeper", "guid": "0x0A", "alive": True, "distance": 1}],
+                "dialog": None,
+            },
+            action=action,
+        )
+        result = await QuestSkills({}).turn_in(ctx)
+        assert result.status == "needs_replan"
+        assert result.reason == message
+
+    asyncio.run(scenario())
 
 
 def test_loot_retries_a_matching_container_and_reports_failed_coin_collection():

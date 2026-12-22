@@ -149,14 +149,17 @@ verify that a typical transport cycle fits before any scored result is collected
   mail and listings at teardown. Keep realm prices, drops and delivery
   rules at their normal settings.
 
-## Readiness to execute
+## Frozen revision and gate status
 
-Q1 has a real-LLM runner and a server-verified precedent. The remaining
-rows need scored-fixture adapters and a shared runner that supplies goals
-and records separate server assertions. The current quest skill catalog
-also needs reusable player-facing travel, service and social skills for
-the remaining scenarios.
+The `phase2-benchmark-v5` tag pins this manifest together with its runner,
+fixtures, verifiers, planner prompts, and default skill definitions. For a
+scored sweep, use a clean checkout at that tag and record the game server,
+navigation data, and model build and settings alongside the runner's revision
+and manifest digest. A resumed diagnostic report can combine revisions.
+Use two fresh sweeps at the frozen revision for gate evidence.
 
-Run the scripted preflight for every row before scoring. Keep the
-[five-agent serving check](inference-benchmark.md#five-live-agents-on-one-4090)
-as separate Phase 2 runtime verification.
+All 21 scenarios have both scripted and scored adapters. The three diagnostic
+rounds before the freeze passed 5, 9, and 10 scenarios respectively. The Phase 2
+exit gate remains open. Keep the [five-agent serving
+check](inference-benchmark.md#five-live-agents-on-one-4090) as separate runtime
+verification.

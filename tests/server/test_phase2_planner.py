@@ -1,6 +1,7 @@
 """Real-planner arms sharing setup and server assertions with the preflight."""
 
 import asyncio
+import json
 import os
 from collections import Counter
 from pathlib import Path
@@ -84,6 +85,72 @@ async def run_planner_fixture(
     assert report["elapsed_seconds"] <= time_budget
     assert report["deaths"] <= death_budget
     write_report(report, os.environ["WOWSWARM_BENCHMARK_REPORT"])
+
+
+def test_fresh_level_one_earns_first_quest_reward(
+    world, settings, tmp_path, query, eventually, saveall, monkeypatch
+):
+    if os.environ.get("WOWSWARM_PHASE2_SCORE") != "1":
+        pytest.skip("run with the real planner benchmark settings")
+    monkeypatch.setenv("WOWSWARM_PHASE2_AUDIT", "1")
+    state = tmp_path / "agent"
+    goal = "Earn your first quest reward."
+
+    async def scenario(new_client):
+        client = await new_client(race="human", class_="warrior")
+        spawn = client.position.rounded()
+        [initial] = await asyncio.to_thread(
+            query, "characters", "SELECT level, xp FROM characters WHERE guid=%s", client.guid
+        )
+        assert initial == {"level": 1, "xp": 0}
+        assert not client.quest_log
+
+        def complete():
+            if client.journal.query(("quest_rewarded",)):
+                return "The server reported the first quest reward"
+
+        async def verify(client):
+            [reward] = client.journal.query(("quest_rewarded",))
+            quest = reward["quest_id"]
+            acceptance = next(
+                row for row in client.journal.query(("quest_accepted",))
+                if row["quest_id"] == quest
+            )
+            assert acceptance["sequence"] < reward["sequence"]
+            assert any(
+                row["guid"] == acceptance["guid"]
+                and row["status"] == "available"
+                and row["sequence"] < acceptance["sequence"]
+                for row in client.journal.query(("questgiver_status",))
+            )
+            prompts = [
+                json.loads(row["messages"][-1]["content"])
+                for row in Journal.load(state / "decisions.jsonl")
+                if row["kind"] == "planner_input"
+            ]
+            assert prompts and all(prompt["goal"] == goal for prompt in prompts)
+            assert any(
+                marker["quest_status"] == "available"
+                for prompt in prompts
+                for marker in prompt.get("task_observations", {}).get("visible_quest_markers", ())
+            )
+            [saved] = await asyncio.to_thread(
+                eventually,
+                "characters",
+                "SELECT q.quest, q.rewarded, c.level, c.xp FROM character_queststatus q "
+                "JOIN characters c ON c.guid=q.guid WHERE c.guid=%s AND q.quest=%s",
+                client.guid,
+                quest,
+                check=lambda rows: len(rows) == 1 and rows[0]["rewarded"] and rows[0]["xp"] > 0,
+                before=saveall,
+            )
+            return {"spawn": spawn, "initial": initial, **saved}
+
+        await run_planner_fixture(
+            client, settings, state, goal, verify, max_decisions=96, completion_check=complete
+        )
+
+    world(scenario, timeout=float(os.environ["WOWSWARM_PHASE2_TIME_BUDGET_SECONDS"]) + 60)
 
 
 def test_planner_repairs_weapon(world, settings, tmp_path, repair_fixture):

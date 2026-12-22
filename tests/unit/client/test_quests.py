@@ -1,16 +1,56 @@
 import asyncio
 import struct
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import pytest
 import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
 from wowswarm.client.client import HeadlessClient
-from wowswarm.client.objects import Position, WorldObject
+from wowswarm.client.objects import UNIT_NPC_FLAG_QUESTGIVER, Position, WorldObject
 from wowswarm.client.quests import QUEST_LOG_START, questgiver_marker
 from wowswarm.client.world import parse_body
 from wowswarm.config import ServerSettings
+from wowswarm.player import PlayerAPI
+
+
+def test_player_can_select_an_observed_reward_by_name_id_or_slot():
+    async def scenario():
+        client = HeadlessClient(ServerSettings(), "test", "test")
+        client.objects.objects[10] = WorldObject(10, "creature")
+        client.dialog = {
+            "kind": "offer_reward", "guid": 10, "quest_id": 2158,
+            "choice_item_rewards": [{"item": 4656}, {"item": 159}],
+        }
+        client._item_info[4656] = {"name": "Small Pumpkin"}
+        client._item_info[159] = {"name": "Refreshing Spring Water"}
+        selections = []
+
+        async def request(action, opcode, body, predicate):
+            assert action == "choose_reward" and opcode == packets.CMSG_QUESTGIVER_CHOOSE_REWARD
+            selections.append(body)
+            return SimpleNamespace(
+                name="SMSG_QUESTGIVER_QUEST_COMPLETE", message={"quest_id": 2158}
+            )
+
+        client._game_request = request
+        player = PlayerAPI(client)
+        choices = player.snapshot()["dialog"]["choice_item_rewards"]
+        assert [(row["name"], row["choice_index"]) for row in choices] == [
+            ("Small Pumpkin", 0), ("Refreshing Spring Water", 1),
+        ]
+        for choice in (" refreshing spring WATER ", 159, 1):
+            assert (await player.choose_reward(10, 2158, choice))["result"] == "rewarded"
+        assert selections == [packets.quest_reward(10, 2158, 1)] * 3
+        assert (await player.choose_reward(10, 2158, "Water"))["reason"] == "no_such_choice"
+        client._item_info[4656]["name"] = "Refreshing Spring Water"
+        assert (await player.choose_reward(10, 2158, "Refreshing Spring Water"))["reason"] == (
+            "ambiguous_reward"
+        )
+        assert len(selections) == 3
+
+    asyncio.run(scenario())
 
 
 def test_quest_log_decodes_all_four_counters_and_state_and_timer_only_for_self():
@@ -103,6 +143,38 @@ def test_questgiver_status_marks_available_yellow_exclamation_on_nearby_objects(
     assert client.nearby(10)[0]["quest_marker"] == "yellow_exclamation"
     client._reset_quest_observations()
     assert "quest_status" not in client.nearby(10)[0]
+
+
+def test_questgiver_markers_refresh_when_quest_state_changes():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.guid = 1
+    sent = []
+
+    class Connection:
+        @staticmethod
+        def send(opcode, body):
+            sent.append((opcode, body))
+
+    client.conn = Connection()
+    player = WorldObject(1, "player", {wm.UpdateMaskValue.UNIT_LEVEL: 1})
+    questgiver = WorldObject(2, "creature", {
+        wm.UpdateMaskValue.UNIT_NPC_FLAGS: UNIT_NPC_FLAG_QUESTGIVER,
+    })
+    other = WorldObject(3, "creature")
+    client.objects.objects.update({obj.guid: obj for obj in (player, questgiver, other)})
+    request = (packets.CMSG_QUESTGIVER_STATUS_QUERY, packets.guid_body(2))
+
+    client._observe_questgiver(other)
+    client._refresh_quest_log()
+    client._refresh_quest_log()
+    assert sent == [request]
+    client._on_SMSG_QUESTGIVER_STATUS(
+        wm.SMSG_QUESTGIVER_STATUS(guid=2, status=wm.QuestGiverStatus.AVAILABLE)
+    )
+    player.fields[QUEST_LOG_START] = 783
+    client._refresh_quest_log()
+    assert 2 not in client.questgiver_statuses
+    assert sent[1:] == [request, (packets.CMSG_QUEST_QUERY, struct.pack("<I", 783))]
 
 
 @pytest.mark.parametrize(

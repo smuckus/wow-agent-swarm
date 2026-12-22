@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Literal
 
 from wowswarm.client.client import ClientError, HeadlessClient
+from wowswarm.client.objects import UNIT_NPC_FLAG_QUESTGIVER
+from wowswarm.client.quests import observed_quest_level
 from wowswarm.config import ServerSettings
 from wowswarm.inference import (
     InferenceSettings,
@@ -66,10 +68,14 @@ from .scenario_skills import (
     gossip_options,
 )
 
+VISIBLE_CREATURES = "visible_creatures_name_distance_state_lootable_level"
+RECENT_DEATH_WINDOW = 15 * 60
+
 INSTRUCTIONS = """Play one WoW character toward the supplied goal using only
 the current observations. The goal describes desired results, not events that have
 already happened. Compare it with the accepted quests, inventory, and confirmed
-rewards before each choice. Work on the first unmet part before later parts.
+rewards before each choice. Use the quest text and observed outcomes to decide
+which work advances the goal. Reconsider the current plan when new evidence arrives.
 
 Return one flat JSON object with reason, action, and that action's inputs.
 In one short sentence, name the next unmet part of the goal and cite the observation
@@ -79,19 +85,23 @@ A question mark marks an optional input. Use exact observed names and IDs.
 When observations.active_cast or observations.channel shows a spell in progress,
 wait in place if the spell serves the goal. Moving or starting another action can interrupt it.
 Talk opens a dialog. Opening the same dialog again does not make progress.
+Being within reach is a completed approach. Choose the interaction now. Fight
+approaches and attacks the named enemy. Turn_in approaches the reward giver and
+requests the reward. Neither requires a separate goto.
+For quest discovery, use visible_quest_markers. A yellow exclamation mark means
+a quest is available. Talk to that NPC, then accept an offered quest that serves
+the goal. A gray question mark means incomplete. A yellow question mark
+indicates a possible reward. For delivery quests it can appear before the quest
+log marks the quest complete.
 A map pin in observations.learned_directions confirms that an NPC gave directions.
 If that satisfies the current part of the goal, move on to the next part.
-An accepted quest with state.complete true has finished its objectives. Use turn_in
-with its quest ID and the named reward giver when the goal requires its reward.
-If a request_items dialog says not_completable, check the remaining requirements in
-quests_and_directions and the observed inventory before attempting a turn-in.
-A living target still needs to be defeated before it can be looted. Fight can use
-melee attacks without a spell input. Cast activates a learned spell. Use activates
-a carried item. If the named target is neither visible nor
-remembered, search for it by name or scout using observed directions. Keep the
-same target name when choosing a different skill. Use observed directions;
-coordinates increase north on x and west on y. After an unchanged result, choose
-an action that can produce new evidence rather than repeating the blocked action.
+Quest log flags, progress counters, quest text and current dialogs are separate
+observations. The dialog source identifies the NPC that opened it. A reward offer
+is pending until its claim succeeds. Reward request and claim timeouts are
+reported separately. Quest and creature levels and recent deaths are observations
+you can use in choosing what to pursue.
+Use observed bearings. Coordinates increase north on x and west on y. After an
+unchanged result, choose an action that can produce new evidence.
 Goto moves toward a visible target, remembered target, or learned map pin. A progress
 result means the move is still underway. Travel uses discovered destination names.
 
@@ -101,7 +111,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "37"
+BUILTIN_SKILL_REVISION = "38"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -277,8 +287,7 @@ SKILL_SPECS = {
     },
     "turn_in": {
         "description": (
-            "Turn in a completed quest to a visible NPC, optionally choosing a "
-            "zero-based reward index."
+            "Turn in a completed quest to a visible NPC and select a reward from the offer."
         ),
         "input_schema": {
             "target": {
@@ -294,10 +303,10 @@ SKILL_SPECS = {
                 "description": "Accepted quest ID.",
             },
             "choice": {
-                "type": "integer",
+                **NAME_OR_ID,
                 "required": False,
                 "minimum": 0,
-                "description": "Zero-based reward choice index.",
+                "description": "Exact reward name, zero-based choice index, or observed item ID.",
             },
         },
         "expected_effects": ("quest reward is received",),
@@ -451,6 +460,7 @@ OBSERVED_TARGET_ACTIONS = frozenset(
         "bind_home",
         "loot",
         "talk",
+        "turn_in",
         "buy_back",
     }
 )
@@ -463,6 +473,7 @@ def _planner_response_schema(
     specs: Mapping = SKILL_SPECS,
     inspection_sections: tuple[str, ...] = INSPECTABLE_SECTIONS,
     constrained_targets: frozenset[str] = frozenset(),
+    turn_in_quests: list[int] | None = None,
 ) -> dict:
     """Constrain the reply format while leaving the action and values to the model."""
     choices = []
@@ -488,6 +499,10 @@ def _planner_response_schema(
             properties[name] = {key: value for key, value in schema.items() if key != "required"}
             if schema.get("required"):
                 required.append(name)
+        if action == "turn_in" and turn_in_quests is not None:
+            if not turn_in_quests:
+                continue
+            properties["quest"]["enum"] = turn_in_quests
         # Some actions select from an observed list, such as visible repair NPCs or corpses.
         # Free-form names are validated before dispatch and constrained after a rejection.
         if observed_key is not None and (
@@ -603,7 +618,17 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
         if seen.get("type") == "creature"
         and seen["map_id"] == snapshot["character"]["map_id"]
         and name not in nearby_names
+        and (
+            (flags := seen.get("npc_flags")) is None or flags & UNIT_NPC_FLAG_QUESTGIVER
+        )
     ]
+    visible_questgivers = dict.fromkeys(
+        unit["name"] for unit in nearby
+        if unit["type"] == "creature" and unit.get("alive") and unit.get("name")
+        and (
+            (flags := unit.get("npc_flags")) is None or flags & UNIT_NPC_FLAG_QUESTGIVER
+        )
+    )
     return {
         "read": ("quest", sorted({*snapshot.get("quests", {}), *snapshot["quest_log"]})),
         "equip": (
@@ -631,11 +656,18 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
         ),
         "cast": ("spell", spell_references),
         "accept": ("quest", sorted(set(quest_ids) - snapshot["quest_log"].keys())),
-        "talk": ("target", npcs),
+        "talk": ("target", list(dict.fromkeys(
+            unit["name"] for unit in nearby
+            if unit["type"] == "creature" and unit.get("alive") and unit.get("name")
+            and unit.get("npc_flags") != 0
+            and unit["name"] in npcs
+        ))),
         "gossip": ("option", reference_options(options, key="id")),
         "goto": ("target", known),
         "travel": ("destination", _known_destinations(snapshot)),
-        "turn_in": ("target", [*npcs, *remembered_npcs] if snapshot["quest_log"] else []),
+        "turn_in": (
+            "target", [*visible_questgivers, *remembered_npcs] if snapshot["quest_log"] else []
+        ),
         "loot": (
             "target",
             list(
@@ -657,7 +689,10 @@ def _observations_changed(
     ):
         return True
     old_character, character = before["character"], after["character"]
-    if any(old_character.get(key) != character.get(key) for key in ("map_id", "in_combat")):
+    if any(
+        old_character.get(key) != character.get(key)
+        for key in ("map_id", "in_combat", "alive", "xp", "level")
+    ):
         return True
     aura_states = [
         {
@@ -901,11 +936,40 @@ class TrialTracker:
         return self.data["runs"]
 
     def observe(self, snapshot: dict) -> None:
-        alive = bool((snapshot.get("character") or {}).get("alive"))
+        character = snapshot.get("character")
+        if character is None:
+            return
+        alive = bool(character.get("alive"))
         if self.data["last_alive"] is True and not alive:
             self.data["deaths"] += 1
+            if location := self._danger_location(snapshot):
+                now = time.time()
+                recent = self.data.setdefault("recent_deaths", [])
+                recent.append({"t": now, **location})
+                self.data["recent_deaths"] = [
+                    death for death in recent if now - death["t"] <= RECENT_DEATH_WINDOW
+                ][-20:]
         self.data["last_alive"] = alive
         self._save()
+
+    @staticmethod
+    def _danger_location(snapshot: dict) -> dict | None:
+        character = snapshot.get("character") or {}
+        corpse = snapshot.get("corpse") or {}
+        if not character.get("alive") and corpse.get("result") == "found":
+            position, map_id = corpse, corpse.get("map")
+        else:
+            position, map_id = character.get("position") or {}, character.get("map_id")
+        if map_id is not None and "x" in position and "y" in position:
+            return {"map": map_id, "x": position["x"], "y": position["y"]}
+        return None
+
+    def recent_deaths(self) -> list[dict]:
+        now = time.time()
+        return [
+            death for death in self.data.get("recent_deaths", ())
+            if 0 <= now - death["t"] <= RECENT_DEATH_WINDOW
+        ]
 
     @property
     def rewards(self) -> dict[int, dict]:
@@ -1176,6 +1240,7 @@ class QuestBaseline:
                 instructions=instructions,
                 observation_radius=RADIUS,
                 supplement=self._supplement,
+                supplement_row_sections=(VISIBLE_CREATURES,),
                 skills=library,
                 skill_limit=len(PROFESSION_SKILLS) if profession_skills else len(SKILL_SPECS),
                 inspection=lambda: self.state_inspection,
@@ -1302,6 +1367,13 @@ class QuestBaseline:
 
     def _supplement(self, snapshot):
         seen, gameobjects, names = [], [], set()
+        quest_markers = [
+            {key: unit[key] for key in ("name", "distance", "quest_status", "quest_marker")}
+            for unit in snapshot["nearby"]
+            if unit.get("name") and unit.get("alive") and unit.get("quest_marker") not in (
+                None, "none",
+            )
+        ][:8]
         map_id = snapshot["character"]["map_id"]
         task_text = f"{self.goal} {self.goal_hint or ''}".casefold()
         spellbook = sorted(
@@ -1314,7 +1386,12 @@ class QuestBaseline:
             ),
         )
         attackers = [
-            {"name": unit.get("name"), "guid": unit["guid"], "distance": unit["distance"]}
+            {
+                "name": unit.get("name"),
+                "guid": unit["guid"],
+                "distance": unit["distance"],
+                **({"level": unit["level"]} if unit.get("level") else {}),
+            }
             for unit in active_attackers(snapshot)[:6]
         ]
         confirmed_item_uses = [
@@ -1335,13 +1412,18 @@ class QuestBaseline:
                     "position": unit["position"],
                     "map_id": map_id,
                     "type": unit["type"],
+                    **({"npc_flags": unit["npc_flags"]} if "npc_flags" in unit else {}),
                 }
             if unit["type"] == "gameobject":
                 gameobjects.append([name, unit["distance"], unit.get("gameobject_type")])
                 continue
             label = "dead" if not unit["alive"] else "alive"
-            seen.append([name, unit["distance"], label, unit.get("lootable", False)])
+            seen.append([
+                name, unit["distance"], label, unit.get("lootable", False),
+                unit.get("level") or None,
+            ])
         _write_json(self.memory_path, self.sightings)
+        visible_creatures = {VISIBLE_CREATURES: seen[:20]}
 
         if self.professions:
             return {
@@ -1350,7 +1432,7 @@ class QuestBaseline:
                 **({"goal_hint": self.goal_hint} if self.goal_hint else {}),
                 **({"confirmed_item_uses": confirmed_item_uses} if confirmed_item_uses else {}),
                 **({"described_skill": self.described_skill} if self.described_skill else {}),
-                "visible_creatures": seen[:20],
+                **visible_creatures,
                 "visible_gameobjects": gameobjects[:12],
                 "known_travel_destinations": _known_destinations(snapshot)[:12],
                 "spellbook": spellbook[:8],
@@ -1385,22 +1467,61 @@ class QuestBaseline:
                 None,
             )
             display_dialog["source_distance_yards"] = source["distance"] if source else None
+            if source and source.get("name"):
+                display_dialog["source_name"] = source["name"]
         quest_log = snapshot["quest_log"]
         offers = dialog.get("quests", dialog.get("quest_items")) or []
-        offered_ids = [row["quest_id"] for row in offers if isinstance(row.get("quest_id"), int)]
+        offers_by_id = {
+            row["quest_id"]: row for row in offers if isinstance(row.get("quest_id"), int)
+        }
+        offered_ids = list(offers_by_id)
         if isinstance(dialog.get("quest_id"), int):
             offered_ids.insert(0, dialog["quest_id"])
         quest_ids = dict.fromkeys([*quest_log, *offered_ids])
         current_quests = []
+        quest_progress = []
         for quest in quest_ids:
-            observed = snapshot["quests"].get(quest, {})
+            observed = {**offers_by_id.get(quest, {}), **snapshot["quests"].get(quest, {})}
+            quest_level = observed_quest_level(observed)
+            level = {"quest_level": quest_level} if quest_level is not None else {}
+            objectives = observed.get("objectives") or ()
             details = observed.get("details") or observed.get("text")
             if not details and observed.get("texts"):
                 details = " ".join(text for text in observed["texts"] if text)
+            if quest in quest_log:
+                counts = []
+                for requirement in objectives:
+                    if needed := requirement.get("kill_count"):
+                        counts.append({
+                            "kill": requirement.get("target_name") or requirement["creature_id"],
+                            "current": requirement.get("server_count", 0),
+                            "needed": needed,
+                        })
+                    if needed := requirement.get("required_item_count"):
+                        counts.append({
+                            "item": requirement.get("item_name") or requirement["required_item_id"],
+                            "carried": requirement.get("inventory_count", 0),
+                            "needed": needed,
+                        })
+                complete = quest_log[quest].get("complete", False)
+                quest_progress.append({
+                    "quest": quest,
+                    "title": observed.get("title"),
+                    **level,
+                    "complete": complete,
+                    "objective": (observed.get("objective_text") or "")[:180],
+                    "counts": counts,
+                    **(
+                        {"last_reward_offer_source": observed["last_reward_offer_source"]}
+                        if observed.get("last_reward_offer_source")
+                        else {}
+                    ),
+                })
             current_quests.append(
                 {
                     "id": quest,
                     "title": observed.get("title"),
+                    **level,
                     "accepted": quest in quest_log,
                     "state": quest_log.get(quest),
                     "objective": (
@@ -1412,8 +1533,25 @@ class QuestBaseline:
                 }
             )
         self._observe_rewards()
+        reward_confirmations = [
+            {
+                **reward,
+                "title": snapshot["quests"].get(reward["quest"], {}).get("title"),
+            }
+            for reward in list(self.rewards.values())[-6:]
+        ]
+        recent_turn_ins = [row for row in self.recent[-12:] if row["action"] == "turn_in"][-3:]
+        recent_deaths = self.tracker.recent_deaths()[-6:]
         return {
+            **({"reward_confirmations": reward_confirmations} if reward_confirmations else {}),
+            **({"recent_deaths": recent_deaths} if recent_deaths else {}),
+            **({"visible_quest_markers": quest_markers} if quest_markers else {}),
+            **({"quest_progress": quest_progress[:10]} if quest_progress else {}),
+            **({"recent_turn_ins": recent_turn_ins} if recent_turn_ins else {}),
             **({"active_attackers": attackers} if attackers else {}),
+            "dialog_quest_choices": [
+                {**offer, "accepted": offer.get("quest_id") in quest_log} for offer in offers
+            ],
             **({"goal_hint": self.goal_hint} if self.goal_hint else {}),
             **({"confirmed_item_uses": confirmed_item_uses} if confirmed_item_uses else {}),
             **(
@@ -1428,7 +1566,6 @@ class QuestBaseline:
                 "confirmed_rewards": len(self.rewards),
                 "satisfied": self._goal_satisfied(),
             },
-            "reward_confirmations": list(self.rewards.values()),
             "quests_and_directions": current_quests[:4],
             "spellbook": [
                 [
@@ -1441,10 +1578,7 @@ class QuestBaseline:
                 for spell in spellbook[:14]
             ],
             "current_dialog": display_dialog,
-            "dialog_quest_choices": [
-                {**offer, "accepted": offer.get("quest_id") in quest_log} for offer in offers
-            ],
-            "visible_creatures_name_distance_state_lootable": seen[:48],
+            **visible_creatures,
             "visible_gameobjects_name_distance_type": gameobjects[:24],
             "visible_repairers": [
                 {"name": unit["name"], "distance": unit["distance"]}
@@ -1588,6 +1722,7 @@ class QuestBaseline:
         repeated: list[dict] = []
         feedback = "Choose the first useful action."
         constrained_targets = frozenset()
+        next_recovery_at = 0.0
         if self.recent:
             feedback = f"Continue after: {self.recent[-1]['action']} — {self.recent[-1]['result']}"
         if self._finish_if_satisfied():
@@ -1600,7 +1735,21 @@ class QuestBaseline:
                 self.tracker.observe(snapshot)
                 if self.tracker.data["deaths"] > self.death_budget:
                     raise RuntimeError("character death budget exceeded")
+                if (
+                    "recover_corpse" in self.skill_specs
+                    and not snapshot["character"]["alive"]
+                    and time.monotonic() >= next_recovery_at
+                ):
+                    recovery = await self.scheduler.run(
+                        SkillRef("recover_corpse", BUILTIN_SKILL_REVISION)
+                    )
+                    feedback = recovery.reason or recovery.status
+                    self._audit("corpse_recovery", status=recovery.status, result=feedback)
+                    next_recovery_at = time.monotonic() + 30 if recovery.status != "done" else 0.0
+                    snapshot = self.player.snapshot(radius=RADIUS)
+                    self.tracker.observe(snapshot)
                 observed_inputs = _observed_skill_inputs(snapshot, self.sightings)
+                turn_in_quests = sorted(snapshot["quest_log"])
                 if self.professions:
                     observed_inputs.update(self.professions.observed_inputs(snapshot))
                     exhausted = self.professions.exhausted_local_trainer_targets(
@@ -1629,6 +1778,7 @@ class QuestBaseline:
                     specs=self.skill_specs,
                     inspection_sections=self.inspection_sections,
                     constrained_targets=constrained_targets,
+                    turn_in_quests=turn_in_quests,
                 )
                 self.wakeups.request(WakeupCause("step_ready", feedback[:250]))
                 try:
@@ -1755,6 +1905,11 @@ class QuestBaseline:
                     self._audit("invalid_action", reason=str(exc), response=reply.content)
                     continue
                 action = ref.name
+                if action == "turn_in" and args["quest"] not in turn_in_quests:
+                    feedback = "Turn in a quest from the current quest log."
+                    self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
+                    self._audit("invalid_action", reason=feedback, response=reply.content)
+                    continue
                 if action in observed_inputs:
                     key, allowed = observed_inputs[action]
                     value = args.get(key)
@@ -1936,11 +2091,21 @@ class QuestBaseline:
                     repeatable_wait = (
                         action == "wait_for_transport" or action == "wait" and not self.professions
                     )
-                    if not repeatable_wait and repeated.count(recent) >= 3:
+                    same_failure = (
+                        skill_result is not None
+                        and skill_result.status == "needs_replan"
+                        and sum(
+                            row["action"] == action
+                            and row["args"] == args
+                            and row["result"] == feedback
+                            for row in repeated
+                        ) >= 3
+                    )
+                    if not repeatable_wait and (same_failure or repeated.count(recent) >= 3):
                         self.stalled_skills = self.stalled_skills | {action}
                         self._audit("skill_stalled", action=action, inputs=args, result=feedback)
                         feedback = (
-                            f"{action} repeatedly returned {feedback} at the same position. "
+                            f"{action} repeatedly returned {feedback} without gameplay progress. "
                             "Choose another skill using the current observations."
                         )
                 self.recent.append(recent)

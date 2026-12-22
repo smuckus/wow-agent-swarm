@@ -254,6 +254,39 @@ def test_party_planner_can_approach_visible_players_and_join_a_pending_invitatio
     assert "join_party" not in skills.unavailable_actions(snapshot)
 
 
+@pytest.mark.parametrize("already_ghost", [False, True])
+def test_local_corpse_recovery_returns_to_the_body_before_reclaiming(already_ghost):
+    async def scenario():
+        skills = ScenarioSkills({}, None, ("recover_corpse",), None)
+        character = {"alive": False, "ghost": already_ghost, "map_id": 0}
+        corpse = {"result": "found", "map": 0, "x": 80, "y": 9, "z": 7, "distance_yards": 80}
+        calls = []
+
+        async def action(name, *args):
+            calls.append((name, args))
+            if name == "release_spirit":
+                character["ghost"] = True
+                return {"result": "sent"}
+            if name == "move_to":
+                corpse["distance_yards"] = 2.0
+                return {"result": "partial"}
+            assert name == "reclaim_corpse"
+            assert corpse["distance_yards"] == 2.0
+            return {"result": "resurrected"}
+
+        ctx = SimpleNamespace(
+            action=action, snapshot=lambda: {"character": character, "corpse": corpse}
+        )
+        assert await skills.recover_corpse(ctx) == SkillResult("done", "resurrected")
+        assert calls == [
+            *([] if already_ghost else [("release_spirit", ())]),
+            ("move_to", (80, 9, 7)),
+            ("reclaim_corpse", ()),
+        ]
+
+    asyncio.run(scenario())
+
+
 def test_flight_choices_follow_current_map_and_keep_landing_evidence():
     player = SimpleNamespace(events=lambda _: [{"from_node": 2, "to_node": 4, "cost": 110}])
     skills = ScenarioSkills({}, player, ("open_flight_map", "fly"), None)
@@ -718,6 +751,11 @@ def test_planner_schema_uses_observed_dialog_targets_and_travel_endpoints():
         option["properties"]["action"]["const"]
         for option in _planner_response_schema(observed_inputs=observed)["anyOf"]
     }
+    snapshot["nearby"][0]["npc_flags"] = 0
+    observed = _observed_skill_inputs(snapshot, sightings)
+    assert "Guide" in observed["goto"][1]
+    assert "Guide" not in observed["talk"][1]
+    assert "Guide" not in observed["turn_in"][1]
 
 
 def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
@@ -849,6 +887,63 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))
 
 
+def test_repeated_approaches_leave_interaction_available(tmp_path):
+    async def scenario():
+        journal = Journal()
+        target = {"name": "Guide", "guid": "0x0A", "distance": 3, "type": "creature", "alive": True}
+        conversations = []
+
+        async def sync():
+            pass
+
+        async def talk_to(guid):
+            conversations.append(guid)
+            return {"result": "opened", "kind": "gossip"}
+
+        player = PlayerAPI(SimpleNamespace(
+            journal=journal, closed=asyncio.Event(), conn=object(), me=object(),
+            sync=sync, talk_to=talk_to,
+        ))
+        player.snapshot = lambda **_: {
+            "character": {"guid": "agent", "alive": True, "map_id": 0, "position": None},
+            "journal_id": journal.id,
+            "event_sequence": journal.sequence,
+            "state_version": journal.state_version,
+            "quest_log": {},
+            "quests": {},
+            "dialog": None,
+            "nearby": [target],
+            "spellbook": [],
+            "inventory": [],
+        }
+        replies = iter([
+            {"action": "goto", "target": "Guide"},
+            {"action": "goto", "target": "Guide"},
+            {"action": "goto", "target": "Guide"},
+            {"action": "talk", "target": "Guide"},
+            {"action": "finish"},
+        ])
+        choices = []
+
+        class Backend:
+            async def complete(self, messages, **_options):
+                choices.append({
+                    option["properties"]["action"]["const"]
+                    for option in baseline.response_schema["anyOf"]
+                })
+                return ModelReply(json.dumps(next(replies)))
+
+        baseline = QuestBaseline(player, Backend(), lambda _: 1, tmp_path, "Find a guide")
+        await baseline.run(max_decisions=5)
+        assert "goto" in choices[1]
+        assert "goto" in choices[2]
+        assert "goto" not in choices[3] and "talk" in choices[3]
+        assert conversations == [10]
+        assert baseline.report()["invalid_actions"] == 0
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("completes_during_reply", [False, True])
 def test_planner_completion_requires_observed_evidence(tmp_path, completes_during_reply):
     async def scenario():
@@ -928,9 +1023,10 @@ def test_planner_completion_requires_observed_evidence(tmp_path, completes_durin
 def test_trial_metrics_survive_a_process_restart(tmp_path):
     first = TrialTracker(tmp_path)
     assert first.begin() == 1
-    first.observe({"character": {"alive": True}})
-    first.observe({"character": {"alive": False}})
-    first.observe({"character": {"alive": False}})
+    location = {"map_id": 0, "position": {"x": 10, "y": 20, "z": 0}}
+    first.observe({"character": {**location, "alive": True}})
+    first.observe({"character": {**location, "alive": False}})
+    first.observe({"character": {**location, "alive": False}})
     first.record_rewards({790: {"quest": 790, "xp": 450}})
 
     restarted = TrialTracker(tmp_path)
@@ -941,6 +1037,9 @@ def test_trial_metrics_survive_a_process_restart(tmp_path):
     final = TrialTracker(tmp_path)
     assert final.data["runs"] == 2
     assert final.data["deaths"] == 1
+    assert [{k: row[k] for k in ("map", "x", "y")} for row in final.recent_deaths()] == [
+        {"map": 0, "x": 10, "y": 20},
+    ]
     assert final.data["completed"] is True
     assert final.rewards == {790: {"quest": 790, "xp": 450}}
     assert final.data["started_at"] == first.data["started_at"]

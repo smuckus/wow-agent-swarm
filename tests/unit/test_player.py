@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 from wowswarm.client.client import HeadlessClient
 from wowswarm.client.items import PLAYER_INVENTORY_FIELD
-from wowswarm.client.objects import F, Position, WorldObject
+from wowswarm.client.objects import PLAYER_FLAGS_GHOST, F, Position, WorldObject
 from wowswarm.client.quests import QUEST_LOG_START
 from wowswarm.config import ServerSettings
 from wowswarm.player import PlayerAPI
@@ -131,6 +131,10 @@ def test_player_snapshot_resolves_the_current_subzone_on_every_read():
 
 def test_player_snapshot_exposes_the_corpse_marker_without_low_level_trigger_apis():
     client = HeadlessClient(ServerSettings(), "test", "test")
+    client.guid = 1
+    client.objects.objects[1] = WorldObject(
+        1, "player", {F.UNIT_HEALTH: 1, F.PLAYER_FLAGS: PLAYER_FLAGS_GHOST}
+    )
     client.map_id = 0
     client.position = Position(0, 0, 0)
     client.corpse = {
@@ -144,6 +148,9 @@ def test_player_snapshot_exposes_the_corpse_marker_without_low_level_trigger_api
     player = PlayerAPI(client)
 
     snapshot = player.snapshot()
+    assert snapshot["character"]["health"] == 1
+    assert snapshot["character"]["ghost"] is True
+    assert snapshot["character"]["alive"] is False
     assert snapshot["corpse"]["distance_yards"] == 5.0
     assert not any(
         hasattr(player, name)

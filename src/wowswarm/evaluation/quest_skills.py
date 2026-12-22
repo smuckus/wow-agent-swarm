@@ -824,12 +824,13 @@ class QuestSkills:
         return action_result(result, "started")
 
     async def turn_in(self, ctx) -> SkillResult:
+        quest = ctx.inputs["quest"]
+        target = ctx.inputs["target"]
         moved = await self.goto(ctx)
         if moved.status != "done":
             return moved
         snapshot = ctx.snapshot(radius=RADIUS)
-        quest = ctx.inputs["quest"]
-        unit = visible(snapshot, ctx.inputs["target"], alive=True)
+        unit = visible(snapshot, target, alive=True)
         if unit is None:
             return SkillResult("needs_replan", "reward giver is no longer visible")
         guid = int(unit["guid"], 16)
@@ -848,16 +849,31 @@ class QuestSkills:
         ):
             return SkillResult("needs_replan", "server reports unmet quest requirements")
         if offered.get("kind") != "offer_reward":
+            if offered.get("reason") == "timeout":
+                return SkillResult(
+                    "needs_replan",
+                    f"Requesting the quest {quest} reward from {unit['name']} timed out.",
+                )
             return SkillResult(
                 "needs_replan", offered.get("reason") or offered.get("kind") or offered["result"]
             )
         choices = offered.get("choice_item_rewards", [])
         choice = ctx.inputs.get("choice")
         if len(choices) > 1 and choice is None:
-            return SkillResult("needs_replan", "choose an observed reward index")
-        return action_result(
-            await ctx.action("choose_reward", guid, quest, choice or 0), "rewarded"
-        )
+            return SkillResult("needs_replan", "choose a reward from the current dialog")
+        result = await ctx.action("choose_reward", guid, quest, 0 if choice is None else choice)
+        if result.get("reason") == "timeout":
+            return SkillResult(
+                "needs_replan",
+                f"Claiming the quest {quest} reward from {unit['name']} timed out after an offer.",
+            )
+        if result.get("choices"):
+            labels = ", ".join(
+                f"{row['choice_index']} ({row.get('name') or row['item']})"
+                for row in result["choices"]
+            )
+            return SkillResult("needs_replan", f"Choose one of the offered rewards: {labels}")
+        return action_result(result, "rewarded")
 
     async def wait(self, _ctx) -> SkillResult:
         await asyncio.sleep(6)

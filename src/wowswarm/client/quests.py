@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import enum
-import re
 import struct
 import time
 from dataclasses import asdict, dataclass, field, is_dataclass
@@ -13,6 +12,7 @@ import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
 from wowswarm.client.gameplay import reason_name
+from wowswarm.client.objects import UNIT_NPC_FLAG_QUESTGIVER, WorldObject
 
 QUEST_LOG_START = int(wm.UpdateMaskValue.PLAYER_QUEST_LOG_1_1)
 QUEST_LOG_SLOTS = 20
@@ -41,95 +41,10 @@ def questgiver_marker(status: str) -> str:
     return QUESTGIVER_MARKERS.get(status, "none")
 
 
-_SPEAK_WITH = re.compile(
-    r"\b(?i:(?:speak with|speak to|talk to|return to|report to|seek out|find|locate|"
-    r"look for|meet)|(?:deliver|take|bring)\s+[^.,;:]+?\s+to)\s+"
-    r"(?:(?i:the\s+)?[A-Za-z]+\s+(?i:known as|named)\s+)?"
-    r"([A-Z][A-Za-z'\" -]+?)"
-    r"(?=\s+(?i:inside|in|at|near|outside|by|on|beside|within|between)\b|[.,;:]|$)",
-)
-
-_NPC_NEEDS_YOU = re.compile(r"^\s*([A-Z][A-Za-z'\" .-]+?)\s+(?:needs|wants|asks)\s+you\b")
-
-_DELIVERY_OBJECTIVE = re.compile(r"^\s*(?:take|deliver|bring)\b", re.IGNORECASE)
-
-
-def is_delivery_quest(info: dict) -> bool:
-    """Whether the quest objective is to carry a supplied item to another NPC."""
-    text = info.get("objective_text")
-    return isinstance(text, str) and bool(_DELIVERY_OBJECTIVE.match(text))
-
-
-def quest_target_summary(info: dict) -> dict:
-    """Extract actionable targets only from quest data this client received."""
-    text = str(info.get("objective_text", ""))
-    objective_lines = [
-        str(line).strip() for line in info.get("objective_texts", []) if str(line).strip()
-    ]
-    objectives = info.get("objectives", [])
-    kill_targets = []
-    item_targets = []
-    for objective in objectives:
-        if not isinstance(objective, dict):
-            continue
-        if objective.get("creature_id"):
-            kill_targets.append(
-                {
-                    "creature_id": int(objective["creature_id"]),
-                    "count": int(objective.get("kill_count") or 0),
-                }
-            )
-        if objective.get("required_item_id"):
-            item_targets.append(
-                {
-                    "item_id": int(objective["required_item_id"]),
-                    "count": int(objective.get("required_item_count") or 0),
-                }
-            )
-    speak_with = []
-    for part in [text, *objective_lines]:
-        if part:
-            speak_with.extend(match.strip() for match in _SPEAK_WITH.findall(part))
-            match = _NPC_NEEDS_YOU.match(part)
-            if match:
-                speak_with.append(match.group(1).strip())
-    speak_with = list(dict.fromkeys(speak_with))
-    lowered_text = text.strip().casefold()
-    if not speak_with:
-        speak_with_role = ""
-    elif kill_targets:
-        speak_with_role = "turn_in"
-    elif item_targets:
-        deliver_now = lowered_text.startswith(("deliver ", "take "))
-        speak_with_role = "objective" if deliver_now else "turn_in"
-    elif "then return" in lowered_text or "before returning" in lowered_text:
-        speak_with_role = "turn_in"
-    elif lowered_text.startswith(
-        (
-            "seek ",
-            "find ",
-            "locate ",
-            "look for ",
-            "speak with ",
-            "speak to ",
-            "talk to ",
-            "meet ",
-            "report to ",
-        )
-    ):
-        speak_with_role = "objective"
-    else:
-        speak_with_role = "turn_in"
-    return {
-        "objective_text": text,
-        "objective_lines": objective_lines,
-        "speak_with": speak_with,
-        "speak_with_role": speak_with_role,
-        "kill_creature_ids": list(dict.fromkeys(item["creature_id"] for item in kill_targets)),
-        "kill_targets": kill_targets,
-        "required_item_ids": list(dict.fromkeys(item["item_id"] for item in item_targets)),
-        "item_targets": item_targets,
-    }
+def observed_quest_level(quest: dict) -> int | None:
+    """Return a positive level from quest details or a questgiver's listing."""
+    level = quest.get("quest_level", quest.get("level"))
+    return level if type(level) is int and level > 0 else None
 
 
 def observed_quest_counts(status: dict, info: dict, inventory: list[dict]) -> list[int]:
@@ -137,8 +52,6 @@ def observed_quest_counts(status: dict, info: dict, inventory: list[dict]) -> li
     counts = [int(count or 0) for count in (status.get("counts") or [])[:4]]
     while len(counts) < 4:
         counts.append(0)
-    if is_delivery_quest(info):
-        return counts
     objectives = info.get("objectives")
     if not isinstance(objectives, list):
         return counts
@@ -147,7 +60,8 @@ def observed_quest_counts(status: dict, info: dict, inventory: list[dict]) -> li
             continue
         item_required = int(objective.get("required_item_count") or 0)
         item_id = int(objective.get("required_item_id") or 0)
-        if not item_required or not item_id:
+        # Receiving the quest's supplied item does not complete its delivery.
+        if not item_required or not item_id or item_id == info.get("source_item_id"):
             continue
         owned = sum(
             int(item.get("count") or 0)
@@ -299,6 +213,7 @@ class QuestMixin:
         self.dialog: dict | None = None
         self.npc_texts: dict[int, list] = {}
         self.questgiver_statuses: dict[int, str] = {}
+        self._questgiver_level: int | None = None
         self._last_quest_log: dict = {}
         self._quest_query_pending: set[int] = set()
 
@@ -307,6 +222,7 @@ class QuestMixin:
         self.dialog = None
         self.npc_texts.clear()
         self.questgiver_statuses.clear()
+        self._questgiver_level = None
         self._last_quest_log = {}
         self._quest_query_pending.clear()
 
@@ -335,9 +251,16 @@ class QuestMixin:
 
     def _refresh_quest_log(self):
         log = self.quest_log
-        if log != self._last_quest_log:
+        changed = log != self._last_quest_log
+        if changed:
             self._last_quest_log = log
             self.journal.record("quest_log", quests=list(log.values()))
+        me = self.objects.get(self.guid)
+        level = me.fields.get(wm.UpdateMaskValue.UNIT_LEVEL) if me is not None else None
+        if changed or level != self._questgiver_level:
+            self._questgiver_level = level
+            for obj in self.objects.objects.values():
+                self._observe_questgiver(obj)
         self._quest_query_pending.intersection_update(log)
         send = getattr(self.conn, "send", None)
         if send is None:
@@ -350,6 +273,15 @@ class QuestMixin:
                 continue
             self._quest_query_pending.add(quest_id)
             send(packets.CMSG_QUEST_QUERY, struct.pack("<I", quest_id))
+
+    def _observe_questgiver(self, obj: WorldObject) -> None:
+        if obj.kind != "creature":
+            return
+        self.questgiver_statuses.pop(obj.guid, None)
+        if self.conn is not None and (
+            obj.fields.get(wm.UpdateMaskValue.UNIT_NPC_FLAGS, 0) & UNIT_NPC_FLAG_QUESTGIVER
+        ):
+            self.conn.send(packets.CMSG_QUESTGIVER_STATUS_QUERY, packets.guid_body(obj.guid))
 
     def _questgiver_error(self, guid):
         obj = self.objects.get(guid)
@@ -535,14 +467,19 @@ class QuestMixin:
                 turn_in.get("kind") != "request_items"
                 or turn_in.get("completable") != "completeable"
             ):
+                if turn_in.get("reason") == "timeout":
+                    turn_in["reward_phase"] = "request"
                 return turn_in
-            return await self._dialog_action(
-                "complete_quest",
+            turn_in = await self._dialog_action(
+                "request_reward",
                 packets.CMSG_QUESTGIVER_REQUEST_REWARD,
                 guid,
                 packets.quest_at(guid, quest),
                 quest,
             )
+            if turn_in.get("reason") == "timeout":
+                turn_in["reward_phase"] = "request"
+            return turn_in
 
     async def request_reward(self, guid: int, quest: int) -> dict:
         async with self._actions:
@@ -556,7 +493,20 @@ class QuestMixin:
                 quest,
             )
 
-    async def choose_reward(self, guid: int, quest: int, choice: int = 0) -> dict:
+    def _reward_choices(self, dialog: dict) -> list[dict]:
+        return [
+            {**row, "choice_index": index, "name": self._item_info.get(row["item"], {}).get("name")}
+            for index, row in enumerate(dialog.get("choice_item_rewards", ()))
+        ]
+
+    def quest_dialog_snapshot(self) -> dict | None:
+        dialog = copy.deepcopy(self.dialog)
+        if dialog and dialog.get("kind") == "offer_reward":
+            dialog["choice_item_rewards"] = self._reward_choices(dialog)
+        return dialog
+
+    async def choose_reward(self, guid: int, quest: int, choice: int | str = 0) -> dict:
+        """Select a reward from the current offer by slot, item ID, or exact item name."""
         async with self._actions:
             if error := self._questgiver_error(guid):
                 return self._failure("choose_reward", error)
@@ -567,19 +517,51 @@ class QuestMixin:
                 or d.get("quest_id") != quest
             ):
                 return self._failure("choose_reward", "no_reward_offer")
-            if not 0 <= choice < max(1, len(d["choice_item_rewards"])):
-                return self._failure("choose_reward", "no_such_choice")
+            choices = self._reward_choices(d)
+            if type(choice) is int and 0 <= choice < max(1, len(choices)):
+                slot = choice
+            else:
+                if isinstance(choice, str) and choices and any(not row["name"] for row in choices):
+                    await self.wait_until(
+                        lambda: self.dialog is not d
+                        or all(row["name"] for row in self._reward_choices(d)),
+                        timeout=2.0,
+                    )
+                    if self.dialog is not d:
+                        return self._failure("choose_reward", "reward_offer_changed")
+                    choices = self._reward_choices(d)
+                    if any(not row["name"] for row in choices):
+                        return self._failure(
+                            "choose_reward", "reward_names_unavailable", choices=choices
+                        )
+                matches = [
+                    row["choice_index"] for row in choices
+                    if (
+                        type(choice) is int and choice == row["item"]
+                        or isinstance(choice, str) and row["name"]
+                        and choice.strip().casefold() == row["name"].casefold()
+                    )
+                ]
+                if len(matches) != 1:
+                    reason = "ambiguous_reward" if matches else "no_such_choice"
+                    return self._failure("choose_reward", reason, choices=choices)
+                slot = matches[0]
             p = await self._game_request(
                 "choose_reward",
                 packets.CMSG_QUESTGIVER_CHOOSE_REWARD,
-                packets.quest_reward(guid, quest, choice),
+                packets.quest_reward(guid, quest, slot),
                 lambda p: (
                     (p.name == "SMSG_QUESTGIVER_QUEST_COMPLETE" and p.message.quest_id == quest)
                     or self._is_quest_failure(p, quest)
                 ),
             )
             if p is None or self._is_quest_failure(p, quest):
-                return self._quest_failure("choose_reward", p)
+                failure = self._quest_failure("choose_reward", p)
+                if p is None:
+                    failure["reward_phase"] = "claim"
+                    if self.dialog is d:
+                        self.dialog = None
+                return failure
             return {"result": "rewarded", **observation(p.message)}
 
     async def abandon_quest(self, quest: int) -> dict:
@@ -615,6 +597,19 @@ class QuestMixin:
         quest = data.get("quest_id")
         if quest:
             cached = self.quests.setdefault(quest, {})
+            if kind == "offer_reward":
+                for reward in data.get("choice_item_rewards", ()):
+                    item = reward["item"]
+                    if item not in self._item_info:
+                        self._query(
+                            "item",
+                            item,
+                            packets.CMSG_ITEM_QUERY_SINGLE,
+                            packets.item_query(item, 0),
+                        )
+                source = self.objects.get(data["guid"])
+                if source and source.name:
+                    cached["last_reward_offer_source"] = source.name
             # Dialog packets can carry prose under the same key as query counters.
             # Keep the structured objectives used to derive quest completion.
             if isinstance(cached.get("objectives"), list) and not isinstance(
@@ -674,8 +669,15 @@ class QuestMixin:
 
     def _on_SMSG_QUEST_QUERY_RESPONSE(self, m):
         self._quest_query_pending.discard(m.quest_id)
-        self.quests.setdefault(m.quest_id, {}).update(observation(m))
-        self.journal.record("quest_info", **observation(m))
+        info = observation(m)
+        self.quests.setdefault(m.quest_id, {}).update(info)
+        self.journal.record("quest_info", **info)
+        for requirement in info.get("objectives") or ():
+            item = requirement.get("required_item_id")
+            if item and item not in self._item_info:
+                self._query(
+                    "item", item, packets.CMSG_ITEM_QUERY_SINGLE, packets.item_query(item, 0)
+                )
 
     def _on_SMSG_QUESTGIVER_STATUS(self, m):
         status = reason_name(m.status)

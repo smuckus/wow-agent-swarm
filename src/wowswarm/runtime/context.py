@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from itertools import islice
 from typing import Any
 
+from wowswarm.client.quests import observed_quest_level
 from wowswarm.player import PlayerAPI
 
 from .library import SkillCard, SkillLibrary, SkillRef
@@ -194,6 +195,7 @@ class PlannerContext:
         instructions: str = PLANNER_INSTRUCTIONS,
         observation_radius: float | None = None,
         supplement: Callable[[dict], Mapping[str, Any]] | None = None,
+        supplement_row_sections: tuple[str, ...] = (),
         skills: SkillLibrary | None = None,
         skill_limit: int = 12,
         skill_query: str | None = None,
@@ -209,6 +211,7 @@ class PlannerContext:
         self._instructions = instructions
         self._radius = observation_radius
         self._supplement = supplement
+        self._supplement_row_sections = supplement_row_sections
         self._skills = skills
         self._skill_limit = skill_limit
         self._skill_query = skill_query
@@ -304,7 +307,7 @@ class PlannerContext:
             "state_version": snapshot["state_version"],
             "self": _pick(
                 character,
-                "guid name level class health max_health mana energy rage alive in_combat "
+                "guid name level class health max_health mana energy rage alive ghost in_combat "
                 "target map_id location position money xp next_level_xp",
             ),
             "dialog": _pick(snapshot.get("dialog"), "kind guid quest_id title text"),
@@ -447,12 +450,22 @@ class PlannerContext:
                 del observations[group]
 
         if extra:
-            context["task_observations"] = {}
+            task_observations = context["task_observations"] = {}
             for key, value in extra.items():
-                context["task_observations"][key] = value
-                if not keep():
-                    del context["task_observations"][key]
-            if not context["task_observations"]:
+                task_observations[key] = value
+                if keep():
+                    continue
+                if key in self._supplement_row_sections and isinstance(value, list):
+                    while len(value) > 1:
+                        value = value[:len(value) // 2]
+                        task_observations[key] = value
+                        if keep():
+                            break
+                    else:
+                        del task_observations[key]
+                else:
+                    del task_observations[key]
+            if not task_observations:
                 del context["task_observations"]
 
         rows = list(self._extra_observations(snapshot, refs))
@@ -504,7 +517,10 @@ class PlannerContext:
                 unit.get("distance", float("inf")),
             ),
         )[:8]
-        unit_fields = "guid entry name type level distance position target health in_combat alive"
+        unit_fields = (
+            "guid entry name type level distance position target health in_combat alive "
+            "quest_status quest_marker"
+        )
         yield "nearby", [_pick(unit, unit_fields) for unit in nearby if focused(unit)]
 
         quests = snapshot.get("quests", {})
@@ -521,9 +537,10 @@ class PlannerContext:
                         **quests.get(quest_id, {}),
                         **log.get(quest_id, {}),
                         "quest_id": quest_id,
+                        "quest_level": observed_quest_level(quests.get(quest_id, {})),
                         "accepted": quest_id in log,
                     },
-                    "quest_id accepted title objectives complete failed counts",
+                    "quest_id accepted title quest_level objectives complete failed counts",
                 )
                 for quest_id in quest_ids[:6]
             ],
