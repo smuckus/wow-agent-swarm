@@ -1634,7 +1634,7 @@ class QuestBaseline:
             state = self.store.load()
             if state is not None and state.outcome_unknown:
                 return StepCheck(
-                    "unknown", "authored skill was interrupted; choose from fresh state",
+                    "abandon", "authored skill was interrupted; choose from fresh state",
                 )
         if step.skill.name == "accept" and step.inputs["quest"] in snapshot["quest_log"]:
             return StepCheck("satisfied", "fresh quest log confirms acceptance")

@@ -75,7 +75,8 @@ async def crash_in_dispatch(path):
     await runner.advance()
 
 
-def test_process_exit_leaves_unknown_step_until_fresh_evidence_resolves_it(tmp_path):
+@pytest.mark.parametrize("resolution", ["satisfied", "abandon"])
+def test_process_exit_leaves_unknown_step_until_fresh_evidence_resolves_it(tmp_path, resolution):
     path = tmp_path / "plan.sqlite"
     crash = subprocess.run([sys.executable, __file__, str(path)], check=False, timeout=10)
     assert crash.returncode == 27
@@ -119,11 +120,15 @@ def test_process_exit_leaves_unknown_step_until_fresh_evidence_resolves_it(tmp_p
         assert unresolved.status == "needs_replan"
         assert unresolved.outcome_unknown and scheduler.calls == []
         assert unresolved.evidence.journal_id == "new-journal"
-        observed = "satisfied"
+        observed = resolution
         done = await runner.advance()
-        assert done.status == "done" and not done.outcome_unknown
+        assert done.status == ("done" if resolution == "satisfied" else "needs_replan")
+        assert not done.outcome_unknown
         assert scheduler.calls == []
         assert done.evidence.event_sequence == 2
+        if resolution == "abandon":
+            replacement = store.install(CHARACTER, pending.plan, replace_after=done.version)
+            assert replacement.attempts == 0 and not replacement.outcome_unknown
 
     asyncio.run(scenario())
 

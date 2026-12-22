@@ -16,7 +16,7 @@ from .library import SkillRef
 from .planner import PlannerWakeups, WakeupCause
 from .scheduler import ReactionScheduler, SkillResult, Status
 
-type Decision = Literal["satisfied", "ready", "blocked", "unknown"]
+type Decision = Literal["satisfied", "ready", "blocked", "unknown", "abandon"]
 
 
 def _encode_input(value: Any) -> Any:
@@ -51,7 +51,7 @@ class StepCheck:
     reason: str
 
     def __post_init__(self) -> None:
-        if self.decision not in {"satisfied", "ready", "blocked", "unknown"}:
+        if self.decision not in {"satisfied", "ready", "blocked", "unknown", "abandon"}:
             raise ValueError(f"invalid step decision: {self.decision}")
 
 
@@ -353,6 +353,8 @@ class WorkPlanRunner:
             )
         elif result.decision == "ready":
             state = replace(state, outcome_unknown=False, status="progress")
+        elif result.decision == "abandon":
+            state = replace(state, outcome_unknown=False, status="needs_replan")
         else:
             state = replace(state, status="needs_replan")
         return state, result.decision
