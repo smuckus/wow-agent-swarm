@@ -1438,6 +1438,7 @@ class QuestBaseline:
             "Use each query once. If at a visible container, search only approaches it. "
             "Use loot to attempt to collect its contents. If active attackers are shown, "
             "respond to those attackers or disengage before pursuing a missing combat target. "
+            "Use retreat when current health or the attacker level makes fighting unsafe. "
             "Sections: "
             + ", ".join(self.inspection_sections)
             + "."
@@ -1757,8 +1758,13 @@ class QuestBaseline:
             row for row in reversed(self.recent)
             if row.get("action") == "fight" and row.get("status") == "needs_replan"
         ), None)
-        context = {"in_combat": snapshot["character"].get("in_combat", False),
-                   "active_attackers": attackers}
+        character = snapshot["character"]
+        context = {
+            "in_combat": character.get("in_combat", False),
+            "self": {key: character[key] for key in ("level", "health", "max_health", "mana")
+                     if key in character},
+            "active_attackers": attackers,
+        }
         if failed and (target := failed["args"].get("target")):
             context["last_failed_fight"] = {
                 "target": target, "spell": failed["args"].get("spell"),
@@ -2007,8 +2013,9 @@ class QuestBaseline:
         reward_choice = _reward_choice_offer(snapshot)
         combat = self._combat_context(snapshot)
         interaction = self._interaction_feedback(snapshot)
+        in_danger = combat["in_combat"] or combat["active_attackers"]
         return {
-            **({"combat_situation": combat} if combat["active_attackers"] else {}),
+            **({"combat_situation": combat} if in_danger else {}),
             **({"interaction_feedback": interaction} if interaction else {}),
             **({"storage_capacity": snapshot["storage_capacity"]}
                if snapshot.get("storage_capacity") else {}),
