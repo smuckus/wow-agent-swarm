@@ -22,13 +22,14 @@ def player_map_inputs(
     if lookup is None or art_dir is None or not zone:
         return []
     images = []
+    explored = set(flags)
     for area, kind in ((zone, "zone"), (0, "continent")):
         frame = lookup.frames.get((map_id, area))
         if frame is None:
             continue
         path = art_dir / f"{map_id}-{area}.player-map.zip"
         try:
-            image = compose_player_map(path, set(flags))
+            image = compose_player_map(path, explored)
         except (OSError, BadZipFile, KeyError, ValueError):
             continue
         bounds = {
@@ -39,16 +40,21 @@ def player_map_inputs(
             "west_right_yards": round(frame.right - origin[1]),
         }
         if kind == "zone" and waypoints:
-            image, bounds = _marked_zone(
-                image, bounds, character["position"], origin, waypoints, traversed or [],
+            local, local_bounds = _marked_zone(
+                image, {**bounds, "image": "local"}, character["position"], origin,
+                waypoints, traversed or [],
             )
-        else:
+            images.append((local_bounds, _image_url(local)))
+        if kind == "continent":
             image.thumbnail((640, 430), Image.Resampling.LANCZOS)
-        output = io.BytesIO()
-        image.convert("RGB").save(output, "JPEG", quality=87)
-        url = "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii")
-        images.append((bounds, url))
-    return images if images and images[0][0]["image"] == "zone" else []
+        images.append((bounds, _image_url(image)))
+    return images if any(bounds["image"] == "zone" for bounds, _ in images) else []
+
+
+def _image_url(image):
+    output = io.BytesIO()
+    image.convert("RGB").save(output, "JPEG", quality=87)
+    return "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii")
 
 
 def _marked_zone(image, bounds, position, origin, waypoints, traversed):

@@ -52,7 +52,9 @@ class SearchLearner:
                 "ground. Prefer a visible point of interest in an unchecked area. "
                 "Use location and direction clues in the quest objective and description. "
                 "Follow a road when the clue names one. "
-                "The map is north up and west left. Use the second map only for wider context."
+                "Maps are north up and west left. The local map shows the numbered waypoints. "
+                "Use the full zone map to find landmarks beyond the local crop and use the "
+                "continent map for wider context."
             )
             content = [{"type": "text", "text": content}]
             for bounds, url in images:

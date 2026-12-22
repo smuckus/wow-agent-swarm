@@ -39,16 +39,21 @@ def test_search_learner_gets_coverage_and_the_previous_attempt():
 def test_vision_search_learner_sends_a_native_map_as_image_input():
     model = Mock(complete=AsyncMock(return_value=ModelReply('{"waypoint": 2}')))
     learner = SearchLearner(model, Mock(), player_view=True)
-    url = "data:image/jpeg;base64,example"
+    images = [
+        ({"image": name}, f"data:image/jpeg;base64,{name}")
+        for name in ("local", "zone", "continent")
+    ]
     coverage = {"origin": "Guide", "waypoints": [
         {"number": 1, "north": 0, "west": 80},
         {"number": 2, "north": 25, "west": 75},
     ]}
-    assert asyncio.run(learner.propose("Recipient", coverage, [({"image": "zone"}, url)])) == {
+    assert asyncio.run(learner.propose("Recipient", coverage, images)) == {
         "north": 25, "west": 75,
     }
     messages = model.complete.await_args.args[0]
-    assert messages[-1]["content"][-1] == {"type": "image_url", "image_url": {"url": url}}
+    parts = messages[-1]["content"][1:]
+    assert [json.loads(part["text"]) for part in parts[::2]] == [bounds for bounds, _ in images]
+    assert [part["image_url"]["url"] for part in parts[1::2]] == [url for _, url in images]
 
 
 def test_numbered_waypoints_stay_local_and_exclude_failed_cells():
