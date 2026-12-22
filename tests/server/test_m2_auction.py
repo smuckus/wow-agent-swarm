@@ -147,7 +147,7 @@ def test_auction_browse_bid_buyout_cancel_and_mail(world, eventually, saveall, a
         assert offer["owner"] == seller.snapshot()["character"]["guid"]
         assert offer["current_bid"] == 0 and offer["next_bid"] == STARTING_BID
 
-        bid = await buyer.bid_auction(auctioneer, sword_auction, STARTING_BID)
+        bid = await buyer.bid_auction(str(auctioneer), str(sword_auction), STARTING_BID)
         assert bid == {
             "result": "bid_placed",
             "auction_id": sword_auction,

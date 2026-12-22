@@ -11,9 +11,10 @@ from .quest_skills import (
     ROAD_FOLLOW_SKILL,
     QuestSkills,
     action_result,
-    matches,
     observed_reference,
     reference_options,
+    service_matches,
+    service_options,
 )
 
 TARGET = {"type": "string", "required": True, "minLength": 1}
@@ -147,7 +148,9 @@ class ProfessionSkills(QuestSkills):
     async def open_trainer(self, ctx):
         unit = self._npc(ctx, "is_trainer")
         if unit is None:
-            return SkillResult("needs_replan", "requested trainer is not visible")
+            return SkillResult(
+                "needs_replan", "trainer is missing or ambiguous; use its observed GUID",
+            )
         if self._exhausted_trainer(unit["guid"], ctx.snapshot()):
             return SkillResult("needs_replan", "trainer has no affordable new training")
         moved = await self._approach(ctx, unit)
@@ -273,7 +276,9 @@ class ProfessionSkills(QuestSkills):
     async def open_vendor(self, ctx):
         unit = self._npc(ctx, "is_vendor")
         if unit is None:
-            return SkillResult("needs_replan", "requested vendor is not visible")
+            return SkillResult(
+                "needs_replan", "vendor is missing or ambiguous; use its observed GUID",
+            )
         if not self._vendor_has_new_stock_options(unit["guid"], ctx.snapshot()):
             return SkillResult(
                 "needs_replan", "vendor stock was already checked with the same shopping options"
@@ -321,14 +326,12 @@ class ProfessionSkills(QuestSkills):
 
     @staticmethod
     def _npc(ctx, flag, target=None):
-        return next(
-            (
-                unit
-                for unit in matches(ctx.snapshot(radius=RADIUS), target or ctx.inputs["target"])
-                if unit.get(flag) and unit.get("alive")
-            ),
-            None,
+        units = (
+            unit for unit in ctx.snapshot(radius=RADIUS)["nearby"]
+            if unit.get(flag) and unit.get("alive")
         )
+        matched = service_matches(units, target or ctx.inputs["target"])
+        return matched[0] if len(matched) == 1 else None
 
     async def track(self, ctx):
         skill = observed_reference(ctx.snapshot()["professions"], ctx.inputs["skill_id"], key="id")
@@ -420,27 +423,17 @@ class ProfessionSkills(QuestSkills):
         return {
             "open_trainer": (
                 "target",
-                list(
-                    dict.fromkeys(
-                        unit["name"]
-                        for unit in snapshot["nearby"]
-                        if unit.get("is_trainer")
-                        and unit.get("name")
-                        and (trainer is None or unit["guid"] != trainer["guid"])
-                        and not self._exhausted_trainer(unit["guid"], snapshot)
-                    )
+                service_options(
+                    (unit for unit in snapshot["nearby"] if unit.get("is_trainer")),
+                    lambda unit: (trainer is None or unit["guid"] != trainer["guid"])
+                    and not self._exhausted_trainer(unit["guid"], snapshot),
                 )[:12],
             ),
             "open_vendor": (
                 "target",
-                list(
-                    dict.fromkeys(
-                        unit["name"]
-                        for unit in snapshot["nearby"]
-                        if unit.get("is_vendor")
-                        and unit.get("name")
-                        and self._vendor_has_new_stock_options(unit["guid"], snapshot)
-                    )
+                service_options(
+                    (unit for unit in snapshot["nearby"] if unit.get("is_vendor")),
+                    lambda unit: self._vendor_has_new_stock_options(unit["guid"], snapshot),
                 )[:12],
             ),
             "train": (

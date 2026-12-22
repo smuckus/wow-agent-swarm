@@ -48,25 +48,25 @@ async def approach_visible_npc(player: PlayerAPI, name: str) -> int:
 async def northshire_delivery(player: PlayerAPI) -> dict:
     """Play A Threat Within using the player API and Northshire scenario knowledge."""
     willem = await approach_visible_npc(player, "Deputy Willem")
-    opened = await player.talk_to(willem)
+    opened = await player.talk_to("Deputy Wilem")
     assert opened["result"] == "opened", opened
     quest = next(
         q["quest_id"]
         for q in player.snapshot()["quests"].values()
         if q["title"] == "A Threat Within"
     )
-    details = await player.quest_details(willem, quest)
+    details = await player.quest_details(str(willem), "A Threat Withn")
     assert details["title"] == "A Threat Within", details
     assert details["text"] and details["objectives"], details
     assert (await player.quest_info(quest))["result"] == "read"
-    assert (await player.accept_quest(willem, quest))["result"] == "accepted"
+    assert (await player.accept_quest(willem, str(quest)))["result"] == "accepted"
     assert quest in player.snapshot()["quest_log"]
 
     mcbride = await approach_visible_npc(player, "Marshal McBride")
     turn_in = await player.complete_quest(mcbride, quest)
     assert turn_in["result"] == "opened", turn_in
     assert turn_in["kind"] == "offer_reward", turn_in
-    reward = await player.choose_reward(mcbride, quest)
+    reward = await player.choose_reward(f"0x{mcbride:016x}", str(quest), "0")
     assert reward["result"] == "rewarded" and reward["experience_reward"] > 0, reward
     return reward
 

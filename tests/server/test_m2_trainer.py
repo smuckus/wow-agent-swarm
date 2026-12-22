@@ -33,7 +33,7 @@ async def train_early_abilities(player: PlayerAPI) -> None:
             await asyncio.sleep(0.05)
 
     guid = int(trainer["guid"], 16)
-    screen = await player.list_trainer(guid)
+    screen = await player.list_trainer("Brother Sammul")
     assert screen["result"] == "opened" and screen["greeting"], screen
     offers = {
         row["name"]: row
@@ -51,7 +51,8 @@ async def train_early_abilities(player: PlayerAPI) -> None:
     assert LEARNED_SPELLS.isdisjoint(entry["id"] for entry in player.spellbook())
 
     for name in LESSONS:
-        trained = await player.train_spell(guid, offers[name]["offer"])
+        reference = "Devoton Aura" if name == "Devotion Aura" else str(offers[name]["offer"])
+        trained = await player.train_spell(guid, reference)
         assert trained["result"] == "trained", trained
 
     async with asyncio.timeout(5):
@@ -68,7 +69,7 @@ async def train_early_abilities(player: PlayerAPI) -> None:
         "trainer": trainer["guid"],
         "offer": offers["Devotion Aura"]["offer"],
     }, repeated
-    aura = await player.cast(465)
+    aura = await player.cast("Devoton Aura")
     assert aura["result"] == "launched", aura
 
 

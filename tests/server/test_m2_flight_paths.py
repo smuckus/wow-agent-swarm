@@ -67,9 +67,7 @@ def test_flight_master_discovers_and_flies_to_sentinel_hill(
         client = await new_client(before_login=at_dungar)
         player = PlayerAPI(client)
         flightmaster = await observed_flightmaster(player)
-        flightmaster_guid = int(flightmaster["guid"], 16)
-
-        screen = await player.flight_map(flightmaster_guid)
+        screen = await player.flight_map("Dungar Longdrnk")
         assert screen["result"] == "opened", screen
         assert screen["flightmaster"] == flightmaster["guid"]
         assert screen["current_node"] == STORMWIND_NODE
@@ -132,7 +130,7 @@ def test_flight_master_discovers_and_flies_to_sentinel_hill(
 
         monitor_task = asyncio.create_task(monitor())
         try:
-            flight = await player.fly_to(flightmaster_guid, SENTINEL_HILL_NODE)
+            flight = await player.fly_to(flightmaster["guid"], "Sentnel Hill, Westfall")
         finally:
             stop_monitor.set()
             await monitor_task

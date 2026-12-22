@@ -2,7 +2,7 @@
 
 import asyncio
 import math
-from collections import deque
+from collections import Counter, deque
 
 from wowswarm.client.items import EQUIPMENT_SLOT_NAMES
 from wowswarm.navigation import NavigationError
@@ -95,6 +95,30 @@ def search_target(snapshot: dict, target: str) -> dict | None:
         key=lambda unit: unit.get("distance", float("inf")),
         default=None,
     )
+
+
+def service_matches(units, target: str) -> list[dict]:
+    units = list(units)
+    key = target.strip().casefold()
+    number = numeric_reference(key)
+    exact = [
+        unit for unit in units
+        if unit["guid"].casefold() == key
+        or (number is not None and int(unit["guid"], 16) == number)
+    ]
+    if exact or number is not None:
+        return exact
+    choices = ranked_name_matches(key, map(reference_names, units))
+    return [units[index] for index in choices]
+
+
+def service_options(units, allowed=lambda _: True) -> list[str]:
+    units = list(units)
+    names = Counter(" ".join(unit["name"].casefold().split()) for unit in units if unit.get("name"))
+    return list(dict.fromkeys(
+        unit["name"] if names[" ".join(unit["name"].casefold().split())] == 1 else unit["guid"]
+        for unit in units if unit.get("name") and allowed(unit)
+    ))
 
 
 def reference_names(row: dict) -> tuple[str, ...]:
@@ -795,6 +819,8 @@ class QuestSkills:
     async def loot(self, ctx) -> SkillResult:
         target = ctx.inputs["target"]
         item = ctx.inputs.get("item")
+        if (number := numeric_reference(item)) is not None:
+            item = number
         observed = matches(ctx.snapshot(radius=RADIUS), target)
         candidates = [unit for unit in observed if is_loot_target(unit)]
         if not candidates:
@@ -817,13 +843,18 @@ class QuestSkills:
                 return action_result(opened, "opened")
             try:
                 if item is not None:
-                    slot = next(
-                        (row["slot"] for row in opened["items"] if row["item"] == item), None
+                    slot = (
+                        item if isinstance(item, str) else next(
+                            (row["slot"] for row in opened["items"] if row["item"] == item), None
+                        )
                     )
                     if slot is None:
                         last_reason = f"item {item} was not found in matching loot windows"
                         continue
-                    result = await ctx.action("loot_item", slot)
+                    try:
+                        result = await ctx.action("loot_item", slot)
+                    except ValueError as exc:
+                        return SkillResult("needs_replan", str(exc))
                     if result["result"] == "stored":
                         return SkillResult("done", f"looted item {item} from {target}")
                     return action_result(result, "stored")
@@ -883,6 +914,8 @@ class QuestSkills:
     async def turn_in(self, ctx) -> SkillResult:
         quest = ctx.inputs["quest"]
         target = ctx.inputs["target"]
+        if len(matches(ctx.snapshot(radius=RADIUS), target)) > 1:
+            return SkillResult("needs_replan", "reward recipient is ambiguous; use its GUID")
         moved = await self.goto(ctx)
         if moved.status != "done":
             return moved

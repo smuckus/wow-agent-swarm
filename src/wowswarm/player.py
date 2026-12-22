@@ -14,9 +14,34 @@ from wowswarm.client.events import (
     invoke_callback,
     player_visible,
 )
+from wowswarm.client.items import EQUIPMENT_SLOT_NAMES
 from wowswarm.client.objects import F
 from wowswarm.client.spells import describe_spells
+from wowswarm.reference.matching import numeric_reference, resolve_id
 from wowswarm.roads import DEFAULT_ROAD_VIEW_RADIUS
+
+Reference = int | str
+
+
+def _id(value: Reference, field: str) -> int:
+    return resolve_id(value, field=field)
+
+
+def _optional_id(value: Reference | None, field: str) -> int | None:
+    return None if value is None else _id(value, field)
+
+
+def _row_id(reference, field, rows, key, *, hexadecimal=False, names="name"):
+    def choices():
+        for row in rows():
+            if row and row.get(key) is not None and row.get(names):
+                ident = resolve_id(row[key], field=field, hexadecimal=hexadecimal)
+                name = row[names]
+                rank = row.get("rank")
+                aliases = (name, f"{name} ({rank})") if isinstance(rank, str) and rank else (name,)
+                yield ident, aliases
+
+    return resolve_id(reference, field=field, choices=choices, hexadecimal=hexadecimal)
 
 
 class PlayerAPI:
@@ -24,6 +49,93 @@ class PlayerAPI:
 
     def __init__(self, client: HeadlessClient) -> None:
         self._client = client
+
+    def _unit_id(self, reference: Reference, field: str = "target") -> int:
+        if isinstance(reference, str) and reference.strip().casefold() == "self":
+            if self._client.guid is None:
+                raise ValueError("self is unavailable before character login")
+            return self._client.guid
+        return _row_id(
+            reference, field, lambda: self._client.nearby(130), "guid", hexadecimal=True,
+        )
+
+    def _item_id(self, reference: Reference, *, source: str = "carried_inventory") -> int:
+        return _row_id(
+            reference, "item", lambda: getattr(self._client, source), "guid", hexadecimal=True,
+        )
+
+    def _owned_item_id(self, reference: Reference) -> int:
+        return _row_id(
+            reference, "item", lambda: (*self._client.carried_inventory, *self._client.equipment),
+            "guid", hexadecimal=True,
+        )
+
+    def _transport_id(self, reference: Reference) -> int:
+        return _row_id(
+            reference, "transport", self._client.cached_transports, "transport", hexadecimal=True,
+        )
+
+    def _loot_items(self):
+        for row in (self._client.loot_window or {}).get("items", ()):
+            yield {**row, "name": self._client._item_info.get(row["item"], {}).get("name")}
+
+    def _vendor_items(self, vendor: int):
+        stock = self._client._vendor_inventory
+        if stock is not None and stock[0] == vendor:
+            for entry in stock[1]:
+                yield {"entry": entry, "name": self._client._item_info.get(entry, {}).get("name")}
+
+    def _trainer_spell_id(self, reference: Reference, trainer: int) -> int:
+        def offers():
+            cached = self._client._trainer_offers
+            if cached is not None and cached[0] == trainer:
+                return describe_spells(cached[1], data_dir=self._client.settings.data_dir)
+            return ()
+
+        return _row_id(reference, "trainer offer", offers, "id")
+
+    def _talent_id(self, reference: Reference) -> int:
+        return _row_id(
+            reference, "talent", lambda: (
+                row for tab in self.talents()["tabs"] for row in tab["talents"]
+            ), "id",
+        )
+
+    def _flight_destination(self, reference: Reference, flightmaster: int) -> int:
+        def destinations():
+            flight = self._client.flight or {}
+            return flight.get("destinations", ()) if flight.get("guid") == flightmaster else ()
+
+        return _row_id(reference, "flight destination", destinations, "node")
+
+    def _gossip_option(self, reference: Reference, guid: int) -> int:
+        def options():
+            dialog = self._client.dialog or {}
+            return dialog.get("options", ()) if dialog.get("guid") == guid else ()
+
+        return _row_id(reference, "gossip option", options, "id", names="message")
+
+    @staticmethod
+    def _equipment_slot(reference: Reference) -> int:
+        return resolve_id(
+            reference, field="equipment slot",
+            choices=lambda: ((slot, (name,)) for slot, name in enumerate(EQUIPMENT_SLOT_NAMES)),
+        )
+
+    def _quest_id(self, reference: Reference) -> int:
+        def choices():
+            dialog = self._client.dialog or {}
+            for row in [*(dialog.get("quests", dialog.get("quest_items")) or ()), dialog]:
+                if type(row.get("quest_id")) is int and row.get("title"):
+                    yield row["quest_id"], (row["title"],)
+            for quest, row in self._client.quests.items():
+                if row.get("title"):
+                    yield quest, (row["title"],)
+
+        return resolve_id(reference, field="quest", choices=choices)
+
+    def _spell_id(self, reference: Reference) -> int:
+        return _row_id(reference, "spell", self.spellbook, "id")
 
     def snapshot(self, *, radius: float = 50.0) -> dict:
         """Return a detached view of the character's observations and current UI."""
@@ -131,9 +243,10 @@ class PlayerAPI:
         *,
         since: float | None = None,
         until: float | None = None,
-        after: int | None = None,
+        after: Reference | None = None,
     ) -> list[dict]:
         """Read detached journal entries, with player chat restricted to /say."""
+        after = _optional_id(after, "event cursor")
         entries = self._client.journal.query(kinds, since=since, until=until, after=after)
         return deepcopy([entry for entry in entries if player_visible(entry)])
 
@@ -141,14 +254,16 @@ class PlayerAPI:
         self,
         kinds: Iterable[str] | None = None,
         *,
-        after: int | None = None,
+        after: Reference | None = None,
         max_pending: int = 256,
     ) -> ObservationStream:
         """Subscribe now, optionally replaying retained observations after a cursor."""
+        after = _optional_id(after, "event cursor")
         return ObservationStream(self._client.journal, kinds, after, max_pending)
 
-    def event_at(self, journal_id: str, sequence: int) -> dict | None:
+    def event_at(self, journal_id: str, sequence: Reference) -> dict | None:
         """Read one player-visible event from this client's retained journal."""
+        sequence = _id(sequence, "event sequence")
         journal = self._client.journal
         entry = journal.get(sequence) if journal.id == journal_id else None
         return deepcopy(entry) if entry is not None and player_visible(entry) else None
@@ -158,10 +273,11 @@ class PlayerAPI:
         callback: Callback[ObservationEvent],
         kinds: Iterable[str] | None = None,
         *,
-        after: int | None = None,
+        after: Reference | None = None,
         max_pending: int = 256,
     ) -> CallbackSubscription:
         """Deliver each matching observation to a synchronous or async callback."""
+        after = _optional_id(after, "event cursor")
         return CallbackSubscription(
             self.observe_events(kinds, after=after, max_pending=max_pending), callback
         )
@@ -230,8 +346,9 @@ class PlayerAPI:
         *,
         max_yards: float = 50.0,
         stop_at_junction: bool = True,
-        segment: int | None = None,
+        segment: Reference | None = None,
     ) -> dict:
+        segment = _optional_id(segment, "road segment")
         return await self._client.follow_road(
             heading, max_yards=max_yards, stop_at_junction=stop_at_junction, segment=segment
         )
@@ -250,35 +367,59 @@ class PlayerAPI:
         """Stand in place, ending food and drink recovery."""
         return await self._client.stand()
 
-    async def face(self, guid: int) -> dict:
+    async def face(self, guid: Reference) -> dict:
+        guid = self._unit_id(guid)
         return await self._client.face(guid)
 
     async def turn(self, heading: float) -> dict:
         return await self._client.turn(heading)
 
-    async def target(self, guid: int | None) -> dict:
+    async def target(self, guid: Reference | None) -> dict:
+        guid = None if guid is None else self._unit_id(guid)
         return await self._client.target(guid)
 
-    async def attack(self, guid: int) -> dict:
+    async def attack(self, guid: Reference) -> dict:
+        guid = self._unit_id(guid)
         return await self._client.attack(guid)
 
     async def stop_attack(self) -> dict:
         return await self._client.stop_attack()
 
-    def auras(self, guid: int | None = None) -> list[dict]:
+    def auras(self, guid: Reference | None = None) -> list[dict]:
+        guid = None if guid is None else self._unit_id(guid)
         return self._client.auras(guid)
 
-    async def cancel_aura(self, spell: int) -> dict:
+    async def cancel_aura(self, spell: Reference) -> dict:
+        spell = _row_id(
+            spell, "cancelable aura", lambda: (row for row in self.auras() if row["cancelable"]),
+            "spell",
+        )
         return await self._client.cancel_aura(spell)
 
-    async def cast(self, spell: int, guid: int | None = None) -> dict:
+    async def cast(self, spell: Reference, guid: Reference | None = None) -> dict:
+        guid = None if guid is None else self._unit_id(guid)
+        spell = self._spell_id(spell)
         return await self._client.cast(spell, guid)
 
-    async def loot(self, guid: int, *, timeout: float = 10.0) -> dict:
+    async def loot(self, guid: Reference, *, timeout: float = 10.0) -> dict:
+        guid = self._unit_id(guid)
         return await self._client.loot(guid, timeout=timeout)
 
-    async def loot_item(self, slot: int) -> dict:
-        return await self._client.loot_item(slot)
+    async def loot_item(self, slot: Reference) -> dict:
+        if (number := numeric_reference(slot)) is not None:
+            return await self._client.loot_item(number)
+        window = self._client.loot_window
+        if window and any(not row.get("name") for row in self._loot_items()):
+            await self._client.wait_until(
+                lambda: self._client.loot_window is not window
+                or all(row.get("name") for row in self._loot_items()), timeout=2,
+            )
+            if self._client.loot_window is not window:
+                raise ValueError("loot window changed while resolving the name")
+            if any(not row.get("name") for row in self._loot_items()):
+                raise ValueError("loot names are unavailable; use the observed slot")
+        slot = _row_id(slot, "loot slot", self._loot_items, "slot")
+        return await self._client.loot_item(slot, expected_window=window)
 
     async def loot_money(self) -> dict:
         return await self._client.loot_money()
@@ -289,19 +430,23 @@ class PlayerAPI:
     async def reclaim_corpse(self) -> dict:
         return await self._client.reclaim_corpse()
 
-    async def spirit_heal(self, guid: int) -> dict:
+    async def spirit_heal(self, guid: Reference) -> dict:
+        guid = self._unit_id(guid)
         return await self._client.spirit_heal(guid)
 
     async def release_loot(self) -> dict:
         return await self._client.release_loot()
 
-    async def talk_to(self, guid: int) -> dict:
+    async def talk_to(self, guid: Reference) -> dict:
+        guid = self._unit_id(guid)
         return await self._client.talk_to(guid)
 
-    async def read_object(self, guid: int) -> dict:
+    async def read_object(self, guid: Reference) -> dict:
+        guid = self._unit_id(guid)
         return await self._client.read_object(guid)
 
-    async def read_page(self, page_id: int) -> dict:
+    async def read_page(self, page_id: Reference) -> dict:
+        page_id = _id(page_id, "page")
         return await self._client.read_page(page_id)
 
     def skills(self) -> list[dict]:
@@ -322,22 +467,28 @@ class PlayerAPI:
     async def observe_recipes(self) -> list[dict]:
         return await self._client.observe_recipes()
 
-    def recipe(self, recipe_id: int) -> dict | None:
+    def recipe(self, recipe_id: Reference) -> dict | None:
+        recipe_id = _row_id(recipe_id, "recipe", self.recipes, "recipe")
         return self._client.recipe(recipe_id)
 
-    async def track(self, skill_id: int) -> dict:
+    async def track(self, skill_id: Reference) -> dict:
+        skill_id = _row_id(skill_id, "profession", self.professions, "id")
         return await self._client.track(skill_id)
 
-    async def craft(self, recipe_id: int) -> dict:
+    async def craft(self, recipe_id: Reference) -> dict:
+        recipe_id = _row_id(recipe_id, "recipe", self.recipes, "recipe")
         return await self._client.craft(recipe_id)
 
-    async def gather(self, node: int) -> dict:
+    async def gather(self, node: Reference) -> dict:
+        node = self._unit_id(node, "resource node")
         return await self._client.gather(node)
 
-    async def skin(self, corpse: int) -> dict:
+    async def skin(self, corpse: Reference) -> dict:
+        corpse = self._unit_id(corpse, "corpse")
         return await self._client.skin(corpse)
 
-    async def disenchant(self, item: int) -> dict:
+    async def disenchant(self, item: Reference) -> dict:
+        item = self._item_id(item)
         return await self._client.disenchant(item)
 
     async def fish(self, *, timeout: float = 60.0) -> dict:
@@ -346,17 +497,19 @@ class PlayerAPI:
     async def transports(self) -> list[dict]:
         return await self._client.observe_transports()
 
-    async def transport_status(self, guid: int) -> dict | None:
+    async def transport_status(self, guid: Reference) -> dict | None:
+        guid = self._transport_id(guid)
         return await self._client.transport_status(guid)
 
     async def transport_point(
         self,
-        guid: int,
+        guid: Reference,
         local_x: float = 0.0,
         local_y: float = 0.0,
         local_z: float = 0.0,
         local_orientation: float = 0.0,
     ) -> dict | None:
+        guid = self._transport_id(guid)
         return await self._client.transport_point(
             guid, local_x, local_y, local_z, local_orientation
         )
@@ -365,16 +518,21 @@ class PlayerAPI:
         self,
         entry: int | str,
         *,
-        map_id: int | None = None,
-        after_node: int | None = None,
+        map_id: Reference | None = None,
+        after_node: Reference | None = None,
         max_distance: float | None = None,
         timeout: float = 600.0,
     ) -> dict:
+        map_id = _optional_id(map_id, "map")
+        after_node = _optional_id(after_node, "transport node")
+        if (number := numeric_reference(entry)) is not None:
+            entry = number
         return await self._client.wait_for_transport_stop(
             entry, map_id=map_id, after_node=after_node, max_distance=max_distance, timeout=timeout
         )
 
-    async def board_transport(self, guid: int) -> dict:
+    async def board_transport(self, guid: Reference) -> dict:
+        guid = self._transport_id(guid)
         return await self._client.board_transport(guid)
 
     async def leave_transport(self) -> dict:
@@ -384,7 +542,8 @@ class PlayerAPI:
         """Return nearby portal triggers the client can observe."""
         return self._client.nearby_area_triggers(radius)
 
-    async def enter_portal(self, trigger: int) -> dict:
+    async def enter_portal(self, trigger: Reference) -> dict:
+        trigger = _id(trigger, "portal trigger")
         return await self._client.enter_area_trigger(trigger)
 
     def travel_graph(
@@ -412,7 +571,10 @@ class PlayerAPI:
     def travel_connection(self, connection_id: str) -> dict | None:
         return self._client.travel_connection(connection_id)
 
-    def travel_places(self, *, map_id: int | None = None, name: str | None = None) -> list[dict]:
+    def travel_places(
+        self, *, map_id: Reference | None = None, name: str | None = None,
+    ) -> list[dict]:
+        map_id = _optional_id(map_id, "map")
         places = self._client.travel_graph()["places"]
         if map_id is not None:
             places = [place for place in places if place.get("map_id") == map_id]
@@ -429,102 +591,153 @@ class PlayerAPI:
     def load_travel_knowledge(self, source: str | dict) -> dict:
         return self._client.load_travel_knowledge(source)
 
-    async def select_gossip(self, guid: int, option: int, code: str | None = None) -> dict:
+    async def select_gossip(
+        self, guid: Reference, option: Reference, code: str | None = None,
+    ) -> dict:
+        guid = self._unit_id(guid)
+        option = self._gossip_option(option, guid)
         return await self._client.select_gossip(guid, option, code)
 
-    async def quest_details(self, guid: int, quest: int) -> dict:
+    async def quest_details(self, guid: Reference, quest: Reference) -> dict:
+        guid = self._unit_id(guid)
+        quest = self._quest_id(quest)
         return await self._client.quest_details(guid, quest)
 
-    async def quest_info(self, quest: int) -> dict:
+    async def quest_info(self, quest: Reference) -> dict:
+        quest = self._quest_id(quest)
         return await self._client.quest_info(quest)
 
-    async def quest_status(self, guid: int) -> dict:
+    async def quest_status(self, guid: Reference) -> dict:
+        guid = self._unit_id(guid)
         return await self._client.quest_status(guid)
 
-    async def accept_quest(self, guid: int, quest: int) -> dict:
+    async def accept_quest(self, guid: Reference, quest: Reference) -> dict:
+        guid = self._unit_id(guid)
+        quest = self._quest_id(quest)
         return await self._client.accept_quest(guid, quest)
 
-    async def complete_quest(self, guid: int, quest: int) -> dict:
+    async def complete_quest(self, guid: Reference, quest: Reference) -> dict:
+        guid = self._unit_id(guid)
+        quest = self._quest_id(quest)
         return await self._client.complete_quest(guid, quest)
 
-    async def abandon_quest(self, quest: int) -> dict:
+    async def abandon_quest(self, quest: Reference) -> dict:
+        quest = self._quest_id(quest)
         return await self._client.abandon_quest(quest)
 
-    async def choose_reward(self, guid: int, quest: int, choice: int | str = 0) -> dict:
+    async def choose_reward(self, guid: Reference, quest: Reference, choice: int | str = 0) -> dict:
+        guid = self._unit_id(guid)
+        quest = self._quest_id(quest)
         return await self._client.choose_reward(guid, quest, choice)
 
-    async def list_vendor_stock(self, vendor: int) -> dict:
+    async def list_vendor_stock(self, vendor: Reference) -> dict:
+        vendor = self._unit_id(vendor, "vendor")
         return await self._client.list_vendor_stock(vendor)
 
-    async def buy_item(self, vendor: int, item: int, bundles: int = 1) -> dict:
+    async def buy_item(self, vendor: Reference, item: Reference, bundles: int = 1) -> dict:
+        vendor = self._unit_id(vendor, "vendor")
+        item = _row_id(item, "vendor item", lambda: self._vendor_items(vendor), "entry")
         return await self._client.buy_item(vendor, item, bundles)
 
-    async def sell_item(self, item: int, vendor: int, count: int | None = None) -> dict:
+    async def sell_item(self, item: Reference, vendor: Reference, count: int | None = None) -> dict:
+        item = self._item_id(item)
+        vendor = self._unit_id(vendor, "vendor")
         return await self._client.sell_item(item, vendor, count)
 
-    async def repair_items(self, vendor: int | None = None) -> dict:
+    async def repair_items(self, vendor: Reference | None = None) -> dict:
+        vendor = None if vendor is None else self._unit_id(vendor, "vendor")
         return await self._client.repair_items(vendor)
 
-    async def repair_item(self, item: int, vendor: int | None = None) -> dict:
+    async def repair_item(self, item: Reference, vendor: Reference | None = None) -> dict:
+        item = self._owned_item_id(item)
+        vendor = None if vendor is None else self._unit_id(vendor, "vendor")
         return await self._client.repair_item(item, vendor)
 
-    async def buyback_item(self, item: int, vendor: int) -> dict:
+    async def buyback_item(self, item: Reference, vendor: Reference) -> dict:
+        item = self._item_id(item, source="buyback")
+        vendor = self._unit_id(vendor, "vendor")
         return await self._client.buyback_item(item, vendor)
 
-    async def open_auction(self, auctioneer: int) -> dict:
+    async def open_auction(self, auctioneer: Reference) -> dict:
+        auctioneer = self._unit_id(auctioneer, "auctioneer")
         return await self._client.open_auction(auctioneer)
 
-    async def list_auctions(self, auctioneer: int, name: str = "", *, start: int = 0) -> dict:
+    async def list_auctions(self, auctioneer: Reference, name: str = "", *, start: int = 0) -> dict:
+        auctioneer = self._unit_id(auctioneer, "auctioneer")
         return await self._client.list_auctions(auctioneer, name, start=start)
 
-    async def list_my_auctions(self, auctioneer: int, start: int = 0) -> dict:
+    async def list_my_auctions(self, auctioneer: Reference, start: int = 0) -> dict:
+        auctioneer = self._unit_id(auctioneer, "auctioneer")
         return await self._client.list_my_auctions(auctioneer, start)
 
     async def list_bid_auctions(
-        self, auctioneer: int, start: int = 0, outbid_ids: list[int] | None = None
+        self, auctioneer: Reference, start: int = 0, outbid_ids: list[Reference] | None = None
     ) -> dict:
+        auctioneer = self._unit_id(auctioneer, "auctioneer")
+        if outbid_ids is not None:
+            outbid_ids = [_id(value, "auction listing") for value in outbid_ids]
         return await self._client.list_bid_auctions(auctioneer, start, outbid_ids)
 
     async def sell_auction_item(
         self,
-        auctioneer: int,
-        item: int,
+        auctioneer: Reference,
+        item: Reference,
         starting_bid: int,
         buyout: int = 0,
         duration_minutes: int = 480,
     ) -> dict:
+        item = self._item_id(item)
+        auctioneer = self._unit_id(auctioneer, "auctioneer")
         return await self._client.sell_auction_item(
             auctioneer, item, starting_bid, buyout, duration_minutes
         )
 
-    async def bid_auction(self, auctioneer: int, auction_id: int, price: int) -> dict:
+    async def bid_auction(self, auctioneer: Reference, auction_id: Reference, price: int) -> dict:
+        auctioneer = self._unit_id(auctioneer, "auctioneer")
+        auction_id = _id(auction_id, "auction listing")
         return await self._client.bid_auction(auctioneer, auction_id, price)
 
-    async def cancel_auction(self, auctioneer: int, auction_id: int) -> dict:
+    async def cancel_auction(self, auctioneer: Reference, auction_id: Reference) -> dict:
+        auctioneer = self._unit_id(auctioneer, "auctioneer")
+        auction_id = _id(auction_id, "auction listing")
         return await self._client.cancel_auction(auctioneer, auction_id)
 
-    async def flight_map(self, flightmaster: int) -> dict:
+    async def flight_map(self, flightmaster: Reference) -> dict:
+        flightmaster = self._unit_id(flightmaster, "flight master")
         return await self._client.flight_map(flightmaster)
 
-    async def fly_to(self, flightmaster: int, destination_node: int) -> dict:
+    async def fly_to(self, flightmaster: Reference, destination_node: Reference) -> dict:
+        flightmaster = self._unit_id(flightmaster, "flight master")
+        destination_node = self._flight_destination(destination_node, flightmaster)
         return await self._client.fly_to(flightmaster, destination_node)
 
-    async def equip_item(self, item: int, slot: int | None = None) -> dict:
+    async def equip_item(self, item: Reference, slot: Reference | None = None) -> dict:
+        item = self._item_id(item)
+        slot = None if slot is None else self._equipment_slot(slot)
         return await self._client.equip_item(item, slot)
 
-    async def unequip_item(self, item: int) -> dict:
+    async def unequip_item(self, item: Reference) -> dict:
+        item = self._item_id(item, source="equipment")
         return await self._client.unequip_item(item)
 
-    async def destroy_item(self, item: int, count: int | None = None) -> dict:
+    async def destroy_item(self, item: Reference, count: int | None = None) -> dict:
+        item = self._item_id(item)
         return await self._client.destroy_item(item, count)
 
-    async def use_item(self, item: int, target: int | None = None, spell_index: int = 0) -> dict:
+    async def use_item(
+        self, item: Reference, target: Reference | None = None, spell_index: Reference = 0,
+    ) -> dict:
+        item = self._owned_item_id(item)
+        spell_index = _id(spell_index, "item spell slot")
+        target = None if target is None else self._unit_id(target)
         return await self._client.use_item(item, target, spell_index)
 
-    def cooldown(self, spell: int) -> dict:
+    def cooldown(self, spell: Reference) -> dict:
+        spell = self._spell_id(spell)
         return self._client.cooldown(spell)
 
-    def item_cooldowns(self, item: int) -> dict:
+    def item_cooldowns(self, item: Reference) -> dict:
+        item = self._owned_item_id(item)
         client = self._client
         obj = client.objects.get(item)
         if obj is None or client._item_position(item) is None:
@@ -567,67 +780,86 @@ class PlayerAPI:
             )
         return spells
 
-    async def list_trainer(self, trainer: int) -> dict:
+    async def list_trainer(self, trainer: Reference) -> dict:
+        trainer = self._unit_id(trainer, "trainer")
         return await self._client.list_trainer(trainer)
 
-    async def train_spell(self, trainer: int, offer: int) -> dict:
+    async def train_spell(self, trainer: Reference, offer: Reference) -> dict:
+        trainer = self._unit_id(trainer, "trainer")
+        offer = self._trainer_spell_id(offer, trainer)
         return await self._client.train_spell(trainer, offer)
 
-    async def bind_home(self, innkeeper: int) -> dict:
+    async def bind_home(self, innkeeper: Reference) -> dict:
+        innkeeper = self._unit_id(innkeeper, "innkeeper")
         return await self._client.bind_home(innkeeper)
 
     def talents(self) -> dict:
         return self._client.talents()
 
-    async def learn_talent(self, talent: int, rank: int | None = None) -> dict:
+    async def learn_talent(self, talent: Reference, rank: Reference | None = None) -> dict:
+        talent = self._talent_id(talent)
+        rank = _optional_id(rank, "talent rank")
         return await self._client.learn_talent(talent, rank)
 
-    async def confirm_talent_respec(self, trainer: int) -> dict:
+    async def confirm_talent_respec(self, trainer: Reference) -> dict:
+        trainer = self._unit_id(trainer, "trainer")
         return await self._client.confirm_talent_respec(trainer)
 
-    async def mailbox(self, guid: int) -> dict:
+    async def mailbox(self, guid: Reference) -> dict:
+        guid = self._unit_id(guid)
         return await self._client.mailbox(guid)
 
     async def send_mail(
         self,
-        mailbox: int,
+        mailbox: Reference,
         recipient: str,
         subject: str,
         body: str,
         *,
         money: int = 0,
-        item: int = 0,
+        item: Reference = 0,
         cod: int = 0,
     ) -> dict:
+        mailbox = self._unit_id(mailbox, "mailbox")
+        item = 0 if numeric_reference(item) == 0 else self._item_id(item)
         return await self._client.send_mail(
             mailbox, recipient, subject, body, money=money, item=item, cod=cod
         )
 
-    async def read_mail(self, mail: int) -> dict:
+    async def read_mail(self, mail: Reference) -> dict:
+        mail = _id(mail, "mail letter")
         return await self._client.read_mail(mail)
 
-    async def take_mail_money(self, mail: int) -> dict:
+    async def take_mail_money(self, mail: Reference) -> dict:
+        mail = _id(mail, "mail letter")
         return await self._client.take_mail_money(mail)
 
-    async def take_mail_item(self, mail: int) -> dict:
+    async def take_mail_item(self, mail: Reference) -> dict:
+        mail = _id(mail, "mail letter")
         return await self._client.take_mail_item(mail)
 
-    async def delete_mail(self, mail: int) -> dict:
+    async def delete_mail(self, mail: Reference) -> dict:
+        mail = _id(mail, "mail letter")
         return await self._client.delete_mail(mail)
 
-    async def return_mail(self, mail: int) -> dict:
+    async def return_mail(self, mail: Reference) -> dict:
+        mail = _id(mail, "mail letter")
         return await self._client.return_mail(mail)
 
-    async def inspect(self, guid: int) -> dict:
+    async def inspect(self, guid: Reference) -> dict:
+        guid = self._unit_id(guid)
         return await self._client.inspect(guid)
 
-    async def request_trade(self, guid: int) -> dict:
+    async def request_trade(self, guid: Reference) -> dict:
+        guid = self._unit_id(guid)
         return await self._client.request_trade(guid)
 
     async def open_trade(self) -> dict:
         return await self._client.open_trade()
 
-    async def offer_trade_item(self, slot: int, item: int | None) -> dict:
+    async def offer_trade_item(self, slot: Reference, item: Reference | None) -> dict:
+        slot = _id(slot, "trade slot")
+        item = None if item is None else self._item_id(item)
         return await self._client.offer_trade_item(slot, item)
 
     async def offer_trade_money(self, copper: int) -> dict:
@@ -645,7 +877,8 @@ class PlayerAPI:
     async def say(self, message: str) -> None:
         await self._client.say(message)
 
-    async def invite(self, guid: int) -> dict:
+    async def invite(self, guid: Reference) -> dict:
+        guid = self._unit_id(guid)
         return await self._client.invite(guid)
 
     async def decline_invite(self) -> dict:

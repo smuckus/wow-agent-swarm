@@ -450,8 +450,10 @@ class GameplayMixin:
                 "items": [dict(i) for i in window["items"]],
             }
 
-    async def loot_item(self, slot: int) -> dict:
+    async def loot_item(self, slot: int, *, expected_window: dict | None = None) -> dict:
         async with self._actions:
+            if expected_window is not None and self.loot_window is not expected_window:
+                return self._failure("loot_item", "loot_window_changed")
             if self.loot_window is None:
                 return self._failure("loot_item", "no_loot_window")
             if not any(i["slot"] == slot for i in self.loot_window["items"]):
@@ -658,6 +660,8 @@ class GameplayMixin:
             self._failure("loot", self._loot_reason(m.loot_error), target=guid_text(m.guid))
             return
         self.loot_window = {"guid": m.guid, "gold": m.gold, "items": [asdict(i) for i in m.items]}
+        for entry in {row["item"] for row in self.loot_window["items"]} - self._item_info.keys():
+            self._query("item", entry, packets.CMSG_ITEM_QUERY_SINGLE, packets.item_query(entry, 0))
         self.journal.record("loot_opened", **self.loot_window)
 
     def _on_SMSG_LOOT_REMOVED(self, m):

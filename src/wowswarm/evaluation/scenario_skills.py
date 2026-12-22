@@ -6,6 +6,7 @@ import math
 from wowswarm.client.mail import MAILBOX
 from wowswarm.client.transports import TRANSPORT_DOCK_VIEW_YARDS, TRANSPORT_PASSENGER_RANGE
 from wowswarm.reference import load_manual
+from wowswarm.reference.matching import numeric_reference, ranked_name_matches
 from wowswarm.runtime import SkillResult
 from wowswarm.runtime.context import learned_directions
 
@@ -20,6 +21,8 @@ from .quest_skills import (
     coordinates,
     observed_reference,
     reference_options,
+    service_matches,
+    service_options,
     visible,
 )
 
@@ -42,22 +45,29 @@ SCENARIO_SKILLS = {
         count=ID,
     ),
     "buy_back": _spec(
-        "Buy back a previously sold stack by its observed item GUID.", target=TARGET, guid=TARGET
+        "Buy back an observed stack by item name or GUID.",
+        target=TARGET, guid={**NAME_OR_ID, "required": True},
     ),
     "unequip": _spec(
         "Put an equipped item by name or ID into a bag.", item={**NAME_OR_ID, "required": True}
     ),
-    "learn_talent": _spec("Spend a point on a talent from the observed tree.", talent=ID),
+    "learn_talent": _spec(
+        "Spend a point on an observed talent by name or ID.",
+        talent={**NAME_OR_ID, "required": True},
+    ),
     "bind_home": _spec("Bind at a visible innkeeper.", target=TARGET),
     "search_manual": _spec("Search the WoW 1.12.1 mechanics manual.", query=TARGET),
     "read_manual": _spec(
-        "Read a manual entry by the ID returned from search_manual.", entry=TARGET
+        "Read a manual entry by the ID or title returned from search_manual.", entry=TARGET
     ),
     "engage": _spec(
         "Approach a visible living target, start melee combat and return control to the planner.",
         target=TARGET,
     ),
-    "cancel_aura": _spec("Remove a cancelable aura from yourself.", spell=ID),
+    "cancel_aura": _spec(
+        "Remove an observed cancelable aura from yourself by name or spell ID.",
+        spell={**NAME_OR_ID, "required": True},
+    ),
     "release": _spec("Release your spirit after death."),
     "return_to_corpse": _spec("Move as a ghost to the observed corpse marker."),
     "reclaim": _spec("Reclaim your corpse when you are nearby and the delay has passed."),
@@ -78,7 +88,10 @@ SCENARIO_SKILLS = {
         "Use a visible flight master's NPC name to discover the node and inspect its routes.",
         target=TARGET,
     ),
-    "fly": _spec("Take a flight from the open flight map to an observed node.", node=ID),
+    "fly": _spec(
+        "Take a flight to a destination by name or node ID from the open flight map.",
+        node={**NAME_OR_ID, "required": True},
+    ),
     "board": _spec(
         "Approach the observed transport dock and board when the transport is stopped.",
         target=TARGET,
@@ -180,6 +193,7 @@ class ScenarioSkills(ProfessionSkills):
         self.skills = frozenset(skills)
         self.manual_result = None
         self.manual_entries_read = {}
+        self.manual_matches = []
         self.counterpart = counterpart
         self.mailbox = None
         self.inbox = []
@@ -188,9 +202,16 @@ class ScenarioSkills(ProfessionSkills):
         self.auctions = []
 
     async def _near(self, ctx, flag=None):
-        unit = visible(ctx.snapshot(radius=RADIUS), ctx.inputs["target"])
-        if unit is None or (flag and not unit.get(flag)):
+        units = (
+            unit for unit in ctx.snapshot(radius=RADIUS)["nearby"]
+            if not flag or unit.get(flag)
+        )
+        targets = service_matches(units, ctx.inputs["target"])
+        if not targets:
             return None, SkillResult("needs_replan", "requested service target is not visible")
+        if len(targets) != 1:
+            return None, SkillResult("needs_replan", "service target is ambiguous; use its GUID")
+        unit = targets[0]
         moved = await self._approach(ctx, unit)
         return int(unit["guid"], 16), moved
 
@@ -210,19 +231,11 @@ class ScenarioSkills(ProfessionSkills):
         vendor, move = await self._near(ctx, "is_vendor")
         if move.status != "done":
             return move
-        item = next(
-            (
-                row
-                for row in ctx.snapshot()["buyback"]
-                if row["guid"].casefold() == ctx.inputs["guid"].casefold()
-            ),
-            None,
-        )
-        if item is None:
-            return SkillResult("needs_replan", "requested buyback stack is not observed")
-        return action_result(
-            await ctx.action("buyback_item", int(item["guid"], 16), vendor), "bought_back"
-        )
+        try:
+            result = await ctx.action("buyback_item", ctx.inputs["guid"], vendor)
+        except ValueError as exc:
+            return SkillResult("needs_replan", str(exc))
+        return action_result(result, "bought_back")
 
     async def unequip(self, ctx):
         item = carried_item([row for row in ctx.snapshot()["equipment"] if row], ctx.inputs["item"])
@@ -249,10 +262,19 @@ class ScenarioSkills(ProfessionSkills):
 
     async def search_manual(self, ctx):
         self.manual_result = load_manual().search(ctx.inputs["query"], limit=4)
+        self.manual_matches = self.manual_result["matches"]
         return SkillResult("done", "manual search returned entry IDs")
 
     async def read_manual(self, ctx):
-        result = load_manual().get(ctx.inputs["entry"])
+        manual = load_manual()
+        entry = ctx.inputs["entry"]
+        result = manual.get(entry)
+        if not result["found"]:
+            matches = ranked_name_matches(entry, ((row["title"],) for row in self.manual_matches))
+            if len(matches) == 1:
+                result = manual.get(self.manual_matches[matches[0]]["id"])
+            elif matches:
+                return SkillResult("needs_replan", "manual title is ambiguous; use its entry ID")
         self.manual_result = result
         if not result["found"]:
             return SkillResult("needs_replan", "manual entry was not found")
@@ -381,31 +403,41 @@ class ScenarioSkills(ProfessionSkills):
         return action_result(result, "opened")
 
     async def fly(self, ctx):
-        node = ctx.inputs["node"]
         flight = self._active_flight(ctx.snapshot(radius=RADIUS))
-        if not flight or not any(row["node"] == node for row in flight["destinations"]):
+        destination = observed_reference(
+            (flight or {}).get("destinations", ()), ctx.inputs["node"], key="node",
+        )
+        if not destination:
             return SkillResult("needs_replan", "destination is not on the current flight map")
-        return action_result(await ctx.action("fly_to", flight["guid"], node), "arrived")
+        result = await ctx.action("fly_to", flight["guid"], destination["node"])
+        return action_result(result, "arrived")
 
     async def _observe_transport(self, ctx):
         target = ctx.inputs["target"].strip().casefold()
         transports = await ctx.action("transports")
-        matches = [
+        ident = numeric_reference(target)
+        exact = next((
             row for row in transports
-            if target and target in {row["name"].casefold(), row["transport"].casefold()}
-        ]
-        if len(matches) < 2:
-            return matches[0] if matches else None
-        local = self._local_transports(ctx.snapshot(), matches)
-        if not local:
-            return None
-        selected = next((row for row in local if row["local_stop"].get("docked")), local[0])
-        return next(row for row in matches if row["transport"] == selected["transport"])
+            if row["transport"].casefold() == target or (
+                ident is not None and int(row["transport"], 16) == ident
+            )
+        ), None)
+        if exact:
+            return exact
+        choices = ranked_name_matches(target, ((row["name"],) for row in transports))
+        matches = {transports[index]["transport"]: transports[index] for index in choices}
+        if len(matches) > 1:
+            local = self._local_transports(ctx.snapshot(), matches.values())
+            if len(local) == 1:
+                return matches[local[0]["transport"]]
+        return next(iter(matches.values())) if len(matches) == 1 else None
 
     async def board(self, ctx):
         row = await self._observe_transport(ctx)
         if not row:
-            return SkillResult("needs_replan", "transport is not observed")
+            return SkillResult(
+                "needs_replan", "transport is missing or ambiguous; use an observed GUID",
+            )
         stop = row.get("next_local_stop")
         position = ctx.snapshot()["character"].get("position")
         if stop and position:
@@ -728,21 +760,25 @@ class ScenarioSkills(ProfessionSkills):
             known = super().observed_inputs(snapshot)
             inputs.update((name, known[name]) for name in services)
         if "buy_back" in self.skills:
-            inputs["buy_back"] = ("guid", [row["guid"] for row in snapshot["buyback"]])
+            stacks = [{**row, "id": int(row["guid"], 16)} for row in snapshot["buyback"]]
+            inputs["buy_back"] = (
+                "guid", [*(row["guid"] for row in stacks), *reference_options(stacks, key="id")],
+            )
         if self.skills & {"open_flight_map", "fly"}:
             flight = self._active_flight(snapshot) or {}
             if "open_flight_map" in self.skills:
                 active_npc = flight.get("flightmaster")
-                targets = (
-                    unit["name"] for unit in self._visible_service(snapshot, "is_flightmaster")
-                    if unit.get("guid") != active_npc or not flight
+                targets = service_options(
+                    self._visible_service(snapshot, "is_flightmaster"),
+                    lambda unit: unit.get("guid") != active_npc or not flight,
                 )
-                inputs["open_flight_map"] = ("target", list(dict.fromkeys(targets)))
+                inputs["open_flight_map"] = ("target", targets)
             if "fly" in self.skills:
-                inputs["fly"] = ("node", [row["node"] for row in flight.get("destinations", ())])
+                nodes = reference_options(flight.get("destinations", ()), key="node")
+                inputs["fly"] = ("node", nodes)
         if "find_auction" in self.skills:
             units = self._visible_service(snapshot, "is_auctioneer")
-            inputs["find_auction"] = ("target", list(dict.fromkeys(unit["name"] for unit in units)))
+            inputs["find_auction"] = ("target", service_options(units))
         if "bid" in self.skills:
             inputs["bid"] = ("auction", [row["auction_id"] for row in self.auctions])
         if "opening_bid" in self.skills:
@@ -766,11 +802,11 @@ class ScenarioSkills(ProfessionSkills):
             home = snapshot.get("home") or {}
             innkeepers = self._visible_service(snapshot, "is_innkeeper")
             binder = home.get("binder")
-            targets = [unit["name"] for unit in innkeepers if unit["guid"] != binder]
-            inputs["bind_home"] = ("target", list(dict.fromkeys(targets)))
+            targets = service_options(innkeepers, lambda unit: unit["guid"] != binder)
+            inputs["bind_home"] = ("target", targets)
         if "open_mail" in self.skills:
             boxes = self._visible_mailboxes(snapshot)
-            inputs["open_mail"] = ("target", list(dict.fromkeys(box["name"] for box in boxes)))
+            inputs["open_mail"] = ("target", service_options(boxes))
         for skill in self.skills & {"read_letter", "delete_letter"}:
             inputs[skill] = ("mail", [row["id"] for row in self.inbox])
         if "collect_attachment" in self.skills:

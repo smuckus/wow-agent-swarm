@@ -8,6 +8,7 @@ import json
 import os
 import re
 import time
+from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
@@ -132,7 +133,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "41"
+BUILTIN_SKILL_REVISION = "42"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -292,7 +293,7 @@ SKILL_SPECS = {
         ),
         "input_schema": {
             "target": {"type": "string", "required": True, "minLength": 1},
-            "item": {"type": "integer", "minimum": 1, "description": "Optional item entry ID."},
+            "item": {**NAME_OR_ID, "description": "Optional loot item name or entry ID."},
         },
         "expected_effects": ("observed loot is collected",),
         "tags": ("loot", "gear", "quest"),
@@ -557,11 +558,11 @@ def _planner_response_schema(
 
 
 def _resolve_quest_label(value: str, labels: Mapping[int, str]) -> int:
-    name = value.strip().casefold()
-    matches = [quest for quest, label in labels.items() if name == label.casefold()]
+    quests = list(labels)
+    matches = ranked_name_matches(value, ((labels[quest],) for quest in quests))
     if len(matches) != 1:
         raise ValueError("use the exact quest label shown in the current observations")
-    return matches[0]
+    return quests[matches[0]]
 
 
 def _known_destinations(snapshot: dict) -> list[str]:
@@ -598,8 +599,13 @@ def _quest_road_directions(snapshot: dict) -> list[dict]:
 
 
 def _visible_reward_npcs(snapshot: dict) -> list[str]:
+    names = Counter(
+        unit["name"].casefold() for unit in snapshot["nearby"]
+        if unit.get("type") == "creature" and unit.get("alive") and unit.get("name")
+    )
     return list(dict.fromkeys(
-        unit["name"] for unit in snapshot["nearby"]
+        unit["name"] if names[unit["name"].casefold()] == 1 else unit["guid"]
+        for unit in snapshot["nearby"]
         if unit.get("type") == "creature" and unit.get("alive") and unit.get("name")
         and unit.get("quest_marker") in REWARD_MARKERS
         and ((flags := unit.get("npc_flags")) is None or flags & UNIT_NPC_FLAG_QUESTGIVER)
@@ -708,7 +714,7 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
         ),
         "cancel_aura": (
             "spell",
-            sorted({row["spell"] for row in auras if row.get("cancelable")}),
+            reference_options((row for row in auras if row.get("cancelable")), key="spell"),
         ),
         "cast": ("spell", spell_references),
         "accept": ("quest", sorted(set(quest_ids) - snapshot["quest_log"].keys())),

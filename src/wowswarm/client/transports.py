@@ -27,6 +27,7 @@ from pathlib import Path
 from wowswarm.client import packets
 from wowswarm.client.gameplay import guid_text
 from wowswarm.client.objects import F, Position, as_float
+from wowswarm.reference.matching import numeric_reference, ranked_name_matches
 
 TWO_PI = 2.0 * math.pi
 ELEVATOR_TRANSPORT_GAMEOBJECT_TYPE = 11
@@ -1209,9 +1210,10 @@ class TransportMixin:
         timeout: float = 600.0,
     ) -> dict:
         """Wait for an entry, observed name, or GUID to stop on the requested map."""
-        name = entry.strip().casefold() if isinstance(entry, str) else None
+        number = numeric_reference(entry)
+        name = entry.strip().casefold() if number is None and isinstance(entry, str) else None
 
-        def matches(row):
+        def eligible(row):
             if not row["stopped"] or (map_id is not None and row["map_id"] != map_id):
                 return False
             if after_node is not None and row.get("node_index") == after_node:
@@ -1222,20 +1224,33 @@ class TransportMixin:
                     Position(point["x"], point["y"], point["z"])
                 ) > max_distance:
                     return False
-            if name is None:
-                return row["entry"] == entry
-            return bool(name and name in {row["name"].casefold(), row["transport"].casefold()})
+            return True
 
         deadline = time.monotonic() + max(1.0, timeout)
         last_error = "timeout"
         while time.monotonic() < deadline:
             summary = self.transport_ride_summary()
-            if summary is not None and matches(summary):
+            if summary is not None and eligible(summary) and (
+                summary["entry"] == number
+                or name in {summary["name"].casefold(), summary["transport"].casefold()}
+            ):
                 return {"result": "stopped", **summary}
             transports = await self.observe_transports()
-            for row in transports:
-                if matches(row):
-                    return {"result": "stopped", **row}
+            candidates = [row for row in transports if eligible(row)]
+            if name is None:
+                candidates = [row for row in candidates if row["entry"] == number]
+            else:
+                named = ranked_name_matches(name, ((row["name"],) for row in candidates))
+                if name.startswith("0x"):
+                    named = [
+                        index for index, row in enumerate(candidates)
+                        if row["transport"].casefold() == name
+                    ]
+                candidates = [candidates[index] for index in named]
+            if len(candidates) > 1:
+                return self._failure("wait_for_transport_stop", "ambiguous_transport", entry=entry)
+            if candidates:
+                return {"result": "stopped", **candidates[0]}
             if not transports:
                 last_error = "no_transports"
             await asyncio.sleep(0.5)
