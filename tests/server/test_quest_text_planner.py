@@ -52,7 +52,7 @@ def test_planner_reads_late_quest_clue_before_talking(
         def observe(**kwargs):
             state = snapshot(**kwargs)
             state["quests"][quest] = {
-                "title": title, "objective_text": "Speak with the contact named in the letter.",
+                "title": title, "objective_text": "Carry out the final instruction in the letter.",
                 "details": description, "objectives": [],
             }
             state["quest_log"][quest] = {"complete": False}
@@ -75,8 +75,10 @@ def test_planner_reads_late_quest_clue_before_talking(
             player, OpenAICompatibleBackend(
                 InferenceSettings.from_env(), response_schema=lambda: planner.response_schema,
             ),
-            QwenChatTokens(Path(tokenizer)), state, f"Speak with the contact named in {title}.",
+            QwenChatTokens(Path(tokenizer)), state,
+            f"Carry out the letter's instruction in {title}.",
             completion_check=lambda: "Server confirmed conversation" if confirmed() else None,
+            planner_reply_timeout=180,
         )
         await planner.run(max_decisions=16)
         records = Journal.load(state / "decisions.jsonl")
@@ -96,4 +98,4 @@ def test_planner_reads_late_quest_clue_before_talking(
         assert requests[-1]["t"] < confirmed()["t"]
         assert planner.report()["completed"]
 
-    world(scenario, timeout=150)
+    world(scenario, timeout=480)

@@ -1236,6 +1236,7 @@ class QuestBaseline:
         memory_journal: Path | None = None,
         map_search_backend: ModelBackend | None = None,
         player_view_search: bool = False,
+        planner_reply_timeout: float = 60.0,
     ) -> None:
         if required_rewards is not None and required_rewards < 1:
             raise ValueError("required_rewards must be positive")
@@ -1247,6 +1248,7 @@ class QuestBaseline:
         self.required_rewards = required_rewards
         self.completion_check = completion_check
         self.progress_check = progress_check
+        self.planner_reply_timeout = planner_reply_timeout
         self.requires_evidence = required_rewards is not None or completion_check is not None
         self.telemetry = telemetry or AgentTelemetry()
         self.state_dir = Path(state_dir).resolve()
@@ -2226,7 +2228,9 @@ class QuestBaseline:
                 )
                 self.wakeups.request(WakeupCause("step_ready", feedback[:250]))
                 try:
-                    _wakeup, reply = await asyncio.wait_for(self.replies.get(), timeout=60)
+                    _wakeup, reply = await asyncio.wait_for(
+                        self.replies.get(), timeout=self.planner_reply_timeout,
+                    )
                 except TimeoutError as exc:
                     raise RuntimeError(f"planner did not reply: {self.wakeups.trace[-4:]}") from exc
                 decision_completed = True

@@ -506,10 +506,15 @@ class PlannerContext:
             else:
                 next_read = None
             if next_read is not None:
-                instructions += (
-                    "\nThe quest description has unread text. If the objective depends on a clue "
-                    "you have not seen, read the next page before choosing a gameplay action. "
-                    "Use this request and add your reason. " + json.dumps(next_read)
+                guidance = (
+                    "Read the next page of the quest named in your goal before choosing its "
+                    "next action."
+                    if not quest_page else
+                    "If the current page leaves the next action unclear, read the next page."
+                )
+                instructions = (
+                    f"{guidance} Use this inspection request and add a reason: "
+                    + json.dumps(next_read) + "\n\n" + instructions
                 )
             if context.get("authored_skill_updates"):
                 instructions += (
