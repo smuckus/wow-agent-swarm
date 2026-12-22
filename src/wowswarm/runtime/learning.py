@@ -16,7 +16,7 @@ from .authoring import author_workspace, bind_authored, child_calls
 from .library import SkillLibrary, _validate_input_value
 from .memory import AgentMemory
 from .replay_protocol import SkillRef, SkillResult
-from .skill_workspace import SkillWorkspace
+from .skill_workspace import SkillWorkspace, SkillWorkspaceTrial
 
 _LOG = logging.getLogger(__name__)
 REFLECTION_SCHEMA = {
@@ -326,8 +326,9 @@ class LearningLoop:
         }
 
     async def _draft(
-        self, evidence: dict, episode: dict, cards: list[dict], rejected_drafts: list[dict],
-    ) -> dict:
+        self, path: Path, evidence: dict, episode: dict, cards: list[dict],
+        rejected_drafts: list[dict],
+    ) -> tuple[dict, SkillWorkspaceTrial, dict]:
         if child_name := evidence["reflection"].get("dependency_to_revise"):
             parent = evidence["episode"]["previous_authored_revision"]["definition"]["name"]
             evidence = {
@@ -337,18 +338,51 @@ class LearningLoop:
                     "edit only if its call also needs to change."
                 ),
             }
+        async def check_workspace(proposal):
+            nonlocal candidate, sandbox
+            if child_name and (
+                proposal["entry_skill"] != parent
+                or not any(edit["name"] == child_name for edit in proposal["edits"])
+            ):
+                raise ValueError(f"Revise {child_name} and use {parent} as the entry_skill")
+            self._report_activity(path.name, "validating")
+            try:
+                candidate = await asyncio.to_thread(
+                    self.workspace.prepare, proposal["edits"], proposal["entry_skill"], path.name,
+                )
+                sandbox = await _validate_candidate(
+                    self.library, candidate.programs, candidate.entry, episode,
+                    edited_skills={edit["name"] for edit in proposal["edits"]},
+                )
+            except (ValueError, KeyError) as exc:
+                self._report_activity(path.name, "authoring")
+                raise ValueError(f"Workspace or sandbox validation: {exc}") from exc
+
+        candidate = sandbox = None
         proposal = await author_workspace(
             self.author, goal=episode["goal"], evidence=evidence, skills=cards,
             reserved_names=await asyncio.to_thread(self.library.built_in_names),
             existing_entries=await asyncio.to_thread(self.workspace.entry_names),
-            rejected_drafts=rejected_drafts,
+            rejected_drafts=rejected_drafts, check_workspace=check_workspace,
         )
-        if child_name and (
-            proposal["entry_skill"] != parent
-            or not any(edit["name"] == child_name for edit in proposal["edits"])
-        ):
-            raise ValueError("the proposal must revise the selected child and trial its parent")
-        return proposal
+        assert candidate is not None and sandbox is not None
+        return proposal, candidate, sandbox
+
+    def _candidate_children(self, episode: dict) -> list[dict]:
+        attempts = [episode.get("active_attempt") or {}, *reversed(episode.get("attempts", []))]
+        cards = {}
+        for attempt in attempts:
+            action = attempt.get("action")
+            if action and action not in cards:
+                with suppress(KeyError):
+                    cards[action] = self.library.latest(action)
+        for card in self.library.find_skills(episode["goal"], limit=20, include_unmatched=True):
+            cards.setdefault(card.ref.name, card)
+        return [
+            {"name": card.ref.name, "description": card.description,
+             "inputs": card.inputs, "defaults": card.defaults}
+            for card in list(cards.values())[:20]
+        ]
 
     def _related_episodes(self, path: Path, episode: dict) -> list[dict]:
         if self.memory is None:
@@ -401,10 +435,7 @@ class LearningLoop:
                         ],
                     } if previous else {}),
                 }
-                cards = await asyncio.to_thread(
-                    self.library.find_skills, episode["goal"], limit=20, include_unmatched=True,
-                )
-                cards = [card.to_dict() for card in cards]
+                cards = await asyncio.to_thread(self._candidate_children, episode)
                 reflection = (prior_record or {}).get("reflection") or await _reflect(
                     self.reflector, episode["goal"], reflection_evidence, cards,
                 )
@@ -415,20 +446,13 @@ class LearningLoop:
                     record["status"] = "deferred"
                 elif reflection["author_skill"]:
                     self._report_activity(path.name, "authoring")
-                    proposal = await self._draft(
-                        {"episode": {**evidence, **previous}, "reflection": reflection},
+                    proposal, candidate, sandbox = await self._draft(
+                        path, {"episode": {**evidence, **previous}, "reflection": reflection},
                         episode, cards, rejected_drafts,
                     )
-                    edits, entry = proposal["edits"], proposal["entry_skill"]
-                    record.update(entry_skill=entry, edits=edits)
-                    self._report_activity(path.name, "validating")
-                    candidate = await asyncio.to_thread(
-                        self.workspace.prepare, edits, entry, path.name,
-                    )
-                    record["commit"] = candidate.commit
-                    record["sandbox"] = await _validate_candidate(
-                        self.library, candidate.programs, candidate.entry, episode,
-                        edited_skills={edit["name"] for edit in edits},
+                    record.update(
+                        entry_skill=proposal["entry_skill"], edits=proposal["edits"],
+                        commit=candidate.commit, sandbox=sandbox,
                     )
                     self._report_activity(path.name, "publishing")
                     ref = await asyncio.to_thread(

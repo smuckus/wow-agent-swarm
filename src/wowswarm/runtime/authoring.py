@@ -6,7 +6,7 @@ import json
 import math
 import operator
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING
 
 from wowswarm.inference import ModelBackend
@@ -41,8 +41,50 @@ _INPUT_FIELDS = {
     "description": {"type": "string"},
 }
 _DRAFT_LIMIT = 16_384
+_BODY_SCHEMA = {
+    "type": "array", "minItems": 1, "maxItems": 16,
+    "items": {"$ref": "#/$defs/instruction"},
+}
+_EXPRESSION_SCHEMA = {"type": ["string", "number", "boolean", "null", "object"]}
+
+
+def _closed_object(properties: dict, *required: str) -> dict:
+    return {
+        "type": "object", "properties": properties, "required": list(required),
+        "additionalProperties": False,
+    }
+
+
+_INSTRUCTION_DEFS = {
+    "instruction": {"oneOf": [
+        _closed_object({
+            "call": _closed_object({
+                "skill": {"type": "string"},
+                "inputs": {"type": "object", "additionalProperties": _EXPRESSION_SCHEMA},
+                "revision": {"type": "string"},
+            }, "skill", "inputs"),
+            "watch": _closed_object({
+                "events": {
+                    "type": "array", "minItems": 1, "maxItems": 16,
+                    "items": {"type": "string"},
+                },
+                "when": _EXPRESSION_SCHEMA,
+                "then": _BODY_SCHEMA,
+            }, "when", "then"),
+            "on_failure": _BODY_SCHEMA,
+        }, "call"),
+        _closed_object({
+            "if": _EXPRESSION_SCHEMA, "then": _BODY_SCHEMA, "else": _BODY_SCHEMA,
+        }, "if", "then"),
+        _closed_object({"return": _closed_object({
+            "status": {"enum": ["done", "progress", "needs_replan"]},
+            "reason": {"type": "string", "maxLength": 500},
+        }, "status", "reason")}, "return"),
+    ]},
+}
 
 AUTHOR_SCHEMA = {
+    "$defs": _INSTRUCTION_DEFS,
     "type": "object",
     "properties": {
         "name": {"type": "string"},
@@ -60,7 +102,7 @@ AUTHOR_SCHEMA = {
                 "additionalProperties": False,
             },
         },
-        "body": {"type": "array", "minItems": 1, "items": {"type": "object"}},
+        "body": _BODY_SCHEMA,
         "guidance": {
             "type": "object",
             "properties": {
@@ -75,10 +117,14 @@ AUTHOR_SCHEMA = {
     "additionalProperties": False,
 }
 WORKSPACE_SCHEMA = {
+    "$defs": _INSTRUCTION_DEFS,
     "type": "object",
     "properties": {
         "entry_skill": {"type": "string"},
-        "edits": {"type": "array", "minItems": 1, "maxItems": 4, "items": AUTHOR_SCHEMA},
+        "edits": {
+            "type": "array", "minItems": 1, "maxItems": 4,
+            "items": {key: value for key, value in AUTHOR_SCHEMA.items() if key != "$defs"},
+        },
     },
     "required": ["entry_skill", "edits"],
     "additionalProperties": False,
@@ -91,12 +137,17 @@ in the supplied evidence. when_to_use describes comparable conditions the player
 can observe now. how_to_use explains what inputs to supply and what the skill
 attempts. Keep each under 160 characters. Do not imply this proposal was tested.
 Prefer input names that can be exercised with the recorded action arguments.
+Start with one skill and the simplest sequence of existing calls that changes
+the failed behavior. Use the exact child names and arguments in available_children.
+A successful child call already completes before the next instruction runs.
+Use a watch only to interrupt a call while it is still running.
 Use a lowercase identifier. input_schema is a flat argument map, for example
 {"heading":{"type":"string","required":true},"yards":{"type":"number","minimum":1}}.
 Use {} when there are no inputs. Each argument requires a type from string, integer,
 number, or boolean. Optional fields are required (boolean), enum (array), numeric
 minimum and maximum, and description (string). A body is a sequence of instructions:
-- {"call":{"skill":"saved_name","inputs":{"parameter":EXPR}}}
+- {"call":{"skill":"saved_name","inputs":{"target":{"get":["inputs","target"]}}}}
+  This passes the wrapper's target argument to the child. "target" alone is a literal.
   Add a revision inside call to keep an exact child pin. Omit revision to pin the
   current saved revision on publication. Changing a child pin requires a new
   parent revision. Preserve unrelated behavior when revising a saved skill.
@@ -139,17 +190,19 @@ async def author_workspace(
     reserved_names: frozenset[str] = frozenset(),
     existing_entries: frozenset[str] = frozenset(),
     rejected_drafts: list[dict] | None = None,
+    check_workspace: Callable[[dict], Awaitable[None]] | None = None,
 ) -> dict:
     """Ask for a group of related file edits and an entry skill for their trial."""
     return await _propose(
         backend, goal, evidence, skills, workspace=True, reserved_names=reserved_names,
         existing_entries=existing_entries, rejected_drafts=rejected_drafts,
+        check_workspace=check_workspace,
     )
 
 
 async def _propose(
     backend, goal, evidence, skills, *, workspace, reserved_names=frozenset(),
-    existing_entries=frozenset(), rejected_drafts=None,
+    existing_entries=frozenset(), rejected_drafts=None, check_workspace=None,
 ):
     instructions = (
         "Author reusable World of Warcraft skills. Use the goal and recorded observations "
@@ -191,6 +244,8 @@ async def _propose(
                     validate_definition(edit, path=f"edits[{index}].")
                     for index, edit in enumerate(proposal["edits"])
                 ]
+                for index, edit in enumerate(edits):
+                    _check_proposed_bindings(edit, f"edits[{index}].body")
                 edited_names = {edit["name"] for edit in edits}
                 if len(edited_names) != len(edits):
                     raise ValueError("each edited skill must have a unique name")
@@ -211,7 +266,10 @@ async def _propose(
             if any("guidance" not in edit for edit in edits):
                 raise ValueError("include the three guidance fields for the planner")
             if workspace:
-                return {"entry_skill": proposal["entry_skill"], "edits": edits}
+                checked = {"entry_skill": proposal["entry_skill"], "edits": edits}
+                if check_workspace is not None:
+                    await check_workspace(checked)
+                return checked
             return edits[0]
         except ValueError as exc:
             if rejected_drafts is not None:
@@ -227,6 +285,40 @@ async def _propose(
                 {"role": "assistant", "content": reply.content},
                 {"role": "user", "content": f"Revise the definition. Validation failed: {exc}"},
             ))
+
+
+def _check_proposed_bindings(edit: dict, path: str) -> None:
+    schema = edit["input_schema"]
+    used = set()
+
+    def check(value, location):
+        if isinstance(value, list):
+            for index, member in enumerate(value):
+                check(member, f"{location}[{index}]")
+        elif isinstance(value, dict):
+            getter = value.get("get")
+            if value.keys() == {"get"} and isinstance(getter, list) and getter[:1] == ["inputs"]:
+                name = getter[1]
+                if name not in schema:
+                    raise ValueError(f"{location}.get refers to undeclared input {name!r}")
+                used.add(name)
+            for key, member in value.items():
+                if key != "return":
+                    check(member, f"{location}.{key}")
+        elif isinstance(value, str) and value.startswith("inputs.") and value[7:] in schema:
+            name = value[7:]
+            raise ValueError(
+                f'{location} passes literal {value!r}. Use {{"get":["inputs","{name}"]}} '
+                "to read the argument."
+            )
+
+    check(edit["body"], path)
+    for name, spec in schema.items():
+        if spec.get("required") and name not in used:
+            raise ValueError(
+                f'{path} does not read required input {name!r}. Use {{"get":["inputs","{name}"]}} '
+                "where needed, or remove the unused input."
+            )
 
 
 def _check_expression(value, depth=0):
@@ -308,19 +400,20 @@ def validate_definition(definition: dict, *, path: str = "") -> dict:
             )
         ):
             raise ValueError("invalid authored skill guidance")
-    _validate_body(definition["body"])
+    _validate_body(definition["body"], path=f"{path}body")
     serialized = json.dumps(definition, allow_nan=False, sort_keys=True)
     if len(serialized.encode()) > 16384:
         raise ValueError("authored definition is too large")
     return json.loads(serialized)
 
 
-def _validate_body(body, depth=0):
+def _validate_body(body, depth=0, *, path):
     if depth > 8 or not isinstance(body, list) or not 1 <= len(body) <= 16:
-        raise ValueError("invalid authored instruction sequence")
-    for instruction in body:
+        raise ValueError(f"{path} must contain 1–16 instructions within the nesting limit")
+    for index, instruction in enumerate(body):
+        location = f"{path}[{index}]"
         if not isinstance(instruction, dict):
-            raise ValueError("an authored instruction must be an object")
+            raise ValueError(f"{location} must be an instruction object")
         match instruction:
             case {"call": child, **options} if not set(options) - {"watch", "on_failure"}:
                 if (
@@ -330,39 +423,42 @@ def _validate_body(body, depth=0):
                     or not isinstance(child["inputs"], dict)
                     or ("revision" in child and not isinstance(child["revision"], str))
                 ):
-                    raise ValueError("invalid saved child call")
+                    raise ValueError(f"{location}.call requires a skill name and inputs object")
                 for expression in child["inputs"].values():
                     _check_expression(expression)
                 if "on_failure" in options:
-                    _validate_body(options["on_failure"], depth + 1)
+                    _validate_body(options["on_failure"], depth + 1, path=f"{location}.on_failure")
                 if "watch" in options:
                     watch = options["watch"]
                     if (
                         not isinstance(watch, dict)
                         or watch.keys() not in ({"when", "then"}, {"events", "when", "then"})
                     ):
-                        raise ValueError("invalid child watch")
+                        raise ValueError(f"{location}.watch must include when and then")
                     kinds = watch.get("events")
                     if "events" in watch and (
                         not isinstance(kinds, list) or not 1 <= len(kinds) <= 16
                         or any(not isinstance(kind, str) or not _NAME.fullmatch(kind)
                                for kind in kinds)
                     ):
-                        raise ValueError("invalid watch event kinds")
+                        raise ValueError(f"{location}.watch.events requires a nonempty event list")
                     _check_expression(watch["when"])
-                    _validate_body(watch["then"], depth + 1)
+                    _validate_body(watch["then"], depth + 1, path=f"{location}.watch.then")
             case {"if": condition, "then": yes, **options} if not set(options) - {"else"}:
                 _check_expression(condition)
-                _validate_body(yes, depth + 1)
+                _validate_body(yes, depth + 1, path=f"{location}.then")
                 if "else" in options:
-                    _validate_body(options["else"], depth + 1)
+                    _validate_body(options["else"], depth + 1, path=f"{location}.else")
             case {"return": {"status": status, "reason": reason}} if (
                 len(instruction) == 1 and len(instruction["return"]) == 2
                 and isinstance(reason, str) and len(reason) <= 500
             ):
                 SkillResult(status, reason)
             case _:
-                raise ValueError("unknown authored instruction")
+                if "watch" in instruction and "call" not in instruction:
+                    raise ValueError(f"{location}.watch must be next to call in the same object")
+                keys = ", ".join(sorted(instruction))
+                raise ValueError(f"{location} must contain call, if, or return. Found: {keys}")
 
 
 def child_calls(body):

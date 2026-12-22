@@ -606,7 +606,7 @@ def test_authored_revision_rejects_executable_source_and_builtin_shadowing(tmp_p
     with pytest.raises(ValueError, match="cannot replace"):
         library.publish_authored(definition)
     definition.update(name="unknown_instruction", body=[{"exec": "open('secret')"}])
-    with pytest.raises(ValueError, match="unknown authored instruction"):
+    with pytest.raises(ValueError, match=r"body\[0\] must contain call, if, or return"):
         library.publish_authored(definition)
 
 

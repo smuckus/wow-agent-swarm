@@ -32,7 +32,12 @@ class Player:
         return ObservationStream(self.journal, kinds, after, max_pending)
 
 
-def test_episode_reflects_validates_publishes_and_checks_observed_trial_progress(tmp_path):
+@pytest.mark.parametrize("errors", [
+    ("schema", "entry"),
+    ("watch", "child"),
+    ("binding", "unused"),
+])
+def test_episode_reflects_validates_publishes_and_checks_observed_trial_progress(tmp_path, errors):
     async def scenario():
         player = Player()
         actions = []
@@ -61,7 +66,14 @@ def test_episode_reflects_validates_publishes_and_checks_observed_trial_progress
                     "author_skill": True,
                 }))
 
-        field_error = "edits[1].input_schema['recipe'].required must be a boolean"
+        feedback = {
+            "schema": "edits[1].input_schema['recipe'].required must be a boolean",
+            "entry": "entry_skill 'craft' is not in the authored workspace",
+            "watch": "edits[1].body[0].watch must be next to call in the same object",
+            "child": "unknown skill: missing_skill",
+            "binding": "edits[1].body[0].call.inputs.recipe passes literal 'inputs.recipe'",
+            "unused": "edits[1].body does not read required input 'recipe'",
+        }
 
         class Author:
             async def complete(self, messages):
@@ -85,15 +97,26 @@ def test_episode_reflects_validates_publishes_and_checks_observed_trial_progress
                 }}]}
                 entry = "craft_once"
                 assert json.loads(messages[1]["content"])["existing_authored_entries"] == []
-                if len(messages) == 2:
+                attempt = (len(messages) - 2) // 2
+                if attempt:
+                    assert feedback[errors[attempt - 1]] in messages[-1]["content"]
+                error = (*errors, None)[attempt]
+                if error == "schema":
                     child["input_schema"] = {"recipe": {"type": "string", "required": "true"}}
-                elif len(messages) == 4:
-                    assert messages[-1]["content"].endswith(field_error)
+                elif error == "entry":
                     entry = "craft"
-                else:
-                    assert "entry_skill 'craft' is not in the authored workspace" in (
-                        messages[-1]["content"]
-                    )
+                elif error == "watch":
+                    child["body"] = [{"watch": {"when": True, "then": edit["body"]}}]
+                elif error == "child":
+                    child["body"] = [{
+                        "call": {
+                            "skill": "missing_skill",
+                            "inputs": {"recipe": {"get": ["inputs", "recipe"]}},
+                        },
+                    }]
+                elif error in {"binding", "unused"}:
+                    value = "inputs.recipe" if error == "binding" else "recipe"
+                    child["body"] = [{"call": {"skill": "craft", "inputs": {"recipe": value}}}]
                 return ModelReply(json.dumps({
                     "entry_skill": entry, "edits": [parent, child],
                 }))
@@ -109,14 +132,13 @@ def test_episode_reflects_validates_publishes_and_checks_observed_trial_progress
         [record_path] = loop.outputs.glob("*.json")
         record = json.loads(record_path.read_text())
         assert record["status"] == "published"
-        draft, bad_entry = record["rejected_drafts"]
-        assert bad_entry["attempt"] == 2
-        assert json.loads(bad_entry["content"])["entry_skill"] == "craft"
-        assert draft["attempt"] == 1
-        assert draft["error"] == field_error
-        assert not draft["truncated"]
-        rejected_child = json.loads(draft["content"])["edits"][1]
-        assert rejected_child["input_schema"]["recipe"]["required"] == "true"
+        assert len(record["rejected_drafts"]) == len(errors)
+        for index, error in enumerate(errors):
+            draft = record["rejected_drafts"][index]
+            assert draft["attempt"] == index + 1
+            assert feedback[error] in draft["error"]
+            assert not draft["truncated"]
+            assert len(json.loads(draft["content"])["edits"]) == 2
         ref = library.latest("craft_once").ref
         assert record["sandbox"]["calls"] == [
             {"skill": "craft_child", "revision": ref.revision, "inputs": {"recipe": "Potion"}},
