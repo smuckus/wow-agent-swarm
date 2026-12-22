@@ -1368,15 +1368,38 @@ class QuestBaseline:
 
         return factory
 
-    def _reaction(self, request: PlannerReaction) -> Reaction:
-        ref = self._skill_card(request.skill).ref
-        inputs = self.library.validate_inputs(ref, request.inputs)
+    def _planner_skill_inputs(self, card, inputs: dict, quest_names: Mapping[int, str]) -> dict:
+        ref = card.ref
+        # Main saved the same built-ins as revision 1 without input metadata.
+        schema_ref = (
+            SkillRef(ref.name, BUILTIN_SKILL_REVISION)
+            if ref.revision == "1" and ref.name in self.skill_specs else ref
+        )
+        if schema_ref != ref:
+            card = self.library.card(schema_ref)
+        if "quest" in card.inputs and isinstance(inputs.get("quest"), str):
+            quest_id = _resolve_quest_label(inputs["quest"], quest_names)
+            inputs = {**inputs, "quest": quest_id}
+        return self.library.validate_inputs(schema_ref, inputs)
+
+    def _reaction(self, request: PlannerReaction, quest_names: Mapping[int, str]) -> Reaction:
+        card = self._skill_card(request.skill)
+        ref = card.ref
+        inputs = self._planner_skill_inputs(card, request.inputs, quest_names)
         skill, inputs = self.library.resolve(ref, inputs)
 
         def matches_event(event, _snapshot):
-            return all(
+            if not all(
                 type(event.data.get(key)) is type(value) and event.data[key] == value
                 for key, value in request.match.items()
+            ):
+                return False
+            if ref.name != "turn_in":
+                return True
+            snapshot = self.player.snapshot(radius=RADIUS)
+            target = inputs["target"].casefold()
+            return inputs["quest"] in snapshot["quest_log"] and any(
+                name.casefold() == target for name in _visible_reward_npcs(snapshot)
             )
 
         return Reaction(
@@ -1961,18 +1984,8 @@ class QuestBaseline:
                 try:
                     card = self._skill_card(plan.skill)
                     ref = card.ref
-                    # Main saved the same built-ins as revision 1 without input metadata.
-                    schema_ref = (
-                        SkillRef(ref.name, BUILTIN_SKILL_REVISION)
-                        if ref.revision == "1" and ref.name in self.skill_specs
-                        else ref
-                    )
-                    inputs = plan.inputs
-                    if "quest" in card.inputs and isinstance(inputs.get("quest"), str):
-                        quest_id = _resolve_quest_label(inputs["quest"], quest_names)
-                        inputs = {**inputs, "quest": quest_id}
-                    args = self.library.validate_inputs(schema_ref, inputs)
-                    reaction = self._reaction(plan.reaction) if plan.reaction else None
+                    args = self._planner_skill_inputs(card, plan.inputs, quest_names)
+                    reaction = self._reaction(plan.reaction, quest_names) if plan.reaction else None
                 except (KeyError, ValueError) as exc:
                     feedback = f"Invalid skill or inputs: {exc}"
                     self.telemetry.record_action_result(reply.call_id, "rejected", str(exc))

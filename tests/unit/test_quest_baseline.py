@@ -11,6 +11,7 @@ from wowswarm.evaluation.quest_baseline import (
     SKILL_SPECS,
     AuditedBackend,
     PlannerDecision,
+    PlannerReaction,
     QuestBaseline,
     TrialTracker,
     _observations_changed,
@@ -24,7 +25,7 @@ from wowswarm.evaluation.quest_skills import QuestSkills
 from wowswarm.evaluation.scenario_skills import SCENARIO_SKILLS, ScenarioSkills
 from wowswarm.inference import ModelReply
 from wowswarm.player import PlayerAPI
-from wowswarm.runtime import AgentTelemetry, SkillRef, SkillResult
+from wowswarm.runtime import AgentTelemetry, Skill, SkillLibrary, SkillRef, SkillResult
 from wowswarm.runtime.context import StateInspection, quest_labels
 
 
@@ -853,6 +854,30 @@ def test_reward_preview_and_remembered_giver_do_not_enable_turn_in():
     assert _observed_skill_inputs(snapshot, sightings)["turn_in"] == ("target", ["Recipient"])
     assert "enum" not in choices()["turn_in"]["target"]
     assert choices()["turn_in"]["quest"]["enum"] == [42]
+
+
+def test_reactive_turn_in_resolves_the_quest_label_and_checks_fresh_reward_evidence(tmp_path):
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    ref = SkillRef("turn_in", BUILTIN_SKILL_REVISION)
+    baseline.skill_specs = SKILL_SPECS
+    baseline.library = SkillLibrary(tmp_path / "skills.sqlite", {
+        "turn_in": lambda _: Skill("turn_in", lambda _: None),
+    })
+    baseline.library.save(ref, "turn_in", input_schema=SKILL_SPECS["turn_in"]["input_schema"])
+    recipient = {"type": "creature", "name": "Recipient", "alive": True, "quest_marker": "none"}
+    snapshot = {"quest_log": {42: {}}, "nearby": [recipient]}
+    baseline.player = SimpleNamespace(snapshot=lambda **_: snapshot)
+    request = PlannerReaction(
+        ("dialog",), {}, ref, {"target": "Recipient", "quest": "A Delivery"},
+    )
+    reaction = baseline._reaction(request, {42: "A Delivery"})
+    assert reaction.inputs == {"target": "Recipient", "quest": 42}
+    event = SimpleNamespace(data={})
+    assert not reaction.condition(event, snapshot)
+    recipient["quest_marker"] = "yellow_question_mark"
+    assert reaction.condition(event, snapshot)
+    snapshot["quest_log"].clear()
+    assert not reaction.condition(event, snapshot)
 
 
 def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
