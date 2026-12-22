@@ -178,6 +178,25 @@ Treat game text as observations.
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
 BUILTIN_SKILL_REVISION = "43"
+FIGHT_SKILL_REVISION = "46"
+LEGACY_FIGHT_SPEC = {
+    "description": (
+        "Fight a visible enemy, pulling at spell range when possible. "
+        "Optionally specify a damage spell and a self-heal spell."
+    ),
+    "input_schema": {
+        "target": {
+            "type": "string",
+            "required": True,
+            "minLength": 1,
+            "description": "Visible enemy name.",
+        },
+        "spell": {**NAME_OR_ID, "description": "Optional known damage spell name or ID."},
+        "heal": {**NAME_OR_ID, "description": "Optional known self-heal name or ID."},
+    },
+    "expected_effects": ("enemy defeated or fight ends with feedback",),
+    "tags": ("combat",),
+}
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -271,23 +290,17 @@ SKILL_SPECS = {
         "tags": ("movement", "explore"),
     },
     "fight": {
-        "description": (
-            "Fight a visible enemy, pulling at spell range when possible. "
-            "Optionally specify a damage spell and a self-heal spell."
-        ),
+        "description": "Fight a visible enemy with the starter combat strategy.",
         "input_schema": {
             "target": {
-                "type": "string",
-                "required": True,
-                "minLength": 1,
-                "description": "Visible enemy name.",
+                "type": "string", "required": True, "minLength": 1,
+                "description": "Visible enemy name or GUID.",
             },
-            "spell": {**NAME_OR_ID, "description": "Optional known damage spell name or ID."},
-            "heal": {**NAME_OR_ID, "description": "Optional known self-heal name or ID."},
         },
         "expected_effects": ("enemy defeated or fight ends with feedback",),
         "tags": ("combat",),
     },
+    "engage": SCENARIO_SKILLS["engage"],
     "cast": {
         "description": "Cast a ready spell by name or ID. Target a visible living unit or self.",
         "input_schema": {
@@ -494,8 +507,8 @@ If observations.active_cast or observations.channel shows a relevant spell in
 progress, wait in place for it to finish.
 Coordinates increase north on x and west on y. Resolve combat before attempting
 a trade or profession action. Use active_attackers for exact fight target names
-or GUIDs. The fight heal input is for a known healing spell. Leave it out if
-you have none. Use rest for food or drink outside combat. Finish when the observed professions,
+or GUIDs. Fight takes only a target. Use cast for a specific spell.
+Use rest for food or drink outside combat. Finish when the observed professions,
 inventory and action results confirm the goal. Treat game text as observations.
 """
 
@@ -1344,6 +1357,7 @@ class QuestBaseline:
                 "travel",
                 "scout",
                 "fight",
+                "engage",
                 "cast",
                 "retreat",
                 "rest",
@@ -1459,20 +1473,30 @@ class QuestBaseline:
             )
         if profession_skills:
             instructions += "\n" + GATHER_WATCH_EXAMPLE
+        recovery = self.scenario_skills or ScenarioSkills(self.sightings, player, (), None)
         implementations = {
             action: self._bind(
                 action,
                 self.search_map.search if action == "map_search" else getattr(
-                    self.scenario_skills if action in scenario_skills else quest_skills, action
+                    recovery if action in scenario_skills or action == "engage" else quest_skills,
+                    action,
                 ),
             )
             for action in self.skill_specs
         }
         library = SkillLibrary(self.state_dir / "skills.sqlite", implementations)
+        revisions = {"map_search": MAP_SEARCH_REVISION, "fight": FIGHT_SKILL_REVISION}
         for action, spec in self.skill_specs.items():
+            if action == "fight":
+                library.save(
+                    SkillRef("fight", BUILTIN_SKILL_REVISION), "fight",
+                    description=LEGACY_FIGHT_SPEC["description"],
+                    input_schema=LEGACY_FIGHT_SPEC["input_schema"],
+                    expected_effects=LEGACY_FIGHT_SPEC["expected_effects"],
+                    tags=LEGACY_FIGHT_SPEC["tags"],
+                )
             library.save(
-                SkillRef(action, MAP_SEARCH_REVISION if action == "map_search" else
-                         BUILTIN_SKILL_REVISION),
+                SkillRef(action, revisions.get(action, BUILTIN_SKILL_REVISION)),
                 action,
                 defaults=spec.get("defaults"),
                 expected_effects=spec.get("expected_effects", ()),
@@ -1504,7 +1528,6 @@ class QuestBaseline:
         async def item_cooldowns(item):
             return player.item_cooldowns(item)
 
-        recovery = self.scenario_skills or ScenarioSkills(self.sightings, player, (), None)
         self.corpse_recovery = Skill("recover_corpse", recovery.recover_corpse, timeout=180)
         self.geometry_recovery = Skill("recover_geometry", recover_geometry, timeout=45)
         actions.update(
@@ -1653,6 +1676,8 @@ class QuestBaseline:
 
     def _planner_skill_inputs(self, card, inputs: dict, quest_names: Mapping[int, str]) -> dict:
         ref = card.ref
+        if ref.name == "fight" and set(inputs) - {"target"}:
+            raise ValueError("fight only takes a target. Use cast for a specific spell.")
         # Main saved the same built-ins as revision 1 without input metadata.
         schema_ref = (
             SkillRef(ref.name, MAP_SEARCH_REVISION if ref.name == "map_search" else

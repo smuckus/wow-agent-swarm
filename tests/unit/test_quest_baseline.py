@@ -1842,3 +1842,12 @@ def test_combat_context_distinguishes_the_failed_target_from_the_attacker():
     assert result["active_attackers"][0]["name"] == "Webwood Lurker"
     assert result["last_failed_fight"]["target"] == "Mangy Nightsaber"
     assert result["last_failed_fight"]["target_visible_now"] is False
+
+
+def test_planner_fight_schema_has_only_target_and_cast_keeps_spell():
+    schema = _planner_response_schema()
+    actions = {
+        row["properties"]["action"]["const"]: row for row in schema["anyOf"]
+    }
+    assert set(actions["fight"]["properties"]) == {"action", "reason", "target"}
+    assert "spell" in actions["cast"]["required"]

@@ -44,8 +44,14 @@ def _evidence(episode: dict) -> dict:
             snapshots[key] = {
                 "character": pick(
                     snapshot.get("character") or {},
-                    "level class health max_health alive in_combat position location money",
+                    "level class health max_health mana rage energy alive in_combat position "
+                    "location money",
                 ),
+                "spellbook": [
+                    pick(row, "name id ready direct_damage power_type power_cost "
+                         "min_range_yards max_range_yards")
+                    for row in snapshot.get("spellbook", []) if not row.get("passive")
+                ][:20],
                 "nearby": [
                     pick(row, "name type level alive static_faction_reaction bearing distance")
                     for row in snapshot.get("nearby", [])[:12]
@@ -73,13 +79,15 @@ def _evidence(episode: dict) -> dict:
     events = episode.get("events", [])
     essential = [
         event for event in events if event.get("kind") in {
-            "attack_started", "unit_changed", "quest_rewarded", "quest_complete",
+            "attack_started", "unit_changed", "cast_started", "spell_launched", "spell_miss",
+            "melee", "spell_damage", "quest_rewarded", "quest_complete",
             "crafted", "area_discovered", "action_failed", "loot_opened", "item_received",
         }
     ]
     selected = {row["sequence"]: row for row in [*essential[-8:], *events[-10:]]}
     details = (
         "kind", "cycle", "active_attempt", "last_verified_progress", "goal_proof", "trial",
+        "combat_baseline",
     )
     return {
         **snapshots,
@@ -88,7 +96,7 @@ def _evidence(episode: dict) -> dict:
         "events": [
             pick(selected[key], "sequence kind event_source action name entry target attacker "
                  "damage health level quest_id result reason spell position outputs item "
-                 "loot_source")
+                 "hits misses victim caster loot_source")
             for key in sorted(selected)
         ],
     }
@@ -108,6 +116,13 @@ async def _reflect(
         "possible, never as known. Stay on this item. Set author_skill false."
         if focused else "Address the observed blocker before proposing unrelated work."
     )
+    if evidence.get("kind") == "combat_trial":
+        task = (
+            "Compare the observed starter fights in combat_baseline. Propose a target-only "
+            "rotation that tries a known combat ability under observed conditions. "
+            "Use the spellbook and actual fight events, and set author_skill true for the trial. "
+            "Only suggest an ability when its observed cost and target requirements permit it."
+        )
     messages = [
         {"role": "system", "content": (
             "Reflect on one game episode. Separate player observations from a proposed strategy. "
@@ -366,6 +381,21 @@ class LearningLoop:
                     "edit only if its call also needs to change."
                 ),
             }
+        combat_trial = episode.get("kind") == "combat_trial"
+        if combat_trial:
+            evidence = {
+                **evidence, "combat_trial_requirements": (
+                    "Use one required string input named target. Compose engage, cast and fight "
+                    "with conditions on observed resources and spell readiness. Use only a spell "
+                    "in the supplied spellbook. In the spellbook power_cost and character.rage "
+                    "are both in raw units. Use fight to verify the enemy was defeated. "
+                    "If a cast is unavailable or rejected, continue safely with the starter. "
+                    "Keep the target parameterized. A single conditional ability is sufficient."
+                ),
+            }
+            combat_children = {"engage", "cast", "fight", "wait", "retreat"}
+            cards = [row for row in cards if row["name"] in combat_children]
+
         async def check_workspace(proposal):
             nonlocal candidate, sandbox
             if child_name and (
@@ -373,6 +403,13 @@ class LearningLoop:
                 or not any(edit["name"] == child_name for edit in proposal["edits"])
             ):
                 raise ValueError(f"Revise {child_name} and use {parent} as the entry_skill")
+            if combat_trial:
+                entry = next((edit for edit in proposal["edits"]
+                              if edit["name"] == proposal["entry_skill"]), None)
+                if entry is None or set(entry["input_schema"]) != {"target"}:
+                    raise ValueError("the combat trial requires a target-only entry edit")
+                if not any(call["skill"] == "cast" for call in child_calls(entry["body"])):
+                    raise ValueError("the new combat entry must contain a conditional cast")
             self._report_activity(path.name, "validating")
             try:
                 candidate = await asyncio.to_thread(
@@ -404,6 +441,9 @@ class LearningLoop:
             if action and action not in cards:
                 with suppress(KeyError):
                     cards[action] = self.library.latest(action)
+        if episode.get("kind") == "combat_trial":
+            for action in ("engage", "cast", "fight", "wait", "retreat"):
+                cards.setdefault(action, self.library.latest(action))
         for card in self.library.find_skills(episode["goal"], limit=20, include_unmatched=True):
             cards.setdefault(card.ref.name, card)
         return [
