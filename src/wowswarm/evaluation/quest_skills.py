@@ -310,7 +310,9 @@ class QuestSkills:
         )
 
     async def goto(self, ctx) -> SkillResult:
-        target = ctx.inputs["target"]
+        return await self._goto(ctx, ctx.inputs["target"])
+
+    async def _goto(self, ctx, target: str) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
         if unit := visible(snapshot, target, alive=True):
             return await self._approach(ctx, unit)
@@ -385,18 +387,29 @@ class QuestSkills:
     async def search(self, ctx) -> SkillResult:
         target = ctx.inputs["target"]
         snapshot = ctx.snapshot(radius=RADIUS)
-        if unit := search_target(snapshot, target):
-            self._search_key = None
-            return await self._approach(ctx, unit)
         character = snapshot["character"]
         if not character or not character["position"]:
             return SkillResult("needs_replan", "search origin is unavailable")
+        observed_names = {
+            name: name for name, sighting in self.sightings.items()
+            if sighting["map_id"] == character["map_id"]
+        }
+        observed_names.update({
+            unit["name"].casefold(): unit["name"] for unit in snapshot["nearby"] if unit.get("name")
+        })
+        names = list(observed_names.values())
+        candidates = ranked_name_matches(target, ((name,) for name in names))
+        if len(candidates) == 1:
+            target = names[candidates[0]]
+        if unit := search_target(snapshot, target):
+            self._search_key = None
+            return await self._approach(ctx, unit)
         heading = ctx.inputs.get("heading")
         key = (character["map_id"], target.casefold(), heading)
         remembered = self.sightings.get(key[1])
         if remembered is not None and remembered["map_id"] == key[0]:
             self._search_key = None
-            return await self.goto(ctx)
+            return await self._goto(ctx, target)
         if key != self._search_key:
             self._search_key = key
             self._search_center = coordinates(character["position"])

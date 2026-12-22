@@ -506,6 +506,22 @@ def test_search_skips_corpses_and_resets_when_the_character_changes_maps():
     asyncio.run(scenario())
 
 
+def test_search_resolves_plural_against_observed_names_without_switching_targets():
+    snapshot = {
+        "character": {"map_id": 0, "position": position(0)},
+        "nearby": [
+            {"name": "Young Test Spider", "guid": "01", "alive": True, "distance": 1},
+            {"name": "Test Spider", "guid": "02", "alive": True, "distance": 2},
+        ],
+    }
+    ctx = SimpleNamespace(
+        inputs={"target": "Test Spiders"}, snapshot=lambda **_: snapshot,
+    )
+    result = asyncio.run(QuestSkills({}).search(ctx))
+    assert result.status == "done"
+    assert result.reason == "within 4 yards of Test Spider"
+
+
 def test_explicit_travel_and_loot_inputs():
     travel = decision('{"action":"travel","destination":"Brill"}')
     assert travel.skill.name == "travel"
