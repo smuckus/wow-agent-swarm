@@ -54,7 +54,7 @@ async def saved_result(eventually, saveall, guid, quest, *, rewarded):
 
 async def scored_arm(
     client, settings, inference, tokenizer, state, quest, eventually, saveall, *,
-    role, experience=None, lesson=None,
+    role, experience=None, lesson=None, ready_to_turn_in=False,
 ):
     quest_id, title = quest
     player = PlayerAPI(client)
@@ -62,7 +62,13 @@ async def scored_arm(
     initial = starting_snapshot["character"]
     before = await saved_result(eventually, saveall, client.guid, quest_id, rewarded=False)
     assert before["rewarded"] == 0
-    assert not player.snapshot()["quest_log"]
+    quest_log = starting_snapshot["quest_log"]
+    if ready_to_turn_in:
+        assert set(quest_log) == {quest_id} and quest_log[quest_id]["complete"]
+        goal = f"Earn the quest reward for {title}."
+    else:
+        assert not quest_log
+        goal = f"Accept {title} and earn its quest reward."
 
     def complete():
         if quest_id in baseline.rewards:
@@ -77,7 +83,7 @@ async def scored_arm(
             OpenAICompatibleBackend(inference, response_schema=lambda: baseline.response_schema),
             tokenizer,
             state,
-            f"Accept {title} and earn its quest reward.",
+            goal,
             completion_check=complete,
             telemetry=telemetry,
             experience=experience,
@@ -121,6 +127,7 @@ async def scored_arm(
     return {
         "status": status,
         "audit": str(baseline.audit_path),
+        "starting_quest_log": quest_log,
         "server": after,
         "reward": receipt,
         "elapsed_seconds": round(elapsed, 3),

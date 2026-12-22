@@ -1,5 +1,6 @@
 """Paired live quest trials using one previously generated lesson."""
 
+import asyncio
 import hashlib
 import json
 import math
@@ -26,8 +27,7 @@ pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 
 REPETITIONS = 3
 
-# Coordinates and names are for disposable character placement and the scripted
-# preflight. The scored arms get the same goal template as the original pilot.
+# Coordinates and names are for disposable character placement and scripted setup.
 QUESTS = (
     pytest.param(
         (4641, "Your Place In The World"), "orc",
@@ -73,9 +73,10 @@ def wasted_calls(audit):
 
 
 @pytest.mark.parametrize(("quest", "race", "start", "giver", "destination", "recipient"), QUESTS)
+@pytest.mark.parametrize("turn_in_only", (False, True), ids=("full-quest", "turn-in-only"))
 def test_repeated_quest_transfer(
     quest, race, start, giver, destination, recipient, world, settings, tmp_path, db,
-    eventually, saveall, monkeypatch,
+    eventually, saveall, monkeypatch, turn_in_only,
 ):
     lesson_path = os.environ.get("WOWSWARM_PHASE3_TRANSFER_SOURCE")
     if not lesson_path:
@@ -109,12 +110,14 @@ def test_repeated_quest_transfer(
     assert inference.model == source["model"]
     monkeypatch.setenv("WOWSWARM_PHASE2_AUDIT", "1")
     report_dir = Path(os.environ.get("WOWSWARM_PHASE3_TRANSFER_REPORT_DIR", tmp_path))
-    report_path = report_dir / f"{quest[0]}.json"
+    report_path = report_dir / (f"{quest[0]}-turn-in.json" if turn_in_only else f"{quest[0]}.json")
     report = {
         "revision": subprocess.check_output(("git", "rev-parse", "HEAD"), text=True).strip(),
         "held_out_quest": quest,
         "race": race,
-        "start": start,
+        "start": destination if turn_in_only else start,
+        "turn_in_only": turn_in_only,
+        "recipient": recipient,
         "source_sha256": hashlib.sha256(source_bytes).hexdigest(),
         "reflection": reflection,
         "model": inference.model,
@@ -149,14 +152,40 @@ def test_repeated_quest_transfer(
             assert math.dist((position.x, position.y, position.z), start) < 0.5
             return client
 
+        async def deliver_to_recipient(client):
+            player = PlayerAPI(client)
+            npc = await approach_visible_npc(player, giver)
+            assert (await player.talk_to(npc))["result"] == "opened"
+            assert (await player.accept_quest(npc, quest[0]))["result"] == "accepted"
+            walk = await player.move_to(*destination)
+            assert walk["result"] == "arrived", walk
+            return await approach_visible_npc(player, recipient)
+
+        async def at_scored_start():
+            client = await at_start()
+            if not turn_in_only:
+                return client
+            npc = await deliver_to_recipient(client)
+            account, name = client.account, client.character.name
+            await client.close()
+            await asyncio.to_thread(
+                eventually, "characters", "SELECT online FROM characters WHERE name=%s", name,
+                check=lambda rows: bool(rows) and rows[0]["online"] == 0,
+            )
+            client = await new_client(name, account=account, reconnect=True)
+            assert await client.wait_until(lambda: npc in client.objects.objects)
+            player = PlayerAPI(client)
+            status = await client.quest_status(npc)
+            assert status["marker"] == "yellow_question_mark", status
+            snapshot = player.snapshot()
+            target = next(unit for unit in snapshot["nearby"] if int(unit["guid"], 16) == npc)
+            assert target["distance"] <= 4, target
+            assert snapshot["dialog"] is None
+            return client
+
         client = await at_start()
+        npc = await deliver_to_recipient(client)
         player = PlayerAPI(client)
-        npc = await approach_visible_npc(player, giver)
-        assert (await player.talk_to(npc))["result"] == "opened"
-        assert (await player.accept_quest(npc, quest[0]))["result"] == "accepted"
-        walk = await player.move_to(*destination)
-        assert walk["result"] == "arrived", walk
-        npc = await approach_visible_npc(player, recipient)
         assert (await player.complete_quest(npc, quest[0]))["kind"] == "offer_reward"
         assert (await player.choose_reward(npc, quest[0]))["result"] == "rewarded"
         report["scripted_preflight"] = await saved_result(
@@ -176,9 +205,10 @@ def test_repeated_quest_transfer(
                 experience = memory if role == "experienced" else None
                 state = tmp_path / f"pair-{trial}" / role
                 arm = await scored_arm(
-                    await at_start(), settings, inference, tokenizer, state, quest,
+                    await at_scored_start(), settings, inference, tokenizer, state, quest,
                     eventually, saveall, role=role, experience=experience,
                     lesson=lesson if experience else None,
+                    ready_to_turn_in=turn_in_only,
                 )
                 assert arm["planner"]["models"] == source["arms"]["fresh"]["planner"]["models"]
                 arm["wasted_calls"] = wasted_calls(arm["audit"])
@@ -186,7 +216,7 @@ def test_repeated_quest_transfer(
                 pair["arms"][role] = arm
                 write_report(report, report_path)
             fresh, experienced = (pair["arms"][role] for role in ("fresh", "experienced"))
-            for key in ("before", "starting_spells", "starting_gear"):
+            for key in ("before", "starting_spells", "starting_gear", "starting_quest_log"):
                 assert fresh[key] == experienced[key]
 
     try:
