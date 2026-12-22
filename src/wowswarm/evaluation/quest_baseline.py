@@ -1403,7 +1403,7 @@ class QuestBaseline:
                 observation_radius=RADIUS,
                 supplement=self._supplement,
                 supplement_row_sections=("quest_progress", VISIBLE_CREATURES),
-                priority_supplement_sections=("quest_progress",),
+                priority_supplement_sections=("goal_hint", "quest_progress"),
                 skills=library,
                 skill_limit=min(100, (
                     len(self.skill_specs)
