@@ -329,11 +329,15 @@ def test_skill_catalog_lists_latest_cards_and_searches_metadata(tmp_path):
 
 
 def test_skill_input_schema_validation_reports_specific_errors(tmp_path):
-    library = SkillLibrary(tmp_path / "skills.sqlite", {"v1": lambda _: None})
+    async def run(_context):
+        return SkillResult("done")
+
+    library = SkillLibrary(tmp_path / "skills.sqlite", {"v1": lambda _: Skill("scout", run)})
     ref = SkillRef("scout", "1")
     library.save(
         ref,
         "v1",
+        defaults={"mode": "careful"},
         input_schema={
             "heading": {
                 "type": "string",
@@ -347,18 +351,26 @@ def test_skill_input_schema_validation_reports_specific_errors(tmp_path):
                 "maximum": 70,
             },
             "spell": {"type": "integer", "required": False, "minimum": 1},
+            "mode": {"type": "string"},
+            "note": {"type": ["string", "null"]},
         },
     )
     assert library.validate_inputs(ref, {"heading": "N", "yards": 20}) == {
         "heading": "N",
         "yards": 20,
     }
+    supplied = {"heading": "N", "yards": 20, "spell": None, "mode": None, "note": None}
+    assert library.validate_inputs(ref, supplied) == {"heading": "N", "yards": 20, "note": None}
+    _, args = library.resolve(ref, supplied)
+    assert args == {"heading": "N", "yards": 20, "mode": "careful", "note": None}
     for inputs, message in (
         ({"heading": "N"}, "missing required"),
         ({"heading": "E", "yards": 20}, "choose one of"),
         ({"heading": "N", "yards": 5}, "below its minimum"),
         ({"heading": "N", "yards": 80}, "above its maximum"),
         ({"heading": "N", "yards": True}, "expected integer"),
+        ({"heading": "N", "yards": None}, "expected integer"),
+        ({"heading": "N", "yards": 20, "extra": None}, "unknown inputs"),
         ({"heading": "N", "yards": 20, "extra": 1}, "unknown inputs"),
     ):
         with pytest.raises(ValueError, match=message):

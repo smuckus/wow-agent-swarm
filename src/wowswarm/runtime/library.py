@@ -110,6 +110,45 @@ class SkillCard:
         return result
 
 
+def _without_omitted_inputs(
+    schema: Mapping[str, Any] | None, inputs: Mapping[str, Any],
+) -> dict[str, Any]:
+    data = dict(inputs)
+    for name, value in inputs.items():
+        spec = schema.get(name) if schema is not None else None
+        if value is not None or not isinstance(spec, Mapping) or spec.get("required"):
+            continue
+        expected = spec.get("type")
+        types = expected if isinstance(expected, list) else [expected]
+        if "null" not in types and None not in spec.get("enum", ()):
+            del data[name]
+    return data
+
+
+def validate_skill_inputs(
+    skill: str, schema: Mapping[str, Any] | None, inputs: Mapping[str, Any],
+    defaults: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Validate a skill call, treating optional non-nullable nulls as omitted."""
+    if not isinstance(inputs, Mapping):
+        raise ValueError("skill inputs must be a mapping")
+    data = _without_omitted_inputs(schema, inputs)
+    if schema is None:
+        return data
+    unknown = sorted(set(data) - set(schema))
+    if unknown:
+        raise ValueError(f"unknown inputs for {skill}: {unknown}")
+    merged = {**defaults, **data}
+    for name, spec in schema.items():
+        if not isinstance(spec, Mapping):
+            continue
+        if spec.get("required") and name not in merged:
+            raise ValueError(f"missing required input for {skill}: {name}")
+        if name in merged:
+            _validate_input_value(skill, name, spec, merged[name])
+    return data
+
+
 def _validate_input_value(skill: str, name: str, spec: Mapping[str, Any], value: Any) -> None:
     expected = spec.get("type")
     types = expected if isinstance(expected, list) else [expected]
@@ -120,6 +159,7 @@ def _validate_input_value(skill: str, name: str, spec: Mapping[str, Any], value:
         "boolean": isinstance(value, bool),
         "array": isinstance(value, list),
         "object": isinstance(value, Mapping),
+        "null": value is None,
     }
     if not any(checks.get(kind, True) if isinstance(kind, str) else True for kind in types):
         raise ValueError(f"invalid {name} for {skill}: expected {expected}")
@@ -665,25 +705,8 @@ class SkillLibrary:
 
     def validate_inputs(self, ref: SkillRef, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """Validate planner inputs against the saved revision's metadata."""
-        if not isinstance(inputs, Mapping):
-            raise ValueError("skill inputs must be a mapping")
         revision = self.describe(ref)
-        schema = revision.input_schema
-        data = dict(inputs)
-        if schema is None:
-            return data
-        unknown = sorted(set(data) - set(schema))
-        if unknown:
-            raise ValueError(f"unknown inputs for {ref.name}: {unknown}")
-        merged = {**revision.defaults, **data}
-        for name, spec in schema.items():
-            if not isinstance(spec, Mapping):
-                continue
-            if spec.get("required") and name not in merged:
-                raise ValueError(f"missing required input for {ref.name}: {name}")
-            if name in merged:
-                _validate_input_value(ref.name, name, spec, merged[name])
-        return data
+        return validate_skill_inputs(ref.name, revision.input_schema, inputs, revision.defaults)
 
     def _cards(
         self, *, limit: int | None = None, include_rejected: bool = False,
@@ -730,6 +753,12 @@ class SkillLibrary:
             revision.implementation != IMPLEMENTATION
         ):
             raise KeyError(f"skill implementation is unavailable: {revision.implementation}")
+        if revision.implementation == IMPLEMENTATION:
+            inputs = validate_skill_inputs(
+                ref.name, revision.input_schema, inputs, revision.defaults,
+            )
+        else:
+            inputs = _without_omitted_inputs(revision.input_schema, inputs)
         arguments = {**revision.defaults, **inputs}
         binding = self._implementations.get(revision.implementation)
         with closing(sqlite3.connect(self._path)) as db:
@@ -738,7 +767,6 @@ class SkillLibrary:
         if revision.implementation == IMPLEMENTATION:
             if source is None:
                 raise ValueError("authored skill revision has no definition")
-            self.validate_inputs(ref, inputs)
             skill = bind_authored(validate_definition(json.loads(source)))
         elif isinstance(binding, SkillSource):
             if source != binding.text:

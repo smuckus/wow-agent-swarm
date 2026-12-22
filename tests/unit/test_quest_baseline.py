@@ -868,7 +868,7 @@ def test_reactive_turn_in_resolves_the_quest_label_and_checks_fresh_reward_evide
     snapshot = {"quest_log": {42: {}}, "nearby": [recipient]}
     baseline.player = SimpleNamespace(snapshot=lambda **_: snapshot)
     request = PlannerReaction(
-        ("dialog",), {}, ref, {"target": "Recipient", "quest": "A Delivery"},
+        ("dialog",), {}, ref, {"target": "Recipient", "quest": "A Delivery", "choice": None},
     )
     reaction = baseline._reaction(request, {42: "A Delivery"})
     assert reaction.inputs == {"target": "Recipient", "quest": 42}

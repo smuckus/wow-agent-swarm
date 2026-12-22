@@ -13,7 +13,7 @@ from wowswarm.client.events import ObservationEvent
 from wowswarm.inference import InferenceError, ModelBackend
 
 from .authoring import author_workspace, bind_authored, child_calls
-from .library import SkillLibrary, _validate_input_value
+from .library import SkillLibrary, validate_skill_inputs
 from .memory import AgentMemory
 from .replay_protocol import SkillRef, SkillResult
 from .skill_workspace import SkillWorkspace, SkillWorkspaceTrial
@@ -169,10 +169,7 @@ class _DryRun:
             raise ValueError("candidate exceeded the sandbox child-call limit")
         linked = self.workspace.get(ref)
         if linked:
-            schema = linked["input_schema"]
-            for name, value in args.items():
-                _validate_input_value(ref.name, name, schema[name], value)
-            validated = args
+            validated = validate_skill_inputs(ref.name, linked["input_schema"], args, {})
         else:
             validated = self.library.validate_inputs(ref, args)
         if condition is not None:
@@ -201,11 +198,8 @@ async def _validate_candidate(
     sources = [episode.get("active_attempt") or {}, *reversed(episode.get("attempts", [])), {}]
     for attempt in sources:
         args = {key: value for key, value in attempt.get("args", {}).items() if key in schema}
-        if any(spec.get("required") and name not in args for name, spec in schema.items()):
-            continue
         try:
-            for name, value in args.items():
-                _validate_input_value(entry.name, name, schema[name], value)
+            args = validate_skill_inputs(entry.name, schema, args, {})
         except ValueError:
             continue
         break
