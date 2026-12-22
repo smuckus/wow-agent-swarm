@@ -169,7 +169,7 @@ def test_reward_preview_without_recipient_marker(
         )
         skills = QuestSkills({})
         wrong = await skills.turn_in(ctx)
-        assert wrong.status == "needs_replan" and "server reports no quest marker" in wrong.reason
+        assert wrong.status == "needs_replan" and "server reports no reward marker" in wrong.reason
         before = await saved_result(eventually, saveall, client.guid, quest[0], rewarded=False)
         assert before["rewarded"] == 0
 

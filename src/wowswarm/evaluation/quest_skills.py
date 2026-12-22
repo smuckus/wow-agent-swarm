@@ -881,10 +881,12 @@ class QuestSkills:
 
     async def _reward_issue(self, ctx, guid, target, reason):
         status = await ctx.action("quest_status", guid)
-        if status.get("result") == "read" and status.get("status") in {"none", "unavailable"}:
+        if status.get("result") == "read" and status.get("marker") in {
+            "none", "yellow_exclamation", "gray_question_mark", "chat_bubble",
+        }:
             return SkillResult(
                 "needs_replan",
-                f"{target} showed the reward choices, but the server reports no quest marker "
+                f"{target} showed the reward choices, but the server reports no reward marker "
                 "there. The reward is still pending. Check the objective for the recipient.",
             )
         return SkillResult("needs_replan", reason)

@@ -1114,7 +1114,7 @@ def test_turn_in_reuses_an_open_reward_offer_and_honors_reward_choice():
                 if name == "complete_quest":
                     return {"kind": "request_items", "completable": "not_completable"}
                 if name == "quest_status":
-                    return {"result": "read", "status": "reward2"}
+                    return {"result": "read", "marker": "yellow_question_mark"}
                 return {"result": "rewarded", "quest_id": 790}
 
         skill = QuestSkills(

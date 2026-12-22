@@ -142,7 +142,7 @@ def test_turn_in_passes_the_selected_reward_name_to_the_player_api():
         async def action(name, *args):
             calls.append((name, args))
             if name == "quest_status":
-                return {"result": "read", "status": "reward2"}
+                return {"result": "read", "marker": "yellow_question_mark"}
             return {"result": "rewarded"}
 
         ctx = SimpleNamespace(
@@ -161,11 +161,14 @@ def test_turn_in_passes_the_selected_reward_name_to_the_player_api():
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("choice", [None, "0", "Small Pumpkin"])
-def test_reward_preview_at_an_unmarked_npc_prioritizes_the_recipient_issue(choice):
+@pytest.mark.parametrize(
+    ("choice", "marker"), [(None, "none"), ("0", "yellow_exclamation"),
+                           ("Small Pumpkin", "gray_question_mark")],
+)
+def test_reward_preview_without_a_reward_marker_prioritizes_the_recipient_issue(choice, marker):
     async def action(name, *_):
         if name == "quest_status":
-            return {"result": "read", "status": "none"}
+            return {"result": "read", "marker": marker}
         if choice == "0":
             return {"choices": [{"choice_index": 0, "name": "Small Pumpkin"}]}
         return {"result": "failed", "reason": "timeout"}
@@ -182,7 +185,7 @@ def test_reward_preview_at_an_unmarked_npc_prioritizes_the_recipient_issue(choic
     result = asyncio.run(QuestSkills({}).turn_in(ctx))
     assert result.status == "needs_replan"
     assert "Scout showed the reward choices" in result.reason
-    assert "server reports no quest marker" in result.reason
+    assert "server reports no reward marker" in result.reason
     assert "Check the objective for the recipient" in result.reason
 
 
