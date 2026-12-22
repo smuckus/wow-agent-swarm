@@ -346,15 +346,18 @@ class SearchMap:
         angle = math.atan2(north, west)
         excluded = (self.checked[self.active] | self.failed[self.active]
                     | {_tile(here)})
-        options = []
-        for index in (0, 1, -1, 2, -2, 3, -3, 4):
-            direction = angle + index * math.pi / 4
-            probe = (here[0] + 80 * math.sin(direction), here[1] + 80 * math.cos(direction))
-            if _tile(probe) in excluded:
-                continue
-            x, y = self._offset(probe, origin)
-            options.append({"number": len(options) + 1, "north": x, "west": y})
-        return options
+        for headings in ((0, 1, -1), (2, -2, 3, -3, 4)):
+            options = []
+            for index in headings:
+                direction = angle + index * math.pi / 4
+                probe = (here[0] + 80 * math.sin(direction), here[1] + 80 * math.cos(direction))
+                if _tile(probe) in excluded:
+                    continue
+                x, y = self._offset(probe, origin)
+                options.append({"number": len(options) + 1, "north": x, "west": y})
+            if options:
+                return options
+        return []
 
     async def _search(self, ctx, offsets):
         snapshot = ctx.snapshot(radius=None)

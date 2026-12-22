@@ -53,7 +53,7 @@ def test_numbered_waypoints_stay_local_and_exclude_failed_cells():
     search.active = (42, "recipient")
     search.failed[search.active].add((4, 11))
     options = search._visual_waypoints((100, 200), (100, 200), "west")
-    assert [point["number"] for point in options] == list(range(1, 8))
+    assert [point["number"] for point in options] == [1, 2]
     assert (0, 80) not in [(point["north"], point["west"]) for point in options]
     assert all(75 <= math.hypot(point["north"], point["west"]) <= 85 for point in options)
 
