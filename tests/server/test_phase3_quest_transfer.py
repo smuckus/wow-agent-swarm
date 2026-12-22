@@ -86,6 +86,16 @@ def place_disposable_character(db, eventually, name, position):
     return character["guid"]
 
 
+async def reconnect_disposable_character(new_client, client, eventually, prepare):
+    account, name = client.account, client.character.name
+    await client.close()
+    await asyncio.to_thread(
+        eventually, "characters", "SELECT online FROM characters WHERE name=%s", name,
+        check=lambda rows: bool(rows) and rows[0]["online"] == 0,
+    )
+    return await new_client(name, account=account, reconnect=True, before_login=prepare)
+
+
 def wasted_calls(audit):
     """Count rejected decisions and repeated unchanged results once per planner reply."""
     call = 0
@@ -192,11 +202,16 @@ def test_reward_preview_without_recipient_marker(
         before = await saved_result(eventually, saveall, client.guid, quest[0], rewarded=False)
         assert before["rewarded"] == 0
 
-        walk = await player.move_to(*destination)
-        assert walk["result"] == "arrived", walk
+        # Isolate the two reward interactions from incidental combat on the road.
+        client = await reconnect_disposable_character(
+            new_client, client, eventually,
+            lambda name: place_disposable_character(db, eventually, name, destination),
+        )
+        player = PlayerAPI(client)
         npc = await approach_visible_npc(player, recipient)
         assert (await player.quest_status(npc))["marker"] == "yellow_question_mark"
         ctx.inputs.update(target=recipient, choice=reward_choice)
+        ctx.snapshot = player.snapshot
         result = await skills.turn_in(ctx)
         assert result.status == "done" and result.reason == "rewarded"
         after = await saved_result(eventually, saveall, client.guid, quest[0], rewarded=True)
@@ -293,15 +308,9 @@ def run_transfer(
             if not (turn_in_only or find_recipient):
                 return client, None
             await accept_from_giver(client)
-            account, name = client.account, client.character.name
-            await client.close()
-            await asyncio.to_thread(
-                eventually, "characters", "SELECT online FROM characters WHERE name=%s", name,
-                check=lambda rows: bool(rows) and rows[0]["online"] == 0,
-            )
-            client = await new_client(
-                name, account=account, reconnect=True,
-                before_login=lambda chosen: prepare(chosen, destination if turn_in_only else start),
+            client = await reconnect_disposable_character(
+                new_client, client, eventually,
+                lambda chosen: prepare(chosen, destination if turn_in_only else start),
             )
             player = PlayerAPI(client)
             if find_recipient:
