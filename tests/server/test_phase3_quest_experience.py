@@ -33,26 +33,28 @@ TIME_LIMIT = 210
 DECISION_LIMIT = 48
 
 
-async def saved_result(query, saveall, guid, quest):
-    await asyncio.to_thread(saveall)
+async def saved_result(eventually, saveall, guid, quest, *, rewarded):
     [row] = await asyncio.to_thread(
-        query,
+        eventually,
         "characters",
-        "SELECT c.level, c.xp, COALESCE(q.rewarded, 0) AS rewarded FROM characters c "
+        "SELECT c.level, c.xp, q.rewarded FROM characters c "
         "LEFT JOIN character_queststatus q ON q.guid=c.guid AND q.quest=%s WHERE c.guid=%s",
         quest,
         guid,
+        check=lambda rows: bool(rows) and bool(rows[0]["rewarded"]) == rewarded,
+        before=saveall,
     )
-    return row
+    return {**row, "rewarded": int(row["rewarded"] or 0)}
 
 
 async def scored_arm(
-    client, settings, inference, tokenizer, state, quest, query, saveall, experience=None
+    client, settings, inference, tokenizer, state, quest, eventually, saveall, experience=None
 ):
     quest_id, title = quest
     player = PlayerAPI(client)
-    initial = player.snapshot()["character"]
-    before = await saved_result(query, saveall, client.guid, quest_id)
+    starting_snapshot = player.snapshot()
+    initial = starting_snapshot["character"]
+    before = await saved_result(eventually, saveall, client.guid, quest_id, rewarded=False)
     assert before["rewarded"] == 0
     assert not player.snapshot()["quest_log"]
 
@@ -86,8 +88,8 @@ async def scored_arm(
             status = str(exc)
         elapsed = time.monotonic() - started
         report = baseline.report()
-    after = await saved_result(query, saveall, client.guid, quest_id)
     receipt = next((r for r in report["rewards"] if r["quest"] == quest_id), None)
+    after = await saved_result(eventually, saveall, client.guid, quest_id, rewarded=bool(receipt))
     assert bool(receipt) == bool(after["rewarded"]), (receipt, after)
     assert report["planner"]["calls"] > 0
     prompts = [
@@ -114,11 +116,15 @@ async def scored_arm(
                 "map_id", "level", "class", "position", "health", "max_health", "money",
             )
         },
+        "starting_spells": sorted(spell["id"] for spell in starting_snapshot["spellbook"]),
+        "starting_gear": [
+            (item["slot"], item["entry"]) for item in starting_snapshot["equipment"] if item
+        ],
     }
 
 
 def test_held_out_quest_with_and_without_experience(
-    world, settings, tmp_path, query, db, saveall, monkeypatch
+    world, settings, tmp_path, query, db, eventually, saveall, monkeypatch
 ):
     if os.environ.get("WOWSWARM_PHASE3_SCORE") != "1":
         pytest.skip("set WOWSWARM_PHASE3_SCORE=1 to run the real-model comparison")
@@ -173,14 +179,16 @@ def test_held_out_quest_with_and_without_experience(
         recipient = await approach(client, 247)
         assert (await player.complete_quest(recipient, HELD_OUT[0]))["kind"] == "offer_reward"
         assert (await player.choose_reward(recipient, HELD_OUT[0]))["result"] == "rewarded"
-        report["scripted_preflight"] = await saved_result(query, saveall, client.guid, HELD_OUT[0])
+        report["scripted_preflight"] = await saved_result(
+            eventually, saveall, client.guid, HELD_OUT[0], rewarded=True
+        )
         assert report["scripted_preflight"]["rewarded"] == 1
         await client.close()
 
         training_dir = tmp_path / "training"
         training = await new_client(race="human", class_="warrior")
         report["training"] = await scored_arm(
-            training, settings, inference, tokenizer, training_dir, TRAINING, query, saveall
+            training, settings, inference, tokenizer, training_dir, TRAINING, eventually, saveall
         )
         evidence = episode_evidence(training_dir / "decisions.jsonl")
         memory_path = tmp_path / "experience.json"
@@ -197,11 +205,13 @@ def test_held_out_quest_with_and_without_experience(
         for label, experience in (("fresh", None), ("experienced", memory)):
             report["arms"][label] = await scored_arm(
                 await held_out_client(), settings, inference, tokenizer, tmp_path / label,
-                HELD_OUT, query, saveall, experience,
+                HELD_OUT, eventually, saveall, experience,
             )
             write_report(report, report_path)
         fresh, experienced = (report["arms"][label] for label in ("fresh", "experienced"))
         assert fresh["before"] == experienced["before"]
+        assert fresh["starting_spells"] == experienced["starting_spells"]
+        assert fresh["starting_gear"] == experienced["starting_gear"]
         assert fresh["planner"]["models"] == experienced["planner"]["models"]
 
     try:
