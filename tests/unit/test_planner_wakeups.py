@@ -159,3 +159,36 @@ def test_planner_attaches_runtime_inference_telemetry():
         assert calls[0]["completion_tokens"] == 4
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=3))
+
+
+def test_deadline_retries_planner_while_learning_has_its_slot():
+    async def scenario():
+        pool = InferenceAdmission(slots=2, planner_slots=1, planner_timeout=0.1)
+        replies = asyncio.Queue()
+        attempts = 0
+
+        class Backend:
+            async def complete(self, _messages):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    await asyncio.Future()
+                return ModelReply("recovered")
+
+        async def on_reply(wakeup, reply):
+            replies.put_nowait((wakeup, reply))
+
+        planner = PlannerWakeups(
+            Backend(), lambda _: [], on_reply, coalesce_for=0, min_interval=0,
+            retry_after=0.01, admission=pool, agent="same-agent",
+        )
+        async with pool.lease("same-agent", planner=False), planner:
+            planner.request(WakeupCause("step_ready"))
+            wakeup, reply = await replies.get()
+            assert wakeup.id == 2
+            assert reply.content == "recovered"
+            assert pool.snapshot()["background_active"] == 1
+        assert attempts == 2
+        assert any(record["kind"] == "planner_deadline" for record in planner.trace)
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=3))

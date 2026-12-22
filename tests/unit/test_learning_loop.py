@@ -338,3 +338,31 @@ def test_workspace_rejects_recursive_drafts_and_allows_repeated_road_calls(tmp_p
         assert calls == ["N", "N"]
 
     asyncio.run(scenario())
+
+
+def test_runtime_failure_cancels_learning_without_draining_episodes(tmp_path, monkeypatch):
+    async def scenario():
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+        directory = tmp_path / "episodes"
+        directory.mkdir()
+        episode = directory / "pending.json"
+        episode.write_text("{}")
+        learning = LearningLoop(directory, SkillLibrary(tmp_path / "skills.sqlite", {}), None, None)
+
+        async def pending_authoring(_stop):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        monkeypatch.setattr(learning, "_work", pending_authoring)
+        with pytest.raises(RuntimeError, match="planner failure"):
+            async with learning.run():
+                await started.wait()
+                raise RuntimeError("planner failure")
+        assert cancelled.is_set()
+        assert episode.exists()
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=3))
