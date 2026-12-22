@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -14,33 +15,50 @@ class AdmissionQueueFull(InferenceUnavailable):
     """This request can retry once another request leaves the queue."""
 
 
+class InferenceDeadline(InferenceUnavailable):
+    """The admitted slot reached its wall-clock deadline."""
+
+
 @dataclass(slots=True)
 class AdmissionLease:
     queue_seconds: float
-    request: asyncio.Task | None = None
+    deadline: float
+    on_timeout: Callable[[], None]
+    used: bool = False
 
     async def run[T](self, query: Callable[[], Awaitable[T]]) -> T:
-        if self.request is not None:
+        if self.used:
             raise RuntimeError("an admission slot serves one request")
-
-        async def serve() -> T:
-            return await query()
-
-        self.request = asyncio.create_task(serve())
-        # HTTP work may still be running after its caller has disconnected.
-        return await asyncio.shield(self.request)
+        self.used = True
+        limit = asyncio.timeout_at(self.deadline)
+        try:
+            async with limit:
+                return await query()
+        except TimeoutError as exc:
+            if not limit.expired():
+                raise
+            self.on_timeout()
+            raise InferenceDeadline("admitted inference exceeded its deadline") from exc
 
 
 class InferenceAdmission:
     def __init__(
         self, *, slots: int = 2, agents: int = 10, background_wait: float = 120,
-        observe: Callable[..., None] | None = None,
+        planner_slots: int | None = None, planner_timeout: float = 20,
+        background_timeout: float = 60, observe: Callable[..., None] | None = None,
     ) -> None:
-        if slots < 1 or agents < 1 or background_wait <= 0:
-            raise ValueError("admission limits must be positive")
+        if planner_slots is None:
+            planner_slots = slots
+        timings = (background_wait, planner_timeout, background_timeout)
+        if (slots < 1 or agents < 1 or not 1 <= planner_slots <= slots
+                or any(not math.isfinite(value) or value <= 0 for value in timings)):
+            raise ValueError("admission limits must be positive and finite")
         self.slots = slots
         self.agents = agents
+        self.planner_slots = planner_slots
         self.background_wait = background_wait
+        self.planner_timeout = planner_timeout
+        self.background_timeout = background_timeout
         self.observe = observe
         self._pending: dict[tuple[str, bool], tuple[float, asyncio.Future]] = {}
         self._active: set[tuple[str, bool]] = set()
@@ -60,7 +78,10 @@ class InferenceAdmission:
     def _drain(self) -> None:
         while len(self._active) < self.slots:
             eligible = [key for key in self._pending if key not in self._active]
-            planner = next((key for key in eligible if key[1]), None)
+            planner = (
+                next((key for key in eligible if key[1]), None)
+                if sum(role for _, role in self._active) < self.planner_slots else None
+            )
             background = None
             if not any(not key[1] for key in self._active):
                 background = next((key for key in eligible if not key[1]), None)
@@ -75,12 +96,13 @@ class InferenceAdmission:
             queued, future = self._pending.pop(key)
             if not future.cancelled():
                 self._active.add(key)
-                future.set_result(AdmissionLease(now - queued))
+                timeout = self.planner_timeout if key[1] else self.background_timeout
+                future.set_result(AdmissionLease(
+                    now - queued, now + timeout, lambda: self._notify("deadline"),
+                ))
                 self._notify("admitted")
 
-    def _release(self, key, request=None) -> None:
-        if request is not None and not request.cancelled():
-            request.exception()
+    def _release(self, key) -> None:
         self._active.remove(key)
         self._notify("released")
         self._drain()
@@ -99,7 +121,7 @@ class InferenceAdmission:
             slot = await future
         except asyncio.CancelledError:
             pending = self._pending.pop(key, None)
-            if pending is None and key in self._active and not future.cancelled():
+            if pending is None and key in self._active:
                 self._release(key)
             else:
                 self._notify("withdrawn")
@@ -108,10 +130,7 @@ class InferenceAdmission:
         try:
             yield slot
         finally:
-            if slot.request is not None and not slot.request.done():
-                slot.request.add_done_callback(lambda request: self._release(key, request))
-            else:
-                self._release(key, slot.request)
+            self._release(key)
 
 
 class BackgroundBackend:

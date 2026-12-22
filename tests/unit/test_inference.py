@@ -209,6 +209,37 @@ def test_streaming_backend_emits_accumulated_sse_content(streaming_inference_ser
     assert StreamHandler.requests[0]["stream"] is True
 
 
+def test_request_deadline_closes_a_stalled_http_connection():
+    async def scenario():
+        disconnected = asyncio.Event()
+
+        async def stall(reader, writer):
+            try:
+                headers = await reader.readuntil(b"\r\n\r\n")
+                length = int(next(
+                    line.split(b": ", 1)[1] for line in headers.lower().splitlines()
+                    if line.startswith(b"content-length:")
+                ))
+                await reader.readexactly(length)
+                if await reader.read(1) == b"":
+                    disconnected.set()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        server = await asyncio.start_server(stall, "127.0.0.1", 0)
+        async with server:
+            port = server.sockets[0].getsockname()[1]
+            backend = OpenAICompatibleBackend(InferenceSettings(
+                base_url=f"http://127.0.0.1:{port}/v1", timeout=0.5,
+            ))
+            with pytest.raises(InferenceUnavailable, match="deadline"):
+                await backend.complete([])
+            await asyncio.wait_for(disconnected.wait(), 1)
+
+    asyncio.run(scenario())
+
+
 def test_inference_stream_backend_publishes_active_and_recent_generations():
     updates = []
 

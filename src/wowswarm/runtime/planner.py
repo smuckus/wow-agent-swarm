@@ -14,7 +14,7 @@ from types import MappingProxyType
 
 from wowswarm.client.events import ObservationEvent, ObservationGap, ObservationStream
 from wowswarm.inference import InferenceError, InferenceUnavailable, ModelBackend, ModelReply
-from wowswarm.inference.admission import InferenceAdmission
+from wowswarm.inference.admission import InferenceAdmission, InferenceDeadline
 from wowswarm.player import PlayerAPI
 
 from .telemetry import AgentTelemetry
@@ -153,6 +153,14 @@ class PlannerWakeups:
         self._observer = self._worker = None
         self._stream = None
 
+    async def restart_request_worker(self) -> None:
+        """Cancel an overdue request without stopping the observation stream."""
+        if self._worker is None:
+            raise RuntimeError("planner wakeups are not running")
+        self._worker.cancel()
+        await asyncio.gather(self._worker, return_exceptions=True)
+        self._worker = asyncio.create_task(self._run(), name="planner-wakeups")
+
     async def _observe(self) -> None:
         assert self._player is not None and self._stream is not None
         while True:
@@ -210,9 +218,11 @@ class PlannerWakeups:
                     else:
                         reply = await self._complete(wakeup, prompt)
             except (InferenceUnavailable, TimeoutError) as exc:
-                self._trace.append(
-                    {"kind": "planner_unavailable", "wakeup": self._next_id, "reason": str(exc)}
-                )
+                self._trace.append({
+                    "kind": "planner_deadline" if isinstance(exc, InferenceDeadline)
+                    else "planner_unavailable",
+                    "wakeup": self._next_id, "reason": str(exc),
+                })
                 if wakeup is not None:
                     newer = tuple(self._causes.values())
                     self._causes.clear()

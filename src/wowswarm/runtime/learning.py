@@ -281,20 +281,21 @@ class LearningLoop:
         stop = asyncio.Event()
         task = asyncio.create_task(self._work(stop), name="learning-loop")
         try:
-            yield
-        except asyncio.CancelledError:
-            task.cancel()
-            raise
-        finally:
-            stop.set()
             try:
-                await task
-            except asyncio.CancelledError:
+                yield
+            except BaseException:
+                # Episode files are durable. Restart from them without draining the queue.
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
                 raise
-            except (OSError, sqlite3.Error):
-                _LOG.exception("Learning worker stopped")
-            finally:
-                self._report_activity("", "")
+            else:
+                stop.set()
+                try:
+                    await task
+                except (OSError, sqlite3.Error):
+                    _LOG.exception("Learning worker stopped")
+        finally:
+            self._report_activity("", "")
 
     def _pending(self) -> list[tuple[Path, dict | None]]:
         ready = []

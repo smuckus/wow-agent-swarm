@@ -2284,8 +2284,17 @@ class QuestBaseline:
                     _wakeup, reply = await asyncio.wait_for(
                         self.replies.get(), timeout=self.planner_reply_timeout,
                     )
-                except TimeoutError as exc:
-                    raise RuntimeError(f"planner did not reply: {self.wakeups.trace[-4:]}") from exc
+                except TimeoutError:
+                    self._audit("planner_reply_timeout", trace=self.wakeups.trace[-4:])
+                    await self.wakeups.restart_request_worker()
+                    while not self.replies.empty():
+                        _, expired_reply = self.replies.get_nowait()
+                        self.telemetry.record_action_result(
+                            expired_reply.call_id, "superseded",
+                            "Planner reply arrived after its deadline",
+                        )
+                    feedback = "Planner request expired. Choose from fresh observations."
+                    continue
                 decision_completed = True
                 self._audit("planner", model=reply.model, usage=reply.usage, response=reply.content)
                 if self._finish_if_satisfied():

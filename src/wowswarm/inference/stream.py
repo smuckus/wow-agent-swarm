@@ -183,7 +183,7 @@ class InferenceStreamBackend:
                     _clip_tail(reply.content, MAX_ACTIVE_TEXT),
                     round(time.monotonic() - started, 2),
                 )
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
             self._finish(
                 call_id,
                 str(active.get("text", "")),

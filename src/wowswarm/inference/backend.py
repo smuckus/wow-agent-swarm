@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol
+
+import httpx
 
 from wowswarm.config import load_env
 
@@ -94,26 +94,6 @@ class OpenAICompatibleBackend:
         if settings.timeout <= 0 or settings.max_tokens <= 0:
             raise ValueError("inference timeout and token limit must be positive")
 
-    def _request(self, messages: list[dict], max_tokens: int | None = None) -> ModelReply:
-        request = urllib.request.Request(
-            f"{self.settings.base_url}/chat/completions",
-            data=json.dumps(
-                self._request_body(messages, stream=False, max_tokens=max_tokens)
-            ).encode(),
-            headers=self._headers(),
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=self.settings.timeout) as response:
-                payload = json.load(response)
-        except urllib.error.HTTPError as exc:
-            raise self._http_error(exc) from exc
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-            raise InferenceUnavailable(f"cannot reach the inference server: {exc}") from exc
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise InferenceError(f"the inference server returned invalid JSON: {exc}") from exc
-        return self._parse_reply(payload)
-
     def _headers(self) -> dict:
         headers = {"Content-Type": "application/json"}
         if self.settings.api_key:
@@ -153,14 +133,19 @@ class OpenAICompatibleBackend:
         return body
 
     @staticmethod
-    def _http_error(exc: urllib.error.HTTPError) -> InferenceError:
-        detail = exc.read(1000).decode(errors="replace").strip()
-        message = f"inference server returned HTTP {exc.code}"
-        if detail:
-            message += f": {detail}"
-        if exc.code in (408, 429) or exc.code >= 500:
-            return InferenceUnavailable(message)
-        return InferenceError(message)
+    async def _check_status(response: httpx.Response) -> None:
+        if response.is_success:
+            return
+        async for chunk in response.aiter_bytes(chunk_size=1000):
+            detail = chunk.decode(errors="replace").strip()
+            break
+        else:
+            detail = ""
+        code = response.status_code
+        message = f"inference server returned HTTP {code}" + (f": {detail}" if detail else "")
+        if code in (408, 429) or code >= 500:
+            raise InferenceUnavailable(message)
+        raise InferenceError(message)
 
     @staticmethod
     def _parse_reply(payload: dict) -> ModelReply:
@@ -180,86 +165,76 @@ class OpenAICompatibleBackend:
             ),
         )
 
-    def _request_stream(
-        self,
-        messages: list[dict],
-        on_delta: Callable[[str], None] | None,
-        max_tokens: int | None = None,
-    ) -> ModelReply:
-        request = urllib.request.Request(
-            f"{self.settings.base_url}/chat/completions",
-            data=json.dumps(
-                self._request_body(messages, stream=True, max_tokens=max_tokens)
-            ).encode(),
-            headers=self._headers(),
-            method="POST",
-        )
+    async def _read_stream(self, response, on_delta) -> ModelReply:
+        parts: list[str] = []
+        model = None
+        usage: dict = {}
+        finish_reason = None
+        async for line in response.aiter_lines():
+            line = line.strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data)
+            except json.JSONDecodeError as exc:
+                raise InferenceError(f"the inference stream returned invalid JSON: {exc}") from exc
+            if not isinstance(chunk, dict):
+                raise InferenceError("the inference stream returned a non-object chunk")
+            if error := chunk.get("error"):
+                message = error.get("message") if isinstance(error, dict) else str(error)
+                raise InferenceError(f"inference stream error: {message}")
+            if isinstance(chunk.get("model"), str):
+                model = chunk["model"]
+            if isinstance(chunk.get("usage"), dict):
+                usage = chunk["usage"]
+            choices = chunk.get("choices")
+            if not isinstance(choices, list) or not choices:
+                continue
+            choice = choices[0] if isinstance(choices[0], dict) else {}
+            if isinstance(choice.get("finish_reason"), str):
+                finish_reason = choice["finish_reason"]
+            delta = choice.get("delta")
+            if not isinstance(delta, dict) or delta.get("content") is None:
+                continue
+            if text := _content_text(delta["content"]):
+                parts.append(text)
+                if on_delta is not None:
+                    on_delta("".join(parts))
+        if not parts and finish_reason is None and not usage:
+            raise InferenceError("the inference stream ended without content")
+        return ModelReply("".join(parts), model=model, usage=usage, finish_reason=finish_reason)
+
+    async def _request(self, messages, *, stream, max_tokens, on_delta=None) -> ModelReply:
+        body = self._request_body(messages, stream=stream, max_tokens=max_tokens)
         try:
-            with urllib.request.urlopen(request, timeout=self.settings.timeout) as response:
-                if response.headers.get_content_type() != "text/event-stream":
-                    reply = self._parse_reply(json.load(response))
-                    if on_delta is not None and reply.content:
-                        on_delta(reply.content)
-                    return reply
-                parts: list[str] = []
-                model = None
-                usage: dict = {}
-                finish_reason = None
-                for raw_line in response:
-                    line = raw_line.decode("utf-8").strip()
-                    if not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if data == "[DONE]":
-                        break
-                    try:
-                        chunk = json.loads(data)
-                    except json.JSONDecodeError as exc:
-                        raise InferenceError(
-                            f"the inference stream returned invalid JSON: {exc}"
-                        ) from exc
-                    if not isinstance(chunk, dict):
-                        raise InferenceError("the inference stream returned a non-object chunk")
-                    error = chunk.get("error")
-                    if error:
-                        message = error.get("message") if isinstance(error, dict) else str(error)
-                        raise InferenceError(f"inference stream error: {message}")
-                    if isinstance(chunk.get("model"), str):
-                        model = chunk["model"]
-                    if isinstance(chunk.get("usage"), dict):
-                        usage = chunk["usage"]
-                    choices = chunk.get("choices")
-                    if not isinstance(choices, list) or not choices:
-                        continue
-                    choice = choices[0] if isinstance(choices[0], dict) else {}
-                    if isinstance(choice.get("finish_reason"), str):
-                        finish_reason = choice["finish_reason"]
-                    delta = choice.get("delta")
-                    if not isinstance(delta, dict) or delta.get("content") is None:
-                        continue
-                    text = _content_text(delta["content"])
-                    if text:
-                        parts.append(text)
-                        if on_delta is not None:
-                            on_delta("".join(parts))
-                content = "".join(parts)
-                if not parts and finish_reason is None and not usage:
-                    raise InferenceError("the inference stream ended without content")
-                return ModelReply(
-                    content=content,
-                    model=model,
-                    usage=usage,
-                    finish_reason=finish_reason,
-                )
-        except urllib.error.HTTPError as exc:
-            raise self._http_error(exc) from exc
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-            raise InferenceUnavailable(f"cannot reach the inference server: {exc}") from exc
+            async with (
+                asyncio.timeout(self.settings.timeout),
+                httpx.AsyncClient(follow_redirects=True) as client,
+                client.stream(
+                    "POST", f"{self.settings.base_url}/chat/completions",
+                    headers=self._headers(), json=body, timeout=None,
+                ) as response,
+            ):
+                await self._check_status(response)
+                mime = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                if stream and mime == "text/event-stream":
+                    return await self._read_stream(response, on_delta)
+                await response.aread()
+                reply = self._parse_reply(response.json())
+                if on_delta is not None and reply.content:
+                    on_delta(reply.content)
+                return reply
+        except (httpx.RequestError, TimeoutError) as exc:
+            reason = str(exc) or "request deadline exceeded"
+            raise InferenceUnavailable(f"cannot reach the inference server: {reason}") from exc
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise InferenceError(f"the inference server returned invalid JSON: {exc}") from exc
 
     async def complete(self, messages: list[dict], *, max_tokens: int | None = None) -> ModelReply:
-        return await asyncio.to_thread(self._request, messages, max_tokens)
+        return await self._request(messages, stream=False, max_tokens=max_tokens)
 
     async def complete_stream(
         self,
@@ -268,4 +243,4 @@ class OpenAICompatibleBackend:
         *,
         max_tokens: int | None = None,
     ) -> ModelReply:
-        return await asyncio.to_thread(self._request_stream, messages, on_delta, max_tokens)
+        return await self._request(messages, stream=True, max_tokens=max_tokens, on_delta=on_delta)

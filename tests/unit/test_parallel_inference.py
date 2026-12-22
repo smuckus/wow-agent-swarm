@@ -4,10 +4,10 @@ from contextlib import suppress
 import pytest
 
 from wowswarm.inference import InferenceError, InferenceUnavailable, ModelReply, ParallelBackend
-from wowswarm.inference.admission import InferenceAdmission
+from wowswarm.inference.admission import InferenceAdmission, InferenceDeadline
 
 
-def test_admission_prefers_planners_and_a_cancelled_request_keeps_its_slot():
+def test_admission_prefers_planners_and_cancellation_returns_the_slot():
     async def scenario():
         pool = InferenceAdmission(slots=2, agents=3)
         started = asyncio.Queue()
@@ -31,17 +31,47 @@ def test_admission_prefers_planners_and_a_cancelled_request_keeps_its_slot():
         first.cancel()
         with suppress(asyncio.CancelledError):
             await first
+        assert await started.get() == "second"
         assert pool.snapshot() == {
             "planner_active": 1, "background_active": 1,
-            "planner_queued": 1, "background_queued": 1,
+            "planner_queued": 0, "background_queued": 1,
         }
-        work["first"].set()
-        assert await started.get() == "second"
         work["study"].set()
         assert await started.get() == "later"
         work["second"].set()
         work["later"].set()
         await asyncio.gather(study, second, later)
+        assert not any(pool.snapshot().values())
+
+    asyncio.run(asyncio.wait_for(scenario(), 3))
+
+
+def test_admitted_deadlines_free_both_busy_slots():
+    async def scenario():
+        started = asyncio.Queue()
+        pool = InferenceAdmission(
+            slots=2, planner_slots=1, planner_timeout=0.08, background_timeout=0.16,
+        )
+
+        async def request(name, planner, slow):
+            async with pool.lease(name, planner=planner) as slot:
+                async def query():
+                    started.put_nowait(name)
+                    if slow:
+                        await asyncio.Future()
+                    return "finished"
+
+                return await slot.run(query)
+
+        first = asyncio.create_task(request("slow planner", True, True))
+        second = asyncio.create_task(request("slow learner", False, True))
+        assert {await started.get(), await started.get()} == {"slow planner", "slow learner"}
+        upcoming = asyncio.create_task(request("next planner", True, False))
+        with pytest.raises(InferenceDeadline):
+            await first
+        assert await upcoming == "finished"
+        with pytest.raises(InferenceDeadline):
+            await second
         assert not any(pool.snapshot().values())
 
     asyncio.run(asyncio.wait_for(scenario(), 3))
