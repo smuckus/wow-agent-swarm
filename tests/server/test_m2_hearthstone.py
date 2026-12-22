@@ -150,6 +150,19 @@ def test_bind_home_and_hearthstone_teleport(world, eventually, saveall, at_innke
             event["kind"] for event in player.events(("home_bound", "player_bound", "teleported"))
         ] == ["player_bound", "home_bound", "teleported"]
         assert player.snapshot()["character"] is not None
+        # VMaNGOS records a safe movement position during the current world session.
+        assert (await player.move_to(
+            home["position"]["x"], home["position"]["y"] + 10, home["position"]["z"],
+        ))["result"] == "arrived"
+        await asyncio.sleep(1)
+        before = player.snapshot()["event_sequence"]
+        cooldown_before = player.item_cooldowns(stone_guid)[HEARTHSTONE_SPELL]["remaining_ms"]
+        assert cooldown_before > 0
+        unstuck = await player.unstuck()
+        assert unstuck["result"] == "teleported", unstuck
+        assert player.events(("teleported",), after=before)
+        cooldown_after = player.item_cooldowns(stone_guid)[HEARTHSTONE_SPELL]["remaining_ms"]
+        assert 0 < cooldown_after <= cooldown_before
         assert not player.events(("unparsed", "client_error"))
 
     world(scenario)

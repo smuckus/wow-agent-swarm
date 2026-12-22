@@ -340,6 +340,24 @@ class PlayerAPI:
         point = await navigator.anearest(map_id, (x, y, z), search=search)
         return point if self._client.map_id == map_id else None
 
+    async def unstuck(self) -> dict:
+        """Request VMaNGOS player Unstuck and wait for the server's relocation."""
+        client = self._client
+        character = self.snapshot()["character"]
+        if character is None or not character["alive"] or character.get("in_combat"):
+            return {"result": "failed", "reason": "Unstuck requires a living, out-of-combat player"}
+        if client._transport is not None:
+            return {"result": "failed", "reason": "Unstuck is unavailable on transport"}
+        after = client.journal.sequence
+        # VMaNGOS exposes the normal Stuck spell to players through .start.
+        # The separate .unstuck command has a level requirement and other effects.
+        await client.say(".start")
+        if await client.wait_until(
+            lambda: bool(self.events(("teleported",), after=after)), timeout=15,
+        ):
+            return {"result": "teleported", "position": self.snapshot()["character"]["position"]}
+        return {"result": "failed", "reason": "Server did not confirm an Unstuck relocation"}
+
     async def find_walkable_escape(self) -> tuple[float, float, float] | None:
         """Find a bounded, complete mesh route out of the current local area."""
         client = self._client

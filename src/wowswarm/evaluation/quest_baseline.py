@@ -1349,10 +1349,11 @@ class QuestBaseline:
 
         recovery = self.scenario_skills or ScenarioSkills(self.sightings, player, (), None)
         self.corpse_recovery = Skill("recover_corpse", recovery.recover_corpse, timeout=180)
-        self.geometry_recovery = Skill("recover_geometry", recover_geometry, timeout=35)
+        self.geometry_recovery = Skill("recover_geometry", recover_geometry, timeout=45)
         actions.update(
             release_spirit=player.release_spirit, reclaim_corpse=player.reclaim_corpse,
             find_walkable_escape=player.find_walkable_escape, item_cooldowns=item_cooldowns,
+            unstuck=player.unstuck,
         )
         if interrupt_after_accept:
             actions["accept_quest"] = self._interrupting_accept
@@ -2271,6 +2272,7 @@ class QuestBaseline:
                     self._audit("invalid_action", reason=feedback, response=reply.content)
                     continue
                 if repeats_blocked_route(action, args, blocked + bypassed_routes):
+                    self.stalled_skills |= {action}
                     feedback = "That route led into blocked terrain. Choose a different approach."
                     self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                     self._audit("blocked_route", action=action, args=args, result=feedback)

@@ -52,3 +52,26 @@ def test_geometry_recovery_verifies_position_after_walkable_detour():
 
     context.action = move
     assert asyncio.run(recover_geometry(context)).status == "done"
+
+
+def test_geometry_recovery_uses_unstuck_during_hearthstone_cooldown():
+    class Context:
+        x = 0
+
+        def snapshot(self):
+            return {
+                "character": {"map_id": 0, "alive": True,
+                              "position": {"x": self.x, "y": 0, "z": 0}},
+                "inventory": [{"entry": 6948, "guid": "stone"}],
+            }
+
+        async def action(self, name, *_args, **_kwargs):
+            if name == "find_walkable_escape":
+                return None
+            if name == "item_cooldowns":
+                return {8690: {"remaining_ms": 1000}}
+            assert name == "unstuck"
+            self.x = 8
+            return {"result": "teleported"}
+
+    assert asyncio.run(recover_geometry(Context())).status == "done"
