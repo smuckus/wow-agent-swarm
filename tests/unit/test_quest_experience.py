@@ -101,9 +101,9 @@ def test_reward_confirmation_rejects_wrong_quest_ambiguous_request_and_unrelated
 
 
 def test_recipient_reflection_requires_both_the_search_and_reward(tmp_path):
-    search = {"action": "search", "args": {"target": "Recipient"},
-              "result": "within 4 yards of Recipient"}
-    reward = {"action": "turn_in", "args": {"target": "Recipient"}, "result": "rewarded",
+    search = {"action": "search", "args": {"target": "Guard Smith"},
+              "result": "within 4 yards of Guard Smith"}
+    reward = {"action": "turn_in", "args": {"target": "Guard Smith"}, "result": "rewarded",
               "reward_confirmation": reward_confirmation(783, reward_events())}
     unrelated = {**search, "args": {"target": "Quest giver"}}
     evidence = [unrelated, search, reward]
@@ -115,19 +115,23 @@ def test_recipient_reflection_requires_both_the_search_and_reward(tmp_path):
         "strategy": "Use the quest's directions to search for the recipient.",
         "evidence_steps": [2, 3],
     }
-    replies = iter([{**lesson, "evidence_steps": [3]}, lesson])
+    replies = iter([
+        {**lesson, "evidence_steps": [3]},
+        {**lesson, "strategy": "Look for Guard Smith."},
+        lesson,
+    ])
 
     async def complete(messages, *, max_tokens):
         body = json.loads(messages[1]["content"])
         assert body["recipient_search_step"] == 2
         assert body["confirmed_reward_step"] == 3
-        assert body["observed_quest"] == {"objective": "Speak to Recipient."}
+        assert body["observed_quest"] == {"objective": "Speak to Guard Smith."}
         return SimpleNamespace(content=json.dumps(next(replies)))
 
     path = tmp_path / "experience.json"
     result = asyncio.run(reflect_on_quest(
         SimpleNamespace(complete=complete), evidence, path, quest_id=783,
-        recipient_context={"objective": "Speak to Recipient."},
+        recipient_context={"objective": "Speak to Guard Smith."},
     ))
     assert result.action == "search"
     assert json.loads(path.read_text()) == lesson

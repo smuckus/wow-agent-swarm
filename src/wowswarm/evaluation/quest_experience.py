@@ -63,8 +63,14 @@ class QuestExperience:
             raise ValueError("quest reflection cites unknown or duplicate evidence")
         if confirmed_step not in citations:
             raise ValueError(f"quest reflection must cite server-confirmed step {confirmed_step}")
-        if search_step is not None and search_step not in citations:
-            raise ValueError(f"quest reflection must cite recipient search step {search_step}")
+        if search_step is not None:
+            if search_step not in citations:
+                raise ValueError(f"quest reflection must cite recipient search step {search_step}")
+            recipient = evidence[confirmed_step - 1]["args"]["target"].casefold()
+            if recipient in f"{when} {strategy}".casefold():
+                raise ValueError("describe a new quest without repeating the training NPC's name")
+            if not strategy.strip().endswith((".", "!", "?")):
+                raise ValueError("end strategy with a complete sentence and punctuation")
         return cls(when.strip(), action, strategy.strip(), tuple(citations))
 
     def observations(self) -> dict:
@@ -126,9 +132,10 @@ async def reflect_on_quest(
             "Write one short actionable lesson about the skill in recipient_search_step. "
             "It found the NPC who later gave the confirmed reward. Use the recorded quest text, "
             "failed attempts and successful search to explain how to identify a recipient and "
-            "find them when they are out of sight. Explain how to use the next quest's own travel "
-            f"clues. Put exactly [{search_step}, {confirmed}] in evidence_steps to cite both "
-            "the successful search and the later server reward."
+            "find them when they are out of sight. Keep when and strategy under 25 words each. "
+            "Use the next quest's own travel clues. Give no examples, names, places or bearings "
+            f"from this episode. Use [{search_step}, {confirmed}] as the exact evidence_steps "
+            "to cite the successful search and the later server reward."
         )
         episode.update(recipient_search_step=search_step, observed_quest=recipient_context)
     messages = [
@@ -155,14 +162,15 @@ async def reflect_on_quest(
             }),
         },
     ]
-    for attempt in range(2):
+    attempts = 3 if search_step is not None else 2
+    for attempt in range(attempts):
         reply = await backend.complete(messages, max_tokens=240)
         try:
             experience = QuestExperience.from_reply(
                 reply.content, evidence, confirmed_step=confirmed, search_step=search_step,
             )
         except ValueError as exc:
-            if attempt:
+            if attempt == attempts - 1:
                 raise
             messages.append({"role": "user", "content": str(exc)})
         else:
