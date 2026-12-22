@@ -53,6 +53,7 @@ from wowswarm.runtime.authoring import WORKSPACE_SCHEMA
 from wowswarm.runtime.context import (
     INSPECTABLE_SECTIONS,
     QUEST_INPUT,
+    InspectionAnswer,
     StateInspection,
     learned_directions,
     quest_labels,
@@ -87,6 +88,7 @@ from .quest_skills import (
     is_loot_target,
     reference_names,
     reference_options,
+    search_target,
 )
 from .scenario_skills import (
     SCENARIO_ACTIONS,
@@ -99,6 +101,10 @@ from .scenario_skills import (
 VISIBLE_CREATURES = "visible_creatures_name_distance_state_lootable_level"
 REWARD_MARKERS = frozenset({"yellow_question_mark", "blue_question_mark"})
 RECENT_DEATH_WINDOW = 15 * 60
+INSPECTION_ROUNDS = 3
+INSPECTION_BATCH = 3
+INSPECTION_QUESTIONS = 6
+INSPECTION_SECONDS = 35
 
 INSTRUCTIONS = """Play one WoW character toward the supplied goal using only
 the current observations. The goal describes desired results, not events that have
@@ -616,6 +622,26 @@ def _planner_response_schema(
                 "additionalProperties": False,
             }
         )
+    if "inspect_state" not in stalled_skills and inspection_sections:
+        choices.append({
+            "type": "object",
+            "properties": {
+                "action": {"const": "inspect_state"},
+                "reason": {"type": "string", "maxLength": 180},
+                "queries": {
+                    "type": "array", "minItems": 1, "maxItems": INSPECTION_BATCH,
+                    "items": {
+                        "type": "object", "additionalProperties": False, "required": ["section"],
+                        "properties": {
+                            "section": {"type": "string", "enum": list(inspection_sections)},
+                            "match": {"type": "string", "maxLength": 80},
+                            "offset": {"type": "integer", "minimum": 0},
+                        },
+                    },
+                },
+            },
+            "required": ["action", "reason", "queries"], "additionalProperties": False,
+        })
     return {"anyOf": choices}
 
 
@@ -924,12 +950,23 @@ class PlannerDecision:
     reason: str = ""
     reaction: PlannerReaction | None = None
     inspection: StateInspection | None = None
+    inspection_batch: tuple[StateInspection, ...] = ()
 
 
 def _inspection_decision(inputs: Mapping, reason: str) -> PlannerDecision:
-    if set(inputs) - {"section", "match", "offset"} or "section" not in inputs:
+    if set(inputs) == {"queries"}:
+        raw = inputs["queries"]
+        if not isinstance(raw, list) or not 1 <= len(raw) <= INSPECTION_BATCH:
+            raise ValueError("inspect_state queries must be a batch of one to three objects")
+    else:
+        raw = [inputs]
+    if any(not isinstance(row, Mapping) or set(row) - {"section", "match", "offset"}
+           or "section" not in row for row in raw):
         raise ValueError("inspect_state requires a section and accepts optional match and offset")
-    return PlannerDecision("inspect_state", reason=reason, inspection=StateInspection(**inputs))
+    queries = tuple(StateInspection(**_normalize_inputs(row)) for row in raw)
+    return PlannerDecision(
+        "inspect_state", reason=reason, inspection=queries[-1], inspection_batch=queries,
+    )
 
 
 def _social_memory_decision(inputs: Mapping, reason: str) -> PlannerDecision:
@@ -1287,6 +1324,7 @@ class QuestBaseline:
         self.recent = self._recent_actions()
         self.described_skill: dict | None = None
         self.state_inspection: StateInspection | None = None
+        self.inspection_answers: list[InspectionAnswer] = []
         self.stalled_skills: frozenset[str] = frozenset()
         self.search_map = (
             SearchMap(
@@ -1336,6 +1374,8 @@ class QuestBaseline:
                 {"name": name, **sighting} for name, sighting in self.sightings.items()
             ),
             "recent_actions": lambda _: reversed(self.recent),
+            "interactables": self._interactables,
+            "combat": lambda state: [self._combat_context(state)],
         }
         if self.professions:
             inspection_sources["vendors"] = self.professions.vendor_inspection
@@ -1392,7 +1432,13 @@ class QuestBaseline:
             '"reason":"why the fact matters"}. Match is optional and filters by name or ID. '
             "Read inspection_result in the next prompt. Use offset only if it returns next_offset. "
             "Zero matches is an answer. Use facts already shown, such as missing reagents. "
-            "Use each query once before taking a gameplay action. Sections: "
+            'Batch related questions using "queries":[{"section":"interactables","match":"name"},'
+            '{"section":"recent_actions","match":"name"}]. '
+            "Use inspection_dialogue with inspection_result, then take a gameplay action. "
+            "Use each query once. If at a visible container, search only approaches it. "
+            "Use loot to attempt to collect its contents. If active attackers are shown, "
+            "respond to those attackers or disengage before pursuing a missing combat target. "
+            "Sections: "
             + ", ".join(self.inspection_sections)
             + "."
             " Quest text offsets count characters. Offset 0 starts from the beginning."
@@ -1479,30 +1525,30 @@ class QuestBaseline:
             backend, self._audit, capture_inputs=os.getenv("WOWSWARM_PHASE2_AUDIT") == "1"
         )
         self.planner_admitted = asyncio.Event() if inference_admission is not None else None
-        self.wakeups = PlannerWakeups(
-            self.backend,
-            PlannerContext(
-                player,
-                self.store,
-                tokenizer,
-                instructions=instructions,
-                observation_radius=RADIUS,
-                supplement=self._supplement,
-                supplement_row_sections=("quest_progress", VISIBLE_CREATURES),
-                priority_supplement_sections=(
-                    "goal_hint", "map_search_learning", "storage_capacity", "reward_choice",
-                    "quest_progress",
-                ),
-                skills=library,
-                skill_limit=min(100, (
-                    len(self.skill_specs)
-                ) + len(library.authored_cards())),
-                inspection=lambda: self.state_inspection,
-                inspection_sources=inspection_sources,
-                named_quests=True,
-                memory=self.memory,
+        self.planner_context = PlannerContext(
+            player,
+            self.store,
+            tokenizer,
+            instructions=instructions,
+            observation_radius=RADIUS,
+            supplement=self._supplement,
+            supplement_row_sections=("quest_progress", VISIBLE_CREATURES),
+            priority_supplement_sections=(
+                "combat_situation", "interaction_feedback", "goal_hint", "map_search_learning",
+                "storage_capacity", "reward_choice", "quest_progress",
             ),
-            self._reply,
+            skills=library,
+            skill_limit=min(100, (
+                len(self.skill_specs)
+            ) + len(library.authored_cards())),
+            inspection=lambda: self.state_inspection,
+            inspection_history=lambda: tuple(self.inspection_answers),
+            inspection_sources=inspection_sources,
+            named_quests=True,
+            memory=self.memory,
+        )
+        self.wakeups = PlannerWakeups(
+            self.backend, self.planner_context, self._reply,
             coalesce_for=0,
             min_interval=0,
             retry_after=1.0,
@@ -1701,6 +1747,49 @@ class QuestBaseline:
             }
         if self.rewards != before:
             self.tracker.record_rewards(self.rewards)
+
+    def _combat_context(self, snapshot):
+        attackers = [
+            {key: row[key] for key in ("name", "guid", "distance", "level") if key in row}
+            for row in active_attackers(snapshot)[:4]
+        ]
+        failed = next((
+            row for row in reversed(self.recent)
+            if row.get("action") == "fight" and row.get("status") == "needs_replan"
+        ), None)
+        context = {"in_combat": snapshot["character"].get("in_combat", False),
+                   "active_attackers": attackers}
+        if failed and (target := failed["args"].get("target")):
+            context["last_failed_fight"] = {
+                "target": target, "spell": failed["args"].get("spell"),
+                "result": failed["result"],
+                "target_visible_now": bool(combat_target(snapshot, target)),
+            }
+        return context
+
+    def _interactables(self, snapshot):
+        return [
+            {key: row[key] for key in ("name", "guid", "distance", "gameobject_type", "lootable")
+             if key in row} | {"loot_candidate": is_loot_target(row)}
+            for row in snapshot["nearby"] if row.get("type") == "gameobject" and row.get("name")
+        ]
+
+    def _interaction_feedback(self, snapshot):
+        if not self.recent:
+            return None
+        last = self.recent[-1]
+        target = last.get("args", {}).get("target")
+        if not target or last["action"] not in {"goto", "search", "loot"}:
+            return None
+        unit = search_target(snapshot, target)
+        if (not unit or unit.get("type") != "gameobject" or
+                not is_loot_target(unit) or unit.get("distance", 100) > 6):
+            return None
+        return {
+            "nearby_object": {key: unit[key] for key in ("name", "guid", "distance")},
+            "last_action": last["action"], "last_result": last["result"],
+            **({"approach_only": True} if last["action"] in {"goto", "search"} else {}),
+        }
 
     def _supplement(self, snapshot):
         search_map = getattr(self, "search_map", None)
@@ -1916,7 +2005,11 @@ class QuestBaseline:
         road_directions = _quest_road_directions(snapshot)
         reward_npcs = _visible_reward_npcs(snapshot)
         reward_choice = _reward_choice_offer(snapshot)
+        combat = self._combat_context(snapshot)
+        interaction = self._interaction_feedback(snapshot)
         return {
+            **({"combat_situation": combat} if combat["active_attackers"] else {}),
+            **({"interaction_feedback": interaction} if interaction else {}),
             **({"storage_capacity": snapshot["storage_capacity"]}
                if snapshot.get("storage_capacity") else {}),
             **({"reward_choice": reward_choice} if reward_choice else {}),
@@ -2128,8 +2221,10 @@ class QuestBaseline:
         inspected: set[SkillRef] = set()
         state_queries: set[StateInspection] = set()
         inspection_blocked = False
-        quest_paging_blocked = False
+        inspection_rounds = 0
+        inspection_started = None
         self.state_inspection = None
+        self.inspection_answers.clear()
         repeated: list[dict] = []
         feedback = "Choose the first useful action."
         constrained_targets = frozenset()
@@ -2223,6 +2318,9 @@ class QuestBaseline:
                 quest_names = quest_labels(snapshot)
                 reward_choice_quest = _reward_choice_offer(snapshot).get("quest")
                 stalled = self.stalled_skills - ({"turn_in"} if reward_choice_quest else set())
+                fighting_units = active_attackers(snapshot)
+                if fighting_units:
+                    stalled = stalled - {"fight"}
                 if (self.search_map is not None and self.search_map.learning is not None
                         and self.search_map.learning.published is not None):
                     stalled = stalled - {"map_search"}
@@ -2242,20 +2340,13 @@ class QuestBaseline:
                 if self.scenario_skills:
                     observed_inputs.update(self.scenario_skills.observed_inputs(snapshot))
                     unavailable_actions = self.scenario_skills.unavailable_actions(snapshot)
-                inspection_limit = inspection_blocked or sum(
-                    query.section != "quest_text" for query in state_queries
-                ) >= 2
-                inspection_sections = self.inspection_sections
-                if inspection_limit:
-                    has_long_quest = any(
-                        "quest_text_next_offset" in quest_text_excerpt(quest)
-                        for quest in snapshot.get("quests", {}).values()
-                    )
-                    inspection_sections = ("quest_text",) if has_long_quest else ()
-                if quest_paging_blocked:
-                    inspection_sections = tuple(
-                        section for section in inspection_sections if section != "quest_text"
-                    )
+                inspection_limit = (
+                    inspection_blocked or inspection_rounds >= INSPECTION_ROUNDS
+                    or len(state_queries) >= INSPECTION_QUESTIONS
+                    or (inspection_started is not None
+                        and time.monotonic() - inspection_started >= INSPECTION_SECONDS)
+                )
+                inspection_sections = () if inspection_limit else self.inspection_sections
                 self.response_schema = _planner_response_schema(
                     stalled | unavailable_actions.keys()
                     | ({"inspect_state"} if not inspection_sections else set())
@@ -2310,35 +2401,36 @@ class QuestBaseline:
                     self._audit("invalid_action", reason=str(exc), response=reply.content)
                     continue
                 if plan.kind == "inspect_state":
-                    query = plan.inspection
-                    assert query is not None
-                    if query in state_queries or (
-                        quest_paging_blocked if query.section == "quest_text" else inspection_limit
-                    ):
-                        if query.section == "quest_text":
-                            quest_paging_blocked = True
-                        else:
-                            inspection_blocked = True
+                    queries = plan.inspection_batch
+                    if (inspection_limit or any(query in state_queries for query in queries)
+                            or len(set(queries)) != len(queries)
+                            or len(state_queries) + len(queries) > INSPECTION_QUESTIONS):
+                        inspection_blocked = True
                         feedback = (
                             "Use the inspection result already shown. Choose a gameplay skill."
                         )
-                    elif query.section not in self.inspection_sections:
+                    elif any(query.section not in self.inspection_sections for query in queries):
                         feedback = "Unknown inspect_state section. Use one of the listed sections."
                     else:
-                        state_queries.add(query)
-                        self.state_inspection = query
+                        if inspection_started is None:
+                            inspection_started = time.monotonic()
+                        inspection_rounds += 1
+                        fresh = self.player.snapshot(radius=RADIUS)
+                        for query in queries:
+                            answer = await self.planner_context.answer_inspection(fresh, query)
+                            self.inspection_answers.append(answer)
+                            state_queries.add(query)
+                            self._audit(
+                                "state_inspection", section=query.section, match=query.match,
+                                offset=query.offset, matches=answer.matches,
+                                round=inspection_rounds,
+                            )
+                        self.state_inspection = queries[-1]
                         self.telemetry.record_action_result(
-                            reply.call_id, "done", f"Requested {query.section} observations"
+                            reply.call_id, "done",
+                            "Inspected " + ", ".join(query.section for query in queries),
                         )
-                        self._audit(
-                            "state_inspection",
-                            section=query.section,
-                            match=query.match,
-                            offset=query.offset,
-                        )
-                        feedback = (
-                            "Use inspection_result to choose a gameplay skill or refine the query."
-                        )
+                        feedback = "Use the inspection answers to take a skill or refine the query."
                         continue
                     self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                     self._audit("invalid_action", reason=feedback, response=reply.content)
@@ -2541,7 +2633,15 @@ class QuestBaseline:
                     action == "turn_in" and args["quest"] == reward_choice_quest
                     and args.get("choice") is not None
                 )
-                if action in self.stalled_skills and not advancing_reward_choice:
+                addressing_attacker = action == "fight" and any(
+                    args["target"].casefold() in (unit["guid"].casefold(),
+                                                  (unit.get("name") or "").casefold())
+                    for unit in active_attackers(self.player.snapshot(radius=RADIUS))
+                )
+                if (
+                    action in self.stalled_skills
+                    and not (advancing_reward_choice or addressing_attacker)
+                ):
                     feedback = (
                         f"Repeated {action} left observations unchanged. Choose another skill."
                     )
@@ -2550,10 +2650,11 @@ class QuestBaseline:
                     continue
                 state_queries.clear()
                 inspection_blocked = False
-                quest_paging_blocked = False
+                inspection_rounds = 0
+                inspection_started = None
+                self.inspection_answers.clear()
                 constrained_targets = frozenset()
-                if self.state_inspection and self.state_inspection.section != "quest_text":
-                    self.state_inspection = None
+                self.state_inspection = None
                 previous_snapshot = snapshot
                 step_id = f"{snapshot['journal_id'][:8]}-{index}-{action}"
                 current = self.store.load()

@@ -614,3 +614,35 @@ def test_recent_authored_skill_carries_episode_guidance_under_budget(tmp_path, c
     assert original.revision not in prompt.messages[1]["content"]
     assert "long_game_text" not in payload.get("task_observations", {})
     assert prompt.input_tokens <= 1150
+
+
+def test_inspection_dialogue_keeps_prior_answers_and_marks_the_snapshot(tmp_path):
+    async def scenario():
+        player = PlayerAPI(SimpleNamespace(journal=Journal()))
+        state = {
+            "journal_id": "live", "event_sequence": 1, "state_version": 1,
+            "character": {"guid": GUID},
+            "inventory": [{"name": "Cactus Apple", "count": 2}],
+            "nearby": [{"name": "Cactus Apple", "guid": "0x123", "distance": 3}],
+        }
+        player.snapshot = lambda: state
+        history = []
+        first = StateInspection("inventory", "apple")
+        second = StateInspection("nearby", "apple")
+        context = PlannerContext(
+            player, WorkPlanStore(tmp_path / "plan.sqlite"),
+            lambda messages: sum(len(item["content"]) for item in messages) // 4,
+            inspection=lambda: second, inspection_history=lambda: tuple(history),
+        )
+        history.append(await context.answer_inspection(state, first))
+        state["event_sequence"] = 2
+        state["inventory"] = [{"name": "Cactus Apple", "count": 3}]
+        history.append(await context.answer_inspection(state, second))
+        prompt = await context(PlannerWakeup(1, 1, (WakeupCause("test"),)))
+        display = json.loads(prompt.messages[1]["content"])
+        [prior] = display["inspection_dialogue"]
+        assert prior["rows"][0]["count"] == 2
+        assert prior["observed_at_sequence"] == 1
+        assert display["inspection_result"]["rows"][0]["guid"] == "0x123"
+
+    asyncio.run(scenario())

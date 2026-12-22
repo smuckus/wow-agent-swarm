@@ -154,6 +154,14 @@ class StateInspection:
         ]
 
 
+@dataclass(frozen=True, slots=True)
+class InspectionAnswer:
+    query: StateInspection
+    matches: int
+    rows: list[dict]
+    observed_at_sequence: int
+
+
 def _quest_text_record(snapshot: dict, query: StateInspection) -> tuple[int, list[dict]]:
     labels = quest_labels(snapshot)
     exact = [
@@ -296,6 +304,7 @@ class PlannerContext:
         skill_limit: int = 12,
         skill_query: str | None = None,
         inspection: Callable[[], StateInspection | None] | None = None,
+        inspection_history: Callable[[], tuple[InspectionAnswer, ...]] | None = None,
         inspection_sources: Mapping[str, Callable[[dict], Any]] | None = None,
         named_quests: bool = False,
         memory: AgentMemory | None = None,
@@ -315,6 +324,7 @@ class PlannerContext:
         self._skill_limit = skill_limit
         self._skill_query = skill_query
         self._inspection = inspection
+        self._inspection_history = inspection_history
         self._inspection_sources = inspection_sources or {}
         self._named_quests = named_quests
         self._memory = memory
@@ -347,35 +357,13 @@ class PlannerContext:
         )
         extra = self._supplement(snapshot) if self._supplement is not None else {}
         query = self._inspection() if self._inspection is not None else None
-        inspected = []
-        matches = 0
+        history = self._inspection_history() if self._inspection_history else ()
+        answer = next((entry for entry in reversed(history) if entry.query == query), None)
+        if query is not None and answer is None:
+            answer = await self.answer_inspection(snapshot, query)
         recalled = {}
-        memory_query = query is not None and query.section in MEMORY_SECTIONS
         if self._memory is not None:
             recalled = await asyncio.to_thread(self._recall_memory, state, snapshot)
-        if memory_query and self._memory is not None:
-            matches, inspected = await asyncio.to_thread(
-                self._memory.search, MEMORY_SECTIONS[query.section], query.match,
-                offset=query.offset,
-            )
-        elif query is not None and query.section == "quest_text":
-            matches, inspected = _quest_text_record(snapshot, query)
-        elif query is not None:
-            source = self._inspection_sources.get(query.section)
-            if source is not None:
-                inspected = query.rows(source(snapshot))
-            elif query.section == "learned_directions":
-                inspected = query.rows(learned_directions(snapshot))
-            elif self._named_quests and query.section in {"quests", "quest_log"}:
-                labels = quest_labels(snapshot)
-                inspected = query.rows([
-                    _named_quest_fields({**row, "quest": quest}, labels)
-                    for quest, row in snapshot.get(query.section, {}).items()
-                ])
-            elif query.section in INSPECTABLE_SECTIONS:
-                inspected = query.rows(snapshot.get(query.section))
-            matches = len(inspected)
-            inspected = inspected[query.offset : query.offset + 6]
         skill_cards: list[SkillCard] = []
         authored_updates: list[SkillCard] = []
         if self._skills is not None:
@@ -393,8 +381,37 @@ class PlannerContext:
             )
         return await asyncio.to_thread(
             self._assemble, state, snapshot, wakeup, evidence, extra, skill_cards, authored_updates,
-            query, inspected, matches, recalled,
+            query, answer.rows if answer else [], answer.matches if answer else 0, recalled,
+            tuple(entry for entry in history if entry is not answer),
         )
+
+    async def answer_inspection(self, snapshot: dict, query: StateInspection) -> InspectionAnswer:
+        if query.section in MEMORY_SECTIONS and self._memory is not None:
+            matches, rows = await asyncio.to_thread(
+                self._memory.search, MEMORY_SECTIONS[query.section], query.match,
+                offset=query.offset,
+            )
+        elif query.section == "quest_text":
+            matches, rows = _quest_text_record(snapshot, query)
+        else:
+            source = self._inspection_sources.get(query.section)
+            if source is not None:
+                rows = query.rows(source(snapshot))
+            elif query.section == "learned_directions":
+                rows = query.rows(learned_directions(snapshot))
+            elif self._named_quests and query.section in {"quests", "quest_log"}:
+                labels = quest_labels(snapshot)
+                rows = query.rows([
+                    _named_quest_fields({**row, "quest": quest}, labels)
+                    for quest, row in snapshot.get(query.section, {}).items()
+                ])
+            elif query.section in INSPECTABLE_SECTIONS:
+                rows = query.rows(snapshot.get(query.section))
+            else:
+                rows = []
+            matches = len(rows)
+            rows = rows[query.offset:query.offset + 6]
+        return InspectionAnswer(query, matches, rows, snapshot.get("event_sequence", 0))
 
     def _recall_memory(self, state, snapshot):
         self._memory.observe_snapshot(snapshot)
@@ -433,6 +450,7 @@ class PlannerContext:
         inspected: list[dict],
         matches: int,
         recalled: dict,
+        history: tuple[InspectionAnswer, ...] = (),
     ) -> PlannerPrompt:
         step = state.current_step if state is not None else None
         public_inputs = _public_inputs(step.inputs) if step is not None else {}
@@ -648,6 +666,25 @@ class PlannerContext:
                         del result["next_offset"]
             else:
                 del context["inspection_result"]
+
+        if history:
+            transcript = context["inspection_dialogue"] = []
+            for entry in reversed(history):
+                question = entry.query
+                part = {
+                    "section": question.section, "match": question.match, "offset": question.offset,
+                    "observed_at_sequence": entry.observed_at_sequence, "matches": entry.matches,
+                    "rows": [_brief(row, text=160, depth=4) for row in entry.rows[:2]],
+                }
+                transcript.insert(0, part)
+                if not keep():
+                    part["rows"].clear()
+                    if not keep():
+                        transcript.pop(0)
+                        break
+            if not transcript:
+                del context["inspection_dialogue"]
+                keep()
 
         if step is not None:
             for key, value in (

@@ -1810,3 +1810,35 @@ def test_planner_can_select_a_published_authored_revision(tmp_path):
         assert baseline.store.load().status == "done"
 
     asyncio.run(scenario())
+
+
+def test_inspection_accepts_a_batch_and_rejects_an_overlarge_batch():
+    batch = [
+        {"section": "interactables", "match": " APPLE "},
+        {"section": "recent_actions", "match": "apple"},
+    ]
+    assert decision(json.dumps({"action": "inspect_state", "queries": batch})).inspection_batch == (
+        StateInspection("interactables", "apple"), StateInspection("recent_actions", "apple"),
+    )
+    with pytest.raises(ValueError, match="one to three"):
+        decision(json.dumps({"action": "inspect_state", "queries": batch * 2}))
+
+
+def test_combat_context_distinguishes_the_failed_target_from_the_attacker():
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.recent = [{
+        "action": "fight", "status": "needs_replan",
+        "args": {"target": "Mangy Nightsaber", "spell": "Wrath"},
+        "result": "living fight target is not visible",
+    }]
+    snapshot = {
+        "character": {"guid": "self", "in_combat": True},
+        "nearby": [{
+            "type": "creature", "name": "Webwood Lurker", "guid": "0xDEAD", "alive": True,
+            "target": "self", "distance": 2,
+        }],
+    }
+    result = baseline._combat_context(snapshot)
+    assert result["active_attackers"][0]["name"] == "Webwood Lurker"
+    assert result["last_failed_fight"]["target"] == "Mangy Nightsaber"
+    assert result["last_failed_fight"]["target_visible_now"] is False
