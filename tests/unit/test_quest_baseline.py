@@ -16,6 +16,7 @@ from wowswarm.evaluation.quest_baseline import (
     _observations_changed,
     _observed_skill_inputs,
     _planner_response_schema,
+    _quest_road_directions,
     _resolve_quest_label,
     decision,
 )
@@ -290,6 +291,18 @@ def test_ordinary_quest_planner_can_follow_road_directions_with_one_bounded_leg(
         inputs={"heading": "S", "yards": 100, "stop_at_junction": False}, action=follow,
     )))
     assert result == SkillResult("done", "followed the road for 100 yards")
+
+
+def test_quest_road_directions_keep_verbatim_active_quest_clues():
+    sentence = "Take the road west from here and turn right at the bridge."
+    snapshot = {
+        "quest_log": {1: {}},
+        "quests": {
+            1: {"details": f"I need a favor.$B$B{sentence} There is a bear by the inn."},
+            2: {"objective_text": "Follow the trail south."},
+        },
+    }
+    assert _quest_road_directions(snapshot) == [{"quest": 1, "text": sentence}]
 
 
 def test_party_planner_can_approach_visible_players_and_join_a_pending_invitation():

@@ -90,6 +90,14 @@ that supports the chosen action. Include the required inputs from the signatures
 A question mark marks an optional input. For a quest input, copy the quest label
 shown in the observations. Use exact observed names and IDs for other inputs.
 
+For travel, read quest_road_directions. When a nearby road is shown and the quest
+directs you along a road, choose follow_road with the quest's direction. Continue
+in bounded legs until the destination is observed. Set stop_at_junction=false
+when the directions say to continue along the road without a turn. Use goto
+once you have a visible or remembered target or a map pin. Use search for local
+exploration when road guidance does not apply. Current directions take priority
+over a general exploration lesson.
+
 When observations.active_cast or observations.channel shows a spell in progress,
 wait in place if the spell serves the goal. Moving or starting another action can interrupt it.
 Talk opens a dialog. Opening the same dialog again does not make progress.
@@ -111,13 +119,7 @@ Reward request and claim timeouts are reported separately. Quest and creature
 levels and recent deaths are observations you can use in choosing what to pursue.
 Use observed bearings. Coordinates increase north on x and west on y. After an
 unchanged result, choose an action that can produce new evidence.
-Goto moves toward a visible target, remembered target, or learned map pin. A progress
-result means the move is still underway. Travel uses discovered destination names.
-If current directions say to take a road and nearby_road is shown, use follow_road
-with the direction from those directions. Use stop_at_junction=false to continue
-along the road when the directions give no turn, and check observations after each
-leg. Use search to find an unseen target locally when road guidance does not apply.
-Current directions take priority over a general exploration lesson.
+A progress result means the move is still underway. Travel uses discovered destination names.
 
 Finish when the observed reward confirmations satisfy the goal. Skill metadata
 inspection is only for a missing input schema and does not change game state.
@@ -571,6 +573,24 @@ def _known_destinations(snapshot: dict) -> list[str]:
             if endpoint.get("name") and endpoint.get("position")
         )
     )
+
+
+def _quest_road_directions(snapshot: dict) -> list[dict]:
+    """Keep short excerpts of player-visible road instructions near the travel skills."""
+    clues = []
+    quests = snapshot.get("quests", {})
+    for quest in snapshot["quest_log"]:
+        observed = quests.get(quest, {})
+        text = " ".join(observed.get(field) or "" for field in ("objective_text", "details"))
+        sentences = re.split(r"\$[bB]|(?<=[.!?])\s+|\n", text)
+        for sentence in sentences:
+            if re.search(r"\b(?:road|path|trail|highway)\b", sentence, re.IGNORECASE) and re.search(
+                r"\b(?:follow|take|travel|walk|head|go|along|turn|stay)\b", sentence, re.IGNORECASE,
+            ):
+                entry = {"quest": quest, "text": sentence.strip()[:320]}
+                if entry not in clues:
+                    clues.append(entry)
+    return clues[:4]
 
 
 def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tuple[str, list]]:
@@ -1588,6 +1608,7 @@ class QuestBaseline:
         recent_turn_ins = [row for row in self.recent[-12:] if row["action"] == "turn_in"][-3:]
         recent_deaths = self.tracker.recent_deaths()[-6:]
         road_headings = QuestSkills._road_headings(snapshot)
+        road_directions = _quest_road_directions(snapshot)
         return {
             **({"reward_confirmations": reward_confirmations} if reward_confirmations else {}),
             **({"recent_deaths": recent_deaths} if recent_deaths else {}),
@@ -1595,6 +1616,7 @@ class QuestBaseline:
             **({"quest_progress": quest_progress[:10]} if quest_progress else {}),
             **({"recent_turn_ins": recent_turn_ins} if recent_turn_ins else {}),
             **({"active_attackers": attackers} if attackers else {}),
+            **({"quest_road_directions": road_directions} if road_directions else {}),
             **({"nearby_road": {
                 "distance_yards": snapshot["roads"]["distance"], "local_headings": road_headings,
             }} if road_headings and not snapshot.get("transport") else {}),
@@ -1989,7 +2011,7 @@ class QuestBaseline:
                                 feedback += " Use travel to approach that learned destination."
                             elif observed_inputs["follow_road"][1]:
                                 feedback += (
-                                    " Use follow_road for road directions, or search locally."
+                                    " If quest_road_directions names a road, use follow_road."
                                 )
                             else:
                                 feedback += " Use search for that target along the known bearing."
