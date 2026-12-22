@@ -129,7 +129,7 @@ def test_repeated_quest_transfer(
         "pairs": [],
     }
 
-    def prepare(name):
+    def prepare(name, position=start):
         [character] = eventually(
             "characters", "SELECT guid FROM characters WHERE name=%s", name
         )
@@ -137,7 +137,7 @@ def test_repeated_quest_transfer(
             cursor.execute(
                 "UPDATE characters SET position_x=%s,position_y=%s,position_z=%s,"
                 "orientation=0 WHERE guid=%s AND online=0",
-                (*start, character["guid"]),
+                (*position, character["guid"]),
             )
             assert cursor.rowcount == 1
 
@@ -152,41 +152,51 @@ def test_repeated_quest_transfer(
             assert math.dist((position.x, position.y, position.z), start) < 0.5
             return client
 
-        async def deliver_to_recipient(client):
+        async def accept_from_giver(client):
             player = PlayerAPI(client)
             npc = await approach_visible_npc(player, giver)
             assert (await player.talk_to(npc))["result"] == "opened"
             assert (await player.accept_quest(npc, quest[0]))["result"] == "accepted"
-            walk = await player.move_to(*destination)
-            assert walk["result"] == "arrived", walk
-            return await approach_visible_npc(player, recipient)
 
         async def at_scored_start():
             client = await at_start()
             if not turn_in_only:
                 return client, None
-            npc = await deliver_to_recipient(client)
+            await accept_from_giver(client)
             account, name = client.account, client.character.name
             await client.close()
             await asyncio.to_thread(
                 eventually, "characters", "SELECT online FROM characters WHERE name=%s", name,
                 check=lambda rows: bool(rows) and rows[0]["online"] == 0,
             )
-            client = await new_client(name, account=account, reconnect=True)
-            assert await client.wait_until(lambda: npc in client.objects.objects)
+            client = await new_client(
+                name, account=account, reconnect=True,
+                before_login=lambda chosen: prepare(chosen, destination),
+            )
             player = PlayerAPI(client)
+
+            def nearby_recipient():
+                return next((
+                    unit for unit in player.snapshot()["nearby"]
+                    if unit.get("name") == recipient and unit["distance"] <= 4
+                ), None)
+
+            assert await client.wait_until(nearby_recipient)
+            target = nearby_recipient()
+            npc = int(target["guid"], 16)
             status = await client.quest_status(npc)
             # Delivery quests can offer the reward with the quest-log completion bit unset.
             assert status["marker"] == "yellow_question_mark", status
-            snapshot = player.snapshot()
-            target = next(unit for unit in snapshot["nearby"] if int(unit["guid"], 16) == npc)
-            assert target["name"] == recipient and target["distance"] <= 4, target
-            assert snapshot["dialog"] is None
+            target = nearby_recipient()
+            assert target and player.snapshot()["dialog"] is None
             return client, {"name": recipient, "distance": target["distance"], **status}
 
         client = await at_start()
-        npc = await deliver_to_recipient(client)
+        await accept_from_giver(client)
         player = PlayerAPI(client)
+        walk = await player.move_to(*destination)
+        assert walk["result"] == "arrived", walk
+        npc = await approach_visible_npc(player, recipient)
         assert (await player.complete_quest(npc, quest[0]))["kind"] == "offer_reward"
         assert (await player.choose_reward(npc, quest[0]))["result"] == "rewarded"
         report["scripted_preflight"] = await saved_result(
