@@ -120,6 +120,7 @@ async def scored_arm(
     await client.close()
     return {
         "status": status,
+        "audit": str(baseline.audit_path),
         "server": after,
         "reward": receipt,
         "elapsed_seconds": round(elapsed, 3),

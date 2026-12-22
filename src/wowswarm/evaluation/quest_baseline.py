@@ -2081,9 +2081,10 @@ class QuestBaseline:
                     )
                 if _observations_changed(previous_snapshot, snapshot, action):
                     self.stalled_skills = frozenset()
-                if _observations_changed(
+                gameplay_changed = _observations_changed(
                     previous_snapshot, snapshot, action, include_navigation=False
-                ):
+                )
+                if gameplay_changed:
                     repeated.clear()
                 else:
                     repeated.append(recent)
@@ -2109,7 +2110,7 @@ class QuestBaseline:
                             "Choose another skill using the current observations."
                         )
                 self.recent.append(recent)
-                self._audit("step", **recent)
+                self._audit("step", **recent, gameplay_changed=gameplay_changed)
             raise RuntimeError("planner decision budget exhausted")
 
 
