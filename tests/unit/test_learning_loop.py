@@ -11,7 +11,7 @@ from wowswarm.client.journal import Journal
 from wowswarm.inference import ModelReply
 from wowswarm.runtime import ReactionScheduler, Skill, SkillLibrary, SkillRef, SkillResult
 from wowswarm.runtime.episodes import LearningEpisodes
-from wowswarm.runtime.learning import LearningLoop
+from wowswarm.runtime.learning import LearningLoop, _validate_candidate
 from wowswarm.runtime.library import WORKSPACE_TRIAL_DECISIONS, WORKSPACE_TRIAL_SECONDS
 from wowswarm.runtime.skill_workspace import SkillWorkspace
 
@@ -215,6 +215,37 @@ def test_expired_workspace_releases_next_candidate_and_retains_unattempted_draft
     assert library.authored_definition(ref) == definition
     assert library.catalog()[0].trial_status == "expired_untested"
     assert library.publish_workspace({newer: definition}, newer, episode="newer.json") == newer
+
+
+def test_combat_dry_run_rejects_a_cast_from_the_recorded_unready_state(tmp_path):
+    async def scenario():
+        async def cast(_context):
+            raise AssertionError("The sandbox issued a live cast")
+
+        library = SkillLibrary(
+            tmp_path / "skills.sqlite", {"cast": lambda _: Skill("cast", cast)},
+        )
+        library.save(SkillRef("cast", "1"), "cast", input_schema={
+            "spell": {"type": "string", "required": True},
+        })
+        program = {
+            "name": "combat_rotation", "description": "Attempt a cast.", "input_schema": {},
+            "body": [{"call": {"skill": "cast", "revision": "1", "inputs": {"spell": "42"}}}],
+        }
+        ref = SkillRef(program["name"], "authored-" + "a" * 40)
+        spell = {"id": 42, "name": "Test Strike", "ready": False}
+        episode = {"kind": "combat_trial", "observations_before_action": {"spellbook": [spell]}}
+        with pytest.raises(ValueError, match="opening snapshot has '42' unready"):
+            await _validate_candidate(
+                library, {ref: program}, ref, episode, edited_skills={ref.name},
+            )
+        spell["ready"] = True
+        outcome = await _validate_candidate(
+            library, {ref: program}, ref, episode, edited_skills={ref.name},
+        )
+        assert outcome["result"] == "done"
+
+    asyncio.run(scenario())
 
 
 def test_reject_pending_workspace_retains_exact_source_and_allows_revision(tmp_path):

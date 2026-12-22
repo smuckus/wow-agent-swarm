@@ -11,6 +11,7 @@ from pathlib import Path
 
 from wowswarm.client.events import ObservationEvent
 from wowswarm.inference import InferenceError, ModelBackend
+from wowswarm.reference.matching import numeric_reference
 
 from .authoring import author_workspace, bind_authored, child_calls
 from .library import SkillLibrary, validate_skill_inputs
@@ -261,6 +262,25 @@ async def _validate_candidate(
         raise ValueError("the episode did not exercise every edited skill")
     if not context.calls:
         raise ValueError("candidate did not exercise a child skill in the recorded episode")
+    if episode.get("kind") == "combat_trial":
+        book = before.get("spellbook", ())
+        for call in context.calls:
+            if call["skill"] != "cast":
+                continue
+            selector = call["inputs"].get("spell")
+            number = numeric_reference(selector)
+            matching = [
+                row for row in book if (
+                    row["id"] == number if number is not None
+                    else row["name"].casefold() == str(selector).strip().casefold()
+                )
+            ]
+            if matching and not any(spell.get("ready") for spell in matching):
+                raise ValueError(
+                    f"The recorded opening snapshot has {selector!r} unready, but the "
+                    "skill invokes cast in that state. Guard the cast itself behind a "
+                    "readiness condition that is tested on live observations."
+                )
     return {"result": result.status, "calls": context.calls}
 
 
