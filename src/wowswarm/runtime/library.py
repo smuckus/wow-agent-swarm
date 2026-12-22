@@ -8,7 +8,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable, Iterable, Mapping
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
@@ -57,6 +57,7 @@ class SkillRevision:
     description: str = ""
     input_schema: dict[str, Any] | None = None
     tags: tuple[str, ...] = ()
+    guidance: dict[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +87,8 @@ class SkillCard:
     expected_effects: tuple[str, ...]
     tags: tuple[str, ...]
     metrics: SkillMetrics
+    guidance: dict[str, str] | None = None
+    trial_status: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         result = {
@@ -100,6 +103,10 @@ class SkillCard:
             result["defaults"] = self.defaults
         if self.tags:
             result["tags"] = list(self.tags)
+        if self.guidance:
+            result["guidance"] = self.guidance
+        if self.trial_status:
+            result["trial_status"] = self.trial_status
         return result
 
 
@@ -210,6 +217,50 @@ class SkillLibrary:
                 )
             """)
             db.execute("""
+                CREATE TABLE IF NOT EXISTS skill_trial (
+                    name TEXT NOT NULL,
+                    revision TEXT NOT NULL,
+                    episode TEXT NOT NULL UNIQUE,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (status IN ('pending', 'accepted', 'rejected')),
+                    PRIMARY KEY (name, revision),
+                    FOREIGN KEY (name, revision) REFERENCES skill_revision (name, revision)
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS skill_trial_attempt (
+                    attempt_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    revision TEXT NOT NULL,
+                    died INTEGER NOT NULL,
+                    evidence TEXT,
+                    FOREIGN KEY (name, revision) REFERENCES skill_trial (name, revision)
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS skill_trial_dependency (
+                    child_name TEXT NOT NULL,
+                    child_revision TEXT NOT NULL,
+                    parent_name TEXT NOT NULL,
+                    parent_revision TEXT NOT NULL,
+                    PRIMARY KEY (child_name, child_revision),
+                    FOREIGN KEY (child_name, child_revision)
+                        REFERENCES skill_revision(name, revision),
+                    FOREIGN KEY (parent_name, parent_revision)
+                        REFERENCES skill_trial(name, revision)
+                )
+            """)
+            db.execute("""
+                CREATE VIEW IF NOT EXISTS visible_skill_revision AS
+                SELECT r.rowid AS id, r.* FROM skill_revision r
+                LEFT JOIN skill_trial t USING (name, revision)
+                LEFT JOIN skill_trial_dependency d
+                    ON (child_name, child_revision) = (r.name, r.revision)
+                LEFT JOIN skill_trial b ON (b.name, b.revision) = (d.parent_name, d.parent_revision)
+                WHERE t.status IS NOT 'rejected'
+                    AND (d.child_name IS NULL OR b.status = 'accepted')
+            """)
+            db.execute("""
                 CREATE TABLE IF NOT EXISTS skill_replay (
                     attempt_id TEXT PRIMARY KEY,
                     source_digest TEXT NOT NULL,
@@ -229,6 +280,8 @@ class SkillLibrary:
         input_schema: Mapping[str, Any] | None = None,
         tags: Iterable[str] = (),
         _program: str | None = None,
+        _trial_episode: str | None = None,
+        _connection: sqlite3.Connection | None = None,
     ) -> None:
         """Publish an immutable revision with planner-facing metadata."""
         if not ref.name or not ref.revision:
@@ -276,8 +329,12 @@ class SkillLibrary:
         )
         binding = self._implementations.get(implementation)
         source = binding.text if isinstance(binding, SkillSource) else _program
-        with closing(sqlite3.connect(self._path)) as db, db:
-            db.execute("BEGIN IMMEDIATE")
+        connection = closing(sqlite3.connect(self._path)) if _connection is None else (
+            nullcontext(_connection)
+        )
+        with connection as db, (db if _connection is None else nullcontext()):
+            if _connection is None:
+                db.execute("BEGIN IMMEDIATE")
             if _program is not None and (
                 ref.name in self._implementations or db.execute(
                     "SELECT 1 FROM skill_revision WHERE name = ? AND implementation != ?",
@@ -296,45 +353,189 @@ class SkillLibrary:
                 db.execute(
                     "INSERT INTO skill_source VALUES (?, ?, ?)", (ref.name, ref.revision, source)
                 )
+            if inserted and _trial_episode is not None:
+                db.execute(
+                    "INSERT INTO skill_trial (name, revision, episode) VALUES (?, ?, ?)",
+                    (ref.name, ref.revision, _trial_episode),
+                )
             if self._lookup(db, ref) != definition or self._source(db, ref) != source:
                 raise ValueError(f"skill revision is already saved: {ref.name}@{ref.revision}")
 
-    def publish_authored(self, definition: dict) -> SkillRef:
-        """Validate a data-only skill and pin every child to an immutable revision."""
+    def built_in_names(self) -> frozenset[str]:
+        """Names a model-authored workspace cannot shadow."""
+        with closing(sqlite3.connect(self._path)) as db:
+            saved = db.execute(
+                "SELECT DISTINCT name FROM skill_revision WHERE implementation != ?",
+                (IMPLEMENTATION,),
+            )
+            return frozenset(self._implementations) | frozenset(name for (name,) in saved)
+
+    def prepare_authored(
+        self, definition: dict, *, workspace: dict[SkillRef, dict] | None = None,
+    ) -> dict:
+        """Validate a program and pin its child revisions without publishing it."""
         program = validate_definition(definition)
         for child in child_calls(program["body"]):
             requested = child.get("revision", "latest")
-            ref = (
-                self.latest(child["skill"]).ref if requested == "latest"
-                else SkillRef(child["skill"], requested)
-            )
-            target = self.describe(ref)
-            if target.input_schema is not None:
+            ref = SkillRef(child["skill"], requested)
+            if workspace and ref in workspace:
+                schema, defaults = workspace[ref]["input_schema"], {}
+            else:
+                ref = (
+                    self.latest(child["skill"]).ref if requested == "latest"
+                    else SkillRef(child["skill"], requested)
+                )
+                target = self.describe(ref)
+                schema, defaults = target.input_schema, target.defaults
+            if schema is not None:
                 provided = set(child["inputs"])
                 required = {
-                    key for key, spec in target.input_schema.items() if spec.get("required")
+                    key for key, spec in schema.items() if spec.get("required")
                 }
                 if (
-                    provided - target.input_schema.keys()
-                    or required - provided - target.defaults.keys()
+                    provided - schema.keys()
+                    or required - provided - defaults.keys()
                 ):
                     raise ValueError(f"authored call has invalid arguments for {ref.name}")
             child["revision"] = ref.revision
+        return program
+
+    def publish_authored(self, definition: dict, *, trial_episode: str | None = None) -> SkillRef:
+        """Publish a validated program as an ordinary revision or a monitored trial."""
+        return self._save_program(self.prepare_authored(definition), trial_episode)
+
+    @staticmethod
+    def program_ref(program: dict) -> SkillRef:
         source = json.dumps(program, sort_keys=True, allow_nan=False)
-        ref = SkillRef(program["name"], "authored-" + sha256(source.encode()).hexdigest()[:16])
+        return SkillRef(program["name"], "authored-" + sha256(source.encode()).hexdigest()[:16])
+
+    def _save_program(
+        self, program: dict, episode: str | None, *, db=None, revision: str | None = None,
+    ) -> SkillRef:
+        source = json.dumps(program, sort_keys=True, allow_nan=False)
+        ref = SkillRef(program["name"], revision) if revision else self.program_ref(program)
         self.save(
             ref, IMPLEMENTATION, description=program["description"],
             input_schema=program["input_schema"], tags=("authored",), _program=source,
+            _trial_episode=episode, _connection=db,
         )
         return ref
 
-    def authored_cards(self) -> list[SkillCard]:
-        """Return the latest published revision of each agent-authored skill."""
+    def publish_workspace(
+        self, programs: dict[SkillRef, dict], entry: SkillRef, *, episode: str,
+    ) -> SkillRef:
+        """Save every skill in one Git commit, with one entry point for its live trial."""
+        if entry not in programs or any(ref.revision != entry.revision for ref in programs):
+            raise ValueError("a workspace trial requires one commit and an entry skill")
+        with closing(sqlite3.connect(self._path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute(
+                "SELECT 1 FROM skill_trial WHERE status = 'pending' AND length(revision) = 49",
+            ).fetchone():
+                raise ValueError("the previous workspace trial is still pending")
+            self._save_program(programs[entry], episode, db=db, revision=entry.revision)
+            for ref, program in programs.items():
+                if ref == entry:
+                    continue
+                self._save_program(program, None, db=db, revision=ref.revision)
+                db.execute(
+                    "INSERT INTO skill_trial_dependency VALUES (?, ?, ?, ?)",
+                    (ref.name, ref.revision, entry.name, entry.revision),
+                )
+        return entry
+
+    def workspace_trial_pending(self) -> bool:
+        with closing(sqlite3.connect(self._path)) as db:
+            return db.execute(
+                "SELECT 1 FROM skill_trial WHERE status = 'pending' AND length(revision) = 49",
+            ).fetchone() is not None
+
+    def accepted_workspace(self) -> str | None:
+        with closing(sqlite3.connect(self._path)) as db:
+            row = db.execute(
+                "SELECT revision FROM skill_trial WHERE status = 'accepted' "
+                "AND length(revision) = 49 ORDER BY rowid DESC LIMIT 1",
+            ).fetchone()
+        return row[0].removeprefix("authored-") if row else None
+
+    def selection_blocked(self, ref: SkillRef) -> bool:
+        with closing(sqlite3.connect(self._path)) as db:
+            return db.execute(
+                "SELECT 1 FROM visible_skill_revision WHERE name = ? AND revision = ?",
+                (ref.name, ref.revision),
+            ).fetchone() is None
+
+    def authored_definition(self, ref: SkillRef) -> dict | None:
+        """Read the immutable program and pinned dependencies of an authored revision."""
+        with closing(sqlite3.connect(self._path)) as db:
+            if self._lookup(db, ref)[0] != IMPLEMENTATION:
+                return None
+            source = self._source(db, ref)
+        return json.loads(source) if source else None
+
+    def trial_status(self, ref: SkillRef) -> str | None:
+        with closing(sqlite3.connect(self._path)) as db:
+            row = db.execute(
+                "SELECT status FROM skill_trial WHERE name = ? AND revision = ? UNION ALL "
+                "SELECT status FROM skill_trial_dependency d JOIN skill_trial t "
+                "ON (t.name, t.revision) = (d.parent_name, d.parent_revision) "
+                "WHERE d.child_name = ? AND d.child_revision = ?",
+                (ref.name, ref.revision, ref.name, ref.revision),
+            ).fetchone()
+        return row[0] if row else None
+
+    def trial_for_episode(self, episode: str) -> SkillRef | None:
+        with closing(sqlite3.connect(self._path)) as db:
+            row = db.execute(
+                "SELECT name, revision FROM skill_trial WHERE episode = ?", (episode,)
+            ).fetchone()
+        return SkillRef(*row) if row else None
+
+    def assess_trial(
+        self, ref: SkillRef, attempt_id: str, *, died: bool, proof: dict | None,
+    ) -> str | None:
+        """Assess a live attempt once using independently observed evidence."""
+        with closing(sqlite3.connect(self._path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT status FROM skill_trial WHERE name = ? AND revision = ?",
+                (ref.name, ref.revision),
+            ).fetchone()
+            if row is None or row[0] != "pending":
+                return row[0] if row else None
+            inserted = db.execute(
+                "INSERT OR IGNORE INTO skill_trial_attempt VALUES (?, ?, ?, ?, ?)",
+                (
+                    attempt_id, ref.name, ref.revision, int(died),
+                    json.dumps(proof) if proof else None,
+                ),
+            ).rowcount
+            if not inserted:
+                return "pending"
+            count = db.execute(
+                "SELECT count(*) FROM skill_trial_attempt WHERE name = ? AND revision = ?",
+                (ref.name, ref.revision),
+            ).fetchone()[0]
+            status = "rejected" if died else "accepted" if proof else (
+                "rejected" if count >= 3 else "pending"
+            )
+            db.execute(
+                "UPDATE skill_trial SET status = ? WHERE name = ? AND revision = ?",
+                (status, ref.name, ref.revision),
+            )
+        return status
+
+    def authored_cards(self, *, recent: int | None = None) -> list[SkillCard]:
+        """Return the latest authored revisions, optionally limited to recent publications."""
+        if recent is not None and (type(recent) is not int or recent < 1):
+            raise ValueError("recent must be a positive integer")
+        order = "ORDER BY r.id DESC" if recent is not None else "ORDER BY name"
         with closing(sqlite3.connect(self._path)) as db:
             revisions = db.execute(
-                "SELECT name, revision FROM skill_revision r WHERE implementation = ? AND "
-                "rowid = (SELECT MAX(rowid) FROM skill_revision WHERE name = r.name) ORDER BY name",
-                (IMPLEMENTATION,),
+                "SELECT r.name, r.revision FROM visible_skill_revision r WHERE implementation = ? "
+                "AND r.id = (SELECT MAX(s.id) FROM visible_skill_revision s WHERE s.name = r.name) "
+                f"{order} LIMIT ?",
+                (IMPLEMENTATION, recent if recent is not None else -1),
             ).fetchall()
         return [self.card(SkillRef(*revision)) for revision in revisions]
 
@@ -342,6 +543,7 @@ class SkillLibrary:
         """Read revision metadata even when the implementation is unavailable."""
         with closing(sqlite3.connect(self._path)) as db:
             implementation, defaults, effects, description, schema, tags = self._lookup(db, ref)
+            source = self._source(db, ref) if implementation == IMPLEMENTATION else None
         return SkillRevision(
             ref,
             implementation,
@@ -350,6 +552,7 @@ class SkillLibrary:
             description,
             json.loads(schema) if schema is not None else None,
             tuple(json.loads(tags)),
+            json.loads(source).get("guidance") if source else None,
         )
 
     def card(self, ref: SkillRef) -> SkillCard:
@@ -363,6 +566,8 @@ class SkillLibrary:
             revision.expected_effects,
             revision.tags,
             self.metrics(ref),
+            revision.guidance,
+            self.trial_status(ref) if revision.implementation == IMPLEMENTATION else None,
         )
 
     def latest(self, name: str) -> SkillCard:
@@ -371,12 +576,17 @@ class SkillLibrary:
             raise ValueError("skill name is required")
         with closing(sqlite3.connect(self._path)) as db:
             row = db.execute(
-                "SELECT revision FROM skill_revision WHERE name = ? ORDER BY rowid DESC LIMIT 1",
+                "SELECT revision FROM visible_skill_revision WHERE name = ? "
+                "ORDER BY id DESC LIMIT 1",
                 (name,),
             ).fetchone()
         if row is None:
             raise KeyError(f"unknown skill: {name}")
         return self.card(SkillRef(name, row[0]))
+
+    def catalog(self) -> list[SkillCard]:
+        """Read the latest revision of every skill for the dashboard catalog."""
+        return self._cards(include_rejected=True)
 
     def list_skills(self, *, limit: int = 50) -> list[SkillCard]:
         """List the newest revision of each saved skill."""
@@ -475,17 +685,44 @@ class SkillLibrary:
                 _validate_input_value(ref.name, name, spec, merged[name])
         return data
 
-    def _cards(self, *, limit: int | None = None) -> list[SkillCard]:
+    def _cards(
+        self, *, limit: int | None = None, include_rejected: bool = False,
+    ) -> list[SkillCard]:
         with closing(sqlite3.connect(self._path)) as db:
             rows = db.execute(
-                "SELECT r.name, r.revision FROM skill_revision r "
-                "JOIN (SELECT name, MAX(rowid) AS newest FROM skill_revision GROUP BY name) latest "
-                "ON r.rowid = latest.newest "
-                "ORDER BY r.name COLLATE NOCASE"
-            ).fetchall()
-        if limit is not None:
-            rows = rows[:limit]
-        return [self.card(SkillRef(name, revision)) for name, revision in rows]
+                f"""
+                WITH latest AS (
+                    SELECT MAX(id) AS newest
+                    FROM {("(SELECT rowid AS id, * FROM skill_revision)"
+                            if include_rejected else "visible_skill_revision")}
+                    GROUP BY name
+                )
+                SELECT r.name, r.revision, r.description, r.input_schema, r.defaults,
+                       r.expected_effects, r.tags, s.source, coalesce(t.status, b.status),
+                       sum(o.outcome = 'success'), sum(o.outcome = 'failure'),
+                       sum(o.outcome = 'interrupted'), sum(o.outcome = 'progress')
+                FROM latest JOIN skill_revision r ON r.rowid = latest.newest
+                LEFT JOIN skill_source s ON s.name = r.name AND s.revision = r.revision
+                    AND r.implementation = ?
+                LEFT JOIN skill_trial t ON t.name = r.name AND t.revision = r.revision
+                LEFT JOIN skill_trial_dependency d
+                    ON (child_name, child_revision) = (r.name, r.revision)
+                LEFT JOIN skill_trial b ON (b.name, b.revision) = (d.parent_name, d.parent_revision)
+                LEFT JOIN skill_outcome o ON o.name = r.name AND o.revision = r.revision
+                GROUP BY r.rowid ORDER BY r.name COLLATE NOCASE LIMIT ?
+                """,
+                (IMPLEMENTATION, -1 if limit is None else limit),
+            )
+            return [
+                SkillCard(
+                    SkillRef(name, revision), description, json.loads(schema) if schema else {},
+                    json.loads(defaults), tuple(json.loads(effects)), tuple(json.loads(tags)),
+                    SkillMetrics(*(count or 0 for count in counts)),
+                    json.loads(source).get("guidance") if source else None, status,
+                )
+                for name, revision, description, schema, defaults, effects, tags, source, status,
+                *counts in rows
+            ]
 
     def resolve(self, ref: SkillRef, inputs: Mapping[str, Any]) -> tuple[Skill, dict[str, Any]]:
         revision = self.describe(ref)

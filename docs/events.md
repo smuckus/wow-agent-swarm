@@ -360,3 +360,39 @@ before the authored continuation runs.
 
 Programs read data and compose existing skills. The scheduler retains action
 ownership, stream-gap handling, timeouts, and nesting limits.
+
+The quest runner enables automatic learning with `--learning-model MODEL` or
+`WOWSWARM_LEARNING_MODEL`. Use `--learning-url` to send reflection and authoring
+to a separate inference endpoint. Episodes and their reflection results are
+saved under the runner's state directory. The worker runs alongside gameplay
+and can save a reflection even when it finds no executable change.
+
+The author can propose up to four related skill-file edits per episode. The
+worker writes the candidate snapshot to the local bare Git repository
+`skill-workspace.git`. All authored calls within a release resolve against the
+same commit SHA. Only the trial entry skill is initially selectable. A child
+edit can be tested through its existing parent without editing the parent file.
+The worker simulates child calls against recorded player state before offering
+the candidate. The runtime accepts the commit on independently observed
+progress and rejects it on death or three attempts without evidence of
+progress. The previous release remains available for future calls and replay.
+
+### Structured agent memory
+
+The quest runner stores private observations in `memory.sqlite` under the
+character's state directory. Entity sightings, quest details, vendor stock,
+and trainer offers retain their source, observation time, and confidence.
+Travel connections continue to live in the discovered travel graph. Read
+historic stock and sightings as evidence about the past, and check fresh
+observations before relying on a changing fact.
+
+The planner receives a short selection of records related to the goal and
+current step. Use `inspect_state` with `world_memory`, `episode_memory`,
+or `social_memory` for a paged search. Episode records link to the saved
+episode and any later reflection. Reflection also sees summaries of relevant
+earlier episodes.
+
+Social memory stores player sightings, /say, observed mail and party history.
+Use `remember_social` with the key from a conversation or mail result to
+save a note or commitment tied to the exact original words. The runtime does
+not infer who heard /say or treat a remembered statement as current state.

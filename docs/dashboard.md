@@ -66,9 +66,11 @@ approximate city control points. In both modes, there are no external map
 requests, Node/npm packages, frontend build steps, or browser rendering inside
 the container. JavaScript runs in the viewer's browser.
 
-Select a character to open a tabbed inspector. The default **Agent** page gives
-the runtime's recent player-visible journal and LLM feed the full inspector
-width. **Show map** restores the split view. The feed lists recent calls and
+Select a character to open the full-width inspector. Every tab shares the
+minimap in the top-right corner. Open it for the larger **Location** map.
+The **Agent** page shows an animated lifecycle diagram, the current step,
+the latest planner rationale, and expandable activity and learning history.
+The LLM feed lists recent calls and
 shows the selected call's action, arguments, reason and goal. Choose an older
 call or use **Pause feed** to hold the view while the agent continues running.
 **Resume live** follows the newest call again. Expand **Prompt** or

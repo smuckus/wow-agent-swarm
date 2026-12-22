@@ -324,6 +324,58 @@ def run_browser(base, bridge_requests):
         with urllib.request.urlopen(request, timeout=2) as response:
             assert response.status == 204
 
+    def send_skills():
+        cards = [{
+            "name": f"search_{index:03}", "revision": "1", "description": "Search a sector.",
+            "tags": ["movement"], "inputs": ["heading"],
+            "metrics": {"successes": 2, "failures": 1, "interruptions": 0, "progress": 0},
+        } for index in range(85)]
+        cards.append({
+            **cards[-1], "name": "safe_search", "revision": "authored-trial", "tags": ["authored"],
+            "guidance": {
+                "episode_observation": "Combat interrupted the search.",
+                "when_to_use": "An unsafe approach is visible.",
+                "how_to_use": "Supply the intended heading.",
+            },
+        })
+        request = urllib.request.Request(
+            base + "/api/skill-catalog",
+            data=json.dumps({"guid": "99", "total": len(cards), "cards": cards}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=2) as response:
+            assert response.status == 204
+
+    def send_lifecycle():
+        payload = {
+            "guid": "99",
+            "lifecycle": {
+                "plan": {"goal": "Deliver the necklace", "skill": "follow_road", "version": 12,
+                         "status": "progress", "outcome_unknown": True, "attempts": 1,
+                         "arguments": "heading=S · yards=45"},
+                "decision": {"action": "follow_road", "reason": "The guide pointed south.",
+                             "arguments": "heading=S · avoid_combat=true"},
+                "active_skills": [{"id": 1, "skill": "follow_road", "revision": "43"},
+                                  {"id": 2, "parent": 1, "skill": "scout", "revision": "43",
+                                   "arguments": "yards=15"}],
+                "timeline": [{"time": 103, "kind": "reaction_outcome", "phase": "act",
+                              "title": "retreat", "detail": "Out of combat"}],
+                "episodes": [{
+                    "id": "episode-test", "time": 102, "kind": "death", "status": "accepted",
+                    "observation": "A hostile blocked the road.",
+                    "strategy": "Scout a route around the pack.",
+                    "skill": "safe_search", "revision": "authored-example", "evidence": [41, 45],
+                }],
+                "memory": {"world": 14, "episode": 2, "social": 3},
+            },
+        }
+        request = urllib.request.Request(
+            base + "/api/agent-lifecycle", data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=2) as response:
+            assert response.status == 204
+
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         page = browser.new_page(viewport={"width": 1440, "height": 1000})
@@ -365,6 +417,8 @@ def run_browser(base, bridge_requests):
             for index in range(1, 101):
                 send(index)
             send(101, map_id=33)
+            send_skills()
+            send_lifecycle()
             expect(page.locator(".pin.stack")).to_have_text("100")
             expect(page.locator("#inspector")).to_be_hidden()
             assert not details
@@ -387,16 +441,61 @@ def run_browser(base, bridge_requests):
             expect(page.locator("#agent-journal .agent-event")).to_have_count(2)
             expect(page.locator("#agent-journal")).to_contain_text("quest accepted")
             expect(page.locator("#agent-journal-count")).to_have_text("2")
+            lifecycle = page.locator("#agent-lifecycle")
+            expect(lifecycle).to_contain_text("Deliver the necklace")
+            expect(lifecycle).to_contain_text("follow_road → scout")
+            expect(lifecycle).to_contain_text("The guide pointed south.")
+            expect(lifecycle.locator(".agent-loop-arguments")).to_have_text([
+                "heading=S · yards=45", "scout · yards=15", "heading=S · avoid_combat=true",
+            ])
+            lifecycle.get_by_text("Recent activity", exact=True).click()
+            expect(lifecycle.get_by_text("Out of combat", exact=False)).to_be_visible()
+            lifecycle.locator("#agent-lifecycle-learning-label").click()
+            expect(lifecycle).to_contain_text("14 world facts")
+            lifecycle.locator(".agent-episode summary").click()
+            strategy = lifecycle.get_by_text("Scout a route around the pack.", exact=False)
+            expect(strategy).to_be_visible()
             learning = page.locator("#agent-learning")
             expect(learning).to_contain_text("Experienced · Lost Necklace")
             expect(learning).to_contain_text("Read the objective before choosing a destination.")
             learning.get_by_text("Evidence from A Threat Within").click()
             expect(learning.get_by_text("Step 2 · turn_in · rewarded")).to_be_visible()
+            skills = page.locator("#agent-skills")
+            expect(skills.locator("summary").first).to_contain_text("Skill library")
+            expect(page.locator("#agent-skills-count")).to_have_text("86")
+            expect(page.locator("#agent-skills-search")).to_be_hidden()
+            assert not any("/skills?" in url for url in details)
+            skills.locator("summary").first.click()
+            expect(page.locator("#agent-skills-list .agent-skill")).to_have_count(12)
+            page.locator("#agent-skills-next").click()
+            expect(page.locator("#agent-skills-status")).to_have_text("13–24 of 86")
+            page.locator("#agent-skills-search").fill("search_084")
+            expect(page.locator("#agent-skills-status")).to_have_text("1–1 of 1")
+            expect(page.locator("#agent-skills-list")).to_contain_text("search_084")
+            page.locator("#agent-skills-search").fill("")
+            page.locator("#agent-skills-kind").select_option("authored")
+            expect(page.locator("#agent-skills-status")).to_have_text("1–1 of 1")
+            skills.get_by_text("safe_search").click()
+            evidence = skills.get_by_text("Combat interrupted the search.", exact=False)
+            expect(evidence).to_be_visible()
+            skills.locator("summary").first.click()
+            expect(page.locator("#agent-skills-search")).to_be_hidden()
             expect(page.locator("#viewport")).to_be_hidden()
-            page.get_by_role("button", name="Show map").click()
-            expect(page.locator("#viewport")).to_be_visible()
-            page.get_by_role("button", name="Hide map").click()
+            expect(page.locator("#minimap-canvas")).to_be_visible()
+            expect(page.locator("#minimap-caption")).to_contain_text("Test Zone")
+            expect(page.locator("#agent-phase-list [data-phase=Act]")).to_have_class("active")
+            assert page.locator("#agent-loop-pointer").evaluate(
+                "(element) => getComputedStyle(element).transitionDuration.split(',')[0] !== '0s'"
+            )
+            page.emulate_media(reduced_motion="reduce")
+            assert page.locator("#agent-loop-pointer").evaluate(
+                "(element) => getComputedStyle(element).transitionDuration === '0s'"
+            )
+            page.emulate_media(reduced_motion="no-preference")
+            page.get_by_role("button", name="Open the full zone map").click()
+            expect(page.locator("#tab-location")).to_be_visible()
             expect(page.locator("#viewport")).to_be_hidden()
+            page.locator("#tab-button-agent").click()
             expect(page.locator("#agent-llm .agent-llm-call")).to_have_count(2)
             feed = page.locator("#agent-llm-detail")
             expect(feed).to_contain_text("Thinking about the next step")
@@ -466,6 +565,8 @@ def run_browser(base, bridge_requests):
             page.locator("#tab-button-character").click()
             expect(page.locator("#tab-button-character")).to_have_attribute("aria-selected", "true")
             expect(page.locator("#tab-character")).to_be_visible()
+            expect(page.locator("#viewport")).to_be_hidden()
+            expect(page.locator("#minimap-canvas")).to_be_visible()
             expect(page.locator("#tab-agent")).to_be_hidden()
             expect(page.locator("#tab-bags")).to_be_hidden()
             expect(page.locator("#tab-character .metric")).to_have_count(4)
@@ -564,6 +665,8 @@ def run_browser(base, bridge_requests):
 
             page.locator("#tab-button-quests").click()
             expect(page.locator("#tab-quests")).to_be_visible()
+            expect(page.locator("#viewport")).to_be_hidden()
+            expect(page.locator("#minimap-canvas")).to_be_visible()
             expect(page.locator("#quests")).to_contain_text("Kobold Camp Cleanup")
             expect(page.locator("#quests .quest-objective-text")).to_have_text(
                 "Kill 10 Kobold Vermin, then return to Marshal McBride."
@@ -587,6 +690,7 @@ def run_browser(base, bridge_requests):
             page.locator("#tab-button-location").click()
             expect(page.locator("#zone-status")).to_contain_text("No zone map here")
             expect(page.locator("#zone-map")).to_be_hidden()
+            expect(page.locator("#minimap-status")).to_contain_text("No zone map here")
             page.get_by_role("button", name="Close character details").click()
             page.get_by_role("button", name="Reset", exact=True).click()
             before = page.locator("#stage").get_attribute("style")
@@ -616,7 +720,8 @@ def run_browser(base, bridge_requests):
             assert not errors, errors
             print(
                 "Browser checks passed: artwork, map projection, clustering, bounded groups, "
-                "Ctrl+F, off-map search, character list, Agent journal/LLM page, selection, "
+                "Ctrl+F, off-map search, character list, Agent journal, LLM feed, skill library, "
+                "agent lifecycle, selection, "
                 "character pane, tabs, inventory grid, icons, tooltips, viewer attach, "
                 "zone/subzone, zone map cursor, zoom, mobile, stale state."
             )

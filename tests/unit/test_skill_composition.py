@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sqlite3
 from contextlib import closing
 
@@ -6,6 +7,7 @@ import pytest
 
 from wowswarm.client.events import ObservationStream
 from wowswarm.client.journal import Journal
+from wowswarm.inference import ModelReply
 from wowswarm.runtime import (
     Reaction,
     ReactionScheduler,
@@ -15,6 +17,7 @@ from wowswarm.runtime import (
     SkillRef,
     SkillResult,
 )
+from wowswarm.runtime.authoring import author_skill
 
 
 class ObservedPlayer:
@@ -636,3 +639,30 @@ def test_authored_skill_can_handle_failed_child_using_its_result(tmp_path):
         assert await scheduler.run(ref) == SkillResult("needs_replan", "choose another route")
 
     asyncio.run(scenario())
+
+
+def test_author_retries_when_episode_guidance_is_missing():
+    evidence = {"kind": "death", "events": [{"kind": "unit_changed", "health": 0}]}
+    program = {
+        "name": "pause_unsafe_travel",
+        "description": "Pause travel when the route is unsafe.",
+        "input_schema": {},
+        "body": [{"return": {"status": "needs_replan", "reason": "Route unsafe."}}],
+    }
+    guidance = {
+        "episode_observation": "The character's health reached zero while travelling.",
+        "when_to_use": "An unsafe route is visible.",
+        "how_to_use": "Call to pause travel while choosing another route.",
+    }
+
+    class Backend:
+        async def complete(self, messages):
+            assert json.loads(messages[1]["content"])["evidence"] == evidence
+            if len(messages) == 2:
+                return ModelReply(json.dumps(program))
+            assert "guidance" in messages[-1]["content"]
+            return ModelReply(json.dumps({**program, "guidance": guidance}))
+
+    definition = asyncio.run(author_skill(Backend(), goal="Travel safely", evidence=evidence,
+                                          skills=[]))
+    assert definition["guidance"] == guidance

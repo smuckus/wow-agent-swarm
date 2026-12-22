@@ -13,9 +13,17 @@ from collections.abc import Callable
 from typing import Any
 
 from wowswarm.client.events import player_visible
-from wowswarm.client.telemetry import publish, snapshot
+from wowswarm.client.telemetry import (
+    encode_skill_catalog,
+    publish,
+    publish_lifecycle,
+    publish_skill_catalog,
+    snapshot,
+)
 from wowswarm.inference import ModelBackend
 from wowswarm.inference.stream import InferenceStreamBackend
+
+from .lifecycle import agent_lifecycle
 
 JOURNAL_LIMIT = 50
 JOURNAL_KIND_LIMIT = 48
@@ -112,6 +120,8 @@ class AgentTelemetry:
         self._journal_sequence = 0
         self._inference: dict = {"active": None, "recent": []}
         self._learning: dict | None = None
+        self._skill_library = None
+        self._lifecycle = None
         self._lock = threading.RLock()
         self._unsubscribe: Callable[[], None] | None = None
 
@@ -243,6 +253,29 @@ class AgentTelemetry:
         with self._lock:
             self._learning = copy.deepcopy(state)
 
+    def track_skills(self, library) -> None:
+        """Expose the library bound to this agent's scheduler."""
+        self._skill_library = library
+
+    def track_lifecycle(self, directory, scheduler) -> None:
+        """Bind dashboard lifecycle reporting to the owning runtime."""
+        self._lifecycle = (directory, scheduler)
+
+    def _catalog_body(self, guid: str) -> bytes:
+        cards = []
+        for card in self._skill_library.catalog():
+            cards.append({
+                "name": card.ref.name,
+                "revision": card.ref.revision,
+                "description": card.description,
+                "tags": list(card.tags),
+                "metrics": card.metrics.as_dict(),
+                "inputs": list(card.inputs),
+                **({"guidance": card.guidance} if card.guidance else {}),
+                **({"trial_status": card.trial_status} if card.trial_status else {}),
+            })
+        return encode_skill_catalog(guid, cards)
+
     def fields(self) -> dict:
         with self._lock:
             fields = {"journal": self.journal(), "llm": self.llm()}
@@ -264,10 +297,24 @@ class AgentTelemetry:
         """Publish the newest state without queuing or blocking gameplay."""
         if not math.isfinite(interval) or interval <= 0:
             raise ValueError("telemetry interval must be positive")
+        catalog = None
+        last_catalog_check = last_catalog_post = last_lifecycle = -math.inf
         while not client.closed.is_set():
             started = time.monotonic()
             with contextlib.suppress(Exception):
                 await publish(url, self.report(client))
+                if self._skill_library is not None and started - last_catalog_check >= 5:
+                    last_catalog_check = started
+                    body = await asyncio.to_thread(self._catalog_body, str(client.guid))
+                    if body != catalog or started - last_catalog_post >= 30:
+                        await publish_skill_catalog(url, body)
+                        catalog, last_catalog_post = body, started
+            if self._lifecycle is not None and started - last_lifecycle >= 2:
+                last_lifecycle = started
+                directory, scheduler = self._lifecycle
+                with contextlib.suppress(Exception):
+                    report = await asyncio.to_thread(agent_lifecycle, directory, scheduler.trace)
+                    await publish_lifecycle(url, str(client.guid), report)
             delay = max(0.0, interval - (time.monotonic() - started))
             close = getattr(client.closed, "wait", None)
             if callable(close):

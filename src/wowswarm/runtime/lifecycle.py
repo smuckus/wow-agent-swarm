@@ -1,0 +1,237 @@
+"""Compact Agent-page observations from durable runtime state."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Sequence
+from contextlib import closing
+from pathlib import Path
+
+_TIMELINE_EVENTS = {
+    "step": "act",
+    "reaction_armed": "act",
+    "reaction_outcome": "act",
+    "corpse_recovery": "act",
+    "restart_recovered": "observe",
+    "state_inspection": "observe",
+    "invalid_action": "plan",
+    "skill_stalled": "plan",
+    "goal_satisfied": "observe",
+    "skill_trial": "trial",
+}
+_STARTS = {"skill_started", "skill_resumed"}
+_ENDS = {
+    "skill_completed", "skill_progress", "skill_needs_replan", "skill_failed",
+    "skill_timed_out", "skill_interrupted",
+}
+
+
+def _text(value, limit=220):
+    return " ".join(str(value or "").split())[:limit]
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _arguments(inputs, *, checkpoint=False):
+    if not isinstance(inputs, dict):
+        return ""
+    public = [(name, value) for name, value in inputs.items() if not name.startswith("_")]
+    parts = []
+    for name, value in public[:6]:
+        if checkpoint and isinstance(value, list):
+            if len(value) == 2 and value[0] in ("tuple", "list"):
+                value = value[1]
+            elif len(value) == 3 and value[0] == "skill_ref":
+                value = f"{value[1]}@{value[2]}"
+        if isinstance(value, str) and not value.isdecimal():
+            label = " ".join(value.split())
+        else:
+            label = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+        parts.append(f"{_clip(name, 28)}={_clip(label, 54)}")
+    if len(public) > len(parts):
+        parts.append(f"+{len(public) - len(parts)} more")
+    return _clip(" · ".join(parts), 400)
+
+
+def _read_json(path):
+    try:
+        with path.open("rb") as stream:
+            return json.loads(stream.read(2 * 1024 * 1024))
+    except (OSError, ValueError):
+        return {}
+
+
+def _recent_audit(path):
+    try:
+        with path.open("rb") as stream:
+            offset = max(0, stream.seek(0, 2) - 192 * 1024)
+            stream.seek(offset)
+            if offset:
+                stream.readline()
+            lines = stream.read(192 * 1024).splitlines()
+    except OSError:
+        return []
+    records = []
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except (UnicodeError, ValueError):
+            continue
+        if isinstance(record, dict):
+            records.append(record)
+    return records
+
+
+def _query(path, sql, args=()):
+    if not path.is_file():
+        return []
+    try:
+        uri = f"{path.resolve().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.05)) as db:
+            return db.execute(sql, args).fetchall()
+    except sqlite3.Error:
+        return []
+
+
+def _plan(directory):
+    latest = _query(
+        directory / "work.sqlite",
+        "SELECT version, payload FROM work_plan_checkpoint ORDER BY version DESC LIMIT 1",
+    )
+    if not latest:
+        return {}
+    version, raw = latest[0]
+    try:
+        payload = json.loads(raw)
+        plan = payload["plan"]
+        steps = plan["steps"]
+        index = payload["step_index"]
+        step = steps[index] if index < len(steps) else {}
+        skill = step.get("skill") or {}
+        last = payload.get("last_result") or {}
+        evidence = payload.get("evidence") or {}
+        return {
+            "goal": _text(plan["goal"], 360), "version": version, "step": _text(step.get("id"), 90),
+            "skill": _text(skill.get("name"), 96), "revision": _text(skill.get("revision"), 128),
+            "status": _text(payload.get("status"), 48),
+            "outcome_unknown": payload["outcome_unknown"], "attempts": payload["attempts"],
+            "reason": _text(last.get("reason") or payload.get("reason")),
+            "evidence": _text(evidence.get("reason")),
+            "arguments": _arguments(step.get("inputs"), checkpoint=True),
+        }
+    except (KeyError, TypeError, ValueError):
+        return {}
+
+
+def _decision(records):
+    for row in reversed(records):
+        if row.get("kind") != "planner":
+            continue
+        try:
+            choice = json.loads(row["response"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not isinstance(choice, dict):
+            continue
+        skill = choice.get("action") or choice.get("skill")
+        if isinstance(skill, dict):
+            skill = skill.get("name")
+        inputs = choice.get("inputs", choice.get("args"))
+        if inputs is None:
+            inputs = {
+                key: value for key, value in choice.items()
+                if key not in {"action", "skill", "revision", "reason", "reasoning", "reaction"}
+            }
+        if isinstance(inputs, dict) and choice.get("reaction"):
+            inputs = {**inputs, "reaction": choice["reaction"]}
+        return {
+            "time": row["t"], "action": _text(skill, 96),
+            "reason": _text(choice.get("reason"), 420), "arguments": _arguments(inputs),
+        }
+    return {}
+
+
+def _timeline(records):
+    timeline = []
+    for row in records:
+        kind = row.get("kind")
+        if phase := _TIMELINE_EVENTS.get(kind):
+            timeline.append({
+                "time": row["t"], "phase": phase, "kind": kind,
+                "title": _text(row.get("action") or row.get("skill") or row.get("section"), 100),
+                "detail": _text(row.get("result") or row.get("reason") or row.get("status")),
+            })
+    return timeline[-8:]
+
+
+def _active_skills(trace):
+    active = {}
+    for row in trace:
+        event = row["kind"]
+        if event in _STARTS:
+            active[row["invocation"]] = {
+                "id": row["invocation"], "parent": row.get("parent_invocation"),
+                "skill": _text(row["skill"], 96), "revision": _text(row["revision"], 128),
+                "arguments": _arguments(row.get("inputs")),
+            }
+        elif event in _ENDS:
+            active.pop(row["invocation"], None)
+    return list(active.values())[:9]
+
+
+def _learning(directory):
+    activity = _read_json(directory / "learning-activity.json")
+    episodes = []
+    for path in sorted((directory / "episodes").glob("*.json"), reverse=True)[:5]:
+        entry = _read_json(path)
+        if not isinstance(entry, dict) or not entry.get("kind"):
+            continue
+        result = _read_json(directory / "learning" / path.name)
+        reflection = result.get("reflection") or {}
+        observation = entry.get("observations") or {}
+        character = observation.get("character") or {}
+        location = character.get("location") or {}
+        prior = entry.get("active_attempt") or (entry.get("attempts") or [{}])[-1]
+        trial = result.get("status", "captured")
+        if result.get("commit"):
+            state = _query(
+                directory / "skills.sqlite",
+                "SELECT status FROM skill_trial WHERE episode = ?",
+                (path.name,),
+            )
+            if state:
+                trial = state[0][0]
+        if activity.get("episode") == path.name:
+            trial = activity.get("stage") or trial
+        episodes.append({
+            "id": path.name[:120], "time": entry.get("recorded_at", 0),
+            "kind": _text(entry["kind"], 48), "status": _text(trial, 48),
+            "observation": _text(reflection.get("observation"), 260),
+            "strategy": _text(reflection.get("strategy"), 260),
+            "action": _text(prior.get("action"), 96),
+            "place": _text(location.get("subzone") or location.get("zone"), 100),
+            "skill": _text(result.get("skill"), 96), "revision": _text(result.get("revision"), 128),
+            "error": _text(result.get("error"), 240),
+            "evidence": [
+                seq for seq in (reflection.get("event_sequences") or [])[:8] if type(seq) is int
+            ],
+        })
+    return episodes
+
+
+def agent_lifecycle(directory: Path, trace: Sequence[dict] = ()) -> dict:
+    """Read the current checkpoint, observed activity, and recorded learning summaries."""
+    records = _recent_audit(directory / "decisions.jsonl")
+    return {
+        "plan": _plan(directory),
+        "decision": _decision(records),
+        "active_skills": _active_skills(trace),
+        "timeline": _timeline(records),
+        "episodes": _learning(directory),
+        "memory": dict(_query(
+            directory / "memory.sqlite", "SELECT scope, count(*) FROM memory GROUP BY scope",
+        )),
+    }

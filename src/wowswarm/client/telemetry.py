@@ -250,12 +250,47 @@ async def publish(url: str, report: dict) -> None:
         body = _encode(outgoing)
     if len(body) > 32768:
         raise ValueError("telemetry report exceeds 32 KiB")
+    await _post(endpoint, "/api/telemetry", body)
+
+
+def encode_skill_catalog(guid: str, cards: list[dict]) -> bytes:
+    """Fit the published catalog to its own bounded telemetry message."""
+    head = _encode({"guid": guid, "total": len(cards)})[:-1] + b',"cards":['
+    encoded = []
+    size = len(head) + 2
+    for card in cards:
+        row = _encode(card)
+        if size + len(row) + bool(encoded) > 512 * 1024:
+            break
+        encoded.append(row)
+        size += len(row) + (len(encoded) > 1)
+    return head + b",".join(encoded) + b"]}"
+
+
+async def publish_skill_catalog(url: str, body: bytes) -> None:
+    endpoint = urlsplit(url)
+    if endpoint.scheme != "http" or not endpoint.hostname or endpoint.username:
+        raise ValueError("telemetry URL must be an http:// host without credentials")
+    await _post(endpoint, "/api/skill-catalog", body)
+
+
+async def publish_lifecycle(url: str, guid: str, lifecycle: dict) -> None:
+    endpoint = urlsplit(url)
+    if endpoint.scheme != "http" or not endpoint.hostname or endpoint.username:
+        raise ValueError("telemetry URL must be an http:// host without credentials")
+    body = _encode({"guid": guid, "lifecycle": lifecycle})
+    if len(body) > 32768:
+        raise ValueError("lifecycle report exceeds 32 KiB")
+    await _post(endpoint, "/api/agent-lifecycle", body)
+
+
+async def _post(endpoint, path: str, body: bytes) -> None:
     async with asyncio.timeout(0.5):
         reader, writer = await asyncio.open_connection(endpoint.hostname, endpoint.port or 80)
         try:
             writer.write(
                 (
-                    "POST /api/telemetry HTTP/1.1\r\n"
+                    f"POST {path} HTTP/1.1\r\n"
                     f"Host: {endpoint.hostname}\r\n"
                     "Content-Type: application/json\r\n"
                     f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n"

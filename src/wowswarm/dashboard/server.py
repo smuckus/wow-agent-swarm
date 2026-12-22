@@ -1,7 +1,8 @@
 """Bounded HTTP ingestion and static UI, using only the Python standard library.
 
 One event loop owns the store. No database, SOAP credentials, disk writes, or
-per-character tasks. Clients send at most 32 KiB; idle entries expire after 120s.
+per-character tasks. Reports and skill catalogs have separate size limits.
+Idle entries expire after 120s.
 """
 
 from __future__ import annotations
@@ -19,6 +20,9 @@ from urllib.parse import parse_qs, urlsplit
 from wowswarm.dashboard.areas import AreaLookup
 
 MAX_BODY = 32768
+MAX_SKILL_BODY = 512 * 1024
+MAX_SKILL_CATALOG_CACHE = 16 * 1024 * 1024
+SKILL_PAGE = 12
 MAX_ART = 4 << 20  # a 1002x668 zone JPEG is ~250 KiB
 MAX_ICON = 128 << 10
 MAX_ICON_MANIFEST = 4 << 20
@@ -300,6 +304,91 @@ def validate_learning(value) -> dict | None:
     return copy.deepcopy(value)
 
 
+def validate_skill_catalog(report: object) -> tuple[str, int, list[dict]]:
+    def text(value, limit):
+        return isinstance(value, str) and len(value) <= limit
+
+    if (
+        not isinstance(report, dict) or report.keys() != {"guid", "total", "cards"}
+        or not text(report["guid"], 20) or not report["guid"].isascii()
+        or not report["guid"].isdigit() or not 0 < int(report["guid"]) < 2**64
+        or not isinstance(report["cards"], list) or type(report["total"]) is not int
+        or report["total"] < len(report["cards"])
+    ):
+        raise ValueError("invalid skill catalog")
+    cards = report["cards"]
+    keys = {"name", "revision", "description", "tags", "inputs", "metrics"}
+    for card in cards:
+        if (
+            not isinstance(card, dict)
+            or not keys <= card.keys() <= keys | {"guidance", "trial_status"}
+            or any(not text(card[key], limit) for key, limit in (
+                ("name", 128), ("revision", 128), ("description", 500),
+            ))
+            or not isinstance(card["tags"], list)
+            or any(not text(tag, 32) for tag in card["tags"])
+            or not isinstance(card["inputs"], list)
+            or any(not text(name, 128) for name in card["inputs"])
+            or card.get("trial_status") not in (None, "pending", "accepted", "rejected")
+            or not isinstance(card["metrics"], dict)
+            or card["metrics"].keys() != {"successes", "failures", "interruptions", "progress"}
+            or any(type(count) is not int or count < 0 for count in card["metrics"].values())
+        ):
+            raise ValueError("invalid skill card")
+        guidance = card.get("guidance")
+        if guidance is not None and (
+            not isinstance(guidance, dict)
+            or guidance.keys() != {"episode_observation", "when_to_use", "how_to_use"}
+            or any(not text(value, 160) for value in guidance.values())
+        ):
+            raise ValueError("invalid skill guidance")
+    return str(int(report["guid"])), report["total"], cards
+
+
+def validate_lifecycle(value) -> dict:
+    if not isinstance(value, dict):
+        raise ValueError("expected a lifecycle object")
+
+    def record(data, fields, numeric=()):
+        if not isinstance(data, dict):
+            return {}
+        result = {key: data[key][:420] for key in fields.split() if isinstance(data.get(key), str)}
+        for key in numeric:
+            number = data.get(key)
+            if type(number) in (int, float) and 0 <= number <= 10**12:
+                result[key] = number
+        return result
+
+    def rows(key, limit, fields, numeric=()):
+        data = value.get(key)
+        if not isinstance(data, list):
+            return []
+        return [record(row, fields, numeric) for row in data[:limit] if isinstance(row, dict)]
+
+    plan = record(value.get("plan"), "goal step skill revision status reason evidence arguments",
+                  ("version", "attempts"))
+    if plan and isinstance(value["plan"].get("outcome_unknown"), bool):
+        plan["outcome_unknown"] = value["plan"]["outcome_unknown"]
+    episodes = rows(
+        "episodes", 5, "id kind status observation strategy action place skill revision error",
+        ("time",),
+    )
+    if episodes:
+        source = [row for row in value["episodes"][:5] if isinstance(row, dict)]
+        for row, detail in zip(episodes, source, strict=True):
+            evidence = detail.get("evidence")
+            if isinstance(evidence, list):
+                row["evidence"] = [seq for seq in evidence[:8] if type(seq) is int and seq >= 0]
+    return {
+        "plan": plan,
+        "decision": record(value.get("decision"), "action reason arguments", ("time",)),
+        "active_skills": rows("active_skills", 9, "skill revision arguments", ("id", "parent")),
+        "timeline": rows("timeline", 8, "kind phase title detail", ("time",)),
+        "episodes": episodes,
+        "memory": record(value.get("memory"), "", ("world", "episode", "social")),
+    }
+
+
 def validate(report: object) -> dict:
     if not isinstance(report, dict):
         raise ValueError("expected an object")
@@ -421,6 +510,8 @@ class Store:
     def __init__(self, areas: AreaLookup | None = None):
         self.areas = areas
         self.entries: dict[str, tuple[float, float, dict]] = {}
+        self.skill_catalogs: dict[str, tuple[int, int, list[dict]]] = {}
+        self.agent_lifecycle: dict[str, dict] = {}
         self.llm_history: dict[tuple[str, float, int], dict] = {}
         self.llm_calls_by_agent: dict[str, dict[tuple[str, float, int], None]] = {}
 
@@ -428,6 +519,8 @@ class Store:
         for guid, (seen, _, _) in list(self.entries.items()):
             if now - seen >= EXPIRE_AFTER:
                 del self.entries[guid]
+                self.skill_catalogs.pop(guid, None)
+                self.agent_lifecycle.pop(guid, None)
 
     def put(self, report: object) -> None:
         data = validate(report)
@@ -454,6 +547,52 @@ class Store:
                 self._remove_llm_call(next(iter(agent_calls)))
             if len(self.llm_history) > MAX_LLM_HISTORY_TOTAL:
                 self._remove_llm_call(next(iter(self.llm_history)))
+
+    def put_lifecycle(self, guid: str, lifecycle: dict) -> None:
+        if self.read(guid) is None:
+            return
+        latest = validate_lifecycle(lifecycle)
+        previous = self.agent_lifecycle.get(guid, {})
+        for key, identity in (("plan", "version"), ("decision", "time")):
+            record, old = latest[key], previous.get(key, {})
+            if identity in record and record[identity] == old.get(identity):
+                if "arguments" not in record and "arguments" in old:
+                    record["arguments"] = old["arguments"]
+                if key == "plan" and record.get("outcome_unknown") and not latest["active_skills"]:
+                    latest["active_skills"] = previous.get("active_skills", [])
+        self.agent_lifecycle[guid] = latest
+
+    def put_skill_catalog(self, raw: bytes) -> None:
+        guid, total, cards = validate_skill_catalog(json.loads(raw))
+        if self.read(guid) is None:
+            raise ValueError("skill catalog requires a character report")
+        self.skill_catalogs.pop(guid, None)
+        self.skill_catalogs[guid] = (len(raw), total, cards)
+        size = sum(entry[0] for entry in self.skill_catalogs.values())
+        while size > MAX_SKILL_CATALOG_CACHE:
+            size -= self.skill_catalogs.pop(next(iter(self.skill_catalogs)))[0]
+
+    def read_skills(self, guid: str, search: str, authored_only: bool, offset: int) -> dict:
+        self.prune(time.monotonic())
+        _, total, cards = self.skill_catalogs.get(guid, (0, 0, []))
+        terms = search.casefold().split()
+        matches = []
+        for card in cards:
+            if authored_only and "authored" not in card["tags"]:
+                continue
+            searchable = " ".join((
+                card["name"], card["revision"], card["description"], *card["tags"],
+                *card["inputs"], *(card.get("guidance") or {}).values(),
+            )).casefold()
+            if all(term in searchable for term in terms):
+                matches.append(card)
+        max_offset = max(0, (len(matches) - 1) // SKILL_PAGE * SKILL_PAGE)
+        offset = min(offset, max_offset)
+        return {
+            "cards": matches[offset:offset + SKILL_PAGE], "offset": offset,
+            "page_size": SKILL_PAGE, "matches": len(matches),
+            "total": total, "reported": len(cards),
+        }
 
     def _remove_llm_call(self, key: tuple[str, float, int]) -> None:
         del self.llm_history[key]
@@ -516,6 +655,10 @@ class Store:
             age = round(now - seen, 1)
             row = data | {"age_seconds": age, "stale": age >= STALE_AFTER, "received_at": received}
             if guid is not None:
+                if guid in self.skill_catalogs:
+                    row["skill_count"] = self.skill_catalogs[guid][1]
+                if guid in self.agent_lifecycle:
+                    row["lifecycle"] = self.agent_lifecycle[guid]
                 return row
             rows.append(
                 {
@@ -620,21 +763,32 @@ class Dashboard:
             raise ValueError("chunked requests are unsupported")
         if method == "POST" and path == "/api/viewer/attach":
             return await self._viewer_attach(reader, headers)
-        if method == "POST" and path == "/api/telemetry":
+        endpoints = {"/api/telemetry", "/api/skill-catalog", "/api/agent-lifecycle"}
+        if method == "POST" and path in endpoints:
             # Only clients publish; browser cross-origin ingestion is unnecessary.
             if "origin" in headers:
                 return 403, "text/plain", b"Browser ingestion is disabled"
             size = int(headers.get("content-length", "0"))
-            if not 0 < size <= MAX_BODY:
+            limit = MAX_SKILL_BODY if path == "/api/skill-catalog" else MAX_BODY
+            if not 0 < size <= limit:
                 if 0 < size <= 1 << 20:
                     # Consume a bounded oversized request before closing so the
                     # client can read the 413 instead of racing a TCP reset.
                     with contextlib.suppress(TimeoutError, OSError, asyncio.IncompleteReadError):
                         await asyncio.wait_for(reader.readexactly(size), 0.5)
-                return 413, "text/plain", b"Report exceeds 32 KiB or is empty"
+                return 413, "text/plain", b"Report exceeds its size limit or is empty"
             if headers.get("content-type") != "application/json":
                 return 415, "text/plain", b"Expected application/json"
-            self.store.put(json.loads(await reader.readexactly(size)))
+            body = await reader.readexactly(size)
+            if path == "/api/skill-catalog":
+                self.store.put_skill_catalog(body)
+            elif path == "/api/agent-lifecycle":
+                report = json.loads(body)
+                if not isinstance(report, dict) or not isinstance(guid := report.get("guid"), str):
+                    raise ValueError("expected an agent lifecycle report")
+                self.store.put_lifecycle(guid, report.get("lifecycle"))
+            else:
+                self.store.put(json.loads(body))
             return 204, "text/plain", b""
         if method == "GET":
             if path in self.assets:
@@ -683,6 +837,16 @@ class Dashboard:
                 art = self.zone_art(path.removeprefix("/zone-art/"))
                 if art is not None:
                     return 200, "image/jpeg", art
+            if path.startswith("/api/characters/") and path.endswith("/skills"):
+                guid = path.removeprefix("/api/characters/").removesuffix("/skills")
+                options = parse_qs(query, max_num_fields=3)
+                search = options.get("q", [""])[0]
+                kind = options.get("kind", ["all"])[0]
+                offset = int(options.get("offset", ["0"])[0])
+                if len(search) > 160 or kind not in ("all", "authored") or offset < 0:
+                    raise ValueError("invalid skill filter")
+                result = self.store.read_skills(guid, search, kind == "authored", offset)
+                return 200, "application/json", json.dumps(result).encode()
             if path.startswith("/api/characters/") and path.endswith("/llm-history"):
                 guid = path.removeprefix("/api/characters/").removesuffix("/llm-history")
                 options = parse_qs(query, max_num_fields=3)

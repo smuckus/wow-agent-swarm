@@ -358,6 +358,7 @@ class ReactionScheduler:
             invocation.capture.start(invocation.inputs, invocation.cause, snapshot)
         record(
             "skill_started" if invocation.attempt == 1 else "skill_resumed",
+            inputs=dict(invocation.inputs),
             state_version=snapshot["state_version"],
             event_sequence=snapshot["event_sequence"],
         )

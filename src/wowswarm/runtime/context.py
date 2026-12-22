@@ -15,6 +15,7 @@ from wowswarm.client.quests import observed_quest_level
 from wowswarm.player import PlayerAPI
 
 from .library import SkillCard, SkillLibrary, SkillRef
+from .memory import MEMORY_SECTIONS, AgentMemory
 from .planner import PlannerPrompt, PlannerWakeup, WakeupCause
 from .plans import PlanState, WorkPlanStore
 
@@ -249,6 +250,7 @@ class PlannerContext:
         inspection: Callable[[], StateInspection | None] | None = None,
         inspection_sources: Mapping[str, Callable[[dict], Any]] | None = None,
         named_quests: bool = False,
+        memory: AgentMemory | None = None,
     ) -> None:
         if type(skill_limit) is not int or skill_limit < 1:
             raise ValueError("skill_limit must be a positive integer")
@@ -266,6 +268,7 @@ class PlannerContext:
         self._inspection = inspection
         self._inspection_sources = inspection_sources or {}
         self._named_quests = named_quests
+        self._memory = memory
 
     async def __call__(self, wakeup: PlannerWakeup) -> PlannerPrompt:
         state = await asyncio.to_thread(self._plans.load)
@@ -296,7 +299,17 @@ class PlannerContext:
         extra = self._supplement(snapshot) if self._supplement is not None else {}
         query = self._inspection() if self._inspection is not None else None
         inspected = []
-        if query is not None:
+        matches = 0
+        recalled = {}
+        memory_query = query is not None and query.section in MEMORY_SECTIONS
+        if self._memory is not None:
+            recalled = await asyncio.to_thread(self._recall_memory, state, snapshot)
+        if memory_query and self._memory is not None:
+            matches, inspected = await asyncio.to_thread(
+                self._memory.search, MEMORY_SECTIONS[query.section], query.match,
+                offset=query.offset,
+            )
+        elif query is not None:
             source = self._inspection_sources.get(query.section)
             if source is not None:
                 inspected = query.rows(source(snapshot))
@@ -310,13 +323,17 @@ class PlannerContext:
                 ])
             elif query.section in INSPECTABLE_SECTIONS:
                 inspected = query.rows(snapshot.get(query.section))
+            matches = len(inspected)
+            inspected = inspected[query.offset : query.offset + 6]
         skill_cards: list[SkillCard] = []
+        authored_updates: list[SkillCard] = []
         if self._skills is not None:
             skill_query = (
                 self._skill_query
                 if self._skill_query is not None
                 else (state.plan.goal if state is not None else "")
             )
+            authored_updates = await asyncio.to_thread(self._skills.authored_cards, recent=2)
             skill_cards = await asyncio.to_thread(
                 self._skills.find_skills,
                 skill_query,
@@ -324,8 +341,31 @@ class PlannerContext:
                 include_unmatched=True,
             )
         return await asyncio.to_thread(
-            self._assemble, state, snapshot, wakeup, evidence, extra, skill_cards, query, inspected
+            self._assemble, state, snapshot, wakeup, evidence, extra, skill_cards, authored_updates,
+            query, inspected, matches, recalled,
         )
+
+    def _recall_memory(self, state, snapshot):
+        self._memory.observe_snapshot(snapshot)
+        self._memory.index_episodes()
+        if state is None:
+            return {}
+        step = state.current_step
+        inputs = _public_inputs(step.inputs) if step else {}
+        references = " ".join(sorted(str(value) for value in _references(inputs)))
+        goal = state.plan.goal
+        context = " ".join((goal, references, step.skill.name if step else "",
+                            str(state.last_result.reason or "") if state.last_result else ""))
+        recalled = {}
+        for scope, limit, text in (
+            ("world", 2, f"{goal} {references}"),
+            ("episode", 2, context),
+            ("social", 1, f"{goal} {references}"),
+        ):
+            _, rows = self._memory.search(scope, text, limit=limit, automatic=True)
+            if rows:
+                recalled[scope] = rows
+        return recalled
 
     def _assemble(
         self,
@@ -335,8 +375,11 @@ class PlannerContext:
         evidence: list[dict],
         extra: Mapping[str, Any],
         skill_cards: list[SkillCard],
+        authored_updates: list[SkillCard],
         query: StateInspection | None,
         inspected: list[dict],
+        matches: int,
+        recalled: dict,
     ) -> PlannerPrompt:
         step = state.current_step if state is not None else None
         public_inputs = _public_inputs(step.inputs) if step is not None else {}
@@ -388,8 +431,19 @@ class PlannerContext:
             # Preserve the JSON data while keeping game text from becoming chat delimiters.
             display = _named_quest_fields(context, labels) if self._named_quests else context
             body = json.dumps(display, separators=(",", ":")).replace("<", "\\u003c")
+            instructions = self._instructions
+            if context.get("authored_skill_updates"):
+                instructions += (
+                    "\nConsider authored_skill_updates when relevant. The author summarizes past "
+                    "episode evidence. Check current observations before choosing the skill."
+                )
+                if any(
+                    item.get("trial_status") == "pending"
+                    for item in context["authored_skill_updates"]
+                ):
+                    instructions += " A pending trial is a new skill awaiting observed results."
             messages = [
-                {"role": "system", "content": self._instructions},
+                {"role": "system", "content": instructions},
                 {"role": "user", "content": body},
             ]
             tokens = self._count_tokens(messages)
@@ -419,6 +473,25 @@ class PlannerContext:
                 triggers["causes"].pop()
                 triggers["omitted_causes"] += 1
 
+        if authored_updates:
+            updates = context["authored_skill_updates"] = []
+            for card in authored_updates:
+                updates.append({
+                    "name": card.ref.name,
+                    "revision": card.ref.revision,
+                    **(card.guidance or {"description": _brief(card.description, text=160)}),
+                    **({"trial_status": card.trial_status} if card.trial_status else {}),
+                    "required_inputs": {
+                        name: spec["type"] for name, spec in card.inputs.items()
+                        if spec.get("required") and name not in card.defaults
+                    },
+                })
+                if not keep():
+                    updates.pop()
+                    break
+            if not updates:
+                del context["authored_skill_updates"]
+
         directions = learned_directions(snapshot)
         if directions:
             observations["learned_directions"] = []
@@ -435,18 +508,19 @@ class PlannerContext:
                 "section": query.section,
                 "match": query.match,
                 "offset": query.offset,
-                "matches": len(inspected),
+                "matches": matches,
                 "rows": [],
             }
             context["inspection_result"] = result
             if keep():
-                for row in inspected[query.offset : query.offset + 6]:
-                    result["rows"].append(_brief(row, text=200, depth=4))
+                for row in inspected:
+                    depth = 6 if query.section in MEMORY_SECTIONS else 4
+                    result["rows"].append(_brief(row, text=200, depth=depth))
                     if not keep():
                         result["rows"].pop()
                         break
                 next_offset = query.offset + len(result["rows"])
-                if query.offset < next_offset < len(inspected):
+                if query.offset < next_offset < matches:
                     result["next_offset"] = next_offset
                     if not keep():
                         del result["next_offset"]
@@ -524,6 +598,20 @@ class PlannerContext:
                     del task_observations[key]
             if not task_observations:
                 del context["task_observations"]
+
+        if recalled:
+            memory = context["recalled_memory"] = {}
+            for scope, values in recalled.items():
+                memory[scope] = []
+                for value in values:
+                    memory[scope].append(_brief(value, text=110, depth=5))
+                    if not keep():
+                        memory[scope].pop()
+                        break
+                if not memory[scope]:
+                    del memory[scope]
+            if not memory:
+                del context["recalled_memory"]
 
         rows = list(self._extra_observations(snapshot, refs))
         for group, items in rows[:-1]:

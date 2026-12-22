@@ -1,0 +1,453 @@
+"""Background reflection, sandbox validation, and monitored skill publication."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import sqlite3
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+
+from wowswarm.client.events import ObservationEvent
+from wowswarm.inference import InferenceError, ModelBackend
+
+from .authoring import author_workspace, bind_authored, child_calls
+from .library import SkillLibrary, _validate_input_value
+from .memory import AgentMemory
+from .replay_protocol import SkillRef, SkillResult
+from .skill_workspace import SkillWorkspace
+
+_LOG = logging.getLogger(__name__)
+REFLECTION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "observation": {"type": "string", "maxLength": 240},
+        "strategy": {"type": "string", "maxLength": 240},
+        "event_sequences": {"type": "array", "items": {"type": "integer"}, "maxItems": 6},
+        "author_skill": {"type": "boolean"},
+        "dependency_to_revise": {"type": ["string", "null"]},
+    },
+    "required": ["observation", "strategy", "event_sequences", "author_skill"],
+    "additionalProperties": False,
+}
+
+
+def _evidence(episode: dict) -> dict:
+    """Keep the relevant client facts available for the two background calls."""
+    def pick(row: dict, fields: str) -> dict:
+        return {key: row[key] for key in fields.split() if key in row}
+
+    snapshots = {}
+    for key in ("observations", "observations_before_action"):
+        if snapshot := episode.get(key):
+            snapshots[key] = {
+                "character": pick(
+                    snapshot.get("character") or {},
+                    "level class health max_health alive in_combat position location money",
+                ),
+                "nearby": [
+                    pick(row, "name type level alive static_faction_reaction bearing distance")
+                    for row in snapshot.get("nearby", [])[:12]
+                ],
+                "inventory": [
+                    pick(row, "entry name count") for row in snapshot.get("inventory", [])[:18]
+                ],
+                "quests": [
+                    pick(row, "title quest_level objective_text objectives")
+                    for row in list(snapshot.get("quests", {}).values())[:3]
+                ],
+                "recipes": [
+                    pick(row, "name missing_reagents outputs")
+                    for row in snapshot.get("recipes", [])[:5]
+                ],
+                "professions": snapshot.get("professions", [])[:5],
+            }
+    events = episode.get("events", [])
+    essential = [
+        event for event in events if event.get("kind") in {
+            "attack_started", "unit_changed", "quest_rewarded", "quest_complete",
+            "crafted", "area_discovered", "action_failed",
+        }
+    ]
+    selected = {row["sequence"]: row for row in [*essential[-8:], *events[-10:]]}
+    details = (
+        "kind", "cycle", "active_attempt", "last_verified_progress", "goal_proof", "trial",
+    )
+    return {
+        **snapshots,
+        **{key: episode[key] for key in details if key in episode},
+        "attempts": episode.get("attempts", [])[-8:],
+        "events": [
+            pick(selected[key], "sequence kind event_source action name entry target attacker "
+                 "damage health level quest_id result reason spell position outputs")
+            for key in sorted(selected)
+        ],
+    }
+
+
+async def _reflect(
+    backend: ModelBackend, goal: str, evidence: dict, cards: list[dict],
+) -> dict:
+    dependencies = {row["definition"]["name"] for row in evidence.get("authored_dependencies", [])}
+    sequences = {event["sequence"] for event in evidence["events"]}
+    messages = [
+        {"role": "system", "content": (
+            "Reflect on one game episode. Separate player observations from a proposed strategy. "
+            "Cite only real sequence numbers from allowed_event_sequences, or give an empty "
+            "array if action results are the evidence. Set author_skill true only if a reusable "
+            "skill can address the episode using player-visible state and existing actions. "
+            "If choosing an existing skill already solves it, record a strategy without code. "
+            "Keep each sentence short. Propose only abilities the available skills can execute. "
+            "Set dependency_to_revise only when one listed authored child needs to be revised "
+            "with its parent. Otherwise use null."
+        )},
+        {"role": "user", "content": json.dumps({
+            "goal": goal, "episode": evidence, "allowed_event_sequences": sorted(sequences),
+            "available_skills": [card["name"] for card in cards],
+        })},
+    ]
+    for attempt in range(2):
+        reply = await backend.complete(messages, max_tokens=500)
+        try:
+            reflection = json.loads(reply.content)
+            if (
+                not isinstance(reflection, dict)
+                or not set(REFLECTION_SCHEMA["required"]) <= reflection.keys()
+                or not reflection.keys() <= REFLECTION_SCHEMA["properties"].keys()
+                or (
+                    reflection.get("dependency_to_revise") is not None
+                    and (
+                        not isinstance(reflection["dependency_to_revise"], str)
+                        or reflection["dependency_to_revise"] not in dependencies
+                        or not reflection["author_skill"]
+                    )
+                )
+                or type(reflection["author_skill"]) is not bool
+                or any(
+                    not isinstance(reflection[key], str)
+                    or not 1 <= len(reflection[key].strip()) <= 240
+                    for key in ("observation", "strategy")
+                )
+                or not isinstance(reflection["event_sequences"], list)
+                or len(reflection["event_sequences"]) > 6
+                or any(
+                    type(sequence) is not int or sequence not in sequences
+                    for sequence in reflection["event_sequences"]
+                )
+            ):
+                raise ValueError("reflection did not match the available evidence")
+            return reflection
+        except ValueError:
+            if attempt:
+                raise
+            messages.extend((
+                {"role": "assistant", "content": reply.content},
+                {"role": "user", "content": (
+                    "Use the schema fields. Cite exact numbers from "
+                    "allowed_event_sequences. Use an empty array when unsure."
+                )},
+            ))
+
+
+class _DryRun:
+    cause = None
+
+    def __init__(self, library, snapshot, events, inputs, workspace, calls=None):
+        self.library = library
+        self.observations = snapshot
+        self.events = events
+        self.inputs = inputs
+        self.workspace = workspace
+        self.calls = calls if calls is not None else []
+
+    def snapshot(self, **_options):
+        return self.observations
+
+    async def watch_call(self, ref, condition, kinds, args):
+        if len(self.calls) >= 128:
+            raise ValueError("candidate exceeded the sandbox child-call limit")
+        linked = self.workspace.get(ref)
+        if linked:
+            schema = linked["input_schema"]
+            for name, value in args.items():
+                _validate_input_value(ref.name, name, schema[name], value)
+            validated = args
+        else:
+            validated = self.library.validate_inputs(ref, args)
+        if condition is not None:
+            if condition(self.observations, None):
+                return SkillResult("needs_replan", "child_watch_matched"), True, None
+            for event in self.events:
+                if (kinds is None or event.kind in kinds) and condition(self.observations, event):
+                    return SkillResult("needs_replan", "child_watch_matched"), True, event
+        self.calls.append({"skill": ref.name, "revision": ref.revision, "inputs": validated})
+        if linked:
+            child = _DryRun(
+                self.library, self.observations, self.events, validated, self.workspace, self.calls,
+            )
+            result = await bind_authored(linked).run(child)
+            return result, False, None
+        return SkillResult("done", "simulated child result"), False, None
+
+
+async def _validate_candidate(
+    library: SkillLibrary, programs: dict[SkillRef, dict], entry: SkillRef,
+    episode: dict, *, edited_skills: set[str],
+) -> dict:
+    """Exercise the proposed program on recorded state without binding live actions."""
+    program = programs[entry]
+    schema = program["input_schema"]
+    sources = [episode.get("active_attempt") or {}, *reversed(episode.get("attempts", [])), {}]
+    for attempt in sources:
+        args = {key: value for key, value in attempt.get("args", {}).items() if key in schema}
+        if any(spec.get("required") and name not in args for name, spec in schema.items()):
+            continue
+        try:
+            for name, value in args.items():
+                _validate_input_value(entry.name, name, schema[name], value)
+        except ValueError:
+            continue
+        break
+    else:
+        raise ValueError("episode has no matching inputs for a sandbox trial")
+    before = episode.get("observations_before_action") or episode.get("observations") or {}
+    events = [
+        ObservationEvent.from_entry(row) for row in episode.get("events", [])
+        if row["sequence"] > before.get("event_sequence", 0)
+    ]
+    context = _DryRun(library, before, events, args, programs)
+    result = await bind_authored(program).run(context)
+    exercised = {entry.name} | {
+        call["skill"] for call in context.calls if call["revision"] == entry.revision
+    }
+    if edited_skills - exercised:
+        raise ValueError("the episode did not exercise every edited skill")
+    if not context.calls:
+        raise ValueError("candidate did not exercise a child skill in the recorded episode")
+    return {"result": result.status, "calls": context.calls}
+
+
+class LearningLoop:
+    """Consume durable episodes outside the gameplay and planner hot paths."""
+
+    def __init__(
+        self, episodes: Path, library: SkillLibrary, reflector: ModelBackend, author: ModelBackend,
+        *, memory: AgentMemory | None = None,
+    ):
+        self.episodes = episodes
+        self.outputs = episodes.parent / "learning"
+        self.library = library
+        self.reflector = reflector
+        self.author = author
+        self.memory = memory
+        self.workspace = SkillWorkspace(episodes.parent / "skill-workspace.git", library)
+        self.latest_reflection = self._load_latest_reflection()
+
+    def _load_latest_reflection(self) -> dict | None:
+        for path in sorted(self.outputs.glob("*.json"), reverse=True):
+            try:
+                record = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if record.get("reflection"):
+                return {"episode": record["episode"], **record["reflection"]}
+        return None
+
+    @asynccontextmanager
+    async def run(self):
+        stop = asyncio.Event()
+        task = asyncio.create_task(self._work(stop), name="learning-loop")
+        try:
+            yield
+        except asyncio.CancelledError:
+            task.cancel()
+            raise
+        finally:
+            stop.set()
+            try:
+                await task
+            except asyncio.CancelledError:
+                raise
+            except (OSError, sqlite3.Error):
+                _LOG.exception("Learning worker stopped")
+            finally:
+                self._report_activity("", "")
+
+    def _pending(self) -> list[tuple[Path, dict | None]]:
+        ready = []
+        waiting = self.library.workspace_trial_pending()
+        for path in sorted(self.episodes.glob("*.json")):
+            output = self.outputs / path.name
+            if not output.exists():
+                ready.append((path, None))
+            elif not waiting:
+                record = json.loads(output.read_text())
+                if record.get("status") == "deferred":
+                    ready.append((path, record))
+        return ready
+
+    async def _work(self, stop: asyncio.Event):
+        self.outputs.mkdir(parents=True, exist_ok=True)
+        while True:
+            pending = await asyncio.to_thread(self._pending)
+            for path, previous_record in pending:
+                await self._process(path, previous_record)
+            if stop.is_set() and not pending:
+                return
+            with suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=1)
+
+    def _previous_revision(self, episode: dict) -> dict:
+        attempts = episode.get("attempts") or [{}]
+        used = episode.get("active_attempt") or attempts[-1]
+        if trial := episode.get("trial"):
+            used = {**trial, "action": trial["skill"]}
+        revision = used.get("revision") or ""
+        if not revision.startswith("authored-"):
+            return {}
+        parent = self.library.authored_definition(SkillRef(used["action"], revision))
+        if parent is None:
+            return {}
+        dependencies = []
+        seen = set()
+        for call in child_calls(parent["body"]):
+            ref = SkillRef(call["skill"], call["revision"])
+            if ref.name in seen or self.library.trial_status(ref) in ("pending", "rejected"):
+                continue
+            if child := self.library.authored_definition(ref):
+                dependencies.append({"revision": ref.revision, "definition": child})
+                seen.add(ref.name)
+                if len(dependencies) == 4:
+                    break
+        return {
+            "previous_authored_revision": {"revision": revision, "definition": parent},
+            "authored_dependencies": dependencies,
+        }
+
+    async def _draft(
+        self, evidence: dict, episode: dict, cards: list[dict], rejected_drafts: list[dict],
+    ) -> dict:
+        if child_name := evidence["reflection"].get("dependency_to_revise"):
+            parent = evidence["episode"]["previous_authored_revision"]["definition"]["name"]
+            evidence = {
+                **evidence, "revision_task": (
+                    f"Revise {child_name} and use {parent} as the trial entry. The parent "
+                    "automatically sees the child edit inside the new commit. Include a parent "
+                    "edit only if its call also needs to change."
+                ),
+            }
+        proposal = await author_workspace(
+            self.author, goal=episode["goal"], evidence=evidence, skills=cards,
+            reserved_names=await asyncio.to_thread(self.library.built_in_names),
+            rejected_drafts=rejected_drafts,
+        )
+        if child_name and (
+            proposal["entry_skill"] != parent
+            or not any(edit["name"] == child_name for edit in proposal["edits"])
+        ):
+            raise ValueError("the proposal must revise the selected child and trial its parent")
+        return proposal
+
+    def _related_episodes(self, path: Path, episode: dict) -> list[dict]:
+        if self.memory is None:
+            return []
+        self.memory.index_episodes()
+        attempt = episode.get("active_attempt") or (episode.get("attempts") or [{}])[-1]
+        terms = f"{episode['goal']} {episode.get('kind', '')} {attempt.get('action', '')}"
+        _, rows = self.memory.search("episode", terms, automatic=True, limit=3)
+        return [
+            {
+                "kind": row["kind"], "goal": row["data"]["goal"],
+                "reflection": row["data"].get("reflection"),
+                "actions": row["data"]["actions"][-2:],
+                "source": row["source"],
+            }
+            for row in rows if row["key"] != path.name
+        ][:2]
+
+    def _report_activity(self, episode: str, stage: str) -> None:
+        path = self.outputs.parent / "learning-activity.json"
+        temporary = path.with_suffix(".tmp")
+        with suppress(OSError):
+            temporary.write_text(json.dumps({"episode": episode, "stage": stage}) + "\n")
+            temporary.replace(path)
+
+    async def _process(self, path: Path, prior_record: dict | None = None) -> None:
+        record = {"episode": path.name}
+        rejected_drafts = []
+        self._report_activity(path.name, "reflecting")
+        try:
+            episode = json.loads(path.read_text())
+            prior = await asyncio.to_thread(self.library.trial_for_episode, path.name)
+            if prior is not None:
+                record.update(status="published", skill=prior.name, revision=prior.revision)
+            else:
+                evidence = _evidence(episode)
+                related = await asyncio.to_thread(self._related_episodes, path, episode)
+                if related:
+                    evidence["related_episodes"] = related
+                previous = await asyncio.to_thread(self._previous_revision, episode)
+                reflection_evidence = {
+                    **evidence,
+                    **({
+                        "authored_dependencies": [
+                            {"revision": row["revision"], "definition": {
+                                "name": row["definition"]["name"],
+                                "description": row["definition"]["description"],
+                            }}
+                            for row in previous.get("authored_dependencies", [])
+                        ],
+                    } if previous else {}),
+                }
+                cards = await asyncio.to_thread(
+                    self.library.find_skills, episode["goal"], limit=20, include_unmatched=True,
+                )
+                cards = [card.to_dict() for card in cards]
+                reflection = (prior_record or {}).get("reflection") or await _reflect(
+                    self.reflector, episode["goal"], reflection_evidence, cards,
+                )
+                record.update(reflection=reflection, status="reflected")
+                if reflection["author_skill"] and await asyncio.to_thread(
+                    self.library.workspace_trial_pending,
+                ):
+                    record["status"] = "deferred"
+                elif reflection["author_skill"]:
+                    self._report_activity(path.name, "authoring")
+                    proposal = await self._draft(
+                        {"episode": {**evidence, **previous}, "reflection": reflection},
+                        episode, cards, rejected_drafts,
+                    )
+                    edits, entry = proposal["edits"], proposal["entry_skill"]
+                    record.update(entry_skill=entry, edits=edits)
+                    self._report_activity(path.name, "validating")
+                    candidate = await asyncio.to_thread(
+                        self.workspace.prepare, edits, entry, path.name,
+                    )
+                    record["commit"] = candidate.commit
+                    record["sandbox"] = await _validate_candidate(
+                        self.library, candidate.programs, candidate.entry, episode,
+                        edited_skills={edit["name"] for edit in edits},
+                    )
+                    self._report_activity(path.name, "publishing")
+                    ref = await asyncio.to_thread(
+                        self.library.publish_workspace,
+                        candidate.programs, candidate.entry, episode=path.name,
+                    )
+                    status = await asyncio.to_thread(self.library.trial_status, ref)
+                    record.update(
+                        status="published" if status == "pending" else "already_saved",
+                        skill=ref.name, revision=ref.revision,
+                    )
+        except (InferenceError, OSError, KeyError, TypeError, ValueError, sqlite3.Error) as exc:
+            record.update(status="failed", error=str(exc))
+            _LOG.warning("Learning failed for %s: %s", path.name, exc)
+        if rejected_drafts:
+            record["rejected_drafts"] = rejected_drafts
+        target = self.outputs / path.name
+        pending = target.with_suffix(".tmp")
+        pending.write_text(json.dumps(record, default=str, allow_nan=False) + "\n")
+        pending.replace(target)
+        self._report_activity("", "")
+        if record.get("reflection"):
+            self.latest_reflection = {"episode": path.name, **record["reflection"]}

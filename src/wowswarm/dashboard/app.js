@@ -8,11 +8,17 @@ let inventorySignature = null, gearSignature = null, tooltipAnchor = null;
 let characterListSignature = null;
 let viewerStatus = { configured: false, reachable: false };
 let viewerPending = null, viewerError = null;
-let activeTab = "agent", agentMapVisible = false;
+let activeTab = "agent", loopAngle = null;
 let llmLatest = [], llmCalls = [], llmSelected = null, llmPaused = false;
 let llmHistory = false, llmBefore = null, llmHistoryRequest = 0, llmSearchTimer = null;
+let skillPage = null, skillRequest = 0, skillSearchTimer = null;
 let scale = 1, offset = { x: 0, y: 0 }, fitted = false, dragging = null;
 const zoneMap = new ZoneMap({ canvas: $("zone-map"), caption: $("zone-caption"), status: $("zone-status"), toggle: $("zone-toggle"), note: $("zone-note") });
+const minimap = new ZoneMap({
+  canvas: $("minimap-canvas"), caption: $("minimap-caption"), status: $("minimap-status"),
+  cache: zoneMap.cache, span: 520,
+});
+
 
 const EQUIPMENT_LABELS = [
   "Head", "Neck", "Shoulders", "Shirt", "Chest", "Waist", "Legs", "Feet", "Wrists",
@@ -351,6 +357,166 @@ function renderLlmFeed() {
   }
   renderLlmCall(selectedCall);
 }
+function lifecycleText(value) {
+  return String(value || "").replaceAll("_", " ");
+}
+
+function renderAgentLifecycle(character) {
+  const panel = $("agent-lifecycle");
+  const data = character?.lifecycle;
+  panel.hidden = !data;
+  if (!data) {
+    loopAngle = null;
+    for (const id of ["agent-lifecycle-main", "agent-lifecycle-events", "agent-lifecycle-learning"]) {
+      $(id).replaceChildren();
+      delete $(id).dataset.signature;
+    }
+    return;
+  }
+  const plan = data.plan || {};
+  const decision = data.decision || {};
+  const skills = data.active_skills || [];
+  const episodes = data.episodes || [];
+  const inFlight = episodes.find(item =>
+    ["reflecting", "authoring", "validating", "publishing"].includes(item.status)
+  );
+  const pending = episodes.find(item => item.status === "pending");
+  const waiting = episodes.find(item => item.status === "captured" || item.status === "deferred");
+  const planning = character.llm?.active?.status === "streaming";
+  const acting = Boolean(skills.length || plan.outcome_unknown);
+  const active = new Set();
+  if (!character.stale) {
+    if (planning) active.add("Plan");
+    if (acting) active.add("Act");
+    if (inFlight) active.add("Learn");
+    if (pending) active.add("Trial");
+    if (!active.size) active.add("Observe");
+  }
+  $("agent-lifecycle-state").textContent = character.stale
+    ? "Last reported" : [...active].join(" · ");
+  const stages = ["Plan", "Act", "Observe", "Learn", "Trial"];
+  for (const stage of $("agent-phase-list").children) {
+    const running = active.has(stage.dataset.phase);
+    stage.classList.toggle("active", running);
+    stage.setAttribute("aria-label", `${stage.dataset.phase}${running ? " active" : ""}`);
+  }
+  const foreground = ["Act", "Plan", "Learn", "Trial", "Observe"].find(stage => active.has(stage));
+  const graph = $("agent-loop-graph");
+  graph.classList.toggle("has-active", Boolean(foreground));
+  $("agent-loop-center").textContent = foreground || "Last reported";
+  if (foreground) {
+    const target = stages.indexOf(foreground) * 72;
+    loopAngle = loopAngle === null ? target
+      : target + Math.round((loopAngle - target) / 360) * 360;
+    $("agent-loop-pointer").style.transform = `rotate(${loopAngle}deg)`;
+  }
+  const main = $("agent-lifecycle-main");
+  const mainSignature = JSON.stringify([plan, decision, skills]);
+  if (main.dataset.signature !== mainSignature) {
+    main.dataset.signature = mainSignature;
+    const panels = node("div", undefined, "agent-loop-main");
+    const current = node("section", undefined, "agent-loop-panel");
+    current.append(node("h4", "Current work"));
+    if (plan.goal) current.append(node("p", plan.goal));
+    if (skills.length) {
+      const stack = skills.map(skill => skill.skill).join(" → ");
+      current.append(node("p", stack, "agent-skill-name"));
+    } else if (plan.skill) {
+      current.append(node("p", plan.skill, "agent-skill-name"));
+    }
+    if (plan.arguments) {
+      current.append(node("p", plan.arguments, "agent-loop-arguments"));
+    }
+    const active = skills.at(-1);
+    if (active?.arguments && (active.parent || active.skill !== plan.skill || !plan.arguments)) {
+      current.append(node("p", `${active.skill} · ${active.arguments}`, "agent-loop-arguments"));
+    }
+    if (plan.version) {
+      current.append(node("p", [
+        `Plan ${plan.version}`, lifecycleText(plan.status),
+        plan.attempts ? `Attempt ${plan.attempts}` : "",
+        plan.outcome_unknown ? "Awaiting outcome" : "",
+      ].filter(Boolean).join(" · "), "hint"));
+    }
+    if (plan.reason || plan.evidence) current.append(node("p", plan.reason || plan.evidence));
+    if (!plan.goal && !skills.length) current.append(node("p", "Waiting for work state.", "hint"));
+    panels.append(current);
+    if (decision.action || decision.reason) {
+      const rationale = node("section", undefined, "agent-loop-panel");
+      rationale.append(node("h4", "Latest decision"));
+      if (decision.action) rationale.append(node("p", decision.action, "agent-skill-name"));
+      if (decision.arguments) {
+        rationale.append(node("p", decision.arguments, "agent-loop-arguments"));
+      }
+      if (decision.reason) rationale.append(node("p", decision.reason));
+      panels.append(rationale);
+    }
+    main.replaceChildren(panels);
+  }
+  const events = $("agent-lifecycle-events");
+  const timeline = data.timeline || [];
+  const timelineSignature = JSON.stringify(timeline);
+  if (events.dataset.signature !== timelineSignature) {
+    events.dataset.signature = timelineSignature;
+    const list = node("ul", undefined, "agent-loop-events");
+    for (const row of [...timeline].reverse()) {
+      const item = node("li");
+      item.append(
+        node("time", formatClock(row.time), "agent-loop-time"),
+        node("strong", row.title || lifecycleText(row.kind)),
+      );
+      if (row.detail) item.append(document.createTextNode(` · ${row.detail}`));
+      list.append(item);
+    }
+    events.replaceChildren(timeline.length ? list : node("p", "Waiting for activity.", "hint"));
+  }
+
+  const learning = $("agent-lifecycle-learning");
+  const summary = inFlight ? lifecycleText(inFlight.status) : pending ? "trial pending"
+    : waiting ? "episode queued" : episodes.length ? `${episodes.length} recent` : "";
+  $("agent-lifecycle-learning-label").textContent = ["Learning and memory", summary]
+    .filter(Boolean).join(" · ");
+  const memory = data.memory || {};
+  const learningSignature = JSON.stringify([memory, episodes]);
+  if (learning.dataset.signature === learningSignature) return;
+  learning.dataset.signature = learningSignature;
+  const openEpisodes = new Set([...learning.querySelectorAll("details[open]")]
+    .map(item => item.dataset.episode));
+  const rows = [];
+  if (Object.keys(memory).length) {
+    rows.push(node("p", [
+      `${memory.world || 0} world facts`, `${memory.episode || 0} episodes`,
+      `${memory.social || 0} social records`,
+    ].join(" · "), "hint"));
+  }
+  if (episodes.length === 0) rows.push(node("p", "No learning episodes recorded.", "hint"));
+  for (const episode of episodes) {
+    const entry = node("details", undefined, "agent-episode");
+    entry.dataset.episode = episode.id;
+    entry.open = openEpisodes.has(episode.id);
+    const heading = node("summary");
+    heading.append(
+      document.createTextNode([lifecycleText(episode.kind), episode.place].filter(Boolean).join(" · ")),
+      node("span", lifecycleText(episode.status), "badge"),
+    );
+    entry.append(heading);
+    for (const [label, value] of [
+      ["Observed", episode.observation], ["Learned strategy", episode.strategy],
+      ["Action", episode.action], ["Candidate", [episode.skill, episode.revision].filter(Boolean).join(" · ")],
+      ["Evidence", episode.evidence?.length ? episode.evidence.map(seq => `#${seq}`).join(", ") : ""],
+      ["Result", episode.error],
+    ]) {
+      if (!value) continue;
+      const item = node("p");
+      item.append(node("strong", label), document.createTextNode(` · ${value}`));
+      entry.append(item);
+    }
+    if (episode.time) entry.append(node("p", formatClock(episode.time), "hint"));
+    rows.push(entry);
+  }
+  learning.replaceChildren(...rows);
+}
+
 function renderLearningTrial(trial) {
   const panel = $("agent-learning");
   const detail = $("agent-learning-detail");
@@ -385,8 +551,87 @@ function renderLearningTrial(trial) {
   detail.replaceChildren(...content);
 }
 
+function skillCard(card) {
+  const item = node("details", undefined, "agent-skill");
+  const heading = node("summary");
+  heading.append(
+    node("strong", card.name, "agent-skill-name"),
+    node("small", card.revision, "agent-skill-revision"),
+  );
+  if (card.tags.includes("authored")) {
+    heading.append(node("small", "Authored", "agent-skill-type"));
+  }
+  if (card.trial_status) {
+    const status = { pending: "Trial", accepted: "Verified progress", rejected: "Rejected" };
+    heading.append(node("small", status[card.trial_status], "agent-skill-type"));
+  }
+  const detail = node("div", undefined, "agent-skill-details");
+  if (card.description) detail.append(node("p", card.description));
+  for (const [key, label] of [
+    ["episode_observation", "Episode"], ["when_to_use", "When to use"], ["how_to_use", "How to use"],
+  ]) {
+    const value = card.guidance?.[key];
+    if (!value) continue;
+    const row = node("p");
+    row.append(node("strong", label), document.createTextNode(` · ${value}`));
+    detail.append(row);
+  }
+  if (card.inputs.length) detail.append(node("p", `Inputs · ${card.inputs.join(", ")}`, "hint"));
+  const stats = card.metrics;
+  detail.append(node("p", [
+    `${stats.successes} succeeded`, `${stats.failures} failed`,
+    `${stats.interruptions} interrupted`, `${stats.progress} made progress`,
+  ].join(" · "), "hint"));
+  item.append(heading, detail);
+  return item;
+}
+
+async function loadSkills(offset = 0) {
+  if (!selected || !$("agent-skills").open) return;
+  const guid = selected, request = ++skillRequest;
+  const params = new URLSearchParams({
+    q: $("agent-skills-search").value.trim(), kind: $("agent-skills-kind").value, offset,
+  });
+  const status = $("agent-skills-status");
+  const list = $("agent-skills-list");
+  const prev = $("agent-skills-prev"), next = $("agent-skills-next");
+  status.textContent = "Loading skills…";
+  prev.disabled = next.disabled = true;
+  try {
+    const page = await get(`/api/characters/${guid}/skills?${params}`);
+    if (request !== skillRequest || guid !== selected) return;
+    skillPage = page;
+    list.replaceChildren(...page.cards.map(skillCard));
+    list.scrollTop = 0;
+    const end = page.offset + page.cards.length;
+    const range = page.matches ? `${page.offset + 1}–${end} of ${page.matches}` : "No matching skills";
+    status.textContent = page.reported < page.total
+      ? `${range} · ${page.reported} of ${page.total} skills reported` : range;
+    prev.disabled = page.offset === 0;
+    next.disabled = end >= page.matches;
+  } catch (_) {
+    if (request === skillRequest && guid === selected) status.textContent = "Skill library unavailable";
+  }
+}
+
+function renderSkillCatalog(count) {
+  const catalog = $("agent-skills");
+  catalog.hidden = !Number.isInteger(count);
+  $("agent-skills-count").textContent = catalog.hidden ? "" : String(count);
+}
+
 function clearAgentPane() {
+  renderAgentLifecycle(null);
   renderLearningTrial(null);
+  renderSkillCatalog(null);
+  $("agent-skills").open = false;
+  $("agent-skills-search").value = "";
+  $("agent-skills-kind").value = "all";
+  $("agent-skills-list").replaceChildren();
+  $("agent-skills-status").textContent = "";
+  skillPage = null;
+  skillRequest += 1;
+  clearTimeout(skillSearchTimer);
   $("agent-journal-count").textContent = "0";
   $("agent-journal").replaceChildren();
   $("agent-journal").dataset.signature = "";
@@ -404,7 +649,9 @@ function clearAgentPane() {
   renderLlmFeed();
 }
 function renderAgentPane(character) {
+  renderAgentLifecycle(character);
   renderLearningTrial(character.learning);
+  renderSkillCatalog(character.skill_count);
   const journal = Array.isArray(character.journal) ? character.journal : [];
   $("agent-journal-count").textContent = String(journal.length);
   const journalSignature = JSON.stringify(journal);
@@ -442,10 +689,11 @@ function select(character) {
   renderCharacterList();
   zoneMap.clear();
   zoneMap.show("Loading zone map…");
+  minimap.clear();
+  minimap.show("Loading minimap…");
   $("search").value = "";
   $("roster").hidden = true;
   $("group").hidden = true;
-  if (!$("viewport").hidden) centerMapOn(character);
   refreshDetail();
 }
 function deselect() {
@@ -462,20 +710,11 @@ function deselect() {
   clearAgentPane();
   renderCharacterList();
   zoneMap.clear();
-  updateAgentLayout();
+  minimap.clear();
+  updateInspectorLayout();
   renderMap();
 }
-function centerMapOn(character) {
-  requestAnimationFrame(() => {
-    if ($("viewport").hidden || selected !== character?.guid) return;
-    const point = project(character);
-    if (point) {
-      scale = Math.max(scale, fitScale() * 2.5);
-      offset = { x: $("viewport").clientWidth / 2 - point.x * scale, y: $("viewport").clientHeight / 2 - point.y * scale };
-    }
-    renderMap();
-  });
-}
+
 function fitScale() { return Math.min($("viewport").clientWidth / WORLD.width, $("viewport").clientHeight / WORLD.height) * 0.94; }
 function reset() {
   scale = fitScale();
@@ -810,21 +1049,10 @@ function renderCharacterPane(character) {
   panel.replaceChildren(metrics, sheet);
 }
 
-function updateAgentLayout() {
-  const viewport = $("viewport");
-  const focus = Boolean(selected) && activeTab === "agent" && !agentMapVisible;
-  const reveal = viewport.hidden && !focus;
-  viewport.hidden = focus;
-  $("dashboard-layout").classList.toggle("agent-focus", focus);
-  const button = $("agent-map-toggle");
-  button.textContent = focus ? "Show map" : "Hide map";
-  button.setAttribute("aria-expanded", String(!focus));
-  if (reveal) {
-    const character = characters.find(item => item.guid === selected);
-    if (character) centerMapOn(character);
-    else reset();
-  }
+function updateInspectorLayout() {
+  $("viewport").hidden = Boolean(selected);
 }
+
 function setTab(name, { interactive = true } = {}) {
   const requested = $(`tab-button-${name}`);
   const next = TAB_NAMES.includes(name) && requested && !requested.hidden ? name : "character";
@@ -837,7 +1065,7 @@ function setTab(name, { interactive = true } = {}) {
     button.tabIndex = selected ? 0 : -1;
     panel.hidden = !selected;
   }
-  updateAgentLayout();
+  updateInspectorLayout();
   if (interactive && changed) hideItemTooltip();
   if (activeTab === "location") requestAnimationFrame(() => zoneMap.draw());
 }
@@ -1064,6 +1292,7 @@ function detail(character) {
   renderCharacterPane(character);
   renderInventory(character);
   zoneMap.update(character);
+  minimap.update(character);
   const quests = node("article");
   quests.append(node("h3", "Quest log"));
   if (!character.quests.length)
@@ -1132,6 +1361,7 @@ async function refreshDetail() {
     if (requested === selected) {
       $("detail").replaceChildren(node("p", "Observation unavailable; retrying…", "hint"));
       zoneMap.show("Observation unavailable; retrying…");
+      minimap.show("Observation unavailable");
     }
   } finally { pendingDetail = false; }
 }
@@ -1167,10 +1397,19 @@ $("search").addEventListener("keydown", event => {
 $("group-search").addEventListener("input", renderGroup);
 $("close-group").addEventListener("click", () => { $("group").hidden = true; });
 $("close-detail").addEventListener("click", deselect);
-$("agent-map-toggle").addEventListener("click", () => {
-  agentMapVisible = !agentMapVisible;
-  updateAgentLayout();
+$("open-location-map").addEventListener("click", () => setTab("location"));
+$("agent-skills").addEventListener("toggle", () => {
+  if ($("agent-skills").open) loadSkills();
 });
+$("agent-skills-search").addEventListener("input", () => {
+  skillRequest += 1;
+  clearTimeout(skillSearchTimer);
+  skillSearchTimer = setTimeout(() => loadSkills(), 170);
+});
+$("agent-skills-kind").addEventListener("change", () => loadSkills());
+$("agent-skills-refresh").addEventListener("click", () => loadSkills(skillPage?.offset || 0));
+$("agent-skills-prev").addEventListener("click", () => loadSkills(skillPage.offset - skillPage.page_size));
+$("agent-skills-next").addEventListener("click", () => loadSkills(skillPage.offset + skillPage.page_size));
 $("agent-llm-pause").addEventListener("click", () => {
   llmPaused = !llmPaused;
   renderLlmFeed();

@@ -1,0 +1,274 @@
+import asyncio
+import json
+import subprocess
+
+import pytest
+
+from wowswarm.client.events import ObservationStream
+from wowswarm.client.journal import Journal
+from wowswarm.inference import ModelReply
+from wowswarm.runtime import ReactionScheduler, Skill, SkillLibrary, SkillRef, SkillResult
+from wowswarm.runtime.episodes import LearningEpisodes
+from wowswarm.runtime.learning import LearningLoop
+from wowswarm.runtime.skill_workspace import SkillWorkspace
+
+
+class Player:
+    def __init__(self):
+        self.journal = Journal()
+
+    def snapshot(self, **_options):
+        return {
+            "character": {"alive": True, "guid": "player"},
+            "journal_id": self.journal.id,
+            "event_sequence": self.journal.sequence,
+            "state_version": self.journal.state_version,
+        }
+
+    def events(self, *, after):
+        return self.journal.query(after=after)
+
+    def observe_events(self, kinds, *, after=None, max_pending=256):
+        return ObservationStream(self.journal, kinds, after, max_pending)
+
+
+def test_episode_reflects_validates_publishes_and_checks_observed_trial_progress(tmp_path):
+    async def scenario():
+        player = Player()
+        actions = []
+
+        async def craft(context):
+            actions.append(context.inputs["recipe"])
+            return SkillResult("done", "Crafted")
+
+        library = SkillLibrary(
+            tmp_path / "skills.sqlite", {"craft": lambda _: Skill("craft", craft)},
+        )
+        library.save(SkillRef("craft", "1"), "craft", input_schema={
+            "recipe": {"type": "string", "required": True},
+        })
+        recorder = LearningEpisodes(player, tmp_path / "episodes", "Make a potion")
+
+        class Reflector:
+            async def complete(self, messages, **_options):
+                evidence = json.loads(messages[1]["content"])["episode"]
+                assert evidence["kind"] == "action_cycle"
+                assert [step["action"] for step in evidence["cycle"]] == ["buy", "craft"] * 2
+                return ModelReply(json.dumps({
+                    "observation": "The repeated craft attempts produced no potion.",
+                    "strategy": "Verify ingredients and perform one craft attempt.",
+                    "event_sequences": [],
+                    "author_skill": True,
+                }))
+
+        field_error = "edits[1].input_schema['recipe'].required must be a boolean"
+
+        class Author:
+            async def complete(self, messages):
+                evidence = json.loads(messages[1]["content"])["evidence"]
+                assert evidence["reflection"]["author_skill"] is True
+                edit = {
+                    "name": "craft_once", "description": "Attempt one craft.",
+                    "guidance": {
+                        "episode_observation": "Repeated craft attempts produced no potion.",
+                        "when_to_use": "Reagents are ready.",
+                        "how_to_use": "Pass the recipe to attempt one craft.",
+                    },
+                    "input_schema": {"recipe": {"type": "string", "required": True}},
+                    "body": [{"call": {
+                        "skill": "craft", "inputs": {"recipe": {"get": ["inputs", "recipe"]}},
+                    }}],
+                }
+                child = {**edit, "name": "craft_child"}
+                parent = {**edit, "body": [{"call": {
+                    "skill": "craft_child", "inputs": {"recipe": {"get": ["inputs", "recipe"]}},
+                }}]}
+                if len(messages) == 2:
+                    child["input_schema"] = {"recipe": {"type": "string", "required": "true"}}
+                else:
+                    assert messages[-1]["content"].endswith(field_error)
+                return ModelReply(json.dumps({
+                    "entry_skill": "craft_once", "edits": [parent, child],
+                }))
+
+        loop = LearningLoop(recorder.directory, library, Reflector(), Author())
+        async with loop.run(), recorder.watch():
+            for action in ("buy", "craft") * 2:
+                recorder.record_attempt(
+                    {"action": action, "args": {"recipe": "Potion"} if action == "craft" else {},
+                     "position": [0, 0]},
+                    player.snapshot(),
+                )
+        [record_path] = loop.outputs.glob("*.json")
+        record = json.loads(record_path.read_text())
+        assert record["status"] == "published"
+        [draft] = record["rejected_drafts"]
+        assert draft["attempt"] == 1
+        assert draft["error"] == field_error
+        assert not draft["truncated"]
+        rejected_child = json.loads(draft["content"])["edits"][1]
+        assert rejected_child["input_schema"]["recipe"]["required"] == "true"
+        ref = library.latest("craft_once").ref
+        assert record["sandbox"]["calls"] == [
+            {"skill": "craft_child", "revision": ref.revision, "inputs": {"recipe": "Potion"}},
+            {"skill": "craft", "revision": "1", "inputs": {"recipe": "Potion"}},
+        ]
+        assert not actions
+        assert library.trial_status(ref) == "pending"
+
+        async with loop.run():
+            pass
+        assert [card.ref for card in library.authored_cards()] == [ref]
+        scheduler = ReactionScheduler(player, {}, library=library)
+        assert await scheduler.run(ref, recipe="Potion") == SkillResult("done", "Crafted")
+        assert actions == ["Potion"]
+        assert library.assess_trial(ref, "first", died=False, proof=None) == "pending"
+        proof = {"kind": "crafted", "outputs": [{"item": 118, "count": 1}]}
+        assert library.assess_trial(ref, "second", died=False, proof=proof) == "accepted"
+        assert library.card(ref).trial_status == "accepted"
+        assert library.latest("craft_child").ref.revision == ref.revision
+
+    asyncio.run(scenario())
+
+
+def test_rejected_trial_stays_in_catalog_and_falls_back_to_previous_revision(tmp_path):
+    library = SkillLibrary(tmp_path / "skills.sqlite", {})
+    definition = {
+        "name": "scout_safely", "description": "Prototype",
+        "input_schema": {},
+        "body": [{"return": {"status": "needs_replan", "reason": "Stop."}}],
+    }
+    prior = library.publish_authored(definition)
+    ref = library.publish_authored(
+        {**definition, "description": "Trial"}, trial_episode="episode.json",
+    )
+    assert library.assess_trial(ref, "a", died=False, proof=None) == "pending"
+    assert library.assess_trial(ref, "a", died=False, proof=None) == "pending"
+    assert library.assess_trial(ref, "b", died=False, proof=None) == "pending"
+    assert library.assess_trial(ref, "c", died=False, proof=None) == "rejected"
+    assert library.latest(ref.name).ref == prior
+    assert [card.ref for card in library.authored_cards()] == [prior]
+    assert library.catalog()[0].trial_status == "rejected"
+
+
+def test_workspace_child_edit_changes_call_at_new_commit_without_editing_parent(tmp_path):
+    async def scenario():
+        player = Player()
+        library = SkillLibrary(tmp_path / "skills.sqlite", {})
+        child = {
+            "name": "child_skill", "description": "Original child", "input_schema": {},
+            "body": [{"return": {"status": "done", "reason": "original"}}],
+        }
+        original_child = library.publish_authored(child)
+        original_parent = library.publish_authored({
+            "name": "parent_skill", "description": "Calls the child", "input_schema": {},
+            "body": [{"call": {"skill": "child_skill", "inputs": {}}}],
+        })
+        workspace = SkillWorkspace(tmp_path / "skills.git", library)
+        first = workspace.prepare([child], "parent_skill", "first")
+        library.publish_workspace(first.programs, first.entry, episode="first")
+        library.assess_trial(first.entry, "first-use", died=False, proof={"observed": True})
+
+        edit = {**child, "body": [{"return": {"status": "done", "reason": "changed"}}]}
+        candidate = workspace.prepare([edit], "parent_skill", "second")
+        new_parent = candidate.entry
+        new_child = SkillRef("child_skill", new_parent.revision)
+        library.publish_workspace(candidate.programs, new_parent, episode="second")
+
+        def git_show(pointer):
+            return subprocess.check_output(
+                ["git", f"--git-dir={workspace.path}", "show", pointer], text=True,
+            )
+
+        assert git_show(f"{first.commit}:parent_skill.json") == git_show(
+            f"{candidate.commit}:parent_skill.json"
+        )
+        assert library.selection_blocked(new_child)
+        assert library.latest("child_skill").ref.revision == first.entry.revision
+        scheduler = ReactionScheduler(player, {}, library=library)
+        assert await scheduler.run(original_parent) == SkillResult("done", "original")
+        assert await scheduler.run(new_parent) == SkillResult("done", "changed")
+        assert library.assess_trial(new_parent, "second-use", died=True, proof=None) == "rejected"
+        assert library.latest("parent_skill").ref == first.entry
+        assert library.latest("child_skill").ref.revision == first.entry.revision
+
+        revised = workspace.prepare([edit], "parent_skill", "third")
+        library.publish_workspace(revised.programs, revised.entry, episode="third")
+        assert await scheduler.run(revised.entry) == SkillResult("done", "changed")
+        assert library.assess_trial(
+            revised.entry, "third-use", died=False, proof={"observed": True},
+        ) == "accepted"
+        assert library.latest("child_skill").ref.revision == f"authored-{revised.commit}"
+        assert library.accepted_workspace() == revised.commit
+        assert library.authored_definition(original_parent)["body"][0]["call"]["revision"] == (
+            original_child.revision
+        )
+
+    asyncio.run(scenario())
+
+
+def test_authored_child_with_invalid_runtime_args_replans_without_crashing(tmp_path):
+    async def scenario():
+        player = Player()
+
+        async def healthy(_context):
+            return SkillResult("done", "still running")
+
+        library = SkillLibrary(
+            tmp_path / "skills.sqlite", {"healthy": lambda _: Skill("healthy", healthy)},
+        )
+        child = SkillRef("healthy", "1")
+        library.save(child, "healthy", input_schema={
+            "number": {"type": "integer", "required": True},
+        })
+        parent = library.publish_authored({
+            "name": "bad_runtime_args", "description": "An invalid child input", "input_schema": {},
+            "body": [{"call": {"skill": "healthy", "inputs": {"number": "invalid"}}}],
+        })
+        scheduler = ReactionScheduler(player, {}, library=library)
+        result = await scheduler.run(parent)
+        assert result.status == "needs_replan"
+        assert await scheduler.run(child, number=1) == SkillResult("done", "still running")
+
+    asyncio.run(scenario())
+
+
+def test_workspace_rejects_recursive_drafts_and_allows_repeated_road_calls(tmp_path):
+    async def scenario():
+        calls = []
+
+        async def follow(context):
+            calls.append(context.inputs["heading"])
+            return SkillResult("done", "Road leg completed")
+
+        player = Player()
+        library = SkillLibrary(
+            tmp_path / "skills.sqlite",
+            {"follow_road": lambda _: Skill("follow_road", follow)},
+        )
+        library.save(
+            SkillRef("follow_road", "1"), "follow_road",
+            input_schema={"heading": {"type": "string", "required": True}},
+        )
+
+        def draft(name, child):
+            return {
+                "name": name, "description": "Follow a road", "input_schema": {},
+                "body": [{"call": {"skill": child, "inputs": {"heading": "N"}}}],
+            }
+
+        workspace = SkillWorkspace(tmp_path / "skills.git", library)
+        with pytest.raises(ValueError, match="Built-in skill names cannot be replaced"):
+            workspace.prepare([draft("follow_road", "follow_road")], "follow_road", "bad-name")
+        with pytest.raises(ValueError, match="Recursive skill dependency"):
+            workspace.prepare([draft("a", "b"), draft("b", "a")], "a", "cycle")
+        assert not workspace.path.exists()
+        wrapper = draft("two_road_legs", "follow_road")
+        wrapper["body"] *= 2
+        trial = workspace.prepare([wrapper], "two_road_legs", "road")
+        library.publish_workspace(trial.programs, trial.entry, episode="road")
+        scheduler = ReactionScheduler(player, {}, library=library)
+        assert (await scheduler.run(trial.entry)).status == "done"
+        assert calls == ["N", "N"]
+
+    asyncio.run(scenario())

@@ -31,6 +31,7 @@ from wowswarm.client.auras import AURA_FIELDS, AuraMixin
 from wowswarm.client.auth import LoginSession, login
 from wowswarm.client.binding import BindingMixin
 from wowswarm.client.cooldowns import CooldownMixin
+from wowswarm.client.factions import compass_bearing, faction_catalog
 from wowswarm.client.flight import FlightMixin
 from wowswarm.client.gameplay import GameplayMixin, guid_text
 from wowswarm.client.items import ItemMixin
@@ -340,7 +341,8 @@ class HeadlessClient(
                 raise ClientError(f"login as {name} failed")
             self._dispatch(packet)
         self.journal.record(
-            "entered_world", character=name, map=self.map_id, position=self.position.rounded()
+            "entered_world", character=name, guid=guid_text(self.guid),
+            map=self.map_id, position=self.position.rounded(),
         )
         self._tasks = [
             asyncio.create_task(self._read_loop(), name="read"),
@@ -563,7 +565,9 @@ class HeadlessClient(
                 elif obj.kind in ("creature", "player", "gameobject", "corpse", "dynamicobject"):
                     self._identify(obj)
                     self._observe_questgiver(obj)
-                    self.journal.record("appeared", **obj.describe(self.position))
+                    self.journal.record(
+                        "appeared", map_id=self.map_id, **obj.describe(self.position),
+                    )
             elif t == wm.UpdateType.VALUES:
                 obj, changed = self.objects.update_values(update.guid1, update.mask1)
                 if update.guid1 == self.guid:
@@ -922,7 +926,7 @@ class HeadlessClient(
         for obj in self.objects.objects.values():
             if obj.kind == kind and match(obj) and obj.name != name:
                 obj.name = name
-                self.journal.record("identified", guid=f"0x{obj.guid:016X}", type=kind, name=name)
+                self.journal.record("identified", map_id=self.map_id, **self._describe_nearby(obj))
 
     def _on_SMSG_CREATURE_QUERY_RESPONSE(self, m) -> None:
         entry = m.creature_entry & 0x7FFFFFFF  # the high bit marks "unknown entry"
@@ -1050,6 +1054,17 @@ class HeadlessClient(
         observation = obj.describe(self.position)
         if obj.is_unit:
             observation["auras"] = self.auras(obj.guid)
+        if obj.kind == "creature" and self.me is not None:
+            faction = self.me.unit_stats()["faction_template"]
+            reaction = faction_catalog(self.settings.data_dir).reaction(
+                observation["faction_template"], faction,
+            )
+            if reaction is not None:
+                observation["static_faction_reaction"] = reaction
+            if self.position is not None and (position := observation.get("position")) is not None:
+                observation["bearing"] = compass_bearing(
+                    position["x"] - self.position.x, position["y"] - self.position.y,
+                )
         if obj.kind == "gameobject" and obj.gameobject_type == 3:
             requirements = self._gathering_requirements(self._gameobject_info.get(obj.entry))
             if requirements:

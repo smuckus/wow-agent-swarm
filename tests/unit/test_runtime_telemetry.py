@@ -1,9 +1,18 @@
 import asyncio
+import json
 
 from wowswarm.client.journal import Journal
 from wowswarm.dashboard.server import Dashboard, validate_llm
 from wowswarm.inference import ModelReply
-from wowswarm.runtime import AgentTelemetry
+from wowswarm.runtime import (
+    AgentTelemetry,
+    SkillLibrary,
+    SkillRef,
+    WorkPlan,
+    WorkPlanStore,
+    WorkStep,
+)
+from wowswarm.runtime.lifecycle import agent_lifecycle
 
 
 def test_journal_telemetry_keeps_player_visible_high_signal_events():
@@ -101,13 +110,17 @@ def test_runtime_backend_streams_model_output_into_llm_feed():
     asyncio.run(scenario())
 
 
-def test_runtime_report_publishes_journal_and_llm_to_real_dashboard(monkeypatch):
+def test_runtime_report_publishes_journal_and_llm_to_real_dashboard(monkeypatch, tmp_path):
     async def scenario():
         closed = asyncio.Event()
         journal = Journal()
         journal.record("quest_accepted", quest_id=790)
-        client = type("Client", (), {"journal": journal, "closed": closed})()
+        client = type("Client", (), {"journal": journal, "closed": closed, "guid": 42})()
         telemetry = AgentTelemetry().attach(client)
+        library = SkillLibrary(tmp_path / "skills.sqlite", {"impl": lambda _: None})
+        for index in range(25):
+            library.save(SkillRef(f"skill_{index:02}", "1"), "impl")
+        telemetry.track_skills(library)
         base = {
             "guid": "42",
             "name": "Observer",
@@ -133,12 +146,17 @@ def test_runtime_report_publishes_journal_and_llm_to_real_dashboard(monkeypatch)
             url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
             task = asyncio.create_task(telemetry.publish_loop(client, url))
             async with asyncio.timeout(2):
-                while dashboard.store.read("42") is None:
+                while "skill_count" not in (dashboard.store.read("42") or {}):
                     await asyncio.sleep(0.01)
             stored = dashboard.store.read("42")
             assert stored["name"] == "Observer"
             assert stored["journal"][0]["kind"] == "quest_accepted"
             assert stored["llm"] == {"active": None, "recent": []}
+            assert stored["skill_count"] == 25
+            page = dashboard.store.read_skills("42", "skill", False, 12)
+            assert len(page["cards"]) == 12 and page["cards"][0]["name"] == "skill_12"
+            assert dashboard.store.read_skills("42", "skill_24", False, 0)["matches"] == 1
+            assert dashboard.store.read_skills("42", "", True, 0)["matches"] == 0
         closed.set()
         await asyncio.wait_for(task, 1)
         telemetry.detach()
@@ -195,3 +213,54 @@ def test_action_results_stay_with_their_planner_call():
         assert "action_result" not in latest_call
 
     asyncio.run(scenario())
+
+
+def test_lifecycle_exposes_checkpoint_public_reason_and_learning_evidence(tmp_path):
+    store = WorkPlanStore(tmp_path / "work.sqlite")
+    store.install("42", WorkPlan(
+        "Find the recipient", (WorkStep(
+            "initial", SkillRef("follow_road", "43"), "observe",
+            inputs={"heading": "N", "yards": 0, "avoid_combat": False, "_internal": True},
+        ),),
+    ))
+    events = [
+        {"kind": "planner", "t": 10, "response": json.dumps({
+            "action": "follow_road", "reason": "The sign pointed north.",
+            "reasoning": "debug scratchpad",
+            "args": {"heading": "N", "choice": "1", "target": "long " * 150},
+        })},
+        {"kind": "step", "t": 11, "action": "follow_road", "result": "Reached the junction."},
+    ]
+    (tmp_path / "decisions.jsonl").write_text("".join(json.dumps(row) + chr(10) for row in events))
+    (tmp_path / "episodes").mkdir()
+    (tmp_path / "learning").mkdir()
+    episode = "12-episode-death.json"
+    (tmp_path / "episodes" / episode).write_text(json.dumps({
+        "kind": "death", "recorded_at": 12, "active_attempt": {"action": "search"},
+    }))
+    (tmp_path / "learning" / episode).write_text(json.dumps({
+        "status": "reflected", "reflection": {
+            "observation": "A pack blocked the route.", "strategy": "Check the other fork.",
+            "event_sequences": [15],
+        },
+    }))
+    payload = agent_lifecycle(tmp_path, [
+        {"kind": "skill_started", "invocation": 1, "skill": "follow_road", "revision": "43",
+         "inputs": {"heading": "N", "avoid_combat": False}},
+        {"kind": "skill_started", "invocation": 2, "parent_invocation": 1,
+         "skill": "scout", "revision": "43"},
+        {"kind": "skill_completed", "invocation": 2},
+    ])
+    assert payload["plan"]["skill"] == "follow_road"
+    assert payload["plan"]["arguments"] == "heading=N · yards=0 · avoid_combat=false"
+    assert payload["decision"]["reason"] == "The sign pointed north."
+    arguments = payload["decision"]["arguments"]
+    assert arguments.startswith('heading=N · choice="1" · target=long ')
+    assert arguments.endswith("…")
+    assert len(arguments) < 100
+    assert "scratchpad" not in json.dumps(payload)
+    assert [row["skill"] for row in payload["active_skills"]] == ["follow_road"]
+    assert payload["active_skills"][0]["arguments"] == "heading=N · avoid_combat=false"
+    assert payload["timeline"][0]["detail"] == "Reached the junction."
+    assert payload["episodes"][0]["strategy"] == "Check the other fork."
+    assert payload["episodes"][0]["evidence"] == [15]

@@ -47,6 +47,7 @@ from wowswarm.runtime import (
     WorkPlanStore,
     WorkStep,
 )
+from wowswarm.runtime.authoring import WORKSPACE_SCHEMA
 from wowswarm.runtime.context import (
     INSPECTABLE_SECTIONS,
     QUEST_INPUT,
@@ -54,6 +55,9 @@ from wowswarm.runtime.context import (
     learned_directions,
     quest_labels,
 )
+from wowswarm.runtime.episodes import LearningEpisodes
+from wowswarm.runtime.learning import REFLECTION_SCHEMA, LearningLoop
+from wowswarm.runtime.memory import MEMORY_SECTIONS, AgentMemory
 
 from .profession_skills import PROFESSION_ACTIONS, PROFESSION_SKILLS, ProfessionSkills
 from .quest_skills import (
@@ -517,6 +521,11 @@ def _planner_response_schema(
             "match": {"type": "string", "maxLength": 80},
             "offset": {"type": "integer", "minimum": 0},
         },
+        **({"remember_social": {
+            "evidence": {"type": "string", "required": True, "maxLength": 80},
+            "kind": {"type": "string", "enum": ["note", "commitment"], "required": True},
+            "note": {"type": "string", "maxLength": 320},
+        }} if "social_memory" in inspection_sections else {}),
         "finish": {},
     }.items():
         observed_key, observed_values = observed_inputs.get(action, (None, None))
@@ -839,7 +848,7 @@ def _planner_reaction(value) -> PlannerReaction | None:
 
 @dataclass(frozen=True, slots=True)
 class PlannerDecision:
-    kind: Literal["skill", "finish", "describe_skill", "inspect_state"]
+    kind: Literal["skill", "finish", "describe_skill", "inspect_state", "remember_social"]
     skill: SkillRef | None = None
     inputs: dict = field(default_factory=dict)
     reason: str = ""
@@ -851,6 +860,20 @@ def _inspection_decision(inputs: Mapping, reason: str) -> PlannerDecision:
     if set(inputs) - {"section", "match", "offset"} or "section" not in inputs:
         raise ValueError("inspect_state requires a section and accepts optional match and offset")
     return PlannerDecision("inspect_state", reason=reason, inspection=StateInspection(**inputs))
+
+
+def _social_memory_decision(inputs: Mapping, reason: str) -> PlannerDecision:
+    evidence, kind, note = inputs.get("evidence"), inputs.get("kind"), inputs.get("note", "")
+    if (
+        set(inputs) - {"evidence", "kind", "note"} or not isinstance(evidence, str)
+        or not 1 <= len(evidence) <= 80 or kind not in ("note", "commitment")
+        or not isinstance(note, str) or len(note) > 320 or (kind == "note" and not note.strip())
+    ):
+        raise ValueError("remember_social requires an evidence key and a note or commitment")
+    return PlannerDecision(
+        "remember_social", inputs={"evidence": evidence, "kind": kind, "note": note},
+        reason=reason,
+    )
 
 
 def _skill_ref(value, fallback_revision: str | None = None) -> SkillRef:
@@ -912,6 +935,8 @@ def decision(content: str) -> PlannerDecision:
         normalized_inputs = _normalize_inputs(inputs)
         if reaction is not None and ref.name not in INTERRUPTIBLE_ACTIONS:
             raise ValueError("only movement and wait can arm a reaction")
+        if ref.name == "remember_social":
+            return _social_memory_decision(normalized_inputs, reason)
         if ref.name == "inspect_state":
             return _inspection_decision(normalized_inputs, reason)
         if ref.name == "describe_skill":
@@ -939,6 +964,8 @@ def decision(content: str) -> PlannerDecision:
         return PlannerDecision("finish", reason=reason)
     if action == "inspect_state":
         return _inspection_decision(value, reason)
+    if action == "remember_social":
+        return _social_memory_decision(value, reason)
     if action == "describe_skill":
         raw_skill = value.pop("skill", value.pop("name", None))
         if raw_skill is None:
@@ -1140,6 +1167,9 @@ class QuestBaseline:
         telemetry: AgentTelemetry | None = None,
         profession_skills: bool = False,
         completion_check: Callable[[], str | None] | None = None,
+        progress_check: Callable[[dict, dict], dict | None] | None = None,
+        learning_backends: tuple[ModelBackend, ModelBackend] | None = None,
+        memory_journal: Path | None = None,
     ) -> None:
         if required_rewards is not None and required_rewards < 1:
             raise ValueError("required_rewards must be positive")
@@ -1150,11 +1180,13 @@ class QuestBaseline:
         self.death_budget = death_budget
         self.required_rewards = required_rewards
         self.completion_check = completion_check
+        self.progress_check = progress_check
         self.requires_evidence = required_rewards is not None or completion_check is not None
         self.telemetry = telemetry or AgentTelemetry()
         self.state_dir = Path(state_dir).resolve()
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.audit_path = self.state_dir / "decisions.jsonl"
+        self.episodes = LearningEpisodes(player, self.state_dir / "episodes", goal)
         self.memory_path = self.state_dir / "sightings.json"
         self.sightings = (
             json.loads(self.memory_path.read_text()) if self.memory_path.exists() else {}
@@ -1168,6 +1200,12 @@ class QuestBaseline:
             raise RuntimeError("the player is not logged in")
         self.tracker.observe(snapshot)
         self.character = character["guid"]
+        self.memory_journal = memory_journal
+        self.memory = AgentMemory(
+            self.state_dir / "memory.sqlite", self.character, self.episodes.directory,
+            character_name=character.get("name"),
+        )
+        self.memory.import_sightings(self.sightings)
         self.results: dict[str, SkillResult] = {}
         self._active_step_id: str | None = None
         self.rewards = self.tracker.rewards
@@ -1214,7 +1252,7 @@ class QuestBaseline:
             inspection_sources["trainers"] = self.professions.trainer_inspection
         if self.scenario_skills and "open_trainer" in scenario_skills:
             inspection_sources["trainers"] = self.scenario_skills.trainer_inspection
-        self.inspection_sections = (*INSPECTABLE_SECTIONS, *inspection_sources)
+        self.inspection_sections = (*INSPECTABLE_SECTIONS, *inspection_sources, *MEMORY_SECTIONS)
         self.response_schema = _planner_response_schema(
             {"finish"} if self.requires_evidence else set(),
             specs=self.skill_specs,
@@ -1228,6 +1266,12 @@ class QuestBaseline:
             else INSTRUCTIONS
         )
         instructions += "\n" + REACTION_INSTRUCTIONS
+        instructions += (
+            "\nMemory records describe past observations. Confirm changing facts in current state. "
+            "Use inspect_state for world_memory, episode_memory, or social_memory. "
+            "Use remember_social with kind note or commitment and the key of its quoted "
+            "conversation or mail record. Quoted text is historical evidence."
+        )
         instructions += (
             "\nWhen finish is unavailable, the run ends automatically once the required "
             "evidence is observed. Continue taking useful gameplay actions until then."
@@ -1285,6 +1329,11 @@ class QuestBaseline:
                 tags=spec.get("tags", ()),
             )
         self.library = library
+        self.telemetry.track_skills(library)
+        self.learning = (
+            LearningLoop(self.episodes.directory, library, *learning_backends, memory=self.memory)
+            if learning_backends is not None else None
+        )
         action_names = GAME_ACTIONS + PROFESSION_ACTIONS if profession_skills else GAME_ACTIONS
         if self.scenario_skills:
             action_names = tuple(dict.fromkeys((*action_names, *SCENARIO_ACTIONS)))
@@ -1292,6 +1341,7 @@ class QuestBaseline:
         if interrupt_after_accept:
             actions["accept_quest"] = self._interrupting_accept
         self.scheduler = ReactionScheduler(player, actions, library=library)
+        self.telemetry.track_lifecycle(self.state_dir, self.scheduler)
         self.runner = WorkPlanRunner(
             self.store, self.scheduler, {"observe": self._check},
             on_result=self._record_authored_result,
@@ -1317,6 +1367,7 @@ class QuestBaseline:
                 inspection=lambda: self.state_inspection,
                 inspection_sources=inspection_sources,
                 named_quests=True,
+                memory=self.memory,
             ),
             self._reply,
             coalesce_for=0,
@@ -1329,6 +1380,27 @@ class QuestBaseline:
         record = {"t": round(time.time(), 3), "kind": kind, **data}
         with self.audit_path.open("a") as log:
             log.write(json.dumps(record, default=str, allow_nan=False) + "\n")
+
+        # A proposed skill can be rejected before execution and still form a planning loop.
+        if kind == "invalid_action" and getattr(self, "episodes", None) is not None:
+            try:
+                rejected = decision(data["response"])
+            except (KeyError, ValueError):
+                return
+            if rejected.kind == "skill" and rejected.skill is not None:
+                snapshot = self.player.snapshot(radius=RADIUS)
+                position = (snapshot.get("character") or {}).get("position")
+                self.episodes.record_attempt(
+                    {
+                        "action": rejected.skill.name,
+                        "args": rejected.inputs,
+                        "status": "rejected",
+                        "result": data.get("reason"),
+                        "position": [round(position["x"]), round(position["y"])]
+                        if position else None,
+                    },
+                    snapshot,
+                )
 
     def _recent_actions(self) -> list[dict]:
         if not self.audit_path.exists():
@@ -1539,9 +1611,17 @@ class QuestBaseline:
             ])
         _write_json(self.memory_path, self.sightings)
         visible_creatures = {VISIBLE_CREATURES: seen[:20]}
+        learning = getattr(self, "learning", None)
+        reflection = (
+            {"historical_reflection": learning.latest_reflection}
+            if learning is not None and learning.latest_reflection
+            and not getattr(self, "memory", None)
+            else {}
+        )
 
         if self.professions:
             return {
+                **reflection,
                 **({"active_attackers": attackers} if attackers else {}),
                 **self.professions.observations(snapshot),
                 **({"goal_hint": self.goal_hint} if self.goal_hint else {}),
@@ -1663,6 +1743,7 @@ class QuestBaseline:
         road_directions = _quest_road_directions(snapshot)
         reward_npcs = _visible_reward_npcs(snapshot)
         return {
+            **reflection,
             **({"reward_confirmations": reward_confirmations} if reward_confirmations else {}),
             **({"recent_deaths": recent_deaths} if recent_deaths else {}),
             **({"visible_quest_markers": quest_markers} if quest_markers else {}),
@@ -1735,7 +1816,10 @@ class QuestBaseline:
         self.replies.put_nowait((wakeup, reply))
 
     def _skill_card(self, ref: SkillRef):
-        return self.library.latest(ref.name) if ref.revision == "latest" else self.library.card(ref)
+        card = self.library.latest(ref.name) if ref.revision == "latest" else self.library.card(ref)
+        if card.trial_status and self.library.selection_blocked(card.ref):
+            raise ValueError("this skill revision is unavailable outside its trial")
+        return card
 
     def _goal_satisfied(self) -> bool:
         return self.required_rewards is not None and len(self.rewards) >= self.required_rewards
@@ -1744,15 +1828,20 @@ class QuestBaseline:
         self._observe_rewards()
         if self.completion_check and (reason := self.completion_check()) is not None:
             self._audit("goal_satisfied", reason=reason)
-            self.tracker.finish(reason)
+            self._finish_verified(reason)
             return True
         if not self._goal_satisfied():
             return False
         rewards = [reward["quest"] for reward in self.rewards.values()]
         reason = f"required quest rewards confirmed: {rewards}"
         self._audit("goal_satisfied", rewards=rewards, required=self.required_rewards)
-        self.tracker.finish(reason)
+        self._finish_verified(reason)
         return True
+
+    def _finish_verified(self, reason: str) -> None:
+        if self.learning is not None and not self.tracker.data["completed"]:
+            self.episodes.record_success(self.player.snapshot(radius=RADIUS), {"reason": reason})
+        self.tracker.finish(reason)
 
     def report(self) -> dict:
         self._observe_rewards()
@@ -1805,6 +1894,18 @@ class QuestBaseline:
             self._active_step_id = None
 
     async def run(self, *, max_decisions: int = 64) -> None:
+        learning = self.learning.run() if self.learning is not None else nullcontext()
+        async with (
+            self.memory.watch(self.player, self.memory_journal), learning, self.episodes.watch(),
+        ):
+            try:
+                await self._run(max_decisions=max_decisions)
+            finally:
+                await asyncio.to_thread(
+                    self.memory.observe_snapshot, self.player.snapshot(radius=RADIUS),
+                )
+
+    async def _run(self, *, max_decisions: int) -> None:
         if self.store.load() is None:
             self.store.install(
                 self.character,
@@ -1897,7 +1998,7 @@ class QuestBaseline:
                 self.response_schema = _planner_response_schema(
                     self.stalled_skills | unavailable_actions.keys()
                     | (
-                        {"inspect_state"}
+                        {"inspect_state", "remember_social"}
                         if inspection_blocked or len(state_queries) >= 2
                         else set()
                     )
@@ -1961,6 +2062,24 @@ class QuestBaseline:
                         continue
                     self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                     self._audit("invalid_action", reason=feedback, response=reply.content)
+                    continue
+                if plan.kind == "remember_social":
+                    if inspection_blocked:
+                        feedback = "Choose a gameplay skill after recording the social memory."
+                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
+                    else:
+                        try:
+                            record = await asyncio.to_thread(
+                                self.memory.remember_social, **plan.inputs,
+                            )
+                        except ValueError as exc:
+                            feedback = str(exc)
+                            self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
+                        else:
+                            feedback = "Saved social memory with its original communication."
+                            self.telemetry.record_action_result(reply.call_id, "done", feedback)
+                            self._audit("social_memory_saved", **record)
+                        inspection_blocked = True
                     continue
                 if plan.kind == "describe_skill":
                     try:
@@ -2145,6 +2264,14 @@ class QuestBaseline:
                         inputs=dict(reaction.inputs),
                     )
                 self.telemetry.record_action_result(reply.call_id, "running")
+                trial_before = (
+                    self.player.snapshot(radius=RADIUS) if card.trial_status == "pending"
+                    else previous_snapshot
+                )
+                self.episodes.before_active_attempt = trial_before
+                self.episodes.active_attempt = {
+                    "action": action, "revision": ref.revision, "args": args, "step_id": step_id,
+                }
                 try:
                     with self.scheduler.armed(reaction) if reaction else nullcontext():
                         result = await self._advance(step_id)
@@ -2170,6 +2297,8 @@ class QuestBaseline:
                 except Exception as exc:
                     self.telemetry.record_action_result(reply.call_id, "failed", str(exc))
                     raise
+                finally:
+                    self.episodes.active_attempt = None
                 reaction_effect = None
                 if reaction:
                     records = [row for row in self.scheduler.trace if row["sequence"] > after]
@@ -2259,6 +2388,43 @@ class QuestBaseline:
                         )
                 self.recent.append(recent)
                 self._audit("step", **recent, gameplay_changed=gameplay_changed)
+                if self.progress_check is not None:
+                    evidence = self.progress_check(trial_before, snapshot)
+                else:
+                    events = self.player.events(
+                        ("area_discovered", "crafted", "quest_kill", "quest_complete",
+                         "quest_rewarded", "spell_learned"),
+                        after=trial_before.get("event_sequence", 0),
+                    )
+                    evidence = next(
+                        (event for event in reversed(events)
+                         if event.get("event_source", "").startswith("SMSG_")
+                         or event["kind"] == "crafted" and event.get("outputs")),
+                        None,
+                    )
+                if evidence is not None:
+                    self.episodes.verified_progress(evidence)
+                self.episodes.record_attempt(
+                    {**recent, "revision": ref.revision, "step_id": step_id}, snapshot
+                )
+                if card.trial_status == "pending":
+                    died = (
+                        trial_before["character"]["alive"] and not latest["alive"]
+                    ) or any(
+                        event.get("guid") == self.character and event.get("health") == 0
+                        and event.get("event_source", "").startswith("SMSG_")
+                        for event in self.player.events(
+                            ("unit_changed",), after=trial_before.get("event_sequence", 0),
+                        )
+                    )
+                    status = await asyncio.to_thread(
+                        self.library.assess_trial, ref, step_id, died=died, proof=evidence,
+                    )
+                    outcome = {"skill": action, "revision": ref.revision, "status": status,
+                               "evidence": evidence, "died": died}
+                    self._audit("skill_trial", **outcome)
+                    if status == "rejected" and not died:
+                        self.episodes.record_trial_failure(snapshot, outcome)
             raise RuntimeError("planner decision budget exhausted")
 
 
@@ -2311,6 +2477,7 @@ async def run_evaluation(
     client_factory=None,
     profession_skills: bool = False,
     completion_check: Callable[[], str | None] | None = None,
+    learning_inference: InferenceSettings | None = None,
 ) -> dict:
     """Run one process incarnation of the trial and return the durable report."""
     state = Path(state_dir).resolve()
@@ -2340,6 +2507,18 @@ async def run_evaluation(
                 telemetry=telemetry,
                 profession_skills=profession_skills,
                 completion_check=completion_check,
+                memory_journal=journal,
+                learning_backends=(
+                    (
+                        OpenAICompatibleBackend(
+                            learning_inference, response_schema=REFLECTION_SCHEMA,
+                        ),
+                        OpenAICompatibleBackend(
+                            learning_inference, response_schema=WORKSPACE_SCHEMA,
+                        ),
+                    )
+                    if learning_inference is not None else None
+                ),
             )
             try:
                 await baseline.run(max_decisions=max_decisions)
@@ -2370,6 +2549,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--interrupt-after-accept", action="store_true")
     parser.add_argument("--required-rewards", type=int)
     parser.add_argument("--max-decisions", type=int, default=64)
+    parser.add_argument("--learning-model", default=os.getenv("WOWSWARM_LEARNING_MODEL"))
+    parser.add_argument("--learning-url", default=os.getenv("WOWSWARM_LEARNING_INFERENCE_URL"))
     return parser
 
 
@@ -2381,10 +2562,18 @@ def main(argv: list[str] | None = None) -> int:
     password = os.environ.get(args.password_env)
     if not password:
         parser.error(f"set {args.password_env} to the disposable account password")
+    inference = InferenceSettings.from_env()
+    learning_inference = (
+        replace(
+            inference, model=args.learning_model, json_mode=True,
+            base_url=args.learning_url or inference.base_url,
+        )
+        if args.learning_model else None
+    )
     report = asyncio.run(
         run_evaluation(
             ServerSettings.from_env(),
-            InferenceSettings.from_env(),
+            inference,
             args.tokenizer,
             args.account,
             password,
@@ -2396,6 +2585,7 @@ def main(argv: list[str] | None = None) -> int:
             interrupt_after_accept=args.interrupt_after_accept,
             required_rewards=args.required_rewards,
             max_decisions=args.max_decisions,
+            learning_inference=learning_inference,
         )
     )
     print(json.dumps(report, indent=2, sort_keys=True))

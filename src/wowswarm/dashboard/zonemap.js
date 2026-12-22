@@ -110,12 +110,11 @@ function loadImage(src) {
 }
 
 export class ZoneMap {
-  constructor({ canvas, caption, status, toggle, note }) {
-    Object.assign(this, { canvas, caption, status, toggle, note });
-    this.cache = new Map();
+  constructor({ canvas, caption, status, toggle, note, cache = new Map(), span = FOLLOW_SPAN }) {
+    Object.assign(this, { canvas, caption, status, toggle, note, cache, span });
     this.mode = "follow";
     this.frame = 0;
-    toggle.addEventListener("click", () => {
+    toggle?.addEventListener("click", () => {
       this.mode = this.mode === "follow" ? "zone" : "follow";
       toggle.textContent = this.mode === "follow" ? "Whole zone" : "Follow";
       toggle.setAttribute("aria-pressed", String(this.mode === "zone"));
@@ -126,7 +125,7 @@ export class ZoneMap {
   }
 
   clear() {
-    this.guid = null; this.zone = null; this.key = null;
+    this.guid = null; this.zone = null; this.key = null; this.character = null;
     this.trail = []; this.from = this.to = null;
   }
 
@@ -167,7 +166,7 @@ export class ZoneMap {
         if (character !== this.character) return;
         this.zone = zone; this.key = key; this.trail = []; this.from = this.to = null;
       } catch (_) {
-        this.show("Zone map unavailable; retrying…");
+        if (character === this.character) this.show("Zone map unavailable; retrying…");
         return;
       }
     }
@@ -206,12 +205,17 @@ export class ZoneMap {
   show(message) {
     this.status.hidden = !message;
     this.status.textContent = message || "";
-    this.canvas.hidden = this.toggle.hidden = !!message;
-    if (message) this.caption.textContent = this.note.textContent = "";
-    else {
-      this.note.textContent = this.zone.art
-        ? "Zone map art from your client. Coordinates are zone percentages."
-        : "Zone map drawn from terrain area cells; buildings and caves may differ. Run scripts/server zone-art for the client's map art. Coordinates are zone percentages.";
+    this.canvas.hidden = Boolean(message);
+    if (this.toggle) this.toggle.hidden = Boolean(message);
+    if (message) {
+      this.caption.textContent = "";
+      if (this.note) this.note.textContent = "";
+    } else {
+      if (this.note) {
+        this.note.textContent = this.zone.art
+          ? "Zone map art from your client. Coordinates are zone percentages."
+          : "Zone map drawn from terrain area cells; buildings and caves may differ. Run scripts/server zone-art for the client's map art. Coordinates are zone percentages.";
+      }
       this.draw();
     }
   }
@@ -234,7 +238,7 @@ export class ZoneMap {
     const fit = Math.min(cw, ch * (left - right) / (top - bottom));
     // Following never enlarges client art past 1.5x its own pixels, which would blur it.
     const sharp = zone.art ? 1.5 * zone.image.naturalWidth : Infinity;
-    const across = this.mode === "follow" ? Math.max(fit, Math.min(sharp, cw * yards / FOLLOW_SPAN)) : fit;
+    const across = this.mode === "follow" ? Math.max(fit, Math.min(sharp, cw * yards / this.span)) : fit;
     const ku = across, kv = across * (top - bottom) / yards;
     const u = (left - at.y) / yards, v = (top - at.x) / (top - bottom);
     let ox, oy;

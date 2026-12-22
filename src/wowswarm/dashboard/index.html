@@ -46,7 +46,16 @@
     </section>
     <aside id="inspector" aria-label="Selected character" hidden>
       <button id="close-detail" class="close" aria-label="Close character details">×</button>
-      <section id="detail" aria-label="Character observation"></section>
+      <div class="character-overview">
+        <section id="detail" aria-label="Character observation"></section>
+        <figure id="character-minimap" aria-label="Character minimap">
+          <button id="open-location-map" type="button" aria-label="Open the full zone map">
+            <canvas id="minimap-canvas" role="img"></canvas>
+          </button>
+          <figcaption id="minimap-caption"></figcaption>
+          <p id="minimap-status" class="hint" hidden></p>
+        </figure>
+      </div>
       <nav id="inspector-tabs" class="inspector-tabs" role="tablist" aria-label="Character sections">
         <button id="tab-button-agent" class="inspector-tab" type="button" role="tab" aria-selected="true" aria-controls="tab-agent" data-tab="agent">Agent</button>
         <button id="tab-button-character" class="inspector-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-character" data-tab="character">Character</button>
@@ -57,6 +66,37 @@
       <div class="inspector-tab-panels">
         <section id="tab-agent" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-agent">
           <div class="agent-page">
+            <section id="agent-lifecycle" class="agent-stream" aria-labelledby="agent-lifecycle-heading" hidden>
+              <div class="row">
+                <h3 id="agent-lifecycle-heading">Agent lifecycle</h3>
+                <span id="agent-lifecycle-state" class="badge"></span>
+              </div>
+              <div class="agent-loop-layout">
+                <div id="agent-loop-graph" class="agent-loop-graph">
+                  <div class="agent-loop-orbit" aria-hidden="true">
+                    <span id="agent-loop-pointer"></span>
+                    <span class="loop-direction">›</span>
+                  </div>
+                  <span id="agent-loop-center" class="agent-loop-center" aria-hidden="true"></span>
+                  <ol id="agent-phase-list" class="agent-phase-list" aria-label="Lifecycle stages">
+                    <li data-phase="Plan">Plan</li>
+                    <li data-phase="Act">Act</li>
+                    <li data-phase="Observe">Observe</li>
+                    <li data-phase="Learn">Learn</li>
+                    <li data-phase="Trial">Trial</li>
+                  </ol>
+                </div>
+                <div id="agent-lifecycle-main"></div>
+              </div>
+              <details class="agent-lifecycle-fold">
+                <summary>Recent activity</summary>
+                <div id="agent-lifecycle-events"></div>
+              </details>
+              <details class="agent-lifecycle-fold">
+                <summary id="agent-lifecycle-learning-label">Learning and memory</summary>
+                <div id="agent-lifecycle-learning"></div>
+              </details>
+            </section>
             <section id="agent-learning" class="agent-stream" aria-labelledby="agent-learning-heading" hidden>
               <div class="row">
                 <h3 id="agent-learning-heading">Learning trial</h3>
@@ -64,13 +104,31 @@
               </div>
               <div id="agent-learning-detail"></div>
             </section>
+            <details id="agent-skills" class="agent-stream agent-skills" hidden>
+              <summary><strong>Skill library</strong> <span id="agent-skills-count" class="badge"></span></summary>
+              <div class="agent-skills-controls">
+                <label for="agent-skills-search" class="sr-only">Search skills</label>
+                <input id="agent-skills-search" type="search" maxlength="160" placeholder="Search skills…">
+                <label for="agent-skills-kind" class="sr-only">Skill origin</label>
+                <select id="agent-skills-kind">
+                  <option value="all">All skills</option>
+                  <option value="authored">Authored skills</option>
+                </select>
+                <button id="agent-skills-refresh" type="button">Refresh</button>
+              </div>
+              <div id="agent-skills-list" aria-label="Skills"></div>
+              <div class="agent-skills-pages">
+                <button id="agent-skills-prev" type="button" disabled>Previous</button>
+                <p id="agent-skills-status" class="hint" role="status"></p>
+                <button id="agent-skills-next" type="button" disabled>Next</button>
+              </div>
+            </details>
             <section class="agent-stream" aria-labelledby="agent-llm-heading">
               <div class="row agent-toolbar">
                 <div class="row"><h3 id="agent-llm-heading">LLM feed</h3><span id="agent-llm-state" class="badge">idle</span></div>
                 <div class="agent-controls">
                   <button id="agent-llm-pause" type="button" disabled>Pause feed</button>
                   <button id="agent-llm-history" type="button" aria-pressed="false">History</button>
-                  <button id="agent-map-toggle" type="button" aria-controls="viewport">Show map</button>
                 </div>
               </div>
               <div id="agent-llm-filters" class="agent-llm-filters" hidden>

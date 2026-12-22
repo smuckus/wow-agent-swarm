@@ -521,3 +521,63 @@ def test_catalog_details_yield_to_quest_observations_under_budget(tmp_path):
         {"name": "read", "revision": "1"},
         {"name": "travel", "revision": "1"},
     ]
+
+
+def test_recent_authored_skill_carries_episode_guidance_under_budget(tmp_path, chat_tokenizer):
+    _, count = chat_tokenizer
+    journal = Journal()
+    player = PlayerAPI(SimpleNamespace(journal=journal))
+    player.snapshot = lambda: {
+        "journal_id": journal.id,
+        "event_sequence": journal.sequence,
+        "state_version": journal.state_version,
+        "character": {"guid": GUID, "name": "Observer", "level": 3},
+        "nearby": [],
+    }
+    path = tmp_path / "skills.sqlite"
+    library = SkillLibrary(path, {})
+    program = {
+        "name": "guarded_search",
+        "description": "Search for a target while avoiding higher-level hostiles.",
+        "input_schema": {
+            "target": {"type": "string", "required": True},
+            "heading": {"type": "string", "required": True},
+        },
+        "body": [{"return": {"status": "needs_replan", "reason": "Pack ahead."}}],
+    }
+    original = library.publish_authored(program)
+    guidance = {
+        "episode_observation": "The character died after entering a pack of higher-level hostiles.",
+        "when_to_use": "While scouting toward visible hostiles above your level.",
+        "how_to_use": "Supply the target and intended heading so the skill can look for a detour.",
+    }
+    reopened = SkillLibrary(path, {})
+    assert reopened.card(original).guidance is None
+
+    planner = PlannerContext(
+        player,
+        WorkPlanStore(tmp_path / "plan.sqlite"),
+        count,
+        budget=PlannerBudget(input_tokens=1150),
+        skills=reopened,
+        supplement=lambda _: {"long_game_text": "over budget " * 1000},
+    )
+    wakeup = PlannerWakeup(1, 1, (WakeupCause("step_ready"),))
+    first = json.loads(asyncio.run(planner(wakeup)).messages[1]["content"])
+    [legacy_notice] = first["authored_skill_updates"]
+    assert legacy_notice["description"] == program["description"]
+    assert "episode_observation" not in legacy_notice
+
+    revised = library.publish_authored({**program, "guidance": guidance})
+    assert reopened.card(revised).to_dict()["guidance"] == guidance
+    prompt = asyncio.run(planner(wakeup))
+    payload = json.loads(prompt.messages[1]["content"])
+    assert payload["authored_skill_updates"] == [{
+        "name": revised.name,
+        "revision": revised.revision,
+        **guidance,
+        "required_inputs": {"heading": "string", "target": "string"},
+    }]
+    assert original.revision not in prompt.messages[1]["content"]
+    assert "long_game_text" not in payload.get("task_observations", {})
+    assert prompt.input_tokens <= 1150
