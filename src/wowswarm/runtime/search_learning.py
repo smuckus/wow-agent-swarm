@@ -16,6 +16,12 @@ WAYPOINT_SCHEMA = {
     "required": ["north", "west"],
     "additionalProperties": False,
 }
+VISION_WAYPOINT_SCHEMA = {
+    "type": "object",
+    "properties": {"waypoint": {"type": "integer", "minimum": 1, "maximum": 8}},
+    "required": ["waypoint"],
+    "additionalProperties": False,
+}
 
 
 class SearchLearner:
@@ -28,16 +34,19 @@ class SearchLearner:
         instructions = (
             "Choose one waypoint to test where an unseen World of Warcraft target could be. "
             "Return only north and west integer yard offsets from the fixed clue origin. "
-            "Remain within 170 yards of player_north_west. "
+            "Aim to move 70 to 110 yards from player_north_west. "
+            "The straight-line distance from the player must be at most 170 yards. "
         )
         content = json.dumps({"target": target, **coverage})
         if self.player_view:
             if not images:
                 raise ValueError("The player-view zone map is unavailable.")
-            instructions += (
-                "Use the attached in-game maps in their current exploration state. "
-                "The image bounds are relative to the clue origin. "
-                "Use the clue and previous guesses to pick an unchecked location to investigate."
+            instructions = (
+                "Pick one of the numbered waypoints on the zoomed player map. "
+                "Return only a JSON object with the integer waypoint number. "
+                "Use the quest clue to choose a direction to explore. If the clue mentions a road, "
+                "look for a waypoint along the visible road, including where it bends. "
+                "The map is north up and west left. Use the second map only for wider context."
             )
             content = [{"type": "text", "text": content}]
             for bounds, url in images:
@@ -63,10 +72,19 @@ class SearchLearner:
             async with asyncio.timeout(90 if self.player_view else 40):
                 reply = await self.backend.complete(messages, max_tokens=100)
             guess = json.loads(reply.content)
+            if self.player_view:
+                number = guess.get("waypoint") if isinstance(guess, dict) else None
+                options = coverage["waypoints"]
+                if type(number) is not int or not 1 <= number <= len(options):
+                    raise ValueError("Search learner did not pick a waypoint shown on the map.")
+                option = options[number - 1]
+                guess = {"north": option["north"], "west": option["west"]}
             if not isinstance(guess, dict) or guess.keys() != {"north", "west"} or any(
                 type(value) is not int or not -1000 <= value <= 1000 for value in guess.values()
             ):
                 raise ValueError("Search learner did not return two valid waypoint offsets")
+            self.record("search_waypoint_proposed", target=target, model=reply.model,
+                        player_map_images=len(images), **guess)
             return guess
         finally:
             self.record("search_learner_call", target=target,

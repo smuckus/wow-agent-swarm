@@ -15,10 +15,9 @@ from test_phase3_quest_experience import saved_result
 from wowswarm.evaluation import write_report
 from wowswarm.evaluation.quest_experience import QuestExperienceBaseline
 from wowswarm.inference import InferenceSettings, OpenAICompatibleBackend, QwenChatTokens
-from wowswarm.perception.player_map import player_map_inputs
 from wowswarm.player import PlayerAPI
 from wowswarm.runtime import AgentTelemetry
-from wowswarm.runtime.search_learning import WAYPOINT_SCHEMA
+from wowswarm.runtime.search_learning import VISION_WAYPOINT_SCHEMA, WAYPOINT_SCHEMA
 
 pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 
@@ -26,6 +25,27 @@ QUEST = 233
 TITLE = "Coldridge Valley Mail Delivery"
 RECIPIENT = "Talin Keeneye"
 LIMIT = 240
+
+
+class CapturedVisionBackend(OpenAICompatibleBackend):
+    def __init__(self, settings, state):
+        super().__init__(settings, response_schema=VISION_WAYPOINT_SCHEMA)
+        self.state = state
+        self.captured = False
+
+    async def complete(self, messages, *, max_tokens=None):
+        if not self.captured:
+            content = messages[-1]["content"]
+            text_parts = [part["text"] for part in content if part["type"] == "text"]
+            write_report({"text_parts": text_parts}, self.state / "first-vision-input.json")
+            for index, part in enumerate(content):
+                if part["type"] == "image_url":
+                    url = part["image_url"]["url"]
+                    (self.state / f"first-vision-image-{index}.jpg").write_bytes(
+                        base64.b64decode(url.split(",", 1)[1]),
+                    )
+            self.captured = True
+        return await super().complete(messages, max_tokens=max_tokens)
 
 
 def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, monkeypatch):
@@ -63,18 +83,12 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
         client, player, start, verified = prepared
         cursor = start["event_sequence"]
         state = report.parent / role
-        if role == "map_guided" and vision_model:
-            giver = next(row["giver_position"] for row in player.events(("quest_accepted",))
-                         if row["quest_id"] == QUEST)
-            images = player_map_inputs(
-                start["character"], start["explored_area_flags"], (giver["x"], giver["y"]),
+        search_backend = None
+        if role == "map_guided":
+            search_backend = (
+                CapturedVisionBackend(search_inference, state) if vision_model
+                else OpenAICompatibleBackend(search_inference, response_schema=WAYPOINT_SCHEMA)
             )
-            assert images, "Run scripts/server zone-art to extract native player maps."
-            state.mkdir(parents=True, exist_ok=True)
-            for frame, url in images:
-                (state / f"initial-{frame['image']}-input.jpg").write_bytes(
-                    base64.b64decode(url.split(",", 1)[1]),
-                )
         def complete():
             return "Received Coldridge quest reward" if QUEST in baseline.rewards else None
 
@@ -87,10 +101,7 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
                 tokenizer, state, f"Earn the quest reward for {TITLE}.",
                 completion_check=complete,
                 telemetry=telemetry,
-                map_search_backend=(
-                    OpenAICompatibleBackend(search_inference, response_schema=WAYPOINT_SCHEMA)
-                    if role == "map_guided" else None
-                ),
+                map_search_backend=search_backend,
                 player_view_search=role == "map_guided" and vision_model is not None,
             )
             started = time.time()
@@ -134,6 +145,16 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
             row["kind"] == "search_learner_call" and row.get("player_map_images", 0) > 0
             for row in audit
         )
+        visual_waypoints = []
+        proposal = None
+        for row in audit:
+            if row["kind"] == "search_waypoint_proposed":
+                proposal = row
+            if (row["kind"] == "search_waypoint_checked" and row["status"] == "done"
+                    and row["player_map_images"] > 0 and proposal
+                    and (not seen or proposal["t"] < seen[0]["t"])):
+                visual_waypoints.append({**row, "proposed_at": proposal["t"],
+                                         "model": proposal["model"]})
         output = {
             "role": role, "character": client.character.name, "status": status,
             "elapsed_seconds": round(elapsed, 2),
@@ -148,6 +169,7 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
             "search_available_in_planner": len(maps),
             "learner_calls": learner_calls,
             "player_map_calls": player_map_calls,
+            "visual_waypoints": visual_waypoints,
         }
         write_report(output, state / "result.json")
         print(json.dumps(output), flush=True)
@@ -168,7 +190,9 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
         assert arms[1]["learner_calls"] and arms[1]["waypoint_steps"]
         if vision_model:
             assert arms[1]["player_map_calls"] == arms[1]["learner_calls"]
+            assert arms[1]["visual_waypoints"], "No image-selected waypoint checked before sighting"
         assert arms[1]["first_sighting_seconds"] is not None
         assert arms[1]["server"]["rewarded"] == 1
+        assert arms[1]["server"]["xp"] > arms[1]["server_before"]["xp"]
 
     world(scenario, timeout=LIMIT + 100)

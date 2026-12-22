@@ -297,12 +297,19 @@ class SearchMap:
             if self.learner.player_view:
                 character = snapshot["character"]
                 _, origin, _ = self.anchors[quest]
+                here = _xy(character["position"])
+                bearing, _ = road_clue(snapshot["quests"][quest])
+                waypoints = self._visual_waypoints(here, origin, bearing)
+                if not waypoints:
+                    return SkillResult("needs_replan", "No unchecked waypoint nearby.")
                 images = await asyncio.to_thread(
                     player_map_inputs, character, snapshot.get("explored_area_flags") or [], origin,
+                    waypoints,
                 )
                 evidence = {key: evidence[key] for key in (
                     "quest", "objective", "clue", "origin", "player_north_west", "previous_guesses",
                 )}
+                evidence["waypoints"] = waypoints
             try:
                 point = await self.learner.propose(target, evidence, images)
             except (ValueError, TimeoutError, InferenceError) as error:
@@ -318,6 +325,9 @@ class SearchMap:
                 raise
             else:
                 guess.update(status=outcome.status, result=outcome.reason)
+                self.learner.record(
+                    "search_waypoint_checked", **guess, player_map_images=len(images),
+                )
             finally:
                 self.observations(ctx.snapshot(), quest)
             snapshot = ctx.snapshot(radius=None)
@@ -330,6 +340,21 @@ class SearchMap:
     @staticmethod
     def _seen(name, snapshot):
         return any((unit.get("name") or "").casefold() == name for unit in snapshot["nearby"])
+
+    def _visual_waypoints(self, here, origin, bearing):
+        north, west = _COMPASS[bearing]
+        angle = math.atan2(north, west)
+        excluded = (self.checked[self.active] | self.failed[self.active]
+                    | {_tile(here)})
+        options = []
+        for index in (0, 1, -1, 2, -2, 3, -3, 4):
+            direction = angle + index * math.pi / 4
+            probe = (here[0] + 80 * math.sin(direction), here[1] + 80 * math.cos(direction))
+            if _tile(probe) in excluded:
+                continue
+            x, y = self._offset(probe, origin)
+            options.append({"number": len(options) + 1, "north": x, "west": y})
+        return options
 
     async def _search(self, ctx, offsets):
         snapshot = ctx.snapshot(radius=None)

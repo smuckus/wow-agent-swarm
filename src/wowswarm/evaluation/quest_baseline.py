@@ -63,7 +63,7 @@ from wowswarm.runtime.navigation_recovery import (
     recover_geometry,
     repeats_blocked_route,
 )
-from wowswarm.runtime.search_learning import WAYPOINT_SCHEMA, SearchLearner
+from wowswarm.runtime.search_learning import VISION_WAYPOINT_SCHEMA, WAYPOINT_SCHEMA, SearchLearner
 from wowswarm.runtime.search_map import MAP_SEARCH_INSTRUCTIONS, MAP_SEARCH_SPEC, SearchMap
 
 from .profession_skills import PROFESSION_ACTIONS, PROFESSION_SKILLS, ProfessionSkills
@@ -2611,7 +2611,10 @@ async def run_evaluation(
                     if learning_inference is not None else None
                 ),
                 map_search_backend=OpenAICompatibleBackend(
-                    search_backend, response_schema=WAYPOINT_SCHEMA,
+                    search_backend, response_schema=(
+                        VISION_WAYPOINT_SCHEMA if search_vision_inference is not None
+                        else WAYPOINT_SCHEMA
+                    ),
                 ) if search_backend is not None else None,
                 player_view_search=search_vision_inference is not None,
             )

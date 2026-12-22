@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 from unittest.mock import AsyncMock, Mock
 
 from wowswarm.inference.backend import ModelReply
@@ -27,16 +28,34 @@ def test_search_learner_gets_coverage_and_the_previous_attempt():
     }
     messages = model.complete.await_args.args[0]
     assert json.loads(messages[-1]["content"]) == {"target": "Recipient", **coverage}
-    assert record.call_args.args == ("search_learner_call",)
+    assert [call.args for call in record.call_args_list] == [
+        ("search_waypoint_proposed",), ("search_learner_call",),
+    ]
 
 
 def test_vision_search_learner_sends_a_native_map_as_image_input():
-    model = Mock(complete=AsyncMock(return_value=ModelReply('{"north": 25, "west": 75}')))
+    model = Mock(complete=AsyncMock(return_value=ModelReply('{"waypoint": 2}')))
     learner = SearchLearner(model, Mock(), player_view=True)
     url = "data:image/jpeg;base64,example"
-    asyncio.run(learner.propose("Recipient", {"origin": "Guide"}, [({"image": "zone"}, url)]))
+    coverage = {"origin": "Guide", "waypoints": [
+        {"number": 1, "north": 0, "west": 80},
+        {"number": 2, "north": 25, "west": 75},
+    ]}
+    assert asyncio.run(learner.propose("Recipient", coverage, [({"image": "zone"}, url)])) == {
+        "north": 25, "west": 75,
+    }
     messages = model.complete.await_args.args[0]
     assert messages[-1]["content"][-1] == {"type": "image_url", "image_url": {"url": url}}
+
+
+def test_numbered_waypoints_stay_local_and_exclude_failed_cells():
+    search = SearchMap(None)
+    search.active = (42, "recipient")
+    search.failed[search.active].add((4, 11))
+    options = search._visual_waypoints((100, 200), (100, 200), "west")
+    assert [point["number"] for point in options] == list(range(1, 8))
+    assert (0, 80) not in [(point["north"], point["west"]) for point in options]
+    assert all(75 <= math.hypot(point["north"], point["west"]) <= 85 for point in options)
 
 
 def test_map_keeps_giver_origin_and_marks_only_sampled_travel():
