@@ -189,6 +189,27 @@ def test_turn_in_reports_which_reward_action_timed_out(pending_action, message):
     asyncio.run(scenario())
 
 
+def test_turn_in_uses_the_selected_observed_npc_and_reports_the_server_result():
+    calls = []
+
+    async def action(name, *args):
+        calls.append((name, args))
+        return {"kind": "request_items", "completable": "not_completable"}
+
+    ctx = SimpleNamespace(
+        inputs={"target": "Quartermaster", "quest": 54},
+        snapshot=lambda **_: {
+            "nearby": [{"name": "Quartermaster", "guid": "0x0A", "alive": True, "distance": 1}],
+            "dialog": None,
+            "quests": {54: {"objective_text": "Take the documents to the outpost."}},
+        },
+        action=action,
+    )
+    result = asyncio.run(QuestSkills({}).turn_in(ctx))
+    assert calls == [("complete_quest", (10, 54))]
+    assert result.reason == "server reports unmet quest requirements"
+
+
 def test_loot_retries_a_matching_container_and_reports_failed_coin_collection():
     async def scenario():
         scopes = []
