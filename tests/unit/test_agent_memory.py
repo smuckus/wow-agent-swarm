@@ -6,6 +6,7 @@ import pytest
 
 from wowswarm.client.journal import Journal
 from wowswarm.runtime.context import PlannerBudget, PlannerContext, StateInspection
+from wowswarm.runtime.lifecycle import agent_lifecycle
 from wowswarm.runtime.memory import AgentMemory
 from wowswarm.runtime.planner import PlannerWakeup, WakeupCause
 from wowswarm.runtime.plans import WorkPlan, WorkPlanStore, WorkStep
@@ -103,6 +104,12 @@ def test_quest_item_source_requires_an_observed_loot_window_and_matches_exact_it
     assert fact["item"] == 100 and fact["loot_source"] == wolf
     assert fact["evidence"]["sequence"] == 25
     assert fact["observed_in_loot_window"] is True
+    snapshot["quests"][51]["objectives"][0]["item_name"] = "Wolf Tooth"
+    memory.observe_snapshot(snapshot)
+    [card] = [row for row in agent_lifecycle(tmp_path)["world_facts"]
+              if row["kind"] == "loot_source" and row["name"] == "Wolf Tooth"]
+    assert card["detail"] == "Seen in loot from Forest Wolf."
+    assert card["source"] == "SMSG_LOOT_RESPONSE" and card["sequence"] == 25
     snapshot["quests"][51]["objectives"][0]["inventory_count"] = 2
     assert not memory.quest_item_sources(snapshot)
 

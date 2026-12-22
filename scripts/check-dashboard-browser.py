@@ -370,6 +370,13 @@ def run_browser(base, bridge_requests):
                     "skill": "safe_search", "revision": "authored-example", "evidence": [41, 45],
                 }],
                 "memory": {"world": 14, "episode": 2, "social": 3},
+                "world_facts": [
+                    {"kind": "loot_source", "name": "Red Burlap Bandana", "time": 101,
+                     "detail": "Seen in loot from Defias Thug.", "confidence": "observed",
+                     "source": "SMSG_LOOT_RESPONSE", "sequence": 47},
+                    {"kind": "quest", "name": "Brotherhood of Thieves", "time": 100,
+                     "detail": "Bring twelve bandanas to Deputy Willem."},
+                ],
                 "search_map": {
                     "quest": "Deliver the necklace", "origin": "The guide",
                     "clue": "West down the road",
@@ -488,6 +495,16 @@ def run_browser(base, bridge_requests):
             expect(lifecycle.get_by_text("Out of combat", exact=False)).to_be_visible()
             lifecycle.locator("#agent-lifecycle-learning-label").click()
             expect(lifecycle).to_contain_text("14 world facts")
+            facts = lifecycle.locator("#agent-world-facts")
+            facts.locator("summary").click()
+            expect(facts.get_by_text("Red Burlap Bandana", exact=True)).to_be_visible()
+            expect(facts).to_contain_text("SMSG_LOOT_RESPONSE #47")
+            facts.get_by_role("searchbox", name="Search world facts").fill("Defias Thug")
+            expect(facts.get_by_text("Brotherhood of Thieves", exact=True)).to_have_count(0)
+            facts.get_by_role("searchbox", name="Search world facts").clear()
+            facts.get_by_role("combobox", name="Fact type").select_option("quest")
+            expect(facts.get_by_text("Brotherhood of Thieves", exact=True)).to_be_visible()
+            expect(facts.get_by_text("Red Burlap Bandana", exact=True)).to_have_count(0)
             lifecycle.locator(".agent-episode summary").click()
             strategy = lifecycle.get_by_text("Scout a route around the pack.", exact=False)
             expect(strategy).to_be_visible()

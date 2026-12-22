@@ -12,6 +12,7 @@ let activeTab = "agent", loopAngle = null;
 let llmLatest = [], llmCalls = [], llmSelected = null, llmPaused = false;
 let llmHistory = false, llmBefore = null, llmHistoryRequest = 0, llmSearchTimer = null;
 let skillPage = null, skillRequest = 0, skillSearchTimer = null;
+let worldFacts = { guid: null, total: 0, rows: [] };
 let scale = 1, offset = { x: 0, y: 0 }, fitted = false, dragging = null;
 const zoneMap = new ZoneMap({ canvas: $("zone-map"), caption: $("zone-caption"), status: $("zone-status"), toggle: $("zone-toggle"), note: $("zone-note") });
 const minimap = new ZoneMap({
@@ -486,10 +487,66 @@ function renderSearchMap(data, character) {
   content.replaceChildren(...children);
 }
 
+function renderWorldFacts() {
+  const panel = $("agent-world-facts");
+  $("agent-world-facts-count").textContent = worldFacts.total;
+  if (!panel.open) return;
+
+  const types = $("agent-world-facts-kind");
+  const kinds = [...new Set(worldFacts.rows.map(fact => fact.kind))].filter(Boolean).sort();
+  if (types.dataset.signature !== kinds.join("/")) {
+    const selectedKind = types.value;
+    types.dataset.signature = kinds.join("/");
+    const options = kinds.map(kind => {
+      const option = node("option", lifecycleText(kind));
+      option.value = kind;
+      return option;
+    });
+    types.replaceChildren(new Option("All types", ""), ...options);
+    types.value = kinds.includes(selectedKind) ? selectedKind : "";
+  }
+  const terms = $("agent-world-facts-search").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = worldFacts.rows.filter(fact => {
+    const text = [fact.name, fact.detail, lifecycleText(fact.kind), fact.source]
+      .filter(Boolean).join(" ").toLowerCase();
+    return (!types.value || fact.kind === types.value) && terms.every(term => text.includes(term));
+  });
+
+  const status = $("agent-world-facts-status");
+  status.textContent = !worldFacts.rows.length
+    ? (worldFacts.total ? "No fact details reported by this agent." : "No world facts recorded.")
+    : `${rows.length} ${rows.length === 1 ? "match" : "matches"} · ${worldFacts.rows.length} recent facts shown`;
+  const list = $("agent-world-facts-list");
+  const signature = JSON.stringify([worldFacts.guid, rows]);
+  if (list.dataset.signature === signature) return;
+  list.dataset.signature = signature;
+  list.replaceChildren(...rows.map(fact => {
+    const row = node("li");
+    const heading = node("div", undefined, "row");
+    heading.append(node("strong", fact.name), node("span", lifecycleText(fact.kind), "badge"));
+    row.append(heading);
+    if (fact.detail) row.append(node("p", fact.detail));
+    const evidence = fact.sequence === undefined ? fact.source : `${fact.source || "Observation"} #${fact.sequence}`;
+    const meta = [lifecycleText(fact.confidence), evidence,
+      fact.time > 0 ? new Date(fact.time * 1000).toLocaleString() : ""].filter(Boolean);
+    if (meta.length) row.append(node("p", meta.join(" · "), "hint"));
+    return row;
+  }));
+}
+
 function renderAgentLifecycle(character) {
   const panel = $("agent-lifecycle");
   const data = character?.lifecycle;
   panel.hidden = !data;
+  const guid = data ? character.guid : null;
+  if (worldFacts.guid !== guid) {
+    $("agent-world-facts-search").value = "";
+    $("agent-world-facts-kind").value = "";
+    $("agent-world-facts").open = false;
+    $("agent-world-facts-list").scrollTop = 0;
+  }
+  worldFacts = { guid, total: data?.memory?.world || 0, rows: data?.world_facts || [] };
+  renderWorldFacts();
   renderSearchMap(data?.search_map, character);
   if (!data) {
     loopAngle = null;
@@ -1524,6 +1581,9 @@ $("group-search").addEventListener("input", renderGroup);
 $("close-group").addEventListener("click", () => { $("group").hidden = true; });
 $("close-detail").addEventListener("click", deselect);
 $("open-location-map").addEventListener("click", () => setTab("location"));
+$("agent-world-facts").addEventListener("toggle", renderWorldFacts);
+$("agent-world-facts-search").addEventListener("input", renderWorldFacts);
+$("agent-world-facts-kind").addEventListener("change", renderWorldFacts);
 $("agent-skills").addEventListener("toggle", () => {
   if ($("agent-skills").open) loadSkills();
 });

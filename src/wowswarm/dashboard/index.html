@@ -107,6 +107,17 @@
               </details>
               <details class="agent-lifecycle-fold">
                 <summary id="agent-lifecycle-learning-label">Learning and memory</summary>
+                <details id="agent-world-facts" class="agent-lifecycle-fold">
+                  <summary>World facts <span id="agent-world-facts-count" class="badge"></span></summary>
+                  <div class="agent-skills-controls">
+                    <label for="agent-world-facts-search" class="sr-only">Search world facts</label>
+                    <input id="agent-world-facts-search" type="search" maxlength="120" placeholder="Search world facts…">
+                    <label for="agent-world-facts-kind" class="sr-only">Fact type</label>
+                    <select id="agent-world-facts-kind"><option value="">All types</option></select>
+                  </div>
+                  <p id="agent-world-facts-status" class="hint" aria-live="polite"></p>
+                  <ul id="agent-world-facts-list" class="agent-world-facts-list"></ul>
+                </details>
                 <div id="agent-lifecycle-learning"></div>
               </details>
             </section>

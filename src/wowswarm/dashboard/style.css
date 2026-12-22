@@ -212,6 +212,12 @@ main { display: flex; min-height: 0; flex: 1; position: relative; }
 .agent-lifecycle-fold { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 8px; }
 .agent-lifecycle-fold summary { cursor: pointer; }
 #agent-lifecycle-events, #agent-lifecycle-learning { max-height: 310px; overflow: auto; }
+#agent-world-facts > summary .badge { margin-inline-start: 6px; }
+.agent-world-facts-list {
+  list-style: none; padding: 0; margin: 6px 0 10px; max-height: 320px; overflow: auto;
+}
+.agent-world-facts-list li { padding: 8px 4px; border-bottom: 1px solid var(--line); }
+.agent-world-facts-list p { margin: 4px 0 0; }
 .agent-loop-events { display: grid; gap: 4px; margin: 6px 0; padding-left: 18px; }
 .agent-loop-time { color: var(--muted); font-size: 12px; margin-right: 6px; }
 .agent-episode { padding: 6px 4px; border-bottom: 1px solid var(--line); }

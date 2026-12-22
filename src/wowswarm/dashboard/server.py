@@ -437,6 +437,9 @@ def validate_lifecycle(value) -> dict:
         "timeline": rows("timeline", 8, "kind phase title detail", ("time",)),
         "episodes": episodes,
         "memory": record(value.get("memory"), "", ("world", "episode", "social")),
+        "world_facts": rows(
+            "world_facts", 40, "kind name detail confidence source", ("time", "sequence"),
+        ),
         "search_map": search_report(value.get("search_map")),
     }
 

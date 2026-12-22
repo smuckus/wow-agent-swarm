@@ -223,6 +223,72 @@ def _learning(directory):
     return episodes
 
 
+def _world_facts(path):
+    rows = _query(path, """
+        WITH facts AS (
+            SELECT m.*, coalesce(related.name, m.name) AS label,
+                   row_number() OVER (
+                       PARTITION BY m.kind, m.name ORDER BY m.observed_at DESC, m.key
+                   ) AS duplicate
+            FROM memory m
+            LEFT JOIN memory related ON related.scope = 'world' AND related.key = m.key AND (
+                (m.kind IN ('vendor_stock', 'trainer_offers') AND related.kind = 'npc')
+                OR (m.kind IN ('quest_complete', 'quest_rewarded') AND related.kind = 'quest')
+            )
+            WHERE m.scope = 'world'
+        )
+        SELECT kind, label, data, source, confidence, observed_at FROM facts
+        WHERE duplicate = 1 OR kind = 'loot_source'
+        ORDER BY CASE kind WHEN 'loot_source' THEN 0
+            WHEN 'quest_rewarded' THEN 1 WHEN 'vendor_stock' THEN 1
+            WHEN 'trainer_offers' THEN 1 WHEN 'quest_complete' THEN 1
+            WHEN 'legacy_sighting' THEN 3 ELSE 2 END,
+            observed_at DESC, kind, key
+        LIMIT 40
+    """)
+    if not rows:
+        return []
+    item_names = dict(_query(path, """
+        SELECT DISTINCT json_extract(objective.value, '$.required_item_id'),
+                        json_extract(objective.value, '$.item_name')
+        FROM memory, json_each(memory.data, '$.objectives') AS objective
+        WHERE scope = 'world' AND kind = 'quest'
+          AND json_extract(objective.value, '$.item_name') IS NOT NULL
+    """))
+    facts = []
+    for kind, name, raw, provenance, confidence, when in rows:
+        try:
+            data, source = json.loads(raw), json.loads(provenance)
+        except ValueError:
+            continue
+        detail = ""
+        if kind == "loot_source":
+            item = data.get("item")
+            name = item_names.get(item) or f"Item #{item}"
+            mob = (data.get("loot_source") or {}).get("name", "unknown source")
+            detail = f"Seen in loot from {mob}."
+        elif kind in {"vendor_stock", "trainer_offers"}:
+            offers = data.get("items" if kind == "vendor_stock" else "offers", ())
+            names = [offer["name"] for offer in offers if offer.get("name")]
+            detail = " · ".join([f"{len(offers)} observed", *names[:4]])
+        elif kind == "quest":
+            detail = data.get("objective_text") or ""
+        elif kind == "quest_rewarded" and data.get("experience_reward"):
+            detail = f"{data['experience_reward']} XP awarded"
+        else:
+            parts = dict.fromkeys(filter(None, (data.get("subzone"), data.get("zone"))))
+            if level := data.get("level"):
+                parts[f"Level {level}"] = None
+            detail = " · ".join(parts)
+        facts.append({
+            "kind": _text(kind, 32), "name": _text(name, 90), "detail": _text(detail, 150),
+            "confidence": _text(confidence, 24), "time": when,
+            "source": _text(source.get("observed_via") or source.get("kind"), 40),
+            **({"sequence": source["sequence"]} if type(source.get("sequence")) is int else {}),
+        })
+    return facts
+
+
 def agent_lifecycle(directory: Path, trace: Sequence[dict] = ()) -> dict:
     """Read the current checkpoint, observed activity, and recorded learning summaries."""
     records = _recent_audit(directory / "decisions.jsonl")
@@ -233,6 +299,7 @@ def agent_lifecycle(directory: Path, trace: Sequence[dict] = ()) -> dict:
         "timeline": _timeline(records),
         "search_map": _read_json(directory / "search-map.json"),
         "episodes": _learning(directory),
+        "world_facts": _world_facts(directory / "memory.sqlite"),
         "memory": dict(_query(
             directory / "memory.sqlite", "SELECT scope, count(*) FROM memory GROUP BY scope",
         )),
