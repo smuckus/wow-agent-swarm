@@ -239,7 +239,15 @@ def run_transfer(
     assert tokenizer_sha == source["tokenizer_sha256"]
     tokenizer = QwenChatTokens(tokenizer_path)
     inference = replace(InferenceSettings.from_env(), temperature=source["temperature"])
-    assert inference.model == source["model"]
+    model_override = os.environ.get("WOWSWARM_PHASE3_RECIPIENT_MODEL") if find_recipient else None
+    group_quest_evidence = find_recipient and os.environ.get(
+        "WOWSWARM_PHASE3_GROUP_QUEST_EVIDENCE"
+    ) == "1"
+    if model_override:
+        assert os.environ.get("WOWSWARM_PHASE3_RECIPIENT_LESSON"), "reuse the saved lesson"
+        inference = replace(inference, model=model_override)
+    else:
+        assert inference.model == source["model"]
     monkeypatch.setenv("WOWSWARM_PHASE2_AUDIT", "1")
     report_dir = Path(os.environ.get("WOWSWARM_PHASE3_TRANSFER_REPORT_DIR", tmp_path))
     report_path = report_dir / (f"{quest[0]}-turn-in.json" if turn_in_only else f"{quest[0]}.json")
@@ -253,6 +261,8 @@ def run_transfer(
         "recipient": recipient,
         "source_sha256": hashlib.sha256(source_bytes).hexdigest(),
         "model": inference.model,
+        "lesson_source_model": source["model"],
+        "grouped_quest_evidence": group_quest_evidence,
         "temperature": inference.temperature,
         "tokenizer_sha256": tokenizer_sha,
         "time_limit_seconds": TIME_LIMIT,
@@ -456,13 +466,16 @@ def run_transfer(
                     eventually, saveall, role=role, experience=experience,
                     lesson=lesson if experience else None,
                     ready_to_turn_in=turn_in_only or find_recipient,
+                    group_quest_evidence=group_quest_evidence,
                 )
                 if readiness:
                     arm["starting_recipient"] = readiness
                 if find_recipient:
                     arm["recipient_milestones"] = recipient_milestones(arm["audit"], recipient)
                     assert arm["recipient_milestones"]["first_visible_prompt"] != 1
-                assert arm["planner"]["models"] == planner_models
+                assert arm["planner"]["models"] == (
+                    [model_override] if model_override else planner_models
+                )
                 arm["wasted_calls"] = wasted_calls(arm["audit"])
                 arm["wasted_call_count"] = len(arm["wasted_calls"])
                 pair["arms"][role] = arm

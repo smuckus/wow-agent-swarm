@@ -54,7 +54,7 @@ async def saved_result(eventually, saveall, guid, quest, *, rewarded):
 
 async def scored_arm(
     client, settings, inference, tokenizer, state, quest, eventually, saveall, *,
-    role, experience=None, lesson=None, ready_to_turn_in=False,
+    role, experience=None, lesson=None, ready_to_turn_in=False, group_quest_evidence=False,
 ):
     quest_id, title = quest
     player = PlayerAPI(client)
@@ -87,6 +87,7 @@ async def scored_arm(
             completion_check=complete,
             telemetry=telemetry,
             experience=experience,
+            group_quest_evidence=group_quest_evidence,
         )
         started = time.monotonic()
         try:
@@ -123,6 +124,12 @@ async def scored_arm(
     assert prompts and all(
         prompt["task_observations"]["prior_quest_experience"] == expected for prompt in prompts
     )
+    if group_quest_evidence:
+        evidence = next(
+            prompt["task_observations"]["grouped_quest_evidence"]
+            for prompt in prompts if "grouped_quest_evidence" in prompt["task_observations"]
+        )
+        assert evidence["active_objectives"]
     await client.close()
     return {
         "status": status,

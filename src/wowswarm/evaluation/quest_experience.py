@@ -207,11 +207,39 @@ def reward_confirmation(quest_id: int, events: list[dict]) -> dict | None:
     }
 
 
+def grouped_quest_evidence(observations: dict) -> dict:
+    """Put observed quest objectives, travel clues and dialog evidence side by side."""
+    quests = [
+        {"quest": row["quest"], "objective": row["objective"]}
+        for row in observations.get("quests_and_directions", ())[:4]
+        if row.get("accepted") and row.get("objective")
+    ]
+    if not quests:
+        return {}
+    dialog = observations.get("current_dialog") or {}
+    recent = observations.get("recent_actions", ())
+    return {
+        "active_objectives": quests,
+        "quest_road_directions": observations.get("quest_road_directions", ()),
+        "nearby_road": observations.get("nearby_road"),
+        "visible_reward_npcs": observations.get("visible_reward_npcs", ()),
+        "current_dialog": {
+            key: dialog[key] for key in ("kind", "source_name", "source_quest_marker", "quest")
+            if key in dialog
+        } or None,
+        "last_action": recent[-1] if recent else None,
+    }
+
+
 class QuestExperienceBaseline(QuestBaseline):
     """Use the same runtime for control and experienced episodes."""
 
-    def __init__(self, *args, experience: QuestExperience | None = None, **kwargs):
+    def __init__(
+        self, *args, experience: QuestExperience | None = None,
+        group_quest_evidence: bool = False, **kwargs,
+    ):
         self.experience = experience
+        self.group_quest_evidence = group_quest_evidence
         self._step_event_cursor = None
         super().__init__(*args, **kwargs)
 
@@ -232,7 +260,10 @@ class QuestExperienceBaseline(QuestBaseline):
         super()._audit(kind, **data)
 
     def _supplement(self, snapshot):
+        observations = super()._supplement(snapshot)
+        grouped = grouped_quest_evidence(observations) if self.group_quest_evidence else {}
         return {
+            **({"grouped_quest_evidence": grouped} if grouped else {}),
             "prior_quest_experience": [self.experience.observations()] if self.experience else [],
-            **super()._supplement(snapshot),
+            **observations,
         }
