@@ -20,6 +20,7 @@ from wowswarm.evaluation.quest_experience import (
     REFLECTION_SCHEMA,
     QuestExperience,
     QuestExperienceBaseline,
+    confirmed_reward_step,
     episode_evidence,
     reflect_on_quest,
 )
@@ -30,10 +31,9 @@ from wowswarm.runtime import AgentTelemetry
 pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 
 TRAINING = (783, "A Threat Within")
-HELD_OUT = (85, "Lost Necklace")
-HELD_OUT_START = (-9887.68, 338.467, 36.6486)
-# The direct navmesh route can descend into the mine. The comparator stays on the surface.
-PREFLIGHT_SURFACE_WAYPOINT = (-9710.0, 185.0, 50.28)
+HELD_OUT = (40, "A Fishy Peril")
+HELD_OUT_START = (-9494.32, 72.8264, 56.598)
+HELD_OUT_LEVEL = 7
 TIME_LIMIT = 210
 DECISION_LIMIT = 48
 
@@ -140,7 +140,7 @@ async def scored_arm(
 
 
 def test_held_out_quest_with_and_without_experience(
-    world, settings, tmp_path, query, db, eventually, saveall, monkeypatch
+    world, settings, tmp_path, db, eventually, saveall, monkeypatch
 ):
     if os.environ.get("WOWSWARM_PHASE3_SCORE") != "1":
         pytest.skip("set WOWSWARM_PHASE3_SCORE=1 to run the real-model comparison")
@@ -167,9 +167,9 @@ def test_held_out_quest_with_and_without_experience(
         )
         with db.lock, db("characters").cursor() as cursor:
             cursor.execute(
-                "UPDATE characters SET level=6,position_x=%s,position_y=%s,position_z=%s,"
+                "UPDATE characters SET level=%s,position_x=%s,position_y=%s,position_z=%s,"
                 "orientation=0 WHERE guid=%s AND online=0",
-                (*HELD_OUT_START, character["guid"]),
+                (HELD_OUT_LEVEL, *HELD_OUT_START, character["guid"]),
             )
             assert cursor.rowcount == 1
 
@@ -181,7 +181,7 @@ def test_held_out_quest_with_and_without_experience(
                 timeout=35.0,
             )
             assert 6.8 <= client.run_speed <= 7.2
-            assert client.me.describe()["level"] == 6
+            assert client.me.describe()["level"] == HELD_OUT_LEVEL
             position = client.position
             assert math.dist((position.x, position.y, position.z), HELD_OUT_START) < 0.5
             return client
@@ -189,18 +189,10 @@ def test_held_out_quest_with_and_without_experience(
         # Scripted comparator has a separate character and no shared knowledge.
         client = await held_out_client()
         player = PlayerAPI(client)
-        giver = await approach_visible_npc(player, '"Auntie" Bernice Stonefield')
+        giver = await approach_visible_npc(player, 'Remy "Two Times"')
         assert (await player.talk_to(giver))["result"] == "opened"
         assert (await player.accept_quest(giver, HELD_OUT[0]))["result"] == "accepted"
-        [recipient_spawn] = await asyncio.to_thread(
-            query,
-            "mangos",
-            "SELECT position_x AS x,position_y AS y,position_z AS z "
-            "FROM creature WHERE id=247 AND map=0 LIMIT 1",
-        )
-        assert (await player.move_to(*PREFLIGHT_SURFACE_WAYPOINT))["result"] == "arrived"
-        assert (await player.move_to(**recipient_spawn))["result"] == "arrived"
-        recipient = await approach(client, 247)
+        recipient = await approach(client, 240)
         assert (await player.complete_quest(recipient, HELD_OUT[0]))["kind"] == "offer_reward"
         assert (await player.choose_reward(recipient, HELD_OUT[0]))["result"] == "rewarded"
         report["scripted_preflight"] = await saved_result(
@@ -215,15 +207,20 @@ def test_held_out_quest_with_and_without_experience(
             training, settings, inference, tokenizer, training_dir, TRAINING, eventually, saveall,
             role="training",
         )
+        assert report["training"]["server"]["rewarded"] == 1, report["training"]
         evidence = episode_evidence(training_dir / "decisions.jsonl")
+        confirmed = confirmed_reward_step(evidence, TRAINING[0])
         memory_path = tmp_path / "experience.json"
         await reflect_on_quest(
             OpenAICompatibleBackend(inference, response_schema=REFLECTION_SCHEMA),
             evidence,
             memory_path,
-            rewarded=bool(report["training"]["server"]["rewarded"]),
+            quest_id=TRAINING[0],
         )
-        memory = QuestExperience.from_reply(memory_path.read_text(), len(evidence))
+        memory = QuestExperience.from_reply(
+            memory_path.read_text(), len(evidence), confirmed_step=confirmed,
+        )
+        report["confirmed_reward_step"] = confirmed
         report["reflection"] = json.loads(memory_path.read_text())
         report["reflection_evidence"] = [evidence[index - 1] for index in memory.evidence_steps]
         lesson = {
@@ -235,6 +232,7 @@ def test_held_out_quest_with_and_without_experience(
                     "summary": (
                         row["rejected"] if "rejected" in row
                         else f"{row['action']} · {row['result']}"
+                        + (" · server reward confirmed" if row.get("reward_confirmation") else "")
                     )[:240],
                 }
                 for index, row in zip(

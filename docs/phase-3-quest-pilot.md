@@ -1,14 +1,17 @@
 # Phase 3 held-out quest pilot
 
 Start from the Phase 2 benchmark freeze at `phase2-benchmark-v5`. The pilot
-compares two disposable characters on **Lost Necklace** in Elwynn Forest.
+compares two disposable characters on **A Fishy Peril** in Goldshire. The
+earlier Lost Necklace comparison remains a separate diagnostic.
 A scripted preflight establishes that the ordinary client can accept, travel
 to the recipient, and earn the reward on this fixture.
 
 The experience comes from a separate real-model episode on **A Threat
-Within**. The same model reflects on its own action results and the
-server-verified reward outcome. It writes one reusable strategy with a
-situation and references to numbered training steps. Only the experienced arm
+Within**. The same model reflects on its own action results. The completed
+turn-in is linked to the reward request and the matching server packet in the
+client journal, with the reward independently checked in the database. The
+model writes a reusable strategy and must cite that confirmed step.
+Only the experienced arm
 receives this strategy. The original quest progress, named sightings, travel
 graph, plans, and server setup data stay outside both agents' evaluation
 state. Both arms receive the same goal, model settings, skill catalog, and
