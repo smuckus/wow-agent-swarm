@@ -245,7 +245,7 @@ SKILL_SPECS = {
     "fight": {
         "description": (
             "Fight a visible enemy, pulling at spell range when possible. "
-            "Optionally specify a damage spell and a self-heal spell. Choose retreat to disengage."
+            "Optionally specify a damage spell and a self-heal spell."
         ),
         "input_schema": {
             "target": {
