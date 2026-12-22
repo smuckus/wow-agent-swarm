@@ -44,6 +44,7 @@ def test_player_can_select_an_observed_reward_by_name_id_or_slot():
             assert (await player.choose_reward(10, 2158, choice))["result"] == "rewarded"
         assert selections == [packets.quest_reward(10, 2158, 1)] * 6
         assert (await player.choose_reward(10, 2158, "Water"))["reason"] == "no_such_choice"
+        assert (await player.choose_reward(10, 2158, "?"))["reason"] == "no_such_choice"
         client._item_info[4656]["name"] = "Refreshing Spring Waters"
         assert (await player.choose_reward(10, 2158, "Refreshng Spring Watr"))["reason"] == (
             "ambiguous_reward"
@@ -52,6 +53,8 @@ def test_player_can_select_an_observed_reward_by_name_id_or_slot():
         assert (await player.choose_reward(10, 2158, "Refreshing Spring Water"))["reason"] == (
             "ambiguous_reward"
         )
+        client.dialog["choice_item_rewards"] = []
+        assert (await player.choose_reward(10, 2158, "?"))["reason"] == "no_such_choice"
         assert len(selections) == 6
 
     asyncio.run(scenario())

@@ -947,9 +947,9 @@ class QuestSkills:
             return SkillResult(
                 "needs_replan", offered.get("reason") or offered.get("kind") or offered["result"]
             )
-        choices = offered.get("choice_item_rewards", [])
-        choice = ctx.inputs.get("choice")
-        if len(choices) > 1 and choice is None:
+        choices = offered.get("choice_item_rewards")
+        choice = None if choices == [] else ctx.inputs.get("choice")
+        if choices and len(choices) > 1 and choice is None:
             return await self._reward_issue(
                 ctx, guid, target, "choose a reward from the current dialog",
             )

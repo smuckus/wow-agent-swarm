@@ -161,6 +161,38 @@ def test_turn_in_passes_the_selected_reward_name_to_the_player_api():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("cached_offer", [True, False])
+def test_turn_in_ignores_choice_only_for_an_explicitly_empty_offer(cached_offer):
+    async def scenario():
+        offer = {"kind": "offer_reward", "guid": 10, "quest_id": 2158}
+        snapshot = {
+            "nearby": [{"name": "Innkeeper", "guid": "0x0A", "alive": True, "distance": 1}],
+            "dialog": offer if cached_offer else None,
+        }
+        selections = []
+
+        async def action(name, *args):
+            if name == "complete_quest":
+                return offer
+            assert name == "choose_reward"
+            selections.append(args[-1])
+            return {"result": "rewarded"}
+
+        ctx = SimpleNamespace(
+            inputs={"target": "Innkeeper", "quest": 2158, "choice": "?"},
+            snapshot=lambda **_: snapshot, action=action,
+        )
+        skills = QuestSkills({})
+        await skills.turn_in(ctx)
+        offer["choice_item_rewards"] = []
+        assert (await skills.turn_in(ctx)).status == "done"
+        offer["choice_item_rewards"] = [{"item": 4656}]
+        await skills.turn_in(ctx)
+        assert selections == ["?", 0, "?"]
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize(
     ("choice", "marker"), [(None, "none"), ("0", "yellow_exclamation"),
                            ("Small Pumpkin", "gray_question_mark")],

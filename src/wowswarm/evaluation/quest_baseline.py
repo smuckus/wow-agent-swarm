@@ -133,7 +133,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "42"
+BUILTIN_SKILL_REVISION = "43"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -332,7 +332,10 @@ SKILL_SPECS = {
                 **NAME_OR_ID,
                 "required": False,
                 "minimum": 0,
-                "description": "Exact reward name, zero-based choice index, or observed item ID.",
+                "description": (
+                    "For selectable rewards, use an exact name, zero-based slot, or observed item "
+                    "ID. No reward selection is required if the offer has no selectable rewards."
+                ),
             },
         },
         "expected_effects": ("quest reward is received",),

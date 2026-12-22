@@ -170,7 +170,7 @@ def test_find_held_out_recipient(
 @pytest.mark.parametrize(
     ("quest", "race", "start", "giver", "destination", "recipient", "reward_choice"),
     (
-        pytest.param(*RUDE_AWAKENING, None, id="rude-awakening"),
+        pytest.param(*RUDE_AWAKENING, "?", id="rude-awakening"),
         pytest.param(*REST_AND_RELAXATION, "1", id="rest-and-relaxation"),
     ),
 )
