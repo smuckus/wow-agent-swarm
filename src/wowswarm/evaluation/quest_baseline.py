@@ -76,6 +76,7 @@ from .scenario_skills import (
 )
 
 VISIBLE_CREATURES = "visible_creatures_name_distance_state_lootable_level"
+REWARD_MARKERS = frozenset({"yellow_question_mark", "blue_question_mark"})
 RECENT_DEATH_WINDOW = 15 * 60
 
 INSTRUCTIONS = """Play one WoW character toward the supplied goal using only
@@ -104,6 +105,9 @@ Talk opens a dialog. Opening the same dialog again does not make progress.
 Being within reach is a completed approach. Choose the interaction now. Fight
 approaches and attacks the named enemy. Turn_in approaches the reward giver and
 requests the reward. Neither requires a separate goto.
+Use turn_in only when the quest's recipient appears in visible_reward_npcs.
+If the intended NPC is missing from that list, keep looking for them. A remembered
+quest giver cannot stand in for the recipient.
 For quest discovery, use visible_quest_markers. A yellow exclamation mark means
 a quest is available. Talk to that NPC, then accept an offered quest that serves
 the goal. A gray question mark means incomplete. A yellow question mark
@@ -127,7 +131,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "40"
+BUILTIN_SKILL_REVISION = "41"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -307,7 +311,7 @@ SKILL_SPECS = {
     },
     "turn_in": {
         "description": (
-            "Turn in a completed quest to a visible NPC and select a reward from the offer."
+            "Claim a quest reward from its recipient once they appear in visible_reward_npcs."
         ),
         "input_schema": {
             "target": {
@@ -482,7 +486,6 @@ OBSERVED_TARGET_ACTIONS = frozenset(
         "bind_home",
         "loot",
         "talk",
-        "turn_in",
         "buy_back",
     }
 )
@@ -593,6 +596,15 @@ def _quest_road_directions(snapshot: dict) -> list[dict]:
     return clues[:4]
 
 
+def _visible_reward_npcs(snapshot: dict) -> list[str]:
+    return list(dict.fromkeys(
+        unit["name"] for unit in snapshot["nearby"]
+        if unit.get("type") == "creature" and unit.get("alive") and unit.get("name")
+        and unit.get("quest_marker") in REWARD_MARKERS
+        and ((flags := unit.get("npc_flags")) is None or flags & UNIT_NPC_FLAG_QUESTGIVER)
+    ))
+
+
 def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tuple[str, list]]:
     """Enumerate player-visible inputs for UI actions and discovered travel."""
     nearby = snapshot["nearby"]
@@ -668,23 +680,6 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
             for reference in (spell["id"], *reference_names(spell))
         )
     )
-    nearby_names = {name.casefold() for name in npcs}
-    remembered_npcs = [
-        name for name, seen in sightings.items()
-        if seen.get("type") == "creature"
-        and seen["map_id"] == snapshot["character"]["map_id"]
-        and name not in nearby_names
-        and (
-            (flags := seen.get("npc_flags")) is None or flags & UNIT_NPC_FLAG_QUESTGIVER
-        )
-    ]
-    visible_questgivers = dict.fromkeys(
-        unit["name"] for unit in nearby
-        if unit["type"] == "creature" and unit.get("alive") and unit.get("name")
-        and (
-            (flags := unit.get("npc_flags")) is None or flags & UNIT_NPC_FLAG_QUESTGIVER
-        )
-    )
     return {
         "read": ("quest", sorted({*snapshot.get("quests", {}), *snapshot["quest_log"]})),
         "follow_road": (
@@ -726,7 +721,7 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
         "goto": ("target", known),
         "travel": ("destination", _known_destinations(snapshot)),
         "turn_in": (
-            "target", [*visible_questgivers, *remembered_npcs] if snapshot["quest_log"] else []
+            "target", _visible_reward_npcs(snapshot) if snapshot["quest_log"] else []
         ),
         "loot": (
             "target",
@@ -1609,10 +1604,12 @@ class QuestBaseline:
         recent_deaths = self.tracker.recent_deaths()[-6:]
         road_headings = QuestSkills._road_headings(snapshot)
         road_directions = _quest_road_directions(snapshot)
+        reward_npcs = _visible_reward_npcs(snapshot)
         return {
             **({"reward_confirmations": reward_confirmations} if reward_confirmations else {}),
             **({"recent_deaths": recent_deaths} if recent_deaths else {}),
             **({"visible_quest_markers": quest_markers} if quest_markers else {}),
+            **({"visible_reward_npcs": reward_npcs} if reward_npcs else {}),
             **({"quest_progress": quest_progress[:10]} if quest_progress else {}),
             **({"recent_turn_ins": recent_turn_ins} if recent_turn_ins else {}),
             **({"active_attackers": attackers} if attackers else {}),
@@ -1999,7 +1996,8 @@ class QuestBaseline:
                         else value in allowed
                     )
                     if not matches_observation:
-                        constrained_targets = constrained_targets | {action}
+                        if action != "turn_in":
+                            constrained_targets = constrained_targets | {action}
                         feedback = (
                             f"{action} cannot use {key} {value!r} in the current observations."
                         )
@@ -2018,7 +2016,9 @@ class QuestBaseline:
                         elif action == "travel":
                             feedback += " Follow a road or scout to discover the destination."
                         elif action == "turn_in":
-                            feedback += " Find the reward giver by name before turning in."
+                            feedback += (
+                                " Find the quest's recipient and observe their reward marker."
+                            )
                         elif action == "loot" and isinstance(value, str) and combat_target(
                             snapshot, value
                         ):

@@ -768,7 +768,10 @@ def test_planner_schema_uses_observed_dialog_targets_and_travel_endpoints():
     snapshot = {
         "character": {"map_id": 7},
         "nearby": [
-            {"guid": "0xA", "type": "creature", "name": "Guide", "alive": True, "distance": 3},
+            {
+                "guid": "0xA", "type": "creature", "name": "Guide", "alive": True,
+                "distance": 3, "quest_marker": "yellow_question_mark",
+            },
             {"guid": "0xB", "type": "creature", "name": "Corpse", "alive": False},
             {"guid": "0xC", "type": "gameobject", "name": "Marker"},
             {
@@ -803,7 +806,8 @@ def test_planner_schema_uses_observed_dialog_targets_and_travel_endpoints():
     assert options["talk"]["target"]["enum"] == ["Guide"]
     assert observed["goto"] == ("target", ["Guide", "Marker", "merchant"])
     assert observed["travel"] == ("destination", ["Crossroads"])
-    assert observed["turn_in"] == ("target", ["Guide", "merchant"])
+    assert observed["turn_in"] == ("target", ["Guide"])
+    assert "enum" not in options["turn_in"]["target"]
     assert observed["loot"] == ("target", ["Corpse"])
     assert options["loot"]["target"]["enum"] == ["Corpse"]
     assert "enum" not in options["goto"]["target"]
@@ -823,6 +827,32 @@ def test_planner_schema_uses_observed_dialog_targets_and_travel_endpoints():
     assert "Guide" in observed["goto"][1]
     assert "Guide" not in observed["talk"][1]
     assert "Guide" not in observed["turn_in"][1]
+
+
+def test_reward_preview_and_remembered_giver_do_not_enable_turn_in():
+    snapshot = {
+        "character": {"map_id": 0}, "quest_log": {42: {}},
+        "nearby": [
+            {"guid": "0xAA", "type": "creature", "name": "Sender", "alive": True,
+             "quest_marker": "none", "distance": 2},
+        ],
+        "dialog": {"kind": "offer_reward", "guid": 170, "quest_id": 42},
+    }
+    sightings = {"previous giver": {"map_id": 0, "type": "creature"}}
+
+    def choices():
+        inputs = _observed_skill_inputs(snapshot, sightings)
+        schema = _planner_response_schema(observed_inputs=inputs, turn_in_quests=[42])
+        return {row["properties"]["action"]["const"]: row["properties"] for row in schema["anyOf"]}
+
+    assert "turn_in" not in choices()
+    snapshot["nearby"].append({
+        "guid": "0xBB", "type": "creature", "name": "Recipient", "alive": True,
+        "quest_marker": "yellow_question_mark", "distance": 50,
+    })
+    assert _observed_skill_inputs(snapshot, sightings)["turn_in"] == ("target", ["Recipient"])
+    assert "enum" not in choices()["turn_in"]["target"]
+    assert choices()["turn_in"]["quest"]["enum"] == [42]
 
 
 def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
