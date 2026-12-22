@@ -166,6 +166,9 @@ function printJSON(text) {
   const value = parsedJSON(text);
   return value === null ? text : JSON.stringify(value, null, 2);
 }
+function plannerArgument(value) {
+  return typeof value === "string" && !/^\s*\d+\s*$/.test(value) ? value : JSON.stringify(value);
+}
 function promptGoal(text) {
   const goal = parsedJSON(text)?.goal;
   if (typeof goal === "string") return goal;
@@ -241,9 +244,10 @@ function renderLlmCall(call) {
   const input = call.input || "";
   const decision = plannerDecision(output);
   const heading = node("div", undefined, "agent-llm-head");
+  const responseStatus = call.status === "completed" ? "Response received" : call.status;
   heading.append(
     node("h4", decision?.action || (call.status === "streaming" ? "Generating response" : "Model response")),
-    node("span", call.status || "completed", `badge agent-llm-status ${call.status}`),
+    node("span", responseStatus || "Response received", `badge agent-llm-status ${call.status}`),
   );
   const facts = [`Call #${call.id}`, call.model || "LLM", formatClock(call.started_at || call.updated_at)];
   if (Number(call.duration_seconds) > 0) facts.push(`${Number(call.duration_seconds).toFixed(2)}s`);
@@ -258,7 +262,7 @@ function renderLlmCall(call) {
     if (decision.fields && Object.keys(decision.fields).length) {
       const args = node("dl", undefined, "agent-llm-args");
       for (const [name, value] of Object.entries(decision.fields)) {
-        args.append(node("dt", name), node("dd", typeof value === "string" ? value : JSON.stringify(value)));
+        args.append(node("dt", name), node("dd", plannerArgument(value)));
       }
       content.append(args);
     }
@@ -302,7 +306,7 @@ function renderLlmFeed() {
     const args = Object.entries(decision?.fields || {}).map(([name, value]) => {
       const display = name === "reaction" && value?.inputs?.target
         ? value.inputs.target
-        : typeof value === "string" ? value : JSON.stringify(value);
+        : plannerArgument(value);
       return `${name}=${display}`;
     }).join(" · ");
     const outcome = call.action_result;
@@ -331,7 +335,8 @@ function renderLlmFeed() {
         preview.title = result;
         button.append(preview);
       }
-      button.append(node("span", `#${id} · ${formatClock(startedAt)} · ${status}`));
+      const responseStatus = status === "completed" ? "response received" : status;
+      button.append(node("span", `#${id} · ${formatClock(startedAt)} · ${responseStatus}`));
       button.addEventListener("click", () => {
         llmSelected = key;
         if (!llmHistory) llmPaused = true;

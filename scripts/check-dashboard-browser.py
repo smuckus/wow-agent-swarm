@@ -279,7 +279,10 @@ def run_browser(base, bridge_requests):
                         "input": json.dumps(
                             {"goal": "Talk to Hana'zua", "observations": {"nearby": ["Hana'zua"]}}
                         ),
-                        "text": '{"action":"talk","target":"Hana\'zua","reason":"ask"}',
+                        "text": json.dumps({
+                            "action": "turn_in", "target": "Hana'zua", "choice": "1",
+                            "reason": "ask",
+                        }),
                         "duration_seconds": 1.2,
                         "prompt_tokens": 800,
                         "completion_tokens": 18,
@@ -407,7 +410,9 @@ def run_browser(base, bridge_requests):
             page.get_by_role("button", name="Resume live").click()
             expect(feed).to_contain_text("A new streamed token")
             call = page.locator('#agent-llm-calls button[data-call="1"]')
-            expect(call.locator(".agent-llm-args-preview").first).to_have_text("target=Hana'zua")
+            expect(call.locator(".agent-llm-args-preview").first).to_have_text(
+                'target=Hana\'zua · choice="1"'
+            )
             expect(call.locator(".agent-llm-result-preview")).to_have_text(
                 "needs_replan · not_visible"
             )
@@ -417,10 +422,11 @@ def run_browser(base, bridge_requests):
             )
             call.click()
             expect(page.locator("#agent-llm-state")).to_have_text("Paused")
-            expect(feed.locator("h4")).to_have_text("talk")
+            expect(feed.locator("h4")).to_have_text("turn_in")
+            expect(feed.locator(".agent-llm-status")).to_have_text("Response received")
             expect(feed.locator(".agent-llm-meta")).to_contain_text("Call #1")
             expect(feed.locator(".agent-llm-reason")).to_have_text("ask")
-            expect(feed.locator(".agent-llm-args dd")).to_have_text("Hana'zua")
+            expect(feed.locator(".agent-llm-args dd")).to_have_text(["Hana'zua", '"1"'])
             expect(feed.locator(".agent-llm-goal:not(.agent-llm-result) p")).to_have_text(
                 "Talk to Hana'zua"
             )
@@ -434,7 +440,7 @@ def run_browser(base, bridge_requests):
             )
             feed.get_by_text("Response JSON", exact=True).click()
             expect(feed.locator('details[data-disclosure="response"] pre')).to_contain_text(
-                '\n  "action": "talk"'
+                '\n  "action": "turn_in"'
             )
             page.get_by_role("button", name="History", exact=True).click()
             expect(page.locator("#agent-llm-state")).to_have_text("History")
