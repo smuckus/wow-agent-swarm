@@ -25,7 +25,7 @@ _COMPASS = {
 _DIRECTIONS = re.compile(r"\b(" + "|".join(_COMPASS) + r")\b", re.IGNORECASE)
 _ROAD = re.compile(r"\b(?:road|path|trail|highway)\b", re.IGNORECASE)
 _EVENTS = ("move_sample", "move_finished", "entered_world", "teleported", "quest_accepted")
-MAP_SEARCH_REVISION = "44"
+MAP_SEARCH_REVISION = "45"
 
 MAP_SEARCH_SPEC = {
     "description": "Request a learned waypoint for an unseen target or check a ready waypoint.",
