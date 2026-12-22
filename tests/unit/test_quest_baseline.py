@@ -1113,6 +1113,8 @@ def test_turn_in_reuses_an_open_reward_offer_and_honors_reward_choice():
                     return {"result": "arrived"}
                 if name == "complete_quest":
                     return {"kind": "request_items", "completable": "not_completable"}
+                if name == "quest_status":
+                    return {"result": "read", "status": "reward2"}
                 return {"result": "rewarded", "quest_id": 790}
 
         skill = QuestSkills(
@@ -1120,7 +1122,8 @@ def test_turn_in_reuses_an_open_reward_offer_and_honors_reward_choice():
         )
         needs_choice = await skill.turn_in(Context())
         assert needs_choice.status == "needs_replan"
-        assert actions == []
+        assert actions == [("quest_status", 16)]
+        actions.clear()
 
         rewarded = await skill.turn_in(Context(choice=1, away=True))
         assert rewarded.status == "done"

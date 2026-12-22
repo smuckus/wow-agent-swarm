@@ -8,6 +8,7 @@ import os
 import subprocess
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_m2_quests import approach_visible_npc
@@ -27,13 +28,22 @@ from wowswarm.evaluation.quest_experience import (
     episode_evidence,
     reflect_on_quest,
 )
-from wowswarm.evaluation.quest_skills import RADIUS
+from wowswarm.evaluation.quest_skills import RADIUS, QuestSkills
 from wowswarm.inference import InferenceSettings, OpenAICompatibleBackend, QwenChatTokens
 from wowswarm.player import PlayerAPI
 
 pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 
 REPETITIONS = 3
+RUDE_AWAKENING = (
+    (363, "Rude Awakening"), "undead",
+    (1680.5, 1667.86, 135.855), "Undertaker Mordo",
+    (1843.32, 1639.9, 97.8113), "Shadow Priest Sarvis",
+)
+REST_AND_RELAXATION = (
+    (2158, "Rest and Relaxation"), "human", (-9042.56, -45.9817, 88.4193),
+    "Falkhaan Isenstrider", (-9462.66, 16.1915, 57.0459), "Innkeeper Farley",
+)
 
 # Coordinates and names are for disposable character placement and scripted setup.
 QUESTS = (
@@ -47,12 +57,19 @@ QUESTS = (
         (10391.0, 763.477, 1320.33), "Melithar Staghelm",
         (10296.9, 870.227, 1335.91), "Tarindrella", id="woodland-protector",
     ),
-    pytest.param(
-        (363, "Rude Awakening"), "undead",
-        (1680.5, 1667.86, 135.855), "Undertaker Mordo",
-        (1843.32, 1639.9, 97.8113), "Shadow Priest Sarvis", id="rude-awakening",
-    ),
+    pytest.param(*RUDE_AWAKENING, id="rude-awakening"),
 )
+
+
+def place_disposable_character(db, eventually, name, position):
+    [character] = eventually("characters", "SELECT guid FROM characters WHERE name=%s", name)
+    with db.lock, db("characters").cursor() as cursor:
+        cursor.execute(
+            "UPDATE characters SET position_x=%s,position_y=%s,position_z=%s,"
+            "orientation=0 WHERE guid=%s AND online=0",
+            (*position, character["guid"]),
+        )
+        assert cursor.rowcount == 1
 
 
 def wasted_calls(audit):
@@ -116,10 +133,57 @@ def test_repeated_quest_transfer(
 
 def test_find_held_out_recipient(world, settings, tmp_path, db, eventually, saveall, monkeypatch):
     run_transfer(
-        (2158, "Rest and Relaxation"), "human", (-9042.56, -45.9817, 88.4193),
-        "Falkhaan Isenstrider", (-9462.66, 16.1915, 57.0459), "Innkeeper Farley",
+        *REST_AND_RELAXATION,
         world, settings, tmp_path, db, eventually, saveall, monkeypatch, find_recipient=True,
     )
+
+
+@pytest.mark.parametrize(
+    ("quest", "race", "start", "giver", "destination", "recipient", "reward_choice"),
+    (
+        pytest.param(*RUDE_AWAKENING, None, id="rude-awakening"),
+        pytest.param(*REST_AND_RELAXATION, "Small Pumpkin", id="rest-and-relaxation"),
+    ),
+)
+def test_reward_preview_without_recipient_marker(
+    quest, race, start, giver, destination, recipient, reward_choice, world,
+    db, eventually, saveall,
+):
+    async def scenario(new_client):
+        client = await new_client(
+            race=race, class_="warrior",
+            before_login=lambda name: place_disposable_character(db, eventually, name, start),
+        )
+        player = PlayerAPI(client)
+        npc = await approach_visible_npc(player, giver)
+        assert (await player.talk_to(npc))["result"] == "opened"
+        assert (await player.accept_quest(npc, quest[0]))["result"] == "accepted"
+        assert (await player.quest_status(npc))["status"] == "none"
+        assert (await player.complete_quest(npc, quest[0]))["kind"] == "offer_reward"
+
+        async def action(name, *args):
+            return await getattr(player, name)(*args)
+
+        ctx = SimpleNamespace(
+            inputs={"target": giver, "quest": quest[0]}, snapshot=player.snapshot, action=action,
+        )
+        skills = QuestSkills({})
+        wrong = await skills.turn_in(ctx)
+        assert wrong.status == "needs_replan" and "server reports no quest marker" in wrong.reason
+        before = await saved_result(eventually, saveall, client.guid, quest[0], rewarded=False)
+        assert before["rewarded"] == 0
+
+        walk = await player.move_to(*destination)
+        assert walk["result"] == "arrived", walk
+        npc = await approach_visible_npc(player, recipient)
+        assert (await player.quest_status(npc))["marker"] == "yellow_question_mark"
+        ctx.inputs.update(target=recipient, choice=reward_choice)
+        result = await skills.turn_in(ctx)
+        assert result.status == "done" and result.reason == "rewarded"
+        after = await saved_result(eventually, saveall, client.guid, quest[0], rewarded=True)
+        assert after["rewarded"] == 1
+
+    world(scenario, timeout=150)
 
 
 def run_transfer(
@@ -163,16 +227,7 @@ def run_transfer(
     }
 
     def prepare(name, position=start):
-        [character] = eventually(
-            "characters", "SELECT guid FROM characters WHERE name=%s", name
-        )
-        with db.lock, db("characters").cursor() as cursor:
-            cursor.execute(
-                "UPDATE characters SET position_x=%s,position_y=%s,position_z=%s,"
-                "orientation=0 WHERE guid=%s AND online=0",
-                (*position, character["guid"]),
-            )
-            assert cursor.rowcount == 1
+        place_disposable_character(db, eventually, name, position)
 
     async def scenario(new_client):
         async def at_start():

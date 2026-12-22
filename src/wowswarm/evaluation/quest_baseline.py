@@ -104,9 +104,10 @@ A map pin in observations.learned_directions confirms that an NPC gave direction
 If that satisfies the current part of the goal, move on to the next part.
 Quest log flags, progress counters, quest text and current dialogs are separate
 observations. The dialog source identifies the NPC that opened it. A reward offer
-is pending until its claim succeeds. Reward request and claim timeouts are
-reported separately. Quest and creature levels and recent deaths are observations
-you can use in choosing what to pursue.
+can preview rewards even at an NPC who cannot grant them. The offer's source
+alone does not identify the recipient. Check the quest objective for whom to visit.
+Reward request and claim timeouts are reported separately. Quest and creature
+levels and recent deaths are observations you can use in choosing what to pursue.
 Use observed bearings. Coordinates increase north on x and west on y. After an
 unchanged result, choose an action that can produce new evidence.
 Goto moves toward a visible target, remembered target, or learned map pin. A progress
@@ -439,6 +440,7 @@ GAME_ACTIONS = (
     "travel_to",
     "talk_to",
     "quest_info",
+    "quest_status",
     "accept_quest",
     "complete_quest",
     "choose_reward",
@@ -1299,6 +1301,7 @@ class QuestBaseline:
                         "args": record["args"],
                         "result": record["result"],
                         "position": record["position"],
+                        **({"status": record["status"]} if "status" in record else {}),
                         **({"reaction": record["reaction"]} if "reaction" in record else {}),
                     }
                 )
@@ -1494,6 +1497,8 @@ class QuestBaseline:
             display_dialog["source_distance_yards"] = source["distance"] if source else None
             if source and source.get("name"):
                 display_dialog["source_name"] = source["name"]
+                if source.get("quest_marker") is not None:
+                    display_dialog["source_quest_marker"] = source["quest_marker"]
         quest_log = snapshot["quest_log"]
         offers = dialog.get("quests", dialog.get("quest_items")) or []
         offers_by_id = {
@@ -2099,6 +2104,7 @@ class QuestBaseline:
                     "action": action,
                     "args": args,
                     "result": feedback,
+                    "status": skill_result.status if skill_result else result.status,
                     "position": [round(p["x"]), round(p["y"])] if p else None,
                     **({"reaction": reaction_effect} if reaction_effect else {}),
                 }

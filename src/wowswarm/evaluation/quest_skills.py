@@ -860,11 +860,13 @@ class QuestSkills:
         choices = offered.get("choice_item_rewards", [])
         choice = ctx.inputs.get("choice")
         if len(choices) > 1 and choice is None:
-            return SkillResult("needs_replan", "choose a reward from the current dialog")
+            return await self._reward_issue(
+                ctx, guid, target, "choose a reward from the current dialog",
+            )
         result = await ctx.action("choose_reward", guid, quest, 0 if choice is None else choice)
         if result.get("reason") == "timeout":
-            return SkillResult(
-                "needs_replan",
+            return await self._reward_issue(
+                ctx, guid, target,
                 f"Claiming the quest {quest} reward from {unit['name']} timed out after an offer.",
             )
         if result.get("choices"):
@@ -872,8 +874,20 @@ class QuestSkills:
                 f"{row['choice_index']} ({row.get('name') or row['item']})"
                 for row in result["choices"]
             )
-            return SkillResult("needs_replan", f"Choose one of the offered rewards: {labels}")
+            return await self._reward_issue(
+                ctx, guid, target, f"Choose one of the offered rewards: {labels}",
+            )
         return action_result(result, "rewarded")
+
+    async def _reward_issue(self, ctx, guid, target, reason):
+        status = await ctx.action("quest_status", guid)
+        if status.get("result") == "read" and status.get("status") in {"none", "unavailable"}:
+            return SkillResult(
+                "needs_replan",
+                f"{target} showed the reward choices, but the server reports no quest marker "
+                "there. The reward is still pending. Check the objective for the recipient.",
+            )
+        return SkillResult("needs_replan", reason)
 
     async def wait(self, _ctx) -> SkillResult:
         await asyncio.sleep(6)

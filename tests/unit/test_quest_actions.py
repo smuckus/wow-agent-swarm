@@ -141,6 +141,8 @@ def test_turn_in_passes_the_selected_reward_name_to_the_player_api():
 
         async def action(name, *args):
             calls.append((name, args))
+            if name == "quest_status":
+                return {"result": "read", "status": "reward2"}
             return {"result": "rewarded"}
 
         ctx = SimpleNamespace(
@@ -151,10 +153,37 @@ def test_turn_in_passes_the_selected_reward_name_to_the_player_api():
         assert (await skills.turn_in(ctx)).status == "done"
         assert calls == [("choose_reward", (10, 2158, "Small Pumpkin"))]
         ctx.inputs.pop("choice")
-        assert (await skills.turn_in(ctx)).status == "needs_replan"
-        assert len(calls) == 1
+        result = await skills.turn_in(ctx)
+        assert result.status == "needs_replan"
+        assert result.reason == "choose a reward from the current dialog"
+        assert calls[-1] == ("quest_status", (10,))
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("choice", [None, "0", "Small Pumpkin"])
+def test_reward_preview_at_an_unmarked_npc_prioritizes_the_recipient_issue(choice):
+    async def action(name, *_):
+        if name == "quest_status":
+            return {"result": "read", "status": "none"}
+        if choice == "0":
+            return {"choices": [{"choice_index": 0, "name": "Small Pumpkin"}]}
+        return {"result": "failed", "reason": "timeout"}
+
+    ctx = SimpleNamespace(
+        inputs={"target": "Scout", "quest": 2158, "choice": choice},
+        snapshot=lambda **_: {
+            "nearby": [{"name": "Scout", "guid": "0x0A", "alive": True, "distance": 1}],
+            "dialog": {"kind": "offer_reward", "guid": 10, "quest_id": 2158,
+                       "choice_item_rewards": [{"item": 4656}, {"item": 159}]},
+        },
+        action=action,
+    )
+    result = asyncio.run(QuestSkills({}).turn_in(ctx))
+    assert result.status == "needs_replan"
+    assert "Scout showed the reward choices" in result.reason
+    assert "server reports no quest marker" in result.reason
+    assert "Check the objective for the recipient" in result.reason
 
 
 @pytest.mark.parametrize(

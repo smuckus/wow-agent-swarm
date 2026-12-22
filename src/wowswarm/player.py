@@ -438,6 +438,9 @@ class PlayerAPI:
     async def quest_info(self, quest: int) -> dict:
         return await self._client.quest_info(quest)
 
+    async def quest_status(self, guid: int) -> dict:
+        return await self._client.quest_status(guid)
+
     async def accept_quest(self, guid: int, quest: int) -> dict:
         return await self._client.accept_quest(guid, quest)
 
