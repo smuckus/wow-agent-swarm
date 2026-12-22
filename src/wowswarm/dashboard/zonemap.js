@@ -110,8 +110,9 @@ function loadImage(src) {
 }
 
 export class ZoneMap {
-  constructor({ canvas, caption, status, toggle, note, cache = new Map(), span = FOLLOW_SPAN, overlay }) {
-    Object.assign(this, { canvas, caption, status, toggle, note, cache, span, overlay });
+  constructor({ canvas, caption, status, toggle, note, cache = new Map(), span = FOLLOW_SPAN,
+    overlay, maxArtScale = 1.5 }) {
+    Object.assign(this, { canvas, caption, status, toggle, note, cache, span, overlay, maxArtScale });
     this.mode = "follow";
     this.frame = 0;
     toggle?.addEventListener("click", () => {
@@ -236,8 +237,7 @@ export class ZoneMap {
     const yards = left - right;
     // Screen pixels per map unit (u, v in 0..1 across the zone frame).
     const fit = Math.min(cw, ch * (left - right) / (top - bottom));
-    // Following never enlarges client art past 1.5x its own pixels, which would blur it.
-    const sharp = zone.art ? 1.5 * zone.image.naturalWidth : Infinity;
+    const sharp = zone.art ? this.maxArtScale * zone.image.naturalWidth : Infinity;
     const across = this.mode === "follow" ? Math.max(fit, Math.min(sharp, cw * yards / this.span)) : fit;
     const ku = across, kv = across * (top - bottom) / yards;
     const u = (left - at.y) / yards, v = (top - at.x) / (top - bottom);
@@ -254,7 +254,6 @@ export class ZoneMap {
     ctx.fillRect(0, 0, cw, ch);
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(zone.image, ox, oy, ku, kv);
-    this.overlay?.(ctx, screen, cw, ch);
 
     ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.lineJoin = "round";
     const placed = [];
@@ -270,6 +269,7 @@ export class ZoneMap {
       ctx.lineWidth = 3; ctx.strokeStyle = "#f7f5efd0"; ctx.strokeText(label.text, lx, ly);
       ctx.fillStyle = label.inside ? "#3d4a3c" : "#737a6c"; ctx.fillText(label.text, lx, ly);
     }
+    this.overlay?.(ctx, screen, cw, ch);
 
     if (this.trail.length) {
       ctx.beginPath();

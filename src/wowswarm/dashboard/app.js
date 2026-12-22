@@ -23,7 +23,7 @@ let searchOverlay = null;
 const searchZone = new ZoneMap({
   canvas: $("agent-search-zone-canvas"), caption: $("agent-search-zone-caption"),
   status: $("agent-search-zone-status"), toggle: $("agent-search-zone-toggle"),
-  note: $("agent-search-zone-note"), cache: zoneMap.cache, span: 650,
+  note: $("agent-search-zone-note"), cache: zoneMap.cache, span: 650, maxArtScale: 6,
   overlay: (context, project, width, height) =>
     drawSearchOverlay(searchOverlay, context, project, width, height),
 });
@@ -387,7 +387,7 @@ function drawSearchOverlay(data, context, project, width, height) {
   context.beginPath();
   context.rect(0, 0, width, height);
   for (const cell of explored) context.rect(cell.left, cell.top, cell.width, cell.height);
-  context.fillStyle = "#101914ac";
+  context.fillStyle = "#101914";
   context.fill("evenodd");
   context.fillStyle = "#52be8552";
   for (const cell of explored) {
@@ -471,8 +471,8 @@ function renderSearchMap(data, character) {
     grids.append(node("summary", "Coverage grids"), charts);
     children.push(grids);
   } else children.push(charts);
-  children.push(node("p", "● Player · G Clue origin · Gold border Model waypoint · "
-    + "Green Checked · Dark Unvisited", "hint"));
+  children.push(node("p", `● Player · G ${data.origin} (clue origin) · Numbered pins show waypoint order`
+    + " · Green checked · Dark unexplored", "hint"));
   if (guesses.length) {
     const list = node("ol", undefined, "search-map-guesses");
     for (const [index, guess] of [...guesses.entries()].reverse()) {

@@ -466,6 +466,21 @@ def run_browser(base, bridge_requests):
             expect(lifecycle.locator("#agent-search-zone-note")).to_contain_text(
                 "Zone map art from your client"
             )
+            page.wait_for_function("""() => {
+              const canvas = document.querySelector('#agent-search-zone-canvas');
+              const pixel = canvas.getContext('2d').getImageData(
+                canvas.width - 3, canvas.height - 3, 1, 1
+              ).data;
+              if (pixel.join() !== '16,25,20,255') return false;
+              const pixels = canvas.getContext('2d').getImageData(
+                0, 0, canvas.width, canvas.height
+              ).data;
+              let revealed = 0;
+              for (let i = 0; i < pixels.length; i += 4) {
+                if (pixels[i] === 150 && pixels[i + 1] === 116 && ++revealed > 100) return true;
+              }
+              return false;
+            }""")
             lifecycle.get_by_text("Coverage grids", exact=True).click()
             expect(lifecycle.locator(".search-map-cell.guess")).to_be_visible()
             expect(lifecycle.locator(".search-map-guesses")).to_contain_text("50 yd west")
