@@ -200,7 +200,7 @@ def _learning(directory):
         if result.get("commit"):
             state = _query(
                 directory / "skills.sqlite",
-                "SELECT status FROM skill_trial WHERE episode = ?",
+                "SELECT coalesce(expiry, status) FROM skill_trial WHERE episode = ?",
                 (path.name,),
             )
             if state:

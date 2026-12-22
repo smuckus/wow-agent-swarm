@@ -329,7 +329,9 @@ def validate_skill_catalog(report: object) -> tuple[str, int, list[dict]]:
             or any(not text(tag, 32) for tag in card["tags"])
             or not isinstance(card["inputs"], list)
             or any(not text(name, 128) for name in card["inputs"])
-            or card.get("trial_status") not in (None, "pending", "accepted", "rejected")
+            or card.get("trial_status") not in (
+                None, "pending", "accepted", "rejected", "expired_untested", "expired_inconclusive",
+            )
             or not isinstance(card["metrics"], dict)
             or card["metrics"].keys() != {"successes", "failures", "interruptions", "progress"}
             or any(type(count) is not int or count < 0 for count in card["metrics"].values())

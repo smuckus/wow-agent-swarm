@@ -34,6 +34,7 @@ INSPECTABLE_SECTIONS = (
     "active_cast",
     "channel",
     "quests",
+    "quest_text",
     "quest_log",
     "dialog",
     "professions",
@@ -46,6 +47,31 @@ INSPECTABLE_SECTIONS = (
 
 QUEST_INPUT = {"type": "string", "description": "Quest label from the current observations."}
 _QUEST_NUMBER = re.compile(r"\bquest (\d+)\b", re.IGNORECASE)
+QUEST_OBJECTIVE_EXCERPT = 180
+QUEST_DETAILS_EXCERPT = 420
+QUEST_TEXT_PAGE = 600
+
+
+def quest_text_parts(row: Mapping) -> tuple[str, str]:
+    objective = row.get("objective_text") or " ".join(row.get("objective_texts") or ())
+    details = row.get("details") or row.get("text") or " ".join(
+        text for text in row.get("texts") or () if text
+    )
+    return objective, details
+
+
+def quest_text_excerpt(row: Mapping) -> dict:
+    objective, details = quest_text_parts(row)
+    excerpt = {"objective": objective[:QUEST_OBJECTIVE_EXCERPT]}
+    if details:
+        excerpt["quest_details"] = details[:QUEST_DETAILS_EXCERPT]
+    if len(objective) > QUEST_OBJECTIVE_EXCERPT:
+        excerpt["quest_text_next_offset"] = QUEST_OBJECTIVE_EXCERPT
+    elif len(details) > QUEST_DETAILS_EXCERPT:
+        excerpt["quest_text_next_offset"] = (len(objective) + 2 if objective else 0) + (
+            QUEST_DETAILS_EXCERPT
+        )
+    return excerpt
 
 
 def quest_labels(snapshot: Mapping) -> dict[int, str]:
@@ -126,6 +152,27 @@ class StateInspection:
                 for value in _references(row)
             )
         ]
+
+
+def _quest_text_record(snapshot: dict, query: StateInspection) -> tuple[int, list[dict]]:
+    labels = quest_labels(snapshot)
+    exact = [
+        quest for quest, label in labels.items() if query.match in (label.casefold(), str(quest))
+    ]
+    candidates = exact or [
+        quest for quest, label in labels.items() if query.match in label.casefold()
+    ]
+    if not query.match or len(candidates) != 1:
+        return len(candidates), []
+    quest = candidates[0]
+    dialog = snapshot.get("dialog") or {}
+    row = {**(dialog if dialog.get("quest_id") == quest else {}),
+           **snapshot.get("quests", {}).get(quest, {})}
+    text = "\n\n".join(part for part in quest_text_parts(row) if part)
+    return 1, [{
+        "quest": labels[quest], "text": text[query.offset:query.offset + QUEST_TEXT_PAGE],
+        "text_length": len(text),
+    }]
 
 
 class PlannerContextError(ValueError):
@@ -311,6 +358,8 @@ class PlannerContext:
                 self._memory.search, MEMORY_SECTIONS[query.section], query.match,
                 offset=query.offset,
             )
+        elif query is not None and query.section == "quest_text":
+            matches, inspected = _quest_text_record(snapshot, query)
         elif query is not None:
             source = self._inspection_sources.get(query.section)
             if source is not None:
@@ -437,6 +486,31 @@ class PlannerContext:
             display = _named_quest_fields(context, labels) if self._named_quests else context
             body = json.dumps(display, separators=(",", ":")).replace("<", "\\u003c")
             instructions = self._instructions
+            quest_page = display.get("inspection_result", {})
+            goal = str(display.get("goal") or "").casefold()
+            unfinished_text = [
+                row for row in display.get("task_observations", {}).get("quest_progress", ())
+                if "quest_text_next_offset" in row and str(row.get("quest", "")).casefold() in goal
+            ]
+            if quest_page.get("section") == "quest_text" and "next_offset" in quest_page:
+                next_read = {
+                    "action": "inspect_state", "section": "quest_text",
+                    "match": quest_page["match"], "offset": quest_page["next_offset"],
+                }
+            elif unfinished_text and not quest_page:
+                quest = unfinished_text[0]
+                next_read = {
+                    "action": "inspect_state", "section": "quest_text", "match": quest["quest"],
+                    "offset": quest["quest_text_next_offset"],
+                }
+            else:
+                next_read = None
+            if next_read is not None:
+                instructions += (
+                    "\nThe quest description has unread text. If the objective depends on a clue "
+                    "you have not seen, read the next page before choosing a gameplay action. "
+                    "Use this request and add your reason. " + json.dumps(next_read)
+                )
             if context.get("authored_skill_updates"):
                 instructions += (
                     "\nConsider authored_skill_updates when relevant. The author summarizes past "
@@ -491,6 +565,27 @@ class PlannerContext:
                         return
             del task_observations[key]
 
+        if query is not None and query.section == "quest_text":
+            result = {"section": query.section, "match": query.match,
+                      "offset": query.offset, "matches": matches, "rows": []}
+            context["inspection_result"] = result
+            if not keep():
+                del context["inspection_result"]
+            elif inspected:
+                row = dict(inspected[0])
+                result["rows"].append(row)
+                while True:
+                    end = query.offset + len(row["text"])
+                    result.pop("next_offset", None)
+                    if query.offset < end < row["text_length"]:
+                        result["next_offset"] = end
+                    if keep():
+                        break
+                    if not row["text"]:
+                        result["rows"].clear()
+                        break
+                    row["text"] = row["text"][:len(row["text"]) // 2]
+
         for key in self._priority_supplement_sections:
             if key in extra:
                 save_supplement(key, extra[key])
@@ -525,7 +620,7 @@ class PlannerContext:
             if not observations["learned_directions"]:
                 del observations["learned_directions"]
 
-        if query is not None:
+        if query is not None and query.section != "quest_text":
             result = {
                 "section": query.section,
                 "match": query.match,

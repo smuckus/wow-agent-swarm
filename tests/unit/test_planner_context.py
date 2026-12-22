@@ -21,7 +21,7 @@ from wowswarm.runtime import (
     WorkPlanStore,
     WorkStep,
 )
-from wowswarm.runtime.context import StateInspection
+from wowswarm.runtime.context import StateInspection, quest_text_excerpt
 
 GUID = "0x0000000000000001"
 
@@ -54,6 +54,39 @@ def test_named_quests_use_one_label_in_the_plan_dialog_and_inspection(tmp_path):
     ]
     assert body["task_observations"]["recent_actions"][0]["args"]["quest"] == "Rest and Relaxation"
     assert "quest_id" not in json.dumps(body)
+
+
+def test_quest_text_offsets_cover_the_exact_unread_text(tmp_path):
+    objective = "A" * 195
+    description = "B" * 904 + " The contact is mentioned here."
+    quest = {"title": "A sealed letter", "objective_text": objective, "details": description}
+    untouched = objective + "\n\n" + description
+    excerpt = quest_text_excerpt(quest)
+    assert excerpt["quest_text_next_offset"] == 180
+    player = PlayerAPI(SimpleNamespace(journal=Journal()))
+    player.snapshot = lambda: {
+        "journal_id": "live", "event_sequence": 1, "state_version": 1,
+        "character": {"guid": GUID}, "quests": {1: quest}, "quest_log": {1: {}},
+    }
+    store = WorkPlanStore(tmp_path / "plan.sqlite")
+    offset = excerpt["quest_text_next_offset"]
+    text = untouched[:offset]
+    for _ in range(10):
+        query = StateInspection("quest_text", quest["title"], offset)
+        context = PlannerContext(
+            player, store, lambda messages: len(messages[1]["content"]) // 3,
+            budget=PlannerBudget(input_tokens=290), named_quests=True,
+            inspection=lambda query=query: query,
+        )
+        prompt = asyncio.run(context(PlannerWakeup(1, 1, (WakeupCause("step_ready"),))))
+        inspection = json.loads(prompt.messages[1]["content"])["inspection_result"]
+        [row] = inspection["rows"]
+        assert row["quest"] == quest["title"] and row["text"]
+        text += row["text"]
+        offset = inspection.get("next_offset")
+        if offset is None:
+            break
+    assert text == untouched
 
 
 def test_requested_observations_take_priority_and_paginate_within_budget(tmp_path):

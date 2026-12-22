@@ -1,6 +1,8 @@
 import asyncio
 import json
+import sqlite3
 import subprocess
+from contextlib import closing
 
 import pytest
 
@@ -10,6 +12,7 @@ from wowswarm.inference import ModelReply
 from wowswarm.runtime import ReactionScheduler, Skill, SkillLibrary, SkillRef, SkillResult
 from wowswarm.runtime.episodes import LearningEpisodes
 from wowswarm.runtime.learning import LearningLoop
+from wowswarm.runtime.library import WORKSPACE_TRIAL_DECISIONS, WORKSPACE_TRIAL_SECONDS
 from wowswarm.runtime.skill_workspace import SkillWorkspace
 
 
@@ -180,6 +183,38 @@ def test_rejected_trial_stays_in_catalog_and_falls_back_to_previous_revision(tmp
     assert library.latest(ref.name).ref == prior
     assert [card.ref for card in library.authored_cards()] == [prior]
     assert library.catalog()[0].trial_status == "rejected"
+
+
+@pytest.mark.parametrize("reason", ["time_limit", "decision_limit"])
+def test_expired_workspace_releases_next_candidate_and_retains_unattempted_draft(tmp_path, reason):
+    path = tmp_path / "skills.sqlite"
+    library = SkillLibrary(path, {})
+    definition = {
+        "name": "scout_safely", "description": "Prototype", "input_schema": {},
+        "body": [{"return": {"status": "needs_replan", "reason": "Stop."}}],
+    }
+    ref = SkillRef("scout_safely", "authored-" + "a" * 40)
+    library.publish_workspace({ref: definition}, ref, episode="older.json")
+    newer = SkillRef("scout_safely", "authored-" + "b" * 40)
+    with pytest.raises(ValueError, match="still pending"):
+        library.publish_workspace({newer: definition}, newer, episode="newer.json")
+
+    if reason == "decision_limit":
+        for _ in range(WORKSPACE_TRIAL_DECISIONS - 1):
+            assert library.advance_workspace_trial_window(decision_completed=True) is None
+    else:
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE skill_trial SET published_at=published_at-?",
+                       (WORKSPACE_TRIAL_SECONDS + 1,))
+
+    library = SkillLibrary(path, {})
+    expired = library.advance_workspace_trial_window(decision_completed=reason == "decision_limit")
+    assert expired["status"] == "expired_untested" and expired["reason"] == reason
+    assert expired["attempts"] == 0
+    assert not library.workspace_trial_pending() and library.selection_blocked(ref)
+    assert library.authored_definition(ref) == definition
+    assert library.catalog()[0].trial_status == "expired_untested"
+    assert library.publish_workspace({newer: definition}, newer, episode="newer.json") == newer
 
 
 def test_workspace_child_edit_changes_call_at_new_commit_without_editing_parent(tmp_path):

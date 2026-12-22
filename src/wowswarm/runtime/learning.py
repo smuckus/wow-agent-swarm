@@ -297,6 +297,7 @@ class LearningLoop:
 
     def _pending(self) -> list[tuple[Path, dict | None]]:
         ready = []
+        latest_deferred = None
         waiting = self.library.workspace_trial_pending()
         for path in sorted(self.episodes.glob("*.json")):
             output = self.outputs / path.name
@@ -305,8 +306,8 @@ class LearningLoop:
             elif not waiting:
                 record = json.loads(output.read_text())
                 if record.get("status") == "deferred":
-                    ready.append((path, record))
-        return ready
+                    latest_deferred = (path, record)
+        return [latest_deferred, *ready] if latest_deferred else ready
 
     async def _work(self, stop: asyncio.Event):
         self.outputs.mkdir(parents=True, exist_ok=True)
@@ -334,7 +335,9 @@ class LearningLoop:
         seen = set()
         for call in child_calls(parent["body"]):
             ref = SkillRef(call["skill"], call["revision"])
-            if ref.name in seen or self.library.trial_status(ref) in ("pending", "rejected"):
+            if ref.name in seen or self.library.trial_status(ref) in (
+                "pending", "rejected", "expired_untested", "expired_inconclusive",
+            ):
                 continue
             if child := self.library.authored_definition(ref):
                 dependencies.append({"revision": ref.revision, "definition": child})

@@ -55,6 +55,7 @@ from wowswarm.runtime.context import (
     StateInspection,
     learned_directions,
     quest_labels,
+    quest_text_excerpt,
 )
 from wowswarm.runtime.episodes import LearningEpisodes
 from wowswarm.runtime.learning import REFLECTION_SCHEMA, LearningLoop
@@ -100,8 +101,14 @@ rewards before each choice. Use the quest text and observed outcomes to decide
 which work advances the goal. Reconsider the current plan when new evidence arrives.
 
 For a quest you decide to advance, use quest_progress.remaining_objectives and
-their exact target names and counts. Satisfied objectives already have enough
-credit. A quest marked ready_to_turn_in or requirements_met_check_turn_in needs
+their exact target names and counts. When quest_text_next_offset is present and
+you need a missing name, direction, or other clue for that quest, read the next
+page with inspect_state before deciding what action to take. Use section
+"quest_text", the quest label as match, and quest_text_next_offset as offset.
+Keep reading at inspection_result.next_offset until you find the needed clue.
+Support the chosen quest target with text or confirmed evidence. Satisfied
+objectives already have enough credit. A quest marked ready_to_turn_in or
+requirements_met_check_turn_in needs
 the recipient interaction. Check the server dialog when readiness is unconfirmed.
 Item requirements describe what to obtain. Read the quest details for the source:
 if it says enemies carry the item, fight and loot the named enemies. Use observed
@@ -1375,6 +1382,7 @@ class QuestBaseline:
             "Use each query once before taking a gameplay action. Sections: "
             + ", ".join(self.inspection_sections)
             + "."
+            " Quest text offsets count characters. Offset 0 starts from the beginning."
         )
         if "send_letter" in scenario_skills:
             instructions += (
@@ -1758,6 +1766,13 @@ class QuestBaseline:
             )
             if key in dialog and dialog[key] not in (None, "", [])
         }
+        if dialog.get("kind") == "quest_details" and isinstance(display_dialog.get("text"), str):
+            dialog_excerpt = quest_text_excerpt({
+                **dialog, **snapshot["quests"].get(dialog.get("quest_id"), {}),
+            })
+            display_dialog["text"] = dialog_excerpt.get("quest_details", "")
+            if "quest_text_next_offset" in dialog_excerpt:
+                display_dialog["quest_text_next_offset"] = dialog_excerpt["quest_text_next_offset"]
         if isinstance(dialog.get("guid"), int):
             source = next(
                 (unit for unit in snapshot["nearby"] if int(unit["guid"], 16) == dialog["guid"]),
@@ -1784,9 +1799,7 @@ class QuestBaseline:
             quest_level = observed_quest_level(observed)
             level = {"quest_level": quest_level} if quest_level is not None else {}
             objectives = observed.get("objectives") or ()
-            details = observed.get("details") or observed.get("text")
-            if not details and observed.get("texts"):
-                details = " ".join(text for text in observed["texts"] if text)
+            excerpt = quest_text_excerpt(observed)
             if quest in quest_log:
                 remaining = []
                 satisfied = []
@@ -1824,9 +1837,7 @@ class QuestBaseline:
                     "satisfied_objectives": satisfied,
                     **({"complete": server_complete} if not requirements_met or server_complete
                        else {}),
-                    "objective": (observed.get("objective_text") or "")[:180],
-                    **({"quest_details": details[:420]} if details and stage == "objectives_pending"
-                       else {}),
+                    **excerpt,
                     **(
                         {"last_reward_offer_source": observed["last_reward_offer_source"]}
                         if observed.get("last_reward_offer_source")
@@ -1840,11 +1851,10 @@ class QuestBaseline:
                     **level,
                     "accepted": quest in quest_log,
                     "state": quest_log.get(quest),
-                    "objective": (
-                        observed.get("objective_text")
-                        or " ".join(observed.get("objective_texts", []))
-                    )[:600],
-                    "details": (details or "")[:900],
+                    "objective": excerpt["objective"],
+                    "details": excerpt.get("quest_details", ""),
+                    **({"quest_text_next_offset": excerpt["quest_text_next_offset"]}
+                       if "quest_text_next_offset" in excerpt else {}),
                     "requirements": observed.get("objectives"),
                 }
             )
@@ -2070,6 +2080,7 @@ class QuestBaseline:
         inspected: set[SkillRef] = set()
         state_queries: set[StateInspection] = set()
         inspection_blocked = False
+        quest_paging_blocked = False
         self.state_inspection = None
         repeated: list[dict] = []
         feedback = "Choose the first useful action."
@@ -2080,10 +2091,19 @@ class QuestBaseline:
             feedback = f"Continue after: {self.recent[-1]['action']} — {self.recent[-1]['result']}"
         if self._finish_if_satisfied():
             return
+        decision_completed = False
         async with self.wakeups:
             for index in range(max_decisions):
                 if self._finish_if_satisfied():
                     return
+                if self.learning is not None:
+                    expired = await asyncio.to_thread(
+                        self.library.advance_workspace_trial_window,
+                        decision_completed=decision_completed,
+                    )
+                    if expired:
+                        self._audit("skill_trial", **expired)
+                    decision_completed = False
                 snapshot = self.player.snapshot(radius=RADIUS)
                 self.tracker.observe(snapshot)
                 if self.tracker.data["deaths"] > self.death_budget:
@@ -2171,13 +2191,24 @@ class QuestBaseline:
                 if self.scenario_skills:
                     observed_inputs.update(self.scenario_skills.observed_inputs(snapshot))
                     unavailable_actions = self.scenario_skills.unavailable_actions(snapshot)
+                inspection_limit = inspection_blocked or sum(
+                    query.section != "quest_text" for query in state_queries
+                ) >= 2
+                inspection_sections = self.inspection_sections
+                if inspection_limit:
+                    has_long_quest = any(
+                        "quest_text_next_offset" in quest_text_excerpt(quest)
+                        for quest in snapshot.get("quests", {}).values()
+                    )
+                    inspection_sections = ("quest_text",) if has_long_quest else ()
+                if quest_paging_blocked:
+                    inspection_sections = tuple(
+                        section for section in inspection_sections if section != "quest_text"
+                    )
                 self.response_schema = _planner_response_schema(
                     stalled | unavailable_actions.keys()
-                    | (
-                        {"inspect_state", "remember_social"}
-                        if inspection_blocked or len(state_queries) >= 2
-                        else set()
-                    )
+                    | ({"inspect_state"} if not inspection_sections else set())
+                    | ({"remember_social"} if inspection_limit else set())
                     | ({"finish"} if self.requires_evidence else set()),
                     observed_inputs,
                     specs={
@@ -2187,7 +2218,7 @@ class QuestBaseline:
                             for card in self.library.authored_cards()
                         },
                     },
-                    inspection_sections=self.inspection_sections,
+                    inspection_sections=inspection_sections,
                     constrained_targets=constrained_targets,
                     turn_in_quests=turn_in_quests,
                     reward_choice_quest=reward_choice_quest,
@@ -2198,6 +2229,7 @@ class QuestBaseline:
                     _wakeup, reply = await asyncio.wait_for(self.replies.get(), timeout=60)
                 except TimeoutError as exc:
                     raise RuntimeError(f"planner did not reply: {self.wakeups.trace[-4:]}") from exc
+                decision_completed = True
                 self._audit("planner", model=reply.model, usage=reply.usage, response=reply.content)
                 if self._finish_if_satisfied():
                     self.telemetry.record_action_result(
@@ -2214,8 +2246,13 @@ class QuestBaseline:
                 if plan.kind == "inspect_state":
                     query = plan.inspection
                     assert query is not None
-                    if inspection_blocked or query in state_queries or len(state_queries) >= 2:
-                        inspection_blocked = True
+                    if query in state_queries or (
+                        quest_paging_blocked if query.section == "quest_text" else inspection_limit
+                    ):
+                        if query.section == "quest_text":
+                            quest_paging_blocked = True
+                        else:
+                            inspection_blocked = True
                         feedback = (
                             "Use the inspection result already shown. Choose a gameplay skill."
                         )
@@ -2432,8 +2469,10 @@ class QuestBaseline:
                     continue
                 state_queries.clear()
                 inspection_blocked = False
+                quest_paging_blocked = False
                 constrained_targets = frozenset()
-                self.state_inspection = None
+                if self.state_inspection and self.state_inspection.section != "quest_text":
+                    self.state_inspection = None
                 previous_snapshot = snapshot
                 step_id = f"{snapshot['journal_id'][:8]}-{index}-{action}"
                 current = self.store.load()
