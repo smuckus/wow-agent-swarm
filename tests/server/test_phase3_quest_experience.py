@@ -6,12 +6,14 @@ import json
 import os
 import subprocess
 import time
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from test_m2_quests import approach, approach_visible_npc
 
+from wowswarm.client.telemetry import publish
 from wowswarm.evaluation import write_report
 from wowswarm.evaluation.quest_experience import (
     REFLECTION_SCHEMA,
@@ -48,7 +50,8 @@ async def saved_result(eventually, saveall, guid, quest, *, rewarded):
 
 
 async def scored_arm(
-    client, settings, inference, tokenizer, state, quest, eventually, saveall, experience=None
+    client, settings, inference, tokenizer, state, quest, eventually, saveall, *,
+    role, experience=None, lesson=None,
 ):
     quest_id, title = quest
     player = PlayerAPI(client)
@@ -63,7 +66,9 @@ async def scored_arm(
             return "Received the required quest reward"
 
     status = "done"
+    learning = {"role": role, "quest": title, "status": "running", "lesson": lesson}
     async with AgentTelemetry.session(client, settings.dashboard_url) as telemetry:
+        telemetry.set_learning(learning)
         baseline = QuestExperienceBaseline(
             player,
             OpenAICompatibleBackend(inference, response_schema=lambda: baseline.response_schema),
@@ -88,8 +93,16 @@ async def scored_arm(
             status = str(exc)
         elapsed = time.monotonic() - started
         report = baseline.report()
-    receipt = next((r for r in report["rewards"] if r["quest"] == quest_id), None)
-    after = await saved_result(eventually, saveall, client.guid, quest_id, rewarded=bool(receipt))
+        receipt = next((r for r in report["rewards"] if r["quest"] == quest_id), None)
+        after = await saved_result(
+            eventually, saveall, client.guid, quest_id, rewarded=bool(receipt)
+        )
+        telemetry.set_learning({
+            **learning, "status": "rewarded" if after["rewarded"] else "incomplete",
+        })
+        if settings.dashboard_url:
+            with suppress(OSError, TimeoutError):
+                await publish(settings.dashboard_url, telemetry.report(client))
     assert bool(receipt) == bool(after["rewarded"]), (receipt, after)
     assert report["planner"]["calls"] > 0
     prompts = [
@@ -188,7 +201,8 @@ def test_held_out_quest_with_and_without_experience(
         training_dir = tmp_path / "training"
         training = await new_client(race="human", class_="warrior")
         report["training"] = await scored_arm(
-            training, settings, inference, tokenizer, training_dir, TRAINING, eventually, saveall
+            training, settings, inference, tokenizer, training_dir, TRAINING, eventually, saveall,
+            role="training",
         )
         evidence = episode_evidence(training_dir / "decisions.jsonl")
         memory_path = tmp_path / "experience.json"
@@ -201,11 +215,28 @@ def test_held_out_quest_with_and_without_experience(
         memory = QuestExperience.from_reply(memory_path.read_text(), len(evidence))
         report["reflection"] = json.loads(memory_path.read_text())
         report["reflection_evidence"] = [evidence[index - 1] for index in memory.evidence_steps]
+        lesson = {
+            **memory.observations(),
+            "source": TRAINING[1],
+            "evidence": [
+                {
+                    "step": index,
+                    "summary": (
+                        row["rejected"] if "rejected" in row
+                        else f"{row['action']} · {row['result']}"
+                    )[:240],
+                }
+                for index, row in zip(
+                    memory.evidence_steps, report["reflection_evidence"], strict=True
+                )
+            ],
+        }
 
         for label, experience in (("fresh", None), ("experienced", memory)):
             report["arms"][label] = await scored_arm(
                 await held_out_client(), settings, inference, tokenizer, tmp_path / label,
-                HELD_OUT, eventually, saveall, experience,
+                HELD_OUT, eventually, saveall, role=label, experience=experience,
+                lesson=lesson if experience else None,
             )
             write_report(report, report_path)
         fresh, experienced = (report["arms"][label] for label in ("fresh", "experienced"))

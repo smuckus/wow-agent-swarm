@@ -139,6 +139,10 @@ main { display: flex; min-height: 0; flex: 1; position: relative; }
 .agent-stream { min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 7px; background: #17241c; }
 .agent-stream > .row { margin-bottom: 12px; }
 .agent-stream h3 { margin: 0; }
+#agent-learning { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.agent-learning-meta { margin: 0 0 6px; color: var(--muted); font-size: 12px; }
+.agent-learning-strategy { margin: 0 0 8px; line-height: 1.45; }
+#agent-learning li { margin: 4px 0; font-size: 12px; }
 .agent-toolbar, .agent-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .agent-controls button { padding: 5px 10px; border: 1px solid #486153; border-radius: 5px; background: #22382b; font-size: 12px; }
 .agent-controls button:hover:not(:disabled), .agent-controls button:focus-visible { background: #2d4936; }

@@ -31,3 +31,7 @@ receipt agrees with the database. A completed test yields a measured pair,
 including gameplay failures or a tie. This fixed-order pilot is a first check
 of transfer. The Phase 3 gate also needs repeated comparisons and additional
 held-out quests.
+
+During a run, the Agent page shows the character's trial role and quest in
+**Learning trial**. For the experienced arm it also shows the strategy and
+the training steps cited in its reflection.

@@ -57,6 +57,13 @@
       <div class="inspector-tab-panels">
         <section id="tab-agent" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-agent">
           <div class="agent-page">
+            <section id="agent-learning" class="agent-stream" aria-labelledby="agent-learning-heading" hidden>
+              <div class="row">
+                <h3 id="agent-learning-heading">Learning trial</h3>
+                <span id="agent-learning-status" class="badge"></span>
+              </div>
+              <div id="agent-learning-detail"></div>
+            </section>
             <section class="agent-stream" aria-labelledby="agent-llm-heading">
               <div class="row agent-toolbar">
                 <div class="row"><h3 id="agent-llm-heading">LLM feed</h3><span id="agent-llm-state" class="badge">idle</span></div>

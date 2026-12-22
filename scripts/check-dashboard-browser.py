@@ -243,6 +243,17 @@ def run_browser(base, bridge_requests):
                     "text": "Mira [say]: Meet me at the gate",
                 },
             ]
+            report["learning"] = {
+                "role": "experienced",
+                "quest": "Lost Necklace",
+                "status": "running",
+                "lesson": {
+                    "source": "A Threat Within",
+                    "when": "A quest names a recipient in its objective.",
+                    "strategy": "Read the objective before choosing a destination.",
+                    "evidence": [{"step": 2, "summary": "turn_in · rewarded"}],
+                },
+            }
             report["llm"] = {
                 "active": {
                     "id": 2,
@@ -373,6 +384,11 @@ def run_browser(base, bridge_requests):
             expect(page.locator("#agent-journal .agent-event")).to_have_count(2)
             expect(page.locator("#agent-journal")).to_contain_text("quest accepted")
             expect(page.locator("#agent-journal-count")).to_have_text("2")
+            learning = page.locator("#agent-learning")
+            expect(learning).to_contain_text("Experienced · Lost Necklace")
+            expect(learning).to_contain_text("Read the objective before choosing a destination.")
+            learning.get_by_text("Evidence from A Threat Within").click()
+            expect(learning.get_by_text("Step 2 · turn_in · rewarded")).to_be_visible()
             expect(page.locator("#viewport")).to_be_hidden()
             page.get_by_role("button", name="Show map").click()
             expect(page.locator("#viewport")).to_be_visible()

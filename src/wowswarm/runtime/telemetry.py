@@ -111,6 +111,7 @@ class AgentTelemetry:
         self._journal: deque[dict] = deque(maxlen=journal_limit)
         self._journal_sequence = 0
         self._inference: dict = {"active": None, "recent": []}
+        self._learning: dict | None = None
         self._lock = threading.RLock()
         self._unsubscribe: Callable[[], None] | None = None
 
@@ -237,8 +238,17 @@ class AgentTelemetry:
         with self._lock:
             return copy.deepcopy(self._inference)
 
+    def set_learning(self, state: dict) -> None:
+        """Publish a bounded learning report supplied by the agent's evaluator."""
+        with self._lock:
+            self._learning = copy.deepcopy(state)
+
     def fields(self) -> dict:
-        return {"journal": self.journal(), "llm": self.llm()}
+        with self._lock:
+            fields = {"journal": self.journal(), "llm": self.llm()}
+            if self._learning is not None:
+                fields["learning"] = copy.deepcopy(self._learning)
+            return fields
 
     def report(self, client) -> dict:
         """Return one character snapshot with this runtime's Agent-page fields."""

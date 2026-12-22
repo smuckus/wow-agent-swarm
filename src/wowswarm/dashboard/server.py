@@ -258,6 +258,48 @@ def validate_llm(value) -> dict | None:
     }
 
 
+def validate_learning(value) -> dict | None:
+    if value is None:
+        return None
+
+    def valid_text(text, maximum: int) -> bool:
+        return isinstance(text, str) and 1 <= len(text) <= maximum
+
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"role", "quest", "status", "lesson"}
+        or value["role"] not in ("training", "fresh", "experienced")
+        or value["status"] not in ("running", "rewarded", "incomplete")
+        or not valid_text(value["quest"], 160)
+    ):
+        raise ValueError("invalid learning report")
+    lesson = value["lesson"]
+    if lesson is not None:
+        if (
+            not isinstance(lesson, dict)
+            or set(lesson) != {"source", "when", "strategy", "evidence"}
+            or not valid_text(lesson["source"], 160)
+            or not valid_text(lesson["when"], 160)
+            or not valid_text(lesson["strategy"], 320)
+        ):
+            raise ValueError("invalid learning lesson")
+        evidence = lesson["evidence"]
+        if (
+            not isinstance(evidence, list)
+            or not 1 <= len(evidence) <= 4
+            or any(
+                not isinstance(row, dict)
+                or set(row) != {"step", "summary"}
+                or type(row["step"]) is not int
+                or not 1 <= row["step"] <= 65535
+                or not valid_text(row["summary"], 240)
+                for row in evidence
+            )
+        ):
+            raise ValueError("invalid learning evidence")
+    return copy.deepcopy(value)
+
+
 def validate(report: object) -> dict:
     if not isinstance(report, dict):
         raise ValueError("expected an object")
@@ -370,6 +412,8 @@ def validate(report: object) -> dict:
         "journal": validate_journal(report.get("journal")),
         "llm": validate_llm(report.get("llm")),
     }
+    if (learning := validate_learning(report.get("learning"))) is not None:
+        data["learning"] = learning
     return data
 
 
@@ -477,7 +521,7 @@ class Store:
                 {
                     k: v
                     for k, v in row.items()
-                    if k not in ("quests", "stats", "inventory", "journal", "llm")
+                    if k not in ("quests", "stats", "inventory", "journal", "llm", "learning")
                 }
             )
         return None if guid is not None else sorted(rows, key=lambda r: r["name"].lower())

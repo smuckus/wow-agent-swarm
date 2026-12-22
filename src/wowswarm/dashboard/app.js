@@ -346,7 +346,42 @@ function renderLlmFeed() {
   }
   renderLlmCall(selectedCall);
 }
+function renderLearningTrial(trial) {
+  const panel = $("agent-learning");
+  const detail = $("agent-learning-detail");
+  panel.hidden = !trial;
+  const signature = JSON.stringify(trial ?? null);
+  if (detail.dataset.signature === signature) return;
+  detail.dataset.signature = signature;
+  if (!trial) {
+    detail.replaceChildren();
+    return;
+  }
+  const roles = { training: "Training", fresh: "Fresh", experienced: "Experienced" };
+  const statuses = { running: "Running", rewarded: "Reward verified", incomplete: "Incomplete" };
+  $("agent-learning-status").textContent = statuses[trial.status];
+  const content = [node("p", `${roles[trial.role]} · ${trial.quest}`, "agent-learning-meta")];
+  if (trial.lesson) {
+    const lesson = trial.lesson;
+    const evidence = node("details", undefined, "agent-llm-block");
+    const steps = node("ul");
+    for (const step of lesson.evidence) {
+      steps.append(node("li", `Step ${step.step} · ${step.summary}`));
+    }
+    evidence.append(node("summary", `Evidence from ${lesson.source}`), steps);
+    content.push(
+      node("p", lesson.when, "agent-learning-meta"),
+      node("p", lesson.strategy, "agent-learning-strategy"),
+      evidence,
+    );
+  } else if (trial.role === "fresh") {
+    content.push(node("p", "No prior lesson supplied.", "hint"));
+  }
+  detail.replaceChildren(...content);
+}
+
 function clearAgentPane() {
+  renderLearningTrial(null);
   $("agent-journal-count").textContent = "0";
   $("agent-journal").replaceChildren();
   $("agent-journal").dataset.signature = "";
@@ -364,6 +399,7 @@ function clearAgentPane() {
   renderLlmFeed();
 }
 function renderAgentPane(character) {
+  renderLearningTrial(character.learning);
   const journal = Array.isArray(character.journal) ? character.journal : [];
   $("agent-journal-count").textContent = String(journal.length);
   const journalSignature = JSON.stringify(journal);

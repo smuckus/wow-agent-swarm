@@ -283,6 +283,29 @@ def test_runtime_journal_and_llm_feed_are_validated_and_only_sent_in_detail():
     assert "journal" not in roster and "llm" not in roster
 
 
+def test_learning_lesson_is_bounded_and_only_visible_in_character_detail():
+    store = Store()
+    character = report()
+    character["learning"] = {
+        "role": "experienced",
+        "quest": "Lost Necklace",
+        "status": "running",
+        "lesson": {
+            "source": "A Threat Within",
+            "when": "A quest has an unfamiliar recipient.",
+            "strategy": "Check the quest objective and the current dialog separately.",
+            "evidence": [{"step": 2, "summary": "turn_in · rewarded"}],
+        },
+    }
+    store.put(character)
+    assert store.read("42")["learning"] == character["learning"]
+    assert "learning" not in store.read()[0]
+
+    character["learning"]["lesson"]["evidence"][0]["summary"] = "x" * 241
+    with pytest.raises(ValueError, match="invalid learning evidence"):
+        store.put(character)
+
+
 def test_llm_history_retains_outcomes_and_paginates_multiple_sessions():
     store = Store()
     character = report()
