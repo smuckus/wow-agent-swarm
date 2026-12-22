@@ -3,10 +3,12 @@
 import asyncio
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
 
-from wowswarm.inference import ModelBackend
-from wowswarm.inference.admission import InferenceAdmission
+from wowswarm.inference import InferenceError, ModelBackend
+from wowswarm.inference.admission import AdmissionQueueFull, InferenceAdmission
 
 WAYPOINT_SCHEMA = {
     "type": "object",
@@ -112,3 +114,75 @@ class SearchLearner:
                         player_map_images=len(images),
                         queue_seconds=round(queue_seconds, 3),
                         duration_seconds=round(time.monotonic() - started, 3))
+
+
+@dataclass(frozen=True, slots=True)
+class WaypointPublication:
+    key: tuple[int, int | None, str]
+    target: str
+    origin: tuple[float, float]
+    point: dict[str, int] | None
+    image_count: int
+    expires: float
+    error: str | None = None
+
+
+class WaypointLearning:
+    """Run one observation-only waypoint request at a time."""
+
+    def __init__(self, learner: SearchLearner):
+        self.learner = learner
+        self.task: asyncio.Task | None = None
+        self.pending: str | None = None
+        self.published: WaypointPublication | None = None
+        self.notify: Callable[[WaypointPublication], None] | None = None
+
+    @asynccontextmanager
+    async def run(self):
+        try:
+            yield
+        finally:
+            if self.task is not None:
+                self.task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await self.task
+            self.published = None
+
+    def submit(
+        self, key, target, origin, evidence, render: Callable[[], Awaitable[list]],
+    ) -> None:
+        self.pending = target
+        self.published = None
+        self.learner.record("search_learning_queued", target=target)
+        self.task = asyncio.create_task(
+            self._learn(key, target, origin, evidence, render), name="learn-search-waypoint",
+        )
+
+    async def _learn(self, key, target, origin, evidence, render) -> None:
+        images = []
+        error = None
+        point = None
+        try:
+            async with asyncio.timeout(300):
+                images = await render()
+                while True:
+                    try:
+                        point = await self.learner.propose(target, evidence, images)
+                    except AdmissionQueueFull:
+                        await asyncio.sleep(2)
+                    else:
+                        break
+        except (ValueError, TimeoutError, InferenceError) as exc:
+            error = str(exc) or "Search learning timed out."
+        finally:
+            self.pending = None
+        publication = WaypointPublication(
+            key, target, origin, point, len(images), time.monotonic() + 180, error,
+        )
+        self.published = publication
+        self.learner.record(
+            "search_waypoint_published" if point is not None else "search_learning_failed",
+            target=target, player_map_images=len(images), **(point or {"reason": error}),
+        )
+        if self.notify is not None:
+            self.notify(publication)

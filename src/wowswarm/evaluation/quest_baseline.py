@@ -1295,7 +1295,7 @@ class QuestBaseline:
                     map_search_backend, self._audit, player_view=player_view_search,
                     admission=inference_admission, agent=self.character,
                 ),
-                journal_path=memory_journal,
+                journal_path=memory_journal, background_learning=True,
             ) if map_search_backend is not None else None
         )
         self.skill_specs = SKILL_SPECS
@@ -1490,7 +1490,8 @@ class QuestBaseline:
                 supplement=self._supplement,
                 supplement_row_sections=("quest_progress", VISIBLE_CREATURES),
                 priority_supplement_sections=(
-                    "goal_hint", "storage_capacity", "reward_choice", "quest_progress",
+                    "goal_hint", "map_search_learning", "storage_capacity", "reward_choice",
+                    "quest_progress",
                 ),
                 skills=library,
                 skill_limit=min(100, (
@@ -1510,6 +1511,15 @@ class QuestBaseline:
             agent=self.character,
             on_admitted=self._planner_admitted if inference_admission is not None else None,
         )
+
+        if self.search_map is not None and self.search_map.learning is not None:
+            self.search_map.learning.notify = self._waypoint_published
+
+    def _waypoint_published(self, publication) -> None:
+        reason = publication.error or "A learned waypoint is ready to check."
+        self.wakeups.request(WakeupCause(
+            "map_search_learning", reason, {"target": publication.target},
+        ))
 
     def _planner_admitted(self, queue_seconds: float) -> None:
         self._audit("inference_admitted", role="planner", queue_seconds=queue_seconds)
@@ -1696,6 +1706,7 @@ class QuestBaseline:
         search_map = getattr(self, "search_map", None)
         search = search_map.available(snapshot) if search_map is not None else []
         search_recovery = search_map.stalled_targets(snapshot, self.recent) if search_map else []
+        search_learning = search_map.learning_status(snapshot) if search_map else None
         seen, gameobjects, names = [], [], set()
         quest_markers = [
             {key: unit[key] for key in ("name", "distance", "quest_status", "quest_marker")}
@@ -1912,6 +1923,7 @@ class QuestBaseline:
             **({"quest_progress": quest_progress[:10]} if quest_progress else {}),
             **({"search_available": search} if search else {}),
             **({"map_search_recovery": search_recovery} if search_recovery else {}),
+            **({"map_search_learning": search_learning} if search_learning else {}),
             **reflection,
             **({"reward_confirmations": reward_confirmations} if reward_confirmations else {}),
             **({"recent_deaths": recent_deaths} if recent_deaths else {}),
@@ -2063,8 +2075,10 @@ class QuestBaseline:
 
     async def run(self, *, max_decisions: int = 64) -> None:
         learning = self.learning.run() if self.learning is not None else nullcontext()
+        waypoints = self.search_map.learning if self.search_map is not None else None
         async with (
             self.memory.watch(self.player, self.memory_journal), learning, self.episodes.watch(),
+            waypoints.run() if waypoints is not None else nullcontext(),
         ):
             try:
                 await self._run(max_decisions=max_decisions)
@@ -2209,6 +2223,9 @@ class QuestBaseline:
                 quest_names = quest_labels(snapshot)
                 reward_choice_quest = _reward_choice_offer(snapshot).get("quest")
                 stalled = self.stalled_skills - ({"turn_in"} if reward_choice_quest else set())
+                if (self.search_map is not None and self.search_map.learning is not None
+                        and self.search_map.learning.published is not None):
+                    stalled = stalled - {"map_search"}
                 if self.professions:
                     observed_inputs.update(self.professions.observed_inputs(snapshot))
                     exhausted = self.professions.exhausted_local_trainer_targets(
@@ -2424,7 +2441,11 @@ class QuestBaseline:
                             for name in observed_inputs["goto"][1]
                         )
                     )
-                    if stalled_search or unknown_destination:
+                    learning = self.search_map.learning
+                    if (
+                        (stalled_search or unknown_destination)
+                        and not (learning and learning.pending)
+                    ):
                         action = "map_search"
                         ref = SkillRef(action, MAP_SEARCH_REVISION)
                         card = self.library.card(ref)

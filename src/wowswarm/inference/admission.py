@@ -10,6 +10,10 @@ from dataclasses import dataclass
 from .backend import InferenceUnavailable, ModelBackend, ModelReply
 
 
+class AdmissionQueueFull(InferenceUnavailable):
+    """This request can retry once another request leaves the queue."""
+
+
 @dataclass(slots=True)
 class AdmissionLease:
     queue_seconds: float
@@ -85,7 +89,7 @@ class InferenceAdmission:
     async def lease(self, agent: str, *, planner: bool):
         key = (agent, planner)
         if key in self._pending or sum(role == planner for _, role in self._pending) >= self.agents:
-            raise InferenceUnavailable("the fleet admission queue is full for this request")
+            raise AdmissionQueueFull("the fleet admission queue is full for this request")
         loop = asyncio.get_running_loop()
         future = loop.create_future()
         self._pending[key] = (loop.time(), future)

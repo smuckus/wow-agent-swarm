@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from wowswarm.inference.admission import InferenceAdmission
 from wowswarm.inference.backend import ModelReply
 from wowswarm.runtime.search_learning import SearchLearner
 from wowswarm.runtime.search_map import SearchMap, road_clue
@@ -188,5 +189,64 @@ def test_coverage_search_offers_new_ground_and_supplies_relevant_text(monkeypatc
         assert (100, 275) in image.call_args.args[-1]
         assert (0, 55) not in [(p["north"], p["west"]) for p in input_text["waypoints"]]
         assert search.stalled_targets(snapshot, attempts) == []
+
+    asyncio.run(scenario())
+
+
+def test_map_learning_releases_foreground_and_consumes_a_fresh_waypoint(monkeypatch):
+    async def scenario():
+        player = Mock(events=Mock(return_value=[]), nearby_roads=Mock(return_value={}))
+        character = {"map_id": 0, "alive": True, "position": {"x": 100, "y": 200, "z": 20}}
+        snapshot = {"character": character, "nearby": [], "quests": {}, "quest_log": {},
+                    "event_sequence": 0, "journal_id": "session"}
+        started, release = asyncio.Event(), asyncio.Event()
+        actions = []
+
+        async def complete(*_args, **_kwargs):
+            started.set()
+            await release.wait()
+            return ModelReply('{"waypoint": 1}')
+
+        async def action(name, *args, **_options):
+            actions.append(name)
+            if name == "project_walkable":
+                return args
+            if name == "can_route_to":
+                return True
+            assert name == "move_to"
+            snapshot["nearby"] = [{"name": "Merchant"}]
+            return {"result": "arrived"}
+
+        admission = InferenceAdmission(slots=1)
+        learner = SearchLearner(
+            Mock(complete=AsyncMock(side_effect=complete)), Mock(), player_view=True,
+            admission=admission, agent="agent",
+        )
+        search = SearchMap(player, learner=learner, background_learning=True)
+        notify = Mock()
+        search.learning.notify = notify
+        monkeypatch.setattr("wowswarm.runtime.search_map.player_map_inputs", lambda *_: [])
+        ctx = SimpleNamespace(
+            inputs={"target": "Merchant"}, snapshot=lambda **_: snapshot, action=action,
+        )
+        async with search.learning.run():
+            async with admission.lease("other", planner=True):
+                requested = await search.search(ctx)
+                assert requested.status == "done" and "queued" in requested.reason
+                assert search.learning_status(snapshot)["status"] == "pending"
+                assert (await search.search(ctx)).reason.startswith("A waypoint request")
+                assert not started.is_set() and "move_to" not in actions
+            await started.wait()
+            assert search.learning_status(snapshot)["status"] == "pending"
+            assert "move_to" not in actions
+            release.set()
+            await search.learning.task
+            assert search.learning_status(snapshot)["status"] == "ready"
+            notify.assert_called_once()
+            actions.clear()
+            result = await search.search(ctx)
+            assert result.status == "done"
+            assert actions == ["project_walkable", "can_route_to", "move_to"]
+            assert search.learning_status(snapshot) is None
 
     asyncio.run(scenario())
