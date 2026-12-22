@@ -42,7 +42,7 @@ async def recover_geometry(ctx) -> SkillResult:
     snapshot = ctx.snapshot()
     char = snapshot["character"]
     if (
-        snapshot.get("transport") or not char.get("position") or char.get("in_combat")
+        snapshot.get("transport") or not char.get("position")
         or snapshot.get("active_cast") or snapshot.get("channel")
     ):
         return SkillResult("needs_replan", "Movement recovery is temporarily unavailable.")
@@ -64,6 +64,8 @@ async def recover_geometry(ctx) -> SkillResult:
         if char.get("in_combat"):
             return SkillResult("needs_replan", "Escape route stopped short during combat.")
 
+    if char.get("in_combat"):
+        return SkillResult("needs_replan", "No walkable exit found while in combat.")
     stone = next((item for item in snapshot["inventory"] if item.get("entry") == 6948), None)
     if not char["alive"] or stone is None:
         return SkillResult("needs_replan", "No walkable exit or usable Hearthstone.")

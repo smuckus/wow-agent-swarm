@@ -1993,7 +1993,7 @@ class QuestBaseline:
                 position = character.get("position")
                 blocked = blocked_routes(position, self.recent) if position else []
                 if (
-                    blocked and not character.get("in_combat") and not snapshot.get("transport")
+                    blocked and not snapshot.get("transport")
                     and not snapshot.get("active_cast") and not snapshot.get("channel")
                     and time.monotonic() >= next_geometry_at
                 ):

@@ -18,7 +18,7 @@ def test_geometry_recovery_verifies_position_after_walkable_detour():
 
         def snapshot(self):
             return {"character": {
-                "map_id": 0, "alive": True, "in_combat": False,
+                "map_id": 0, "alive": True, "in_combat": True,
                 "position": {"x": self.x, "y": 0, "z": 0},
             }, "inventory": []}
 
