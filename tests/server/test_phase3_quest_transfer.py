@@ -127,11 +127,14 @@ def test_repeated_quest_transfer(
     }
 
     def prepare(name):
+        [character] = eventually(
+            "characters", "SELECT guid FROM characters WHERE name=%s", name
+        )
         with db.lock, db("characters").cursor() as cursor:
             cursor.execute(
                 "UPDATE characters SET position_x=%s,position_y=%s,position_z=%s,"
-                "orientation=0 WHERE name=%s AND online=0",
-                (*start, name),
+                "orientation=0 WHERE guid=%s AND online=0",
+                (*start, character["guid"]),
             )
             assert cursor.rowcount == 1
 
