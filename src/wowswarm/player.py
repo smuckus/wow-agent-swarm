@@ -165,6 +165,7 @@ class PlayerAPI:
         inventory = client.carried_inventory
         return {
             "character": character,
+            "explored_area_flags": client.explored_area_flags,
             "spellbook": self.spellbook(),
             "active_cast": client.cast_state(),
             "channel": client.channel_state(),

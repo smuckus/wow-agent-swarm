@@ -30,6 +30,15 @@ def test_search_learner_gets_coverage_and_the_previous_attempt():
     assert record.call_args.args == ("search_learner_call",)
 
 
+def test_vision_search_learner_sends_a_native_map_as_image_input():
+    model = Mock(complete=AsyncMock(return_value=ModelReply('{"north": 25, "west": 75}')))
+    learner = SearchLearner(model, Mock(), player_view=True)
+    url = "data:image/jpeg;base64,example"
+    asyncio.run(learner.propose("Recipient", {"origin": "Guide"}, [({"image": "zone"}, url)]))
+    messages = model.complete.await_args.args[0]
+    assert messages[-1]["content"][-1] == {"type": "image_url", "image_url": {"url": url}}
+
+
 def test_map_keeps_giver_origin_and_marks_only_sampled_travel():
     class Player:
         events_seen = [

@@ -1,6 +1,7 @@
 """Measure map-guided search on a normal, unseen quest recipient."""
 
 import asyncio
+import base64
 import json
 import os
 import time
@@ -14,6 +15,7 @@ from test_phase3_quest_experience import saved_result
 from wowswarm.evaluation import write_report
 from wowswarm.evaluation.quest_experience import QuestExperienceBaseline
 from wowswarm.inference import InferenceSettings, OpenAICompatibleBackend, QwenChatTokens
+from wowswarm.perception.player_map import player_map_inputs
 from wowswarm.player import PlayerAPI
 from wowswarm.runtime import AgentTelemetry
 from wowswarm.runtime.search_learning import WAYPOINT_SCHEMA
@@ -30,6 +32,11 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
     if os.environ.get("WOWSWARM_PHASE3_SCORE") != "1":
         pytest.skip("set WOWSWARM_PHASE3_SCORE=1 for the real-model comparison")
     inference = replace(InferenceSettings.from_env(), temperature=0)
+    vision_model = os.environ.get("WOWSWARM_SEARCH_VISION_MODEL")
+    search_inference = replace(
+        inference, model=vision_model, reasoning_effort="none",
+        base_url=os.environ.get("WOWSWARM_SEARCH_VISION_URL", inference.base_url),
+    ) if vision_model else inference
     tokenizer = QwenChatTokens(Path(os.environ["WOWSWARM_BENCHMARK_TOKENIZER"]))
     report = Path(os.environ.get("WOWSWARM_PHASE3_REPORT", tmp_path / "comparison.json"))
     monkeypatch.setenv("WOWSWARM_PHASE2_AUDIT", "1")
@@ -56,6 +63,18 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
         client, player, start, verified = prepared
         cursor = start["event_sequence"]
         state = report.parent / role
+        if role == "map_guided" and vision_model:
+            giver = next(row["giver_position"] for row in player.events(("quest_accepted",))
+                         if row["quest_id"] == QUEST)
+            images = player_map_inputs(
+                start["character"], start["explored_area_flags"], (giver["x"], giver["y"]),
+            )
+            assert images, "Run scripts/server zone-art to extract native player maps."
+            state.mkdir(parents=True, exist_ok=True)
+            for frame, url in images:
+                (state / f"initial-{frame['image']}-input.jpg").write_bytes(
+                    base64.b64decode(url.split(",", 1)[1]),
+                )
         def complete():
             return "Received Coldridge quest reward" if QUEST in baseline.rewards else None
 
@@ -69,9 +88,10 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
                 completion_check=complete,
                 telemetry=telemetry,
                 map_search_backend=(
-                    OpenAICompatibleBackend(inference, response_schema=WAYPOINT_SCHEMA)
+                    OpenAICompatibleBackend(search_inference, response_schema=WAYPOINT_SCHEMA)
                     if role == "map_guided" else None
                 ),
+                player_view_search=role == "map_guided" and vision_model is not None,
             )
             started = time.time()
             status = "done"
@@ -110,6 +130,10 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
                 if "search_available" in p.get("task_observations", {})]
         assert not any("search_map" in p.get("task_observations", {}) for p in prompts)
         learner_calls = sum(row["kind"] == "search_learner_call" for row in audit)
+        player_map_calls = sum(
+            row["kind"] == "search_learner_call" and row.get("player_map_images", 0) > 0
+            for row in audit
+        )
         output = {
             "role": role, "character": client.character.name, "status": status,
             "elapsed_seconds": round(elapsed, 2),
@@ -123,6 +147,7 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
                                if row["kind"] == "step" and row["action"] == "map_search"],
             "search_available_in_planner": len(maps),
             "learner_calls": learner_calls,
+            "player_map_calls": player_map_calls,
         }
         write_report(output, state / "result.json")
         print(json.dumps(output), flush=True)
@@ -136,10 +161,13 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
         write_report({
             "model": inference.model, "temperature": inference.temperature,
             "limit_seconds": LIMIT, "quest": TITLE, "arms": arms,
+            "search_model": search_inference.model,
         }, report)
         assert arms[0]["planner_calls"] and arms[1]["planner_calls"]
         assert not arms[0]["learner_calls"]
         assert arms[1]["learner_calls"] and arms[1]["waypoint_steps"]
+        if vision_model:
+            assert arms[1]["player_map_calls"] == arms[1]["learner_calls"]
         assert arms[1]["first_sighting_seconds"] is not None
         assert arms[1]["server"]["rewarded"] == 1
 

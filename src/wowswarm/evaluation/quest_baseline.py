@@ -1179,6 +1179,7 @@ class QuestBaseline:
         learning_backends: tuple[ModelBackend, ModelBackend] | None = None,
         memory_journal: Path | None = None,
         map_search_backend: ModelBackend | None = None,
+        player_view_search: bool = False,
     ) -> None:
         if required_rewards is not None and required_rewards < 1:
             raise ValueError("required_rewards must be positive")
@@ -1225,7 +1226,7 @@ class QuestBaseline:
         self.search_map = (
             SearchMap(
                 player, self.state_dir / "search-map.json",
-                SearchLearner(map_search_backend, self._audit),
+                SearchLearner(map_search_backend, self._audit, player_view=player_view_search),
             ) if map_search_backend is not None else None
         )
         self.skill_specs = SKILL_SPECS
@@ -2566,6 +2567,7 @@ async def run_evaluation(
     profession_skills: bool = False,
     completion_check: Callable[[], str | None] | None = None,
     learning_inference: InferenceSettings | None = None,
+    search_vision_inference: InferenceSettings | None = None,
 ) -> dict:
     """Run one process incarnation of the trial and return the durable report."""
     state = Path(state_dir).resolve()
@@ -2575,6 +2577,7 @@ async def run_evaluation(
         client = await _connect(settings, account, password, character, journal)
     else:
         client = await client_factory(journal)
+    search_backend = search_vision_inference or learning_inference
     try:
         async with AgentTelemetry.session(client, settings.dashboard_url) as telemetry:
             baseline = QuestBaseline(
@@ -2607,10 +2610,10 @@ async def run_evaluation(
                     )
                     if learning_inference is not None else None
                 ),
-                map_search_backend=(
-                    OpenAICompatibleBackend(learning_inference, response_schema=WAYPOINT_SCHEMA)
-                    if learning_inference is not None else None
-                ),
+                map_search_backend=OpenAICompatibleBackend(
+                    search_backend, response_schema=WAYPOINT_SCHEMA,
+                ) if search_backend is not None else None,
+                player_view_search=search_vision_inference is not None,
             )
             try:
                 await baseline.run(max_decisions=max_decisions)
@@ -2643,6 +2646,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-decisions", type=int, default=64)
     parser.add_argument("--learning-model", default=os.getenv("WOWSWARM_LEARNING_MODEL"))
     parser.add_argument("--learning-url", default=os.getenv("WOWSWARM_LEARNING_INFERENCE_URL"))
+    parser.add_argument("--search-vision-model", default=os.getenv("WOWSWARM_SEARCH_VISION_MODEL"))
+    parser.add_argument("--search-vision-url", default=os.getenv("WOWSWARM_SEARCH_VISION_URL"))
     return parser
 
 
@@ -2678,6 +2683,10 @@ def main(argv: list[str] | None = None) -> int:
             required_rewards=args.required_rewards,
             max_decisions=args.max_decisions,
             learning_inference=learning_inference,
+            search_vision_inference=replace(
+                inference, model=args.search_vision_model, json_mode=True, reasoning_effort="none",
+                base_url=args.search_vision_url or inference.base_url,
+            ) if args.search_vision_model else None,
         )
     )
     print(json.dumps(report, indent=2, sort_keys=True))

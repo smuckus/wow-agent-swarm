@@ -12,6 +12,8 @@ Each zone becomes one 1002x668 JPEG, <map>-<zone area ID>.jpg: the 4x3 base tile
 with every WorldMapOverlay region drawn, i.e. the zone map as if fully explored.
 Each continent becomes <map>-0.jpg. Every image fills its WorldMapArea.dbc frame,
 which the dashboard projects with.
+The corresponding .player-map.zip files contain the stock pre-discovery art and
+separate overlays keyed by exploration flag, for model input.
 Only the stock 1.12.1 archives are read; custom patch-N.MPQ files are ignored.
 Archives are opened read-only.
 """
@@ -19,12 +21,15 @@ Archives are opened read-only.
 from __future__ import annotations
 
 import io
+import json
 import math
 import os
 import struct
 import sys
 import tempfile
+from collections import defaultdict
 from pathlib import Path
+from zipfile import ZipFile
 
 import mpyq
 from PIL import Image
@@ -89,6 +94,39 @@ def compose(archives: Archives, folder: str, overlays: list[tuple]) -> Image.Ima
     return canvas.crop((0, 0, WIDTH, HEIGHT)).convert("RGB")
 
 
+def write_player_layers(archives, folder, base, overlays, target):
+    root = f"Interface\\WorldMap\\{folder}\\"
+    manifest = []
+    with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".tmp", delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            with ZipFile(file, "w") as bundle:
+                image = io.BytesIO()
+                base.save(image, "PNG")
+                bundle.writestr("base.png", image.getvalue())
+                for index, (name, width, height, left, top, flags) in enumerate(overlays):
+                    if not flags:
+                        continue
+                    columns = math.ceil(width / 256)
+                    entries = []
+                    for tile_index in range(columns * math.ceil(height / 256)):
+                        tile = archives.image(f"{root}{name}{tile_index + 1}.blp")
+                        if tile is None:
+                            continue
+                        image = io.BytesIO()
+                        tile.save(image, "PNG")
+                        member = f"{index}-{tile_index}.png"
+                        bundle.writestr(member, image.getvalue())
+                        entries.append([member, left + tile_index % columns * 256,
+                                        top + tile_index // columns * 256])
+                    manifest.append({"flags": flags, "tiles": entries})
+                bundle.writestr("layers.json", json.dumps(manifest))
+            os.chmod(temporary, 0o644)
+            os.replace(temporary, target)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def main(data_dir: Path, out_dir: Path) -> None:
     archives = Archives(data_dir)
     zones = {}
@@ -98,13 +136,22 @@ def main(data_dir: Path, out_dir: Path) -> None:
         raise SystemExit("WorldMapArea.dbc or WorldMapOverlay.dbc missing from the archives")
     for (row_id, map_id, area_id, name, *_), text in dbc_rows(area_dbc, 8, "<4I4f"):
         zones[row_id] = (map_id, area_id, text(name), [])  # area 0: a continent
+    area_table = archives.read("DBFilesClient\\AreaTable.dbc")
+    if area_table is None:
+        raise SystemExit("AreaTable.dbc missing from the archives")
+    flags_by_area = {row[0]: row[3] for row, _ in dbc_rows(area_table, 25, "<25I")}
+    player_overlays = defaultdict(list)
     for row, text in dbc_rows(overlay_dbc, 17, "<17I"):
-        _, zone, *_, texture, width, height, left, top = row[:13]
+        _, zone, a, b, c, d, _, _, texture, width, height, left, top = row[:13]
         if zone in zones and text(texture):
-            zones[zone][3].append((text(texture), width, height, left, top))
+            layer = (text(texture), width, height, left, top)
+            zones[zone][3].append(layer)
+            flags = sorted({flags_by_area[area] for area in (a, b, c, d)
+                            if area and area in flags_by_area})
+            player_overlays[zone].append((*layer, flags))
     out_dir.mkdir(parents=True, exist_ok=True)
     written = []
-    for map_id, area_id, folder, overlays in zones.values():
+    for zone, (map_id, area_id, folder, overlays) in zones.items():
         image = compose(archives, folder, overlays)
         if image is None:
             print(f"skip {folder}: base tiles missing", file=sys.stderr)
@@ -115,6 +162,12 @@ def main(data_dir: Path, out_dir: Path) -> None:
         # Temporary files are private (0600); the dashboard container reads as nobody.
         os.chmod(file.name, 0o644)
         os.replace(file.name, target)
+        base = compose(archives, folder, [])
+        if base is not None:
+            write_player_layers(
+                archives, folder, base, player_overlays[zone],
+                out_dir / f"{map_id}-{area_id}.player-map.zip",
+            )
         written.append(folder)
     print(f"Wrote {len(written)} zone maps to {out_dir}")
 

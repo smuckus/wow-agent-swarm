@@ -1,5 +1,6 @@
 """Bounded exploration maps assembled from client observations."""
 
+import asyncio
 import itertools
 import json
 import math
@@ -10,6 +11,7 @@ from pathlib import Path
 
 from wowswarm.inference import InferenceError
 from wowswarm.navigation import NavigationError
+from wowswarm.perception.player_map import player_map_inputs
 from wowswarm.runtime.replay_protocol import SkillResult
 from wowswarm.runtime.search_learning import SearchLearner
 
@@ -288,12 +290,21 @@ class SearchMap:
             if not coverage:
                 return SkillResult("needs_replan", "No anchored clue for this quest and map.")
             guesses = self.guesses[quest]
-            try:
-                point = await self.learner.propose(
-                    target, {**coverage, "previous_guesses": [
-                        guess for guess in guesses if guess["target"].casefold() == self.active[1]
-                    ]},
+            evidence = {**coverage, "previous_guesses": [
+                guess for guess in guesses if guess["target"].casefold() == self.active[1]
+            ]}
+            images = []
+            if self.learner.player_view:
+                character = snapshot["character"]
+                _, origin, _ = self.anchors[quest]
+                images = await asyncio.to_thread(
+                    player_map_inputs, character, snapshot.get("explored_area_flags") or [], origin,
                 )
+                evidence = {key: evidence[key] for key in (
+                    "quest", "objective", "clue", "origin", "player_north_west", "previous_guesses",
+                )}
+            try:
+                point = await self.learner.propose(target, evidence, images)
             except (ValueError, TimeoutError, InferenceError) as error:
                 return SkillResult("needs_replan", str(error) or "Search learner timed out.")
             guess = {**point, "target": target, "status": "checking"}
