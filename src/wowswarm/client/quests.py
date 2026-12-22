@@ -449,7 +449,13 @@ class QuestMixin:
             )
             if p is None or self._is_quest_failure(p, quest):
                 return self._quest_failure("accept_quest", p)
-            self.journal.record("quest_accepted", quest_id=quest, guid=guid)
+            giver = self.objects.get(guid)
+            anchor = (
+                {"map_id": self.map_id, "giver_name": giver.name,
+                 "giver_position": giver.position.rounded()}
+                if giver and giver.position and giver.name and self.map_id is not None else {}
+            )
+            self.journal.record("quest_accepted", quest_id=quest, guid=guid, **anchor)
             return {"result": "accepted", "quest_id": quest}
 
     async def complete_quest(self, guid: int, quest: int) -> dict:

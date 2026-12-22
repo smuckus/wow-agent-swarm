@@ -63,6 +63,7 @@ from wowswarm.runtime.navigation_recovery import (
     recover_geometry,
     repeats_blocked_route,
 )
+from wowswarm.runtime.search_map import MAP_SEARCH_INSTRUCTIONS, MAP_SEARCH_SPEC, SearchMap
 
 from .profession_skills import PROFESSION_ACTIONS, PROFESSION_SKILLS, ProfessionSkills
 from .quest_skills import (
@@ -363,6 +364,7 @@ INTERRUPTIBLE_ACTIONS = frozenset(
     {
         "scout",
         "search",
+        "map_search",
         "follow_road",
         "goto",
         "travel",
@@ -1175,6 +1177,7 @@ class QuestBaseline:
         progress_check: Callable[[dict, dict], dict | None] | None = None,
         learning_backends: tuple[ModelBackend, ModelBackend] | None = None,
         memory_journal: Path | None = None,
+        map_guided_search: bool = False,
     ) -> None:
         if required_rewards is not None and required_rewards < 1:
             raise ValueError("required_rewards must be positive")
@@ -1218,6 +1221,9 @@ class QuestBaseline:
         self.described_skill: dict | None = None
         self.state_inspection: StateInspection | None = None
         self.stalled_skills: frozenset[str] = frozenset()
+        self.search_map = (
+            SearchMap(player, self.state_dir / "search-map.json") if map_guided_search else None
+        )
         self.skill_specs = SKILL_SPECS
         if profession_skills:
             shared_skills = (
@@ -1246,6 +1252,8 @@ class QuestBaseline:
                 **self.skill_specs,
                 **{name: SCENARIO_SKILLS[name] for name in scenario_skills},
             }
+        if self.search_map is not None:
+            self.skill_specs = {**self.skill_specs, "map_search": MAP_SEARCH_SPEC}
         inspection_sources = {
             "sightings": lambda _: (
                 {"name": name, **sighting} for name, sighting in self.sightings.items()
@@ -1271,6 +1279,8 @@ class QuestBaseline:
             else INSTRUCTIONS
         )
         instructions += "\n" + REACTION_INSTRUCTIONS
+        if self.search_map is not None:
+            instructions += "\n" + MAP_SEARCH_INSTRUCTIONS
         instructions += (
             "\nMemory records describe past observations. Confirm changing facts in current state. "
             "Use inspect_state for world_memory, episode_memory, or social_memory. "
@@ -1316,7 +1326,7 @@ class QuestBaseline:
         implementations = {
             action: self._bind(
                 action,
-                getattr(
+                self.search_map.search if action == "map_search" else getattr(
                     self.scenario_skills if action in scenario_skills else quest_skills, action
                 ),
             )
@@ -1379,7 +1389,7 @@ class QuestBaseline:
                 supplement_row_sections=(VISIBLE_CREATURES,),
                 skills=library,
                 skill_limit=min(100, (
-                    len(PROFESSION_SKILLS) if profession_skills else len(SKILL_SPECS)
+                    len(self.skill_specs)
                 ) + len(library.authored_cards())),
                 inspection=lambda: self.state_inspection,
                 inspection_sources=inspection_sources,
@@ -1570,6 +1580,8 @@ class QuestBaseline:
             self.tracker.record_rewards(self.rewards)
 
     def _supplement(self, snapshot):
+        search_map = getattr(self, "search_map", None)
+        search = search_map.observations(snapshot) if search_map is not None else {}
         seen, gameobjects, names = [], [], set()
         quest_markers = [
             {key: unit[key] for key in ("name", "distance", "quest_status", "quest_marker")}
@@ -1760,6 +1772,7 @@ class QuestBaseline:
         road_directions = _quest_road_directions(snapshot)
         reward_npcs = _visible_reward_npcs(snapshot)
         return {
+            **({"search_map": search} if search else {}),
             **reflection,
             **({"reward_confirmations": reward_confirmations} if reward_confirmations else {}),
             **({"recent_deaths": recent_deaths} if recent_deaths else {}),
