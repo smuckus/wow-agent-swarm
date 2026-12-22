@@ -26,7 +26,7 @@ MAGE_ARCANE_EXPLOSION = 10202  # Rank 6
 MAGE_SPELLS = (MAGE_ARCANE_EXPLOSION, 1449)  # Arcane Explosion ranks 6 and 1
 
 
-def prepare_kit(*, guid, name, gm, db, eventually, gear, spells, skills):
+def prepare_kit(*, guid, name, gm, db, eventually, gear, spells, skills, skill_rank=200):
     """Install temporary gear and abilities on an offline disposable character."""
     connection = db("characters")
     connection.begin()
@@ -44,9 +44,9 @@ def prepare_kit(*, guid, name, gm, db, eventually, gear, spells, skills):
             )
             cursor.executemany(
                 "INSERT INTO character_skills (guid, skill, value, max) "
-                "VALUES (%s, %s, 200, 200) "
-                "ON DUPLICATE KEY UPDATE value = 200, max = 200",
-                [(guid, skill) for skill in skills],
+                "VALUES (%s, %s, %s, %s) "
+                "ON DUPLICATE KEY UPDATE value = VALUES(value), max = VALUES(max)",
+                [(guid, skill, skill_rank, skill_rank) for skill in skills],
             )
         connection.commit()
     except BaseException:

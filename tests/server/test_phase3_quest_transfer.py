@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from live_gear import prepare_kit
 from test_m2_quests import approach_visible_npc
 from test_phase3_quest_experience import (
     DECISION_LIMIT,
@@ -44,6 +45,18 @@ REST_AND_RELAXATION = (
     (2158, "Rest and Relaxation"), "human", (-9042.56, -45.9817, 88.4193),
     "Falkhaan Isenstrider", (-9462.66, 16.1915, 57.0459), "Innkeeper Farley",
 )
+RECIPIENT_WARRIOR_LEVEL = 6
+RECIPIENT_WARRIOR_GEAR = (
+    (4, 2398),  # Light Chain Armor
+    (5, 2399),  # Light Chain Belt
+    (6, 2400),  # Light Chain Leggings
+    (7, 2401),  # Light Chain Boots
+    (8, 2402),  # Light Chain Bracers
+    (9, 2403),  # Light Chain Gloves
+    (15, 727),  # Notched Shortsword
+    (16, 7108),  # Infantry Shield
+)
+RECIPIENT_WARRIOR_SPELLS = (100, 772, 6343, 6673)  # Charge, Rend, Thunder Clap, Battle Shout
 
 # Coordinates and names are for disposable character placement and scripted setup.
 QUESTS = (
@@ -70,6 +83,7 @@ def place_disposable_character(db, eventually, name, position):
             (*position, character["guid"]),
         )
         assert cursor.rowcount == 1
+    return character["guid"]
 
 
 def wasted_calls(audit):
@@ -131,13 +145,15 @@ def test_repeated_quest_transfer(
     )
 
 
-def test_find_held_out_recipient(world, settings, tmp_path, db, eventually, saveall, monkeypatch):
+def test_find_held_out_recipient(
+    world, settings, tmp_path, db, eventually, saveall, gm, monkeypatch,
+):
     repetitions = int(os.environ.get("WOWSWARM_PHASE3_RECIPIENT_PAIRS", REPETITIONS))
     assert repetitions > 0
     run_transfer(
         *REST_AND_RELAXATION,
         world, settings, tmp_path, db, eventually, saveall, monkeypatch, find_recipient=True,
-        repetitions=repetitions,
+        repetitions=repetitions, gm=gm,
     )
 
 
@@ -192,7 +208,7 @@ def test_reward_preview_without_recipient_marker(
 def run_transfer(
     quest, race, start, giver, destination, recipient, world, settings, tmp_path, db,
     eventually, saveall, monkeypatch, *, turn_in_only=False, find_recipient=False,
-    repetitions=REPETITIONS,
+    repetitions=REPETITIONS, gm=None,
 ):
     source_var = (
         "WOWSWARM_PHASE3_RECIPIENT_SOURCE" if find_recipient else "WOWSWARM_PHASE3_TRANSFER_SOURCE"
@@ -230,12 +246,34 @@ def run_transfer(
         "pairs": [],
     }
 
-    def prepare(name, position=start):
-        place_disposable_character(db, eventually, name, position)
+    if find_recipient:
+        report["starting_kit"] = {
+            "level": RECIPIENT_WARRIOR_LEVEL,
+            "equipment": RECIPIENT_WARRIOR_GEAR,
+            "trained_spells": RECIPIENT_WARRIOR_SPELLS,
+        }
+
+    def prepare(name, position=start, *, first_login=False):
+        guid = place_disposable_character(db, eventually, name, position)
+        if find_recipient and first_login:
+            with db.lock, db("characters").cursor() as cursor:
+                cursor.execute(
+                    "UPDATE characters SET level=%s, health=65535 WHERE guid=%s AND online=0",
+                    (RECIPIENT_WARRIOR_LEVEL, guid),
+                )
+                assert cursor.rowcount == 1
+            prepare_kit(
+                guid=guid, name=name, gm=gm, db=db, eventually=eventually,
+                gear=RECIPIENT_WARRIOR_GEAR, spells=RECIPIENT_WARRIOR_SPELLS,
+                skills=(43, 95), skill_rank=5 * RECIPIENT_WARRIOR_LEVEL,
+            )
 
     async def scenario(new_client):
         async def at_start():
-            client = await new_client(race=race, class_="warrior", before_login=prepare)
+            client = await new_client(
+                race=race, class_="warrior",
+                before_login=lambda name: prepare(name, first_login=True),
+            )
             assert await client.wait_until(
                 lambda: client.me.describe()["health"] == client.me.describe()["max_health"],
                 timeout=35,
@@ -272,6 +310,15 @@ def run_transfer(
                     unit.get("name") == giver for unit in player.snapshot()["nearby"]
                 ))
                 snapshot = player.snapshot(radius=RADIUS)
+                character = snapshot["character"]
+                assert character["level"] == RECIPIENT_WARRIOR_LEVEL
+                assert character["health"] == character["max_health"]
+                assert set(RECIPIENT_WARRIOR_GEAR) <= {
+                    (item["slot"], item["entry"]) for item in snapshot["equipment"] if item
+                }
+                assert set(RECIPIENT_WARRIOR_SPELLS) <= {
+                    spell["id"] for spell in snapshot["spellbook"]
+                }
                 assert snapshot["dialog"] is None
                 assert not any(unit.get("name") == recipient for unit in snapshot["nearby"])
                 return client, {"visible": False}
