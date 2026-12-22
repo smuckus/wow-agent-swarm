@@ -372,3 +372,9 @@ a { color: #bbd3bc; text-underline-offset: 2px; }
 .search-map-guesses { max-height: 145px; overflow: auto; padding-left: 1.3rem; }
 .search-map-guesses li { margin-bottom: 4px; }
 .search-map-guesses .hint { display: block; }
+
+#agent-search-zone-canvas {
+  display: block; width: 100%; height: min(42vh, 370px);
+  border-radius: 6px; border: 1px solid var(--line); background: #cfdcdc;
+}
+#agent-search-art { margin-top: 10px; }

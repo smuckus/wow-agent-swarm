@@ -384,6 +384,19 @@ def validate_lifecycle(value) -> dict:
             return {}
         item = record(data, "quest clue origin")
         item.update(local_map=local, world_map=search_chart(data.get("world_map")))
+        if isinstance(view := data.get("view"), dict):
+            origin = view.get("origin")
+            coordinates = [view.get("north_top"), view.get("west_left")]
+            if (
+                isinstance(origin, list) and len(origin) == 2
+                and all(type(axis) in (int, float) and abs(axis) <= 50000
+                        for axis in [*origin, *coordinates])
+                and all(type(view.get(field)) is int and 0 <= view[field] <= 100000
+                        for field in ("map", "zone"))
+            ):
+                item["view"] = {key: view[key] for key in (
+                    "origin", "map", "zone", "north_top", "west_left",
+                )}
         if isinstance(guesses := data.get("guesses"), list):
             item["guesses"] = []
             for guess in guesses[:8]:

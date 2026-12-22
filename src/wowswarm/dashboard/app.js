@@ -19,6 +19,16 @@ const minimap = new ZoneMap({
   cache: zoneMap.cache, span: 520,
 });
 
+let searchOverlay = null;
+const searchZone = new ZoneMap({
+  canvas: $("agent-search-zone-canvas"), caption: $("agent-search-zone-caption"),
+  status: $("agent-search-zone-status"), toggle: $("agent-search-zone-toggle"),
+  note: $("agent-search-zone-note"), cache: zoneMap.cache, span: 650,
+  overlay: (context, project, width, height) =>
+    drawSearchOverlay(searchOverlay, context, project, width, height),
+});
+$("agent-search-map").addEventListener("toggle", () => searchZone.draw());
+
 
 const EQUIPMENT_LABELS = [
   "Head", "Neck", "Shoulders", "Shirt", "Chest", "Waist", "Legs", "Feet", "Wrists",
@@ -361,10 +371,61 @@ function lifecycleText(value) {
   return String(value || "").replaceAll("_", " ");
 }
 
-function renderSearchMap(data) {
+function drawSearchOverlay(data, context, project, width, height) {
+  if (!data?.view) return;
+  const { view, local_map: chart } = data;
+  const size = chart.cell_yards;
+  const explored = [];
+  chart.rows.forEach((row, i) => [...row].forEach((cell, j) => {
+    if (!".+@G".includes(cell)) return;
+    const x = view.north_top - i * size, y = view.west_left + j * size;
+    const [left, top] = project({x: x + size / 2, y: y + size / 2});
+    const [right, bottom] = project({x: x - size / 2, y: y - size / 2});
+    explored.push({left, top, width: right - left, height: bottom - top, checked: cell === "+"});
+  }));
+  context.save();
+  context.beginPath();
+  context.rect(0, 0, width, height);
+  for (const cell of explored) context.rect(cell.left, cell.top, cell.width, cell.height);
+  context.fillStyle = "#101914ac";
+  context.fill("evenodd");
+  context.fillStyle = "#52be8552";
+  for (const cell of explored) {
+    if (cell.checked) context.fillRect(cell.left, cell.top, cell.width, cell.height);
+  }
+  const mark = (point, label, color) => {
+    const [x, y] = project(point);
+    context.beginPath();
+    context.arc(x, y, 9, 0, Math.PI * 2);
+    context.fillStyle = "#151e1c";
+    context.fill();
+    context.lineWidth = 2;
+    context.strokeStyle = color;
+    context.stroke();
+    context.fillStyle = color;
+    context.font = "bold 10px system-ui";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText(label, x, y);
+  };
+  mark({x: view.origin[0], y: view.origin[1]}, "G", "#c6affd");
+  (data.guesses || []).forEach((guess, index) => {
+    mark({x: view.origin[0] + guess.north, y: view.origin[1] + guess.west},
+      String(index + 1), "#ffd079");
+  });
+  context.restore();
+}
+
+function renderSearchMap(data, character) {
   const panel = $("agent-search-map");
   const content = $("agent-search-map-content");
   panel.hidden = !data?.local_map?.rows?.length;
+  const mapAvailable = !panel.hidden && data.view?.map === character?.map
+    && data.view?.zone === character?.location?.zone_id;
+  $("agent-search-art").hidden = !mapAvailable;
+  searchOverlay = mapAvailable ? data : null;
+  if (mapAvailable) searchZone.update(character);
+  else searchZone.clear();
   if (panel.hidden) {
     content.replaceChildren();
     delete content.dataset.signature;
@@ -404,13 +465,19 @@ function renderSearchMap(data) {
   if (data.world_map?.rows?.length) {
     charts.append(draw(data.world_map, data.world_map.zone || "World coverage"));
   }
-  const children = [node("p", data.quest, "agent-skill-name"), node("p", data.clue), charts];
+  const children = [node("p", data.quest, "agent-skill-name"), node("p", data.clue)];
+  if (mapAvailable) {
+    const grids = node("details", undefined, "agent-lifecycle-fold");
+    grids.append(node("summary", "Coverage grids"), charts);
+    children.push(grids);
+  } else children.push(charts);
   children.push(node("p", "● Player · G Clue origin · Gold border Model waypoint · "
     + "Green Checked · Dark Unvisited", "hint"));
   if (guesses.length) {
     const list = node("ol", undefined, "search-map-guesses");
-    for (const guess of guesses.toReversed()) {
+    for (const [index, guess] of [...guesses.entries()].reverse()) {
       const item = node("li", `${guess.target} · ${offset(guess)} from ${data.origin}`);
+      item.value = index + 1;
       item.append(node("span", guess.result || lifecycleText(guess.status), "hint"));
       list.append(item);
     }
@@ -423,7 +490,7 @@ function renderAgentLifecycle(character) {
   const panel = $("agent-lifecycle");
   const data = character?.lifecycle;
   panel.hidden = !data;
-  renderSearchMap(data?.search_map);
+  renderSearchMap(data?.search_map, character);
   if (!data) {
     loopAngle = null;
     for (const id of ["agent-lifecycle-main", "agent-lifecycle-events", "agent-lifecycle-learning"]) {

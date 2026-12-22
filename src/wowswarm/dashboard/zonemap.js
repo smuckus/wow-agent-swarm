@@ -110,8 +110,8 @@ function loadImage(src) {
 }
 
 export class ZoneMap {
-  constructor({ canvas, caption, status, toggle, note, cache = new Map(), span = FOLLOW_SPAN }) {
-    Object.assign(this, { canvas, caption, status, toggle, note, cache, span });
+  constructor({ canvas, caption, status, toggle, note, cache = new Map(), span = FOLLOW_SPAN, overlay }) {
+    Object.assign(this, { canvas, caption, status, toggle, note, cache, span, overlay });
     this.mode = "follow";
     this.frame = 0;
     toggle?.addEventListener("click", () => {
@@ -254,6 +254,7 @@ export class ZoneMap {
     ctx.fillRect(0, 0, cw, ch);
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(zone.image, ox, oy, ku, kv);
+    this.overlay?.(ctx, screen, cw, ch);
 
     ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.lineJoin = "round";
     const placed = [];

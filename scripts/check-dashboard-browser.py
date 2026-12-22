@@ -70,6 +70,9 @@ def main():
         fixture_data(root)
         app = Dashboard()
         app.store.areas = AreaLookup(root)
+        app.art_dir = root / "zone-art"
+        app.art_dir.mkdir()
+        Image.new("RGB", (256, 160), (150, 116, 70)).save(app.art_dir / "0-10.jpg")
         icons = root / "item-icons"
         icons.mkdir()
         Image.new("RGBA", (64, 64), (170, 125, 55, 255)).save(icons / "jerky.png")
@@ -372,6 +375,8 @@ def run_browser(base, bridge_requests):
                     "clue": "West down the road",
                     "local_map": {"cell_yards": 25, "rows": ["G@=", "?+?"]},
                     "world_map": {"cell_yards": 500, "rows": ["?@?"]},
+                    "view": {"map": 0, "zone": 10, "origin": [-10, -60],
+                             "north_top": 0, "west_left": -60},
                     "guesses": [{"target": "Recipient", "north": 0, "west": 50,
                                  "status": "done", "cell": [0, 2], "result": "Checked ground."}],
                 },
@@ -457,6 +462,11 @@ def run_browser(base, bridge_requests):
                 "heading=S · yards=45", "scout · yards=15", "heading=S · avoid_combat=true",
             ])
             lifecycle.get_by_text("Search map", exact=True).click()
+            expect(lifecycle.locator("#agent-search-zone-canvas")).to_be_visible()
+            expect(lifecycle.locator("#agent-search-zone-note")).to_contain_text(
+                "Zone map art from your client"
+            )
+            lifecycle.get_by_text("Coverage grids", exact=True).click()
             expect(lifecycle.locator(".search-map-cell.guess")).to_be_visible()
             expect(lifecycle.locator(".search-map-guesses")).to_contain_text("50 yd west")
             lifecycle.get_by_text("Recent activity", exact=True).click()
