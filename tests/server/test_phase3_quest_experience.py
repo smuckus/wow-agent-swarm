@@ -64,7 +64,7 @@ async def scored_arm(
     assert before["rewarded"] == 0
     quest_log = starting_snapshot["quest_log"]
     if ready_to_turn_in:
-        assert set(quest_log) == {quest_id} and quest_log[quest_id]["complete"]
+        assert set(quest_log) == {quest_id} and not quest_log[quest_id]["failed"]
         goal = f"Earn the quest reward for {title}."
     else:
         assert not quest_log

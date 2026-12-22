@@ -164,7 +164,7 @@ def test_repeated_quest_transfer(
         async def at_scored_start():
             client = await at_start()
             if not turn_in_only:
-                return client
+                return client, None
             npc = await deliver_to_recipient(client)
             account, name = client.account, client.character.name
             await client.close()
@@ -176,12 +176,13 @@ def test_repeated_quest_transfer(
             assert await client.wait_until(lambda: npc in client.objects.objects)
             player = PlayerAPI(client)
             status = await client.quest_status(npc)
+            # Delivery quests can offer the reward with the quest-log completion bit unset.
             assert status["marker"] == "yellow_question_mark", status
             snapshot = player.snapshot()
             target = next(unit for unit in snapshot["nearby"] if int(unit["guid"], 16) == npc)
-            assert target["distance"] <= 4, target
+            assert target["name"] == recipient and target["distance"] <= 4, target
             assert snapshot["dialog"] is None
-            return client
+            return client, {"name": recipient, "distance": target["distance"], **status}
 
         client = await at_start()
         npc = await deliver_to_recipient(client)
@@ -204,12 +205,15 @@ def test_repeated_quest_transfer(
             for role in roles:
                 experience = memory if role == "experienced" else None
                 state = tmp_path / f"pair-{trial}" / role
+                client, readiness = await at_scored_start()
                 arm = await scored_arm(
-                    await at_scored_start(), settings, inference, tokenizer, state, quest,
+                    client, settings, inference, tokenizer, state, quest,
                     eventually, saveall, role=role, experience=experience,
                     lesson=lesson if experience else None,
                     ready_to_turn_in=turn_in_only,
                 )
+                if readiness:
+                    arm["starting_recipient"] = readiness
                 assert arm["planner"]["models"] == source["arms"]["fresh"]["planner"]["models"]
                 arm["wasted_calls"] = wasted_calls(arm["audit"])
                 arm["wasted_call_count"] = len(arm["wasted_calls"])
