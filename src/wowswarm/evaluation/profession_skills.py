@@ -411,29 +411,35 @@ class ProfessionSkills(QuestSkills):
         finally:
             await ctx.action("release_loot")
 
-    def observed_inputs(self, snapshot):
-        nearby = {unit["guid"] for unit in snapshot["nearby"] if unit["distance"] <= 6}
-        trainer = self.trainer if self.trainer and self.trainer["guid"] in nearby else None
-        visible_vendors = {unit["guid"] for unit in snapshot["nearby"] if unit.get("is_vendor")}
+    def vendor_inputs(self, snapshot):
+        visible = [unit for unit in snapshot["nearby"] if unit.get("is_vendor")]
         buyable = []
-        for guid, vendor in self.vendors.items():
-            if guid in visible_vendors:
+        for unit in visible:
+            if vendor := self.vendors.get(unit["guid"]):
                 affordable = self._affordable_stock(vendor, snapshot)
                 buyable.extend(row for row in vendor["items"] if row["entry"] in affordable)
         return {
+            "open_vendor": (
+                "target",
+                service_options(
+                    visible,
+                    lambda unit: self._vendor_has_new_stock_options(unit["guid"], snapshot),
+                )[:12],
+            ),
+            "buy": ("item", reference_options(buyable, key="entry")),
+        }
+
+    def observed_inputs(self, snapshot):
+        nearby = {unit["guid"] for unit in snapshot["nearby"] if unit["distance"] <= 6}
+        trainer = self.trainer if self.trainer and self.trainer["guid"] in nearby else None
+        return {
+            **self.vendor_inputs(snapshot),
             "open_trainer": (
                 "target",
                 service_options(
                     (unit for unit in snapshot["nearby"] if unit.get("is_trainer")),
                     lambda unit: (trainer is None or unit["guid"] != trainer["guid"])
                     and not self._exhausted_trainer(unit["guid"], snapshot),
-                )[:12],
-            ),
-            "open_vendor": (
-                "target",
-                service_options(
-                    (unit for unit in snapshot["nearby"] if unit.get("is_vendor")),
-                    lambda unit: self._vendor_has_new_stock_options(unit["guid"], snapshot),
                 )[:12],
             ),
             "train": (
@@ -449,7 +455,6 @@ class ProfessionSkills(QuestSkills):
                 if trainer
                 else [],
             ),
-            "buy": ("item", reference_options(buyable, key="entry")),
             "follow_road": ("heading", self._road_headings(snapshot)),
             "track": (
                 "skill_id",

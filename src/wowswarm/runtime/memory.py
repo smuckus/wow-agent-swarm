@@ -17,7 +17,7 @@ _LOG = logging.getLogger(__name__)
 MEMORY_SECTIONS = {"world_memory": "world", "episode_memory": "episode", "social_memory": "social"}
 _EVENTS = (
     "appeared", "identified", "quest_info", "vendor_stock", "trainer_offers", "quest_rewarded",
-    "quest_complete", "chat", "said",
+    "quest_complete", "loot_opened", "chat", "said",
     "mail_list", "mail_sent", "mail_read", "mail_arrived", "mail_changed", "party_invite",
     "party_invite_sent", "party_invite_declined", "party_joined", "party_updated", "party_left",
     "party_leader", "party_member_changed", "party_result",
@@ -71,6 +71,18 @@ def _unit_record(unit, where, observed, source):
         "social" if kind == "player" else "world", kind, unit["guid"], unit["name"],
         data, observed, source,
     )
+
+
+def pending_quest_items(snapshot):
+    for quest_id, state in snapshot.get("quest_log", {}).items():
+        if state.get("complete") or state.get("failed"):
+            continue
+        quest = snapshot.get("quests", {}).get(quest_id, {})
+        for objective in quest.get("objectives") or ():
+            if objective.get("required_item_id") and (
+                objective.get("required_item_count", 0) > objective.get("inventory_count", 0)
+            ):
+                yield quest, objective
 
 
 class AgentMemory:
@@ -214,6 +226,21 @@ class AgentMemory:
                     "world", kind, event["quest_id"], str(event["quest_id"]),
                     _pick(event, "quest_id experience_reward money_reward"), observed, source,
                 )
+        elif kind == "loot_opened":
+            loot_source = event.get("loot_source") or {}
+            if (
+                event.get("event_source") == "SMSG_LOOT_RESPONSE"
+                and loot_source.get("name") and loot_source.get("entry")
+                and loot_source.get("type") in {"creature", "gameobject"}
+            ):
+                for item in event.get("items", ()):
+                    if item.get("item"):
+                        key = f"{item['item']}:{loot_source['type']}:{loot_source['entry']}"
+                        yield _record(
+                            "world", "loot_source", key, loot_source["name"],
+                            {"item": item["item"], "loot_source": loot_source,
+                             "observed_in_loot_window": True}, observed, source,
+                        )
         elif kind in ("chat", "said"):
             if kind == "chat" and event.get("chat_type") != "say":
                 return
@@ -441,7 +468,7 @@ class AgentMemory:
             )])
         return {"key": evidence, "name": name, "annotation": kind}
 
-    def search(self, scope, text="", *, offset=0, limit=6, automatic=False):
+    def search(self, scope, text="", *, offset=0, limit=6, automatic=False, kinds=()):
         """Find bounded matches, ordered by overlap and then recency."""
         terms = _tokens(text) if automatic else re.findall(r"\S+", text.casefold())[:18]
         if automatic and not terms:
@@ -455,6 +482,8 @@ class AgentMemory:
         else:
             filters, ranking = "1", "0"
         where = f"scope = ? AND ({filters})"
+        if kinds:
+            where += f" AND kind IN ({', '.join('?' for _ in kinds)})"
         joined = """
             WITH records AS (
                 SELECT m.*, m.search || ' ' || coalesce(n.search, '') || ' '
@@ -477,7 +506,7 @@ class AgentMemory:
                    confidence, ({ranking}) AS relevance FROM records WHERE {where}
         )"""
         priority = "WHERE relevance = (SELECT max(relevance) FROM eligible)" if automatic else ""
-        parameters = (*terms, scope, *terms)
+        parameters = (*terms, scope, *terms, *kinds)
         with self._connect() as db:
             total = db.execute(
                 f"{eligible} SELECT count(*) FROM eligible {priority}", parameters,
@@ -498,6 +527,26 @@ class AgentMemory:
                 }
                 for kind, key, name, data, first_seen, observed, source, confidence, _score in rows
             ]
+
+    def quest_item_sources(self, snapshot):
+        pending = list(pending_quest_items(snapshot))
+        if not pending:
+            return []
+        facts = []
+        with self._connect() as db:
+            for quest, objective in pending:
+                item = objective["required_item_id"]
+                rows = db.execute(
+                    "SELECT data, source FROM memory WHERE scope='world' AND kind='loot_source' "
+                    "AND key GLOB ? ORDER BY observed_at DESC LIMIT 2", (f"{item}:*",),
+                )
+                facts.extend({
+                    "quest": quest.get("title"), "item_name": objective.get("item_name"),
+                    **json.loads(data), "evidence": json.loads(source),
+                } for data, source in rows)
+                if len(facts) >= 4:
+                    break
+        return facts[:4]
 
     @staticmethod
     def _enrich(db, kind, data, terms):

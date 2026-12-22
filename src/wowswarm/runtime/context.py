@@ -359,6 +359,8 @@ class PlannerContext:
         context = " ".join((goal, references, step.skill.name if step else "",
                             str(state.last_result.reason or "") if state.last_result else ""))
         recalled = {}
+        if sources := self._memory.quest_item_sources(snapshot):
+            recalled["confirmed_loot_sources"] = sources
         for scope, limit, text in (
             ("world", 2, f"{goal} {references}"),
             ("episode", 2, context),

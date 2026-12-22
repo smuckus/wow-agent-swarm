@@ -662,7 +662,13 @@ class GameplayMixin:
         self.loot_window = {"guid": m.guid, "gold": m.gold, "items": [asdict(i) for i in m.items]}
         for entry in {row["item"] for row in self.loot_window["items"]} - self._item_info.keys():
             self._query("item", entry, packets.CMSG_ITEM_QUERY_SINGLE, packets.item_query(entry, 0))
-        self.journal.record("loot_opened", **self.loot_window)
+        obj = self.objects.get(m.guid)
+        source = None
+        if obj and obj.name and obj.kind in {"creature", "gameobject"}:
+            source = {"name": obj.name, "entry": obj.entry, "type": obj.kind}
+        self.journal.record(
+            "loot_opened", **self.loot_window, **({"loot_source": source} if source else {}),
+        )
 
     def _on_SMSG_LOOT_REMOVED(self, m):
         if self.loot_window is not None:

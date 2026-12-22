@@ -104,7 +104,9 @@ their exact target names and counts. Satisfied objectives already have enough
 credit. A quest marked ready_to_turn_in or requirements_met_check_turn_in needs
 the recipient interaction. Check the server dialog when readiness is unconfirmed.
 Item requirements describe what to obtain. Read the quest details for the source:
-if it says enemies carry the item, fight and loot the named enemies.
+if it says enemies carry the item, fight and loot the named enemies. Use observed
+or remembered creatures to test a plausible source when it is uncertain. Check the
+loot and objective count, and use confirmed_loot_sources when available.
 For quests without structured requirements, use the quest text and dialog.
 When inventory is full and storage_capacity lists a bag to equip, call equip
 with the bag name and omit the slot. This adds storage without discarding items.
@@ -502,6 +504,8 @@ GAME_ACTIONS = (
     "loot_money",
     "release_loot",
 )
+VENDOR_SKILLS = ("open_vendor", "buy", "sell")
+VENDOR_ACTIONS = ("list_vendor_stock", "buy_item", "sell_item")
 
 
 OBSERVED_TARGET_ACTIONS = frozenset(
@@ -1211,7 +1215,7 @@ class QuestBaseline:
         goal: str,
         *,
         goal_hint: str | None = None,
-        scenario_skills: tuple[str, ...] = (),
+        scenario_skills: tuple[str, ...] | None = None,
         scenario_counterpart: tuple[str, str] | None = None,
         observe_step: Callable[[dict], Awaitable[None]] | None = None,
         death_budget: int = 0,
@@ -1293,6 +1297,9 @@ class QuestBaseline:
                 **{name: SKILL_SPECS[name] for name in shared_skills},
             }
         self.professions = ProfessionSkills(self.sightings) if profession_skills else None
+        standard_vendor_skills = scenario_skills is None and not profession_skills
+        if scenario_skills is None:
+            scenario_skills = VENDOR_SKILLS if standard_vendor_skills else ()
         self.scenario_skills = None
         if scenario_skills:
             self.scenario_skills = ScenarioSkills(
@@ -1313,6 +1320,8 @@ class QuestBaseline:
         if self.professions:
             inspection_sources["vendors"] = self.professions.vendor_inspection
             inspection_sources["trainers"] = self.professions.trainer_inspection
+        elif self.scenario_skills and "open_vendor" in scenario_skills:
+            inspection_sources["vendors"] = self.scenario_skills.vendor_inspection
         if self.scenario_skills and "open_trainer" in scenario_skills:
             inspection_sources["trainers"] = self.scenario_skills.trainer_inspection
         self.inspection_sections = (*INSPECTABLE_SECTIONS, *inspection_sources, *MEMORY_SECTIONS)
@@ -1347,6 +1356,15 @@ class QuestBaseline:
                 "For goals outside the quest log, finish once observations confirm the goal. "
                 "Additional skills: "
                 + _skill_signatures({name: SCENARIO_SKILLS[name] for name in scenario_skills})
+            )
+        if standard_vendor_skills:
+            instructions += (
+                "\nUse open_vendor to see a merchant's stock and prices. Use inspect_state "
+                "with vendors to recall checked stock. Buy one bundle by item name or ID, "
+                "naming the visible vendor when using a remembered catalogue. Sell takes a "
+                "visible vendor, a specific carried item and a count from one stack. "
+                "Check quest, equipment and supply needs before choosing what to sell. "
+                "Use confirmed_vendor_activity to verify transactions."
             )
         instructions += (
             "\nIf an observed fact is missing from the prompt, use "
@@ -1401,7 +1419,8 @@ class QuestBaseline:
         )
         action_names = GAME_ACTIONS + PROFESSION_ACTIONS if profession_skills else GAME_ACTIONS
         if self.scenario_skills:
-            action_names = tuple(dict.fromkeys((*action_names, *SCENARIO_ACTIONS)))
+            extra_actions = VENDOR_ACTIONS if standard_vendor_skills else SCENARIO_ACTIONS
+            action_names = tuple(dict.fromkeys((*action_names, *extra_actions)))
         actions = {name: getattr(player, name) for name in action_names}
 
         async def item_cooldowns(item):
@@ -2429,7 +2448,7 @@ class QuestBaseline:
                                 ref,
                                 "observe",
                                 args,
-                                max_attempts=3,
+                                max_attempts=1 if action in {"buy", "sell"} else 3,
                             ),
                         ),
                     ),

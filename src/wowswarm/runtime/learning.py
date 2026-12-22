@@ -14,7 +14,7 @@ from wowswarm.inference import InferenceError, ModelBackend
 
 from .authoring import author_workspace, bind_authored, child_calls
 from .library import SkillLibrary, validate_skill_inputs
-from .memory import AgentMemory
+from .memory import AgentMemory, pending_quest_items
 from .replay_protocol import SkillRef, SkillResult
 from .skill_workspace import SkillWorkspace, SkillWorkspaceTrial
 
@@ -60,7 +60,8 @@ def _evidence(episode: dict) -> dict:
                     for row in snapshot.get("equipment", []) if row
                 ],
                 "quests": [
-                    pick(row, "title quest_level objective_text objectives")
+                    {**pick(row, "title quest_level objective_text objectives"),
+                     "details": (row.get("details") or row.get("text") or "")[:450]}
                     for row in list(snapshot.get("quests", {}).values())[:3]
                 ],
                 "recipes": [
@@ -73,7 +74,7 @@ def _evidence(episode: dict) -> dict:
     essential = [
         event for event in events if event.get("kind") in {
             "attack_started", "unit_changed", "quest_rewarded", "quest_complete",
-            "crafted", "area_discovered", "action_failed",
+            "crafted", "area_discovered", "action_failed", "loot_opened", "item_received",
         }
     ]
     selected = {row["sequence"]: row for row in [*essential[-8:], *events[-10:]]}
@@ -86,7 +87,8 @@ def _evidence(episode: dict) -> dict:
         "attempts": episode.get("attempts", [])[-8:],
         "events": [
             pick(selected[key], "sequence kind event_source action name entry target attacker "
-                 "damage health level quest_id result reason spell position outputs")
+                 "damage health level quest_id result reason spell position outputs item "
+                 "loot_source")
             for key in sorted(selected)
         ],
     }
@@ -97,6 +99,15 @@ async def _reflect(
 ) -> dict:
     dependencies = {row["definition"]["name"] for row in evidence.get("authored_dependencies", [])}
     sequences = {event["sequence"] for event in evidence["events"]}
+    focused = next((row for row in evidence.get("quest_item_objectives", ())
+                    if row.get("matches_recent_attempts")), None)
+    task = (
+        "The focus is the stalled item in focused_item. Observation: give the actual clue and "
+        "whether loot has confirmed it. Strategy: propose one short in-game test, naming "
+        "the existing actions and what result to check. Phrase an unconfirmed source as "
+        "possible, never as known. Stay on this item. Set author_skill false."
+        if focused else "Address the observed blocker before proposing unrelated work."
+    )
     messages = [
         {"role": "system", "content": (
             "Reflect on one game episode. Separate player observations from a proposed strategy. "
@@ -104,7 +115,12 @@ async def _reflect(
             "array if action results are the evidence. Set author_skill true only if a reusable "
             "skill can address the episode using player-visible state and existing actions. "
             "If choosing an existing skill already solves it, record a strategy without code. "
-            "Address the observed blocker before proposing unrelated work. "
+            f"{task} "
+            "For a stalled quest item objective, connect the quest's wording to observed or "
+            "remembered entities. Treat a possible source as a hypothesis and propose a small "
+            "test using existing skills. Check actual loot and the carried objective count. "
+            "One empty loot window cannot rule out a random drop. Only call a source confirmed "
+            "when the evidence shows that item in that source's loot window. "
             "For a full inventory, an observed bag and empty bag slot allow equip without a slot. "
             "In a death episode, consider equipped gear and wear when the observations support it. "
             "Keep each sentence short. Propose only abilities the available skills can execute. "
@@ -114,6 +130,7 @@ async def _reflect(
         {"role": "user", "content": json.dumps({
             "goal": goal, "episode": evidence, "allowed_event_sequences": sorted(sequences),
             "available_skills": [card["name"] for card in cards],
+            **({"focused_item": focused} if focused else {}),
         })},
     ]
     for attempt in range(2):
@@ -133,6 +150,7 @@ async def _reflect(
                     )
                 )
                 or type(reflection["author_skill"]) is not bool
+                or (focused is not None and reflection["author_skill"])
                 or any(
                     not isinstance(reflection[key], str)
                     or not 1 <= len(reflection[key].strip()) <= 240
@@ -154,7 +172,7 @@ async def _reflect(
                 {"role": "assistant", "content": reply.content},
                 {"role": "user", "content": (
                     "Use the schema fields. Cite exact numbers from "
-                    "allowed_event_sequences. Use an empty array when unsure."
+                    "allowed_event_sequences. Use an empty array when unsure. " + task
                 )},
             ))
 
@@ -404,6 +422,47 @@ class LearningLoop:
             for row in rows if row["key"] != path.name
         ][:2]
 
+    def _quest_item_context(self, episode: dict) -> list[dict]:
+        snapshot = episode.get("observations") or {}
+        attempts = episode.get("attempts", [])[-4:]
+        attempted = {
+            str(value).casefold()
+            for attempt in attempts for value in attempt.get("args", {}).values() if value
+        }
+        pending = sorted(
+            pending_quest_items(snapshot),
+            key=lambda pair: str(pair[1].get("item_name") or "").casefold() not in attempted,
+        )
+        confirmed = self.memory.quest_item_sources(snapshot) if self.memory else []
+        rows = []
+        for quest, objective in pending[:3]:
+            details = (quest.get("details") or quest.get("text") or "")[:500]
+            objective_text = (quest.get("objective_text") or "")[:200]
+            item = objective["required_item_id"]
+            sightings = {}
+            if self.memory and details:
+                _, matches = self.memory.search(
+                    "world", details, automatic=True, limit=12,
+                    kinds=("hazard", "creature", "gameobject", "npc", "legacy_sighting"),
+                )
+                for match in matches:
+                    data = match["data"]
+                    sightings.setdefault(match["name"], {
+                        "name": match["name"], "kind": match["kind"],
+                        **{key: data[key] for key in ("zone", "subzone", "level") if data.get(key)},
+                    })
+            rows.append({
+                "quest": quest.get("title"), "objective_text": objective_text,
+                "quest_details": details, "required_item": objective.get("item_name") or item,
+                "matches_recent_attempts": str(objective.get("item_name") or item).casefold()
+                in attempted,
+                "carried": objective.get("inventory_count", 0),
+                "required_count": objective["required_item_count"],
+                "past_sightings": list(sightings.values())[:5],
+                "confirmed_loot_sources": [fact for fact in confirmed if fact["item"] == item],
+            })
+        return rows
+
     def _report_activity(self, episode: str, stage: str) -> None:
         path = self.outputs.parent / "learning-activity.json"
         temporary = path.with_suffix(".tmp")
@@ -422,6 +481,10 @@ class LearningLoop:
                 record.update(status="published", skill=prior.name, revision=prior.revision)
             else:
                 evidence = _evidence(episode)
+                if episode.get("kind") in {"action_cycle", "no_verified_progress"} and (
+                    objectives := await asyncio.to_thread(self._quest_item_context, episode)
+                ):
+                    evidence["quest_item_objectives"] = objectives
                 related = await asyncio.to_thread(self._related_episodes, path, episode)
                 if related:
                     evidence["related_episodes"] = related

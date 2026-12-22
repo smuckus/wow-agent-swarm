@@ -79,6 +79,34 @@ def test_world_facts_survive_restart_and_new_vendor_stock_replaces_old_evidence(
         AgentMemory(memory.path, "someone-else", memory.episodes)
 
 
+def test_quest_item_source_requires_an_observed_loot_window_and_matches_exact_item(tmp_path):
+    memory = _memory(tmp_path)
+    wolf = {"name": "Forest Wolf", "type": "creature", "entry": 12}
+    snapshot = _snapshot()
+    snapshot["quest_log"] = {51: {"complete": False}}
+    snapshot["quests"][51]["objectives"] = [
+        {"required_item_id": 100, "required_item_count": 2, "inventory_count": 0},
+    ]
+    memory.observe_events([
+        _event("loot_opened", 22, loot_source=wolf, items=[]),
+        {**_event("loot_opened", 23, loot_source=wolf, items=[{"item": 1000}]),
+         "event_source": "SMSG_LOOT_RESPONSE"},
+        {**_event("loot_opened", 24, loot_source=wolf, items=[{"item": 100}]),
+         "event_source": "client"},
+    ])
+    assert not memory.quest_item_sources(snapshot)
+    memory.observe_events([
+        {**_event("loot_opened", 25, loot_source=wolf, items=[{"item": 100}]),
+         "event_source": "SMSG_LOOT_RESPONSE"},
+    ])
+    [fact] = _memory(tmp_path).quest_item_sources(snapshot)
+    assert fact["item"] == 100 and fact["loot_source"] == wolf
+    assert fact["evidence"]["sequence"] == 25
+    assert fact["observed_in_loot_window"] is True
+    snapshot["quests"][51]["objectives"][0]["inventory_count"] = 2
+    assert not memory.quest_item_sources(snapshot)
+
+
 def _episode(path: Path, goal: str, observed_at: float, *, owner=OWNER) -> None:
     snapshot = _snapshot()
     snapshot["character"]["guid"] = owner

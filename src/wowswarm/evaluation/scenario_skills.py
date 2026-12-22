@@ -216,12 +216,19 @@ class ScenarioSkills(ProfessionSkills):
         return int(unit["guid"], 16), moved
 
     async def sell(self, ctx):
+        items = ctx.snapshot()["inventory"]
+        requested = ctx.inputs["item"]
+        number = numeric_reference(requested)
+        item = next((row for row in items if int(row["guid"], 16) == number), None)
+        if item is None:
+            item = carried_item(items, requested)
+            if item is None:
+                return SkillResult("needs_replan", "carried item is missing or ambiguous")
+            if sum(row["entry"] == item["entry"] for row in items) > 1:
+                return SkillResult("needs_replan", "multiple stacks match; use the item stack GUID")
         vendor, move = await self._near(ctx, "is_vendor")
         if move.status != "done":
             return move
-        item = carried_item(ctx.snapshot()["inventory"], ctx.inputs["item"])
-        if item is None:
-            return SkillResult("needs_replan", "requested item is not in the bags")
         return action_result(
             await ctx.action("sell_item", int(item["guid"], 16), vendor, ctx.inputs["count"]),
             "sold",
@@ -535,6 +542,10 @@ class ScenarioSkills(ProfessionSkills):
             unavailable["disembark"] = reason
         if "join_party" in self.skills and not (snapshot.get("party") or {}).get("invitation"):
             unavailable["join_party"] = "No pending party invitation is observed."
+        if "sell" in self.skills and (
+            not snapshot.get("inventory") or not self._visible_service(snapshot, "is_vendor")
+        ):
+            unavailable["sell"] = "Selling requires a carried item and a visible vendor."
         return unavailable
 
     async def disembark(self, ctx):
@@ -755,10 +766,12 @@ class ScenarioSkills(ProfessionSkills):
 
     def observed_inputs(self, snapshot):
         inputs = {}
-        services = self.skills & {"open_vendor", "buy", "open_trainer", "train"}
-        if services:
+        if vendors := self.skills & {"open_vendor", "buy"}:
+            known = self.vendor_inputs(snapshot)
+            inputs.update((name, known[name]) for name in vendors)
+        if trainers := self.skills & {"open_trainer", "train"}:
             known = super().observed_inputs(snapshot)
-            inputs.update((name, known[name]) for name in services)
+            inputs.update((name, known[name]) for name in trainers)
         if "buy_back" in self.skills:
             stacks = [{**row, "id": int(row["guid"], 16)} for row in snapshot["buyback"]]
             inputs["buy_back"] = (
@@ -828,9 +841,10 @@ class ScenarioSkills(ProfessionSkills):
                     for unit in innkeepers[:6]
                 ]
         if "open_vendor" in self.skills:
+            vendors = self._visible_service(snapshot, "is_vendor")
             facts["visible_vendors"] = [
                 {"name": unit["name"], "distance": unit["distance"]}
-                for unit in self._visible_service(snapshot, "is_vendor")
+                for unit in vendors
             ][:8]
             fields = (
                 "kind", "vendor", "entry", "item_name", "count", "money_received", "money_spent"
@@ -840,11 +854,11 @@ class ScenarioSkills(ProfessionSkills):
                 {key: row[key] for key in fields if key in row}
                 for row in self.player.events(events)[-6:]
             ]
-            facts["vendor_stock"] = [
-                {key: row[key] for key in ("entry", "name", "price", "bundle_size")}
-                for row in (self.vendor or {}).get("items", ())[:16]
-            ]
-            facts["buyback"] = snapshot["buyback"]
+            if self.vendor and any(unit["guid"] == self.vendor["guid"] for unit in vendors):
+                facts["open_vendor"] = self.vendor["target"]
+                facts["vendor_stock"] = self.vendor["items"][:16]
+            if "buy_back" in self.skills:
+                facts["buyback"] = snapshot["buyback"]
         if "open_trainer" in self.skills:
             facts["visible_trainers"] = [
                 {"name": unit["name"], "distance": unit["distance"]}
