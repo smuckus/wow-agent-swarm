@@ -32,6 +32,8 @@ pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 TRAINING = (783, "A Threat Within")
 HELD_OUT = (85, "Lost Necklace")
 HELD_OUT_START = (-9887.68, 338.467, 36.6486)
+# The direct navmesh route can descend into the mine. The comparator stays on the surface.
+PREFLIGHT_SURFACE_WAYPOINT = (-9710.0, 185.0, 50.28)
 TIME_LIMIT = 210
 DECISION_LIMIT = 48
 
@@ -196,6 +198,7 @@ def test_held_out_quest_with_and_without_experience(
             "SELECT position_x AS x,position_y AS y,position_z AS z "
             "FROM creature WHERE id=247 AND map=0 LIMIT 1",
         )
+        assert (await player.move_to(*PREFLIGHT_SURFACE_WAYPOINT))["result"] == "arrived"
         assert (await player.move_to(**recipient_spawn))["result"] == "arrived"
         recipient = await approach(client, 247)
         assert (await player.complete_quest(recipient, HELD_OUT[0]))["kind"] == "offer_reward"
