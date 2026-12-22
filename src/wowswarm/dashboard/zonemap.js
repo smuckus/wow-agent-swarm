@@ -111,8 +111,8 @@ function loadImage(src) {
 
 export class ZoneMap {
   constructor({ canvas, caption, status, toggle, note, cache = new Map(), span = FOLLOW_SPAN,
-    overlay, maxArtScale = 1.5 }) {
-    Object.assign(this, { canvas, caption, status, toggle, note, cache, span, overlay, maxArtScale });
+    overlay, playerView = false, maxArtScale = 1.5 }) {
+    Object.assign(this, { canvas, caption, status, toggle, note, cache, span, overlay, playerView, maxArtScale });
     this.mode = "follow";
     this.frame = 0;
     toggle?.addEventListener("click", () => {
@@ -160,10 +160,22 @@ export class ZoneMap {
       this.show(location ? "No position reported." : "No zone map here: instance, sea, or unmapped terrain.");
       return;
     }
-    const key = `${character.map}/${location.zone_id}`;
+    const flags = character.explored_area_flags;
+    if (this.playerView && !Array.isArray(flags)) {
+      this.zone = this.key = null;
+      this.show("Waiting for character exploration data.");
+      return;
+    }
+    const zoneKey = `${character.map}/${location.zone_id}`;
+    const key = this.playerView ? `${zoneKey}/${flags.join(",")}` : zoneKey;
     if (key !== this.key) {
       try {
-        const zone = await this.zoneData(character.map, location.zone_id);
+        const zoneData = this.zoneData(character.map, location.zone_id);
+        const playerArt = this.playerView
+          ? loadImage(`/api/characters/${encodeURIComponent(character.guid)}/player-map`) : null;
+        const [base, art] = await Promise.all([zoneData, playerArt]);
+        const zone = this.playerView
+          ? (base && art && { ...base, image: art, art: true, labels: [] }) : base;
         if (character !== this.character) return;
         this.zone = zone; this.key = key; this.trail = []; this.from = this.to = null;
       } catch (_) {
@@ -171,7 +183,10 @@ export class ZoneMap {
         return;
       }
     }
-    if (!this.zone) { this.show(`No zone map for ${location.zone}.`); return; }
+    if (!this.zone) {
+      this.show(this.playerView ? "Player-view map art unavailable." : `No zone map for ${location.zone}.`);
+      return;
+    }
     this.move(position);
     this.show(null);
   }
@@ -213,8 +228,9 @@ export class ZoneMap {
       if (this.note) this.note.textContent = "";
     } else {
       if (this.note) {
-        this.note.textContent = this.zone.art
-          ? "Zone map art from your client. Coordinates are zone percentages."
+        this.note.textContent = this.playerView
+          ? "In-game map with the character’s discovered areas. Coordinates are zone percentages."
+          : this.zone.art ? "Zone map art from your client. Coordinates are zone percentages."
           : "Zone map drawn from terrain area cells; buildings and caves may differ. Run scripts/server zone-art for the client's map art. Coordinates are zone percentages.";
       }
       this.draw();

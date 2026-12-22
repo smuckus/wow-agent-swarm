@@ -79,6 +79,7 @@ def snapshot(client) -> dict:
         "level": fields.get(F.UNIT_LEVEL, character.level),
         "observed_at": time.time(),
         "map": client.map_id,
+        "explored_area_flags": getattr(client, "explored_area_flags", None),
         "position": client.position.rounded() if client.position else None,
         "stats": me.unit_stats() if me else {},
         "xp": fields.get(F.PLAYER_XP),

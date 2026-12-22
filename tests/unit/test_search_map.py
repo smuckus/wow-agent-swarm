@@ -4,6 +4,8 @@ import math
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import pytest
+
 from wowswarm.inference.backend import ModelReply
 from wowswarm.runtime.search_learning import SearchLearner
 from wowswarm.runtime.search_map import SearchMap, road_clue
@@ -131,22 +133,31 @@ def test_landmark_clue_is_available_without_bearing_or_quest_giver_position():
     assert "chapel" in report["clue"]
 
 
-def test_coverage_search_offers_new_reachable_ground_for_a_stalled_nonquest_target(monkeypatch):
+@pytest.mark.parametrize("with_quest", [False, True])
+def test_coverage_search_offers_new_ground_and_supplies_relevant_text(monkeypatch, with_quest):
     async def scenario():
         player = Mock(events=Mock(return_value=[]), nearby_roads=Mock(return_value={}))
         character = {"map_id": 0, "alive": True, "position": {"x": 100, "y": 200, "z": 20}}
         snapshot = {"character": character, "nearby": [], "quests": {}, "quest_log": {},
                     "event_sequence": 0, "journal_id": "session"}
+        target = "Vile Familiar" if with_quest else "Merchant"
+        details = "A long introduction. " * 25 + "They are skulking in a cave to the northeast."
+        if with_quest:
+            snapshot["quest_log"][42] = {}
+            snapshot["quests"][42] = {
+                "title": "Vile Familiars", "objective_text": "Kill 12 Vile Familiars.",
+                "details": details,
+            }
         model = Mock(complete=AsyncMock(return_value=ModelReply('{"waypoint": 1}')))
         search = SearchMap(player, learner=SearchLearner(model, Mock(), player_view=True))
         search.traversed[0].add((4, 11))
         image = Mock(return_value=[({"image": "zone"}, "data:image/jpeg;base64,example")])
         monkeypatch.setattr("wowswarm.runtime.search_map.player_map_inputs", image)
         attempts = [
-            {"action": "search", "args": {"target": "Merchant"}, "status": "needs_replan"},
-            {"action": "search", "args": {"target": "Merchant"}, "status": "progress"},
+            {"action": "search", "args": {"target": target}, "status": "needs_replan"},
+            {"action": "search", "args": {"target": target}, "status": "progress"},
         ]
-        assert search.stalled_targets(snapshot, attempts) == ["Merchant"]
+        assert search.stalled_targets(snapshot, attempts) == [target]
         unreachable = (100, 255, 20)
         moved = []
 
@@ -157,15 +168,18 @@ def test_coverage_search_offers_new_reachable_ground_for_a_stalled_nonquest_targ
                 return args[0] != unreachable
             assert name == "move_to"
             moved.append(args)
-            snapshot["nearby"].append({"name": "Merchant"})
+            snapshot["nearby"].append({"name": target})
             return {"result": "arrived"}
 
         result = await search.search(SimpleNamespace(
-            inputs={"target": "Merchant"}, snapshot=lambda **_: snapshot, action=action,
+            inputs={"target": target}, snapshot=lambda **_: snapshot, action=action,
         ))
         assert result.status == "done" and moved and unreachable not in moved
         input_text = json.loads(model.complete.await_args.args[0][-1]["content"][0]["text"])
         assert input_text["clue"] == "" and input_text["local_map"]["rows"]
+        assert input_text["quest_details"] == (details if with_quest else "")
+        if with_quest:
+            assert input_text["objective"] == "Kill 12 Vile Familiars."
         assert (100, 275) in image.call_args.args[-1]
         assert (0, 55) not in [(p["north"], p["west"]) for p in input_text["waypoints"]]
         assert search.stalled_targets(snapshot, attempts) == []

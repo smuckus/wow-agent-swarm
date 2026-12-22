@@ -8,12 +8,14 @@ build step. This checks the real browser modules rather than a copy of their log
 """
 
 import asyncio
+import io
 import json
 import struct
 import tempfile
 import threading
 import urllib.request
 from pathlib import Path
+from zipfile import ZipFile
 
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
@@ -73,6 +75,19 @@ def main():
         app.art_dir = root / "zone-art"
         app.art_dir.mkdir()
         Image.new("RGB", (256, 160), (150, 116, 70)).save(app.art_dir / "0-10.jpg")
+        with ZipFile(app.art_dir / "0-10.player-map.zip", "w") as bundle:
+            for name, size, color in (
+                ("base.png", (256, 160), (164, 140, 94)),
+                ("visible.png", (128, 160), (81, 121, 68)),
+                ("hidden.png", (128, 160), (189, 70, 90)),
+            ):
+                output = io.BytesIO()
+                Image.new("RGB", size, color).save(output, "PNG")
+                bundle.writestr(name, output.getvalue())
+            bundle.writestr("layers.json", json.dumps([
+                {"flags": [101], "tiles": [["visible.png", 0, 0]]},
+                {"flags": [102], "tiles": [["hidden.png", 128, 0]]},
+            ]))
         icons = root / "item-icons"
         icons.mkdir()
         Image.new("RGBA", (64, 64), (170, 125, 55, 255)).save(icons / "jerky.png")
@@ -140,6 +155,7 @@ def run_browser(base, bridge_requests):
             "gender": "male",
             "level": 12,
             "map": map_id,
+            "explored_area_flags": [101],
             "observed_at": 1,
             "position": {"x": x, "y": -10, "z": 4, "o": o},
             "stats": {"health": 240, "max_health": 300},
@@ -475,22 +491,22 @@ def run_browser(base, bridge_requests):
             lifecycle.get_by_text("Search map", exact=True).click()
             expect(lifecycle.locator("#agent-search-zone-canvas")).to_be_visible()
             expect(lifecycle.locator("#agent-search-zone-note")).to_contain_text(
-                "Zone map art from your client"
+                "In-game map with the character’s discovered areas"
             )
+            lifecycle.locator("#agent-search-zone-toggle").click()
             page.wait_for_function("""() => {
               const canvas = document.querySelector('#agent-search-zone-canvas');
-              const pixel = canvas.getContext('2d').getImageData(
-                canvas.width - 3, canvas.height - 3, 1, 1
-              ).data;
-              if (pixel.join() !== '16,25,20,255') return false;
               const pixels = canvas.getContext('2d').getImageData(
                 0, 0, canvas.width, canvas.height
               ).data;
-              let revealed = 0;
+              let revealed = 0, base = 0;
               for (let i = 0; i < pixels.length; i += 4) {
-                if (pixels[i] === 150 && pixels[i + 1] === 116 && ++revealed > 100) return true;
+                const [r, g, b] = [pixels[i], pixels[i + 1], pixels[i + 2]];
+                if (r > 175 && g < 85 && b > 75 && b < 105) return false;
+                if (r > 70 && r < 95 && g > 112 && g < 130) revealed++;
+                if (r > 155 && r < 175 && g > 131 && g < 150) base++;
               }
-              return false;
+              return revealed > 100 && base > 100;
             }""")
             lifecycle.get_by_text("Coverage grids", exact=True).click()
             expect(lifecycle.locator(".search-map-cell.guess")).to_be_visible()

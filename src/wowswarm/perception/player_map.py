@@ -2,28 +2,13 @@
 
 import base64
 import io
-import json
-from pathlib import Path
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile
 
 from PIL import Image, ImageDraw
 
 from wowswarm.config import load_env
+from wowswarm.dashboard.player_map import compose_player_map
 from wowswarm.perception.map_views import _art_dir, _lookup
-
-
-def compose_player_map(bundle_path: Path, explored: set[int]) -> Image.Image:
-    with ZipFile(bundle_path) as bundle:
-        layers = json.loads(bundle.read("layers.json"))
-        with Image.open(io.BytesIO(bundle.read("base.png"))) as base:
-            image = base.convert("RGBA")
-        for layer in layers:
-            if explored.isdisjoint(layer["flags"]):
-                continue
-            for member, left, top in layer["tiles"]:
-                with Image.open(io.BytesIO(bundle.read(member))) as tile:
-                    image.alpha_composite(tile.convert("RGBA"), dest=(left, top))
-    return image
 
 
 def player_map_inputs(

@@ -10,14 +10,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import io
 import json
 import math
 import os
 import time
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from zipfile import BadZipFile
 
 from wowswarm.dashboard.areas import AreaLookup
+from wowswarm.dashboard.player_map import compose_player_map
 
 MAX_BODY = 32768
 MAX_SKILL_BODY = 512 * 1024
@@ -558,6 +562,13 @@ def validate(report: object) -> dict:
         "journal": validate_journal(report.get("journal")),
         "llm": validate_llm(report.get("llm")),
     }
+    flags = report.get("explored_area_flags")
+    if flags is not None:
+        if not isinstance(flags, list) or len(flags) > 2048 or any(
+            type(flag) is not int or not 0 <= flag < 2048 for flag in flags
+        ):
+            raise ValueError("invalid exploration flags")
+        data["explored_area_flags"] = sorted(set(flags))
     if (learning := validate_learning(report.get("learning"))) is not None:
         data["learning"] = learning
     return data
@@ -721,7 +732,8 @@ class Store:
                 {
                     k: v
                     for k, v in row.items()
-                    if k not in ("quests", "stats", "inventory", "journal", "llm", "learning")
+                    if k not in ("quests", "stats", "inventory", "journal", "llm", "learning",
+                                 "explored_area_flags")
                 }
             )
         return None if guid is not None else sorted(rows, key=lambda r: r["name"].lower())
@@ -894,6 +906,19 @@ class Dashboard:
                 art = self.zone_art(path.removeprefix("/zone-art/"))
                 if art is not None:
                     return 200, "image/jpeg", art
+            if path.startswith("/api/characters/") and path.endswith("/player-map"):
+                guid = path.removeprefix("/api/characters/").removesuffix("/player-map")
+                row = self.store.read(guid)
+                if row and self.art_dir and "explored_area_flags" in row:
+                    zone = (row.get("location") or {}).get("zone_id")
+                    if zone is not None:
+                        bundle = self.art_dir / f"{row['map']}-{zone}.player-map.zip"
+                        art = await asyncio.to_thread(
+                            self.player_map_art, bundle, tuple(row["explored_area_flags"]),
+                        )
+                        if art is not None:
+                            return 200, "image/jpeg", art
+                return 404, "text/plain", b"Player map unavailable"
             if path.startswith("/api/characters/") and path.endswith("/skills"):
                 guid = path.removeprefix("/api/characters/").removesuffix("/skills")
                 options = parse_qs(query, max_num_fields=3)
@@ -1081,6 +1106,17 @@ class Dashboard:
                 return error(status, text[:500])
             return error(502, "viewer bridge rejected the request")
         return status, "application/json", body
+
+    @staticmethod
+    @lru_cache(maxsize=32)
+    def player_map_art(bundle: Path, flags: tuple[int, ...]) -> bytes | None:
+        try:
+            image = compose_player_map(bundle, set(flags))
+        except (OSError, BadZipFile, KeyError, ValueError):
+            return None
+        output = io.BytesIO()
+        image.convert("RGB").save(output, "JPEG", quality=87)
+        return output.getvalue()
 
     def zone_art(self, name: str) -> bytes | None:
         """Read <map>-<zone>.jpg from the private art folder; nothing else is reachable."""

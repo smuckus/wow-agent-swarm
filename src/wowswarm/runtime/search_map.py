@@ -331,12 +331,33 @@ class SearchMap:
     def matching_quest(self, snapshot, target):
         if not isinstance(target, str) or not target.strip():
             return None
-        text = re.compile(rf"(?<!\w){re.escape(target.strip())}(?!\w)", re.IGNORECASE)
+        name = target.strip()
+        variants = [name]
+        if name.casefold().endswith(("ch", "sh", "s", "x", "z")):
+            variants.append(name + "es")
+        else:
+            variants.append(name + "s")
+        if len(name) > 1 and name[-1].casefold() == "y":
+            variants.append(name[:-1] + "ies")
+        text = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, variants)) + r")(?!\w)",
+                          re.IGNORECASE)
         matches = [
             quest_id for quest_id, quest in self._eligible_quests(snapshot).items()
-            if any(text.search(quest.get(field) or "") for field in ("objective_text", "details"))
+            if any(text.search(quest.get(field) or "")
+                   for field in ("title", "objective_text", "details"))
         ]
         return matches[0] if len(matches) == 1 else None
+
+    def _quest_evidence(self, snapshot, explicit_quest, target):
+        quest_id = explicit_quest
+        if quest_id is None:
+            quest_id = self.matching_quest(snapshot, target)
+        quest = snapshot["quests"].get(quest_id, {})
+        details = quest.get("details") or ""
+        return {
+            "quest": quest.get("title"), "objective": quest.get("objective_text"),
+            "quest_details": details[:2400], "quest_details_truncated": len(details) > 2400,
+        }
 
     def stalled_targets(self, snapshot, recent):
         attempts = {}
@@ -386,7 +407,10 @@ class SearchMap:
             if not coverage:
                 return SkillResult("needs_replan", "The supplied quest is no longer observed.")
             guesses = self.guesses[key]
-            evidence = {**coverage, "previous_guesses": guesses}
+            evidence = {
+                **coverage, **self._quest_evidence(snapshot, quest, target),
+                "previous_guesses": guesses,
+            }
             images = []
             grounds = {}
             if self.learner.player_view:
@@ -406,7 +430,8 @@ class SearchMap:
                     waypoints, traversed,
                 )
                 evidence = {key: evidence[key] for key in (
-                    "quest", "objective", "clue", "origin", "player_north_west", "previous_guesses",
+                    "quest", "objective", "quest_details", "quest_details_truncated", "clue",
+                    "origin", "player_north_west", "previous_guesses",
                     "local_map", "legend",
                 )}
                 evidence["waypoints"] = waypoints

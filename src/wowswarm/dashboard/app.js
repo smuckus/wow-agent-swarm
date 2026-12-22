@@ -24,9 +24,9 @@ let searchOverlay = null;
 const searchZone = new ZoneMap({
   canvas: $("agent-search-zone-canvas"), caption: $("agent-search-zone-caption"),
   status: $("agent-search-zone-status"), toggle: $("agent-search-zone-toggle"),
-  note: $("agent-search-zone-note"), cache: zoneMap.cache, span: 650, maxArtScale: 6,
-  overlay: (context, project, width, height) =>
-    drawSearchOverlay(searchOverlay, context, project, width, height),
+  note: $("agent-search-zone-note"), cache: zoneMap.cache, span: 650, maxArtScale: 6, playerView: true,
+  overlay: (context, project) =>
+    drawSearchOverlay(searchOverlay, context, project),
 });
 $("agent-search-map").addEventListener("toggle", () => searchZone.draw());
 
@@ -372,28 +372,19 @@ function lifecycleText(value) {
   return String(value || "").replaceAll("_", " ");
 }
 
-function drawSearchOverlay(data, context, project, width, height) {
+function drawSearchOverlay(data, context, project) {
   if (!data?.view) return;
   const { view, local_map: chart } = data;
   const size = chart.cell_yards;
-  const explored = [];
+  context.save();
   chart.rows.forEach((row, i) => [...row].forEach((cell, j) => {
-    if (!".+@G".includes(cell)) return;
+    if (!".+".includes(cell)) return;
     const x = view.north_top - i * size, y = view.west_left + j * size;
     const [left, top] = project({x: x + size / 2, y: y + size / 2});
     const [right, bottom] = project({x: x - size / 2, y: y - size / 2});
-    explored.push({left, top, width: right - left, height: bottom - top, checked: cell === "+"});
+    context.fillStyle = cell === "+" ? "#52be8552" : "#36c9d755";
+    context.fillRect(left, top, right - left, bottom - top);
   }));
-  context.save();
-  context.beginPath();
-  context.rect(0, 0, width, height);
-  for (const cell of explored) context.rect(cell.left, cell.top, cell.width, cell.height);
-  context.fillStyle = "#101914";
-  context.fill("evenodd");
-  context.fillStyle = "#52be8552";
-  for (const cell of explored) {
-    if (cell.checked) context.fillRect(cell.left, cell.top, cell.width, cell.height);
-  }
   const mark = (point, label, color) => {
     const [x, y] = project(point);
     context.beginPath();
@@ -473,7 +464,7 @@ function renderSearchMap(data, character) {
     children.push(grids);
   } else children.push(charts);
   children.push(node("p", `● Player · G ${data.origin} (clue origin) · Numbered pins show waypoint order`
-    + " · Green checked · Dark unexplored", "hint"));
+    + " · Cyan traveled · Green checked", "hint"));
   if (guesses.length) {
     const list = node("ol", undefined, "search-map-guesses");
     for (const [index, guess] of [...guesses.entries()].reverse()) {

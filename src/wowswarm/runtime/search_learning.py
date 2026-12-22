@@ -50,7 +50,8 @@ class SearchLearner:
                 "Return only a JSON object with the integer waypoint number. "
                 "Use the masked coverage grid and the map when provided. Cyan marks traversed "
                 "ground. Prefer a visible point of interest in an unchecked area. "
-                "Treat quest wording as an optional hint. Follow a road when the clue names one. "
+                "Use location and direction clues in the quest objective and description. "
+                "Follow a road when the clue names one. "
                 "The map is north up and west left. Use the second map only for wider context."
             )
             content = [{"type": "text", "text": content}]
@@ -61,7 +62,7 @@ class SearchLearner:
                 ])
         else:
             instructions += (
-                "Use the quest clue, masked coverage maps, and previous unsuccessful guesses. "
+                "Use the quest text, masked coverage maps, and previous unsuccessful guesses. "
                 "Continue following an observed road when the clue names a road, including bends. "
                 "When next_waypoint_source is road, choose one of next_waypoints and copy both "
                 "offsets exactly. These are unchecked places to look. "
