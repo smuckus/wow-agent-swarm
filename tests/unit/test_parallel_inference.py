@@ -1,8 +1,50 @@
 import asyncio
+from contextlib import suppress
 
 import pytest
 
 from wowswarm.inference import InferenceError, InferenceUnavailable, ModelReply, ParallelBackend
+from wowswarm.inference.admission import InferenceAdmission
+
+
+def test_admission_prefers_planners_and_a_cancelled_request_keeps_its_slot():
+    async def scenario():
+        pool = InferenceAdmission(slots=2, agents=3)
+        started = asyncio.Queue()
+        work = {name: asyncio.Event() for name in ("study", "first", "second", "later")}
+
+        async def request(name, planner):
+            async def backend():
+                started.put_nowait(name)
+                await work[name].wait()
+
+            async with pool.lease(name, planner=planner) as slot:
+                await slot.run(backend)
+
+        study = asyncio.create_task(request("study", False))
+        assert await started.get() == "study"
+        first = asyncio.create_task(request("first", True))
+        assert await started.get() == "first"
+        later = asyncio.create_task(request("later", False))
+        second = asyncio.create_task(request("second", True))
+        await asyncio.sleep(0)
+        first.cancel()
+        with suppress(asyncio.CancelledError):
+            await first
+        assert pool.snapshot() == {
+            "planner_active": 1, "background_active": 1,
+            "planner_queued": 1, "background_queued": 1,
+        }
+        work["first"].set()
+        assert await started.get() == "second"
+        work["study"].set()
+        assert await started.get() == "later"
+        work["second"].set()
+        work["later"].set()
+        await asyncio.gather(study, second, later)
+        assert not any(pool.snapshot().values())
+
+    asyncio.run(asyncio.wait_for(scenario(), 3))
 
 
 def test_shared_backend_bounds_the_queue_and_keeps_cancelled_http_slots():

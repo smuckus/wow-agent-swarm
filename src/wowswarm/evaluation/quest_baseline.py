@@ -27,6 +27,7 @@ from wowswarm.inference import (
     OpenAICompatibleBackend,
     QwenChatTokens,
 )
+from wowswarm.inference.admission import BackgroundBackend, InferenceAdmission
 from wowswarm.player import PlayerAPI
 from wowswarm.reference.matching import numeric_reference, ranked_name_matches
 from wowswarm.runtime import (
@@ -1237,6 +1238,7 @@ class QuestBaseline:
         map_search_backend: ModelBackend | None = None,
         player_view_search: bool = False,
         planner_reply_timeout: float = 60.0,
+        inference_admission: InferenceAdmission | None = None,
     ) -> None:
         if required_rewards is not None and required_rewards < 1:
             raise ValueError("required_rewards must be positive")
@@ -1423,8 +1425,17 @@ class QuestBaseline:
             )
         self.library = library
         self.telemetry.track_skills(library)
+        if inference_admission is not None and learning_backends is not None:
+            reflector, author = learning_backends
+            learning_backends = (
+                BackgroundBackend(reflector, inference_admission, self.character, "reflection",
+                                  self._audit),
+                BackgroundBackend(author, inference_admission, self.character, "authoring",
+                                  self._audit),
+            )
         self.learning = (
-            LearningLoop(self.episodes.directory, library, *learning_backends, memory=self.memory)
+            LearningLoop(self.episodes.directory, library, *learning_backends, memory=self.memory,
+                         prioritize_recent=inference_admission is not None)
             if learning_backends is not None else None
         )
         action_names = GAME_ACTIONS + PROFESSION_ACTIONS if profession_skills else GAME_ACTIONS
@@ -1457,6 +1468,7 @@ class QuestBaseline:
         self.backend = AuditedBackend(
             backend, self._audit, capture_inputs=os.getenv("WOWSWARM_PHASE2_AUDIT") == "1"
         )
+        self.planner_admitted = asyncio.Event() if inference_admission is not None else None
         self.wakeups = PlannerWakeups(
             self.backend,
             PlannerContext(
@@ -1484,7 +1496,14 @@ class QuestBaseline:
             min_interval=0,
             retry_after=1.0,
             telemetry=self.telemetry,
+            admission=inference_admission,
+            agent=self.character,
+            on_admitted=self._planner_admitted if inference_admission is not None else None,
         )
+
+    def _planner_admitted(self, queue_seconds: float) -> None:
+        self._audit("inference_admitted", role="planner", queue_seconds=queue_seconds)
+        self.planner_admitted.set()
 
     def _audit(self, kind: str, **data) -> None:
         record = {"t": round(time.time(), 3), "kind": kind, **data}
@@ -2226,7 +2245,11 @@ class QuestBaseline:
                     reward_choice_quest=reward_choice_quest,
                     quest_names=quest_names,
                 )
+                if self.planner_admitted is not None:
+                    self.planner_admitted.clear()
                 self.wakeups.request(WakeupCause("step_ready", feedback[:250]))
+                if self.planner_admitted is not None:
+                    await self.planner_admitted.wait()
                 try:
                     _wakeup, reply = await asyncio.wait_for(
                         self.replies.get(), timeout=self.planner_reply_timeout,

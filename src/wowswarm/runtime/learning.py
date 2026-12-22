@@ -254,7 +254,7 @@ class LearningLoop:
 
     def __init__(
         self, episodes: Path, library: SkillLibrary, reflector: ModelBackend, author: ModelBackend,
-        *, memory: AgentMemory | None = None,
+        *, memory: AgentMemory | None = None, prioritize_recent: bool = False,
     ):
         self.episodes = episodes
         self.outputs = episodes.parent / "learning"
@@ -262,6 +262,7 @@ class LearningLoop:
         self.reflector = reflector
         self.author = author
         self.memory = memory
+        self.prioritize_recent = prioritize_recent
         self.workspace = SkillWorkspace(episodes.parent / "skill-workspace.git", library)
         self.latest_reflection = self._load_latest_reflection()
 
@@ -307,6 +308,8 @@ class LearningLoop:
                 record = json.loads(output.read_text())
                 if record.get("status") == "deferred":
                     latest_deferred = (path, record)
+        if self.prioritize_recent:
+            return [latest_deferred] if latest_deferred else ready[-1:]
         return [latest_deferred, *ready] if latest_deferred else ready
 
     async def _work(self, stop: asyncio.Event):
@@ -315,7 +318,7 @@ class LearningLoop:
             pending = await asyncio.to_thread(self._pending)
             for path, previous_record in pending:
                 await self._process(path, previous_record)
-            if stop.is_set() and not pending:
+            if stop.is_set() and (not pending or self.prioritize_recent):
                 return
             with suppress(TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=1)

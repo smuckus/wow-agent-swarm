@@ -1,7 +1,40 @@
 import asyncio
 
 from wowswarm.inference import InferenceUnavailable, ModelReply
+from wowswarm.inference.admission import InferenceAdmission
 from wowswarm.runtime import AgentTelemetry, PlannerWakeups, WakeupCause
+
+
+def test_waiting_for_admission_keeps_coalescing_and_builds_from_fresh_state():
+    async def scenario():
+        pool = InferenceAdmission(slots=1)
+        delivered = asyncio.Queue()
+        observed = {"sequence": 1}
+
+        class Backend:
+            async def complete(self, messages):
+                assert messages[0]["content"] == "9"
+                return ModelReply("reply")
+
+        async def on_reply(wakeup, reply):
+            delivered.put_nowait(wakeup)
+
+        planner = PlannerWakeups(
+            Backend(), lambda _: [{"content": str(observed["sequence"])}], on_reply,
+            coalesce_for=0, min_interval=0, admission=pool, agent="agent",
+        )
+        async with planner:
+            async with pool.lease("first", planner=True):
+                planner.request(WakeupCause("step_ready"))
+                await asyncio.sleep(0)
+                assert pool.snapshot()["planner_queued"] == 1
+                observed["sequence"] = 9
+                planner.request(WakeupCause("observation:appeared"))
+                assert delivered.empty()
+            wakeup = await delivered.get()
+        assert [cause.kind for cause in wakeup.causes] == ["step_ready", "observation:appeared"]
+
+    asyncio.run(asyncio.wait_for(scenario(), 3))
 
 
 def test_planner_coalesces_a_burst_before_and_during_a_call():

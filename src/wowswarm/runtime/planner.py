@@ -7,11 +7,14 @@ import inspect
 import math
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, field
+from functools import partial
 from types import MappingProxyType
 
 from wowswarm.client.events import ObservationEvent, ObservationGap, ObservationStream
 from wowswarm.inference import InferenceError, InferenceUnavailable, ModelBackend, ModelReply
+from wowswarm.inference.admission import InferenceAdmission
 from wowswarm.player import PlayerAPI
 
 from .telemetry import AgentTelemetry
@@ -67,6 +70,9 @@ class PlannerWakeups:
         max_causes: int = 16,
         max_pending_observations: int = 256,
         telemetry: AgentTelemetry | None = None,
+        admission: InferenceAdmission | None = None,
+        agent: str = "",
+        on_admitted: Callable[[float], None] | None = None,
     ) -> None:
         timings = (coalesce_for, min_interval, retry_after)
         if any(not math.isfinite(value) or value < 0 for value in timings) or retry_after == 0:
@@ -96,6 +102,9 @@ class PlannerWakeups:
         self._observer: asyncio.Task | None = None
         self._stream: ObservationStream | None = None
         self._trace: deque[dict] = deque(maxlen=256)
+        self._admission = admission
+        self._agent = agent
+        self._on_admitted = on_admitted
 
     @property
     def trace(self) -> list[dict]:
@@ -178,31 +187,44 @@ class PlannerWakeups:
             delay = max(self._flush_at, self._eligible_at) - loop.time()
             if delay > 0:
                 await asyncio.sleep(delay)
-            self._next_id += 1
-            wakeup = PlannerWakeup(self._next_id, self._count, tuple(self._causes.values()))
-            self._count = 0
-            self._causes.clear()
-            self._ready.clear()
-            self._eligible_at = loop.time() + self._min_interval
+            wakeup = None
+            admission = (
+                self._admission.lease(self._agent, planner=True)
+                if self._admission else nullcontext()
+            )
             try:
-                assembled = self._messages(wakeup)
-                prompt = await assembled if inspect.isawaitable(assembled) else assembled
-                reply = await self._complete(wakeup, prompt)
+                async with admission as slot:
+                    # Leave the accumulator open until the agent gets its slot.
+                    self._next_id += 1
+                    wakeup = PlannerWakeup(self._next_id, self._count, tuple(self._causes.values()))
+                    self._count = 0
+                    self._causes.clear()
+                    self._ready.clear()
+                    self._eligible_at = loop.time() + self._min_interval
+                    if self._on_admitted is not None:
+                        self._on_admitted(slot.queue_seconds if slot else 0)
+                    assembled = self._messages(wakeup)
+                    prompt = await assembled if inspect.isawaitable(assembled) else assembled
+                    if slot:
+                        reply = await slot.run(partial(self._complete, wakeup, prompt))
+                    else:
+                        reply = await self._complete(wakeup, prompt)
             except (InferenceUnavailable, TimeoutError) as exc:
                 self._trace.append(
-                    {"kind": "planner_unavailable", "wakeup": wakeup.id, "reason": str(exc)}
+                    {"kind": "planner_unavailable", "wakeup": self._next_id, "reason": str(exc)}
                 )
-                newer = tuple(self._causes.values())
-                self._causes.clear()
-                for cause in (*wakeup.causes, *newer):
-                    self._remember(cause)
-                self._count += wakeup.count
+                if wakeup is not None:
+                    newer = tuple(self._causes.values())
+                    self._causes.clear()
+                    for cause in (*wakeup.causes, *newer):
+                        self._remember(cause)
+                    self._count += wakeup.count
                 self._eligible_at = max(self._eligible_at, loop.time() + self._retry_after)
                 self._ready.set()
                 continue
             except Exception as exc:
                 self._trace.append(
-                    {"kind": "planner_failed", "wakeup": wakeup.id, "reason": str(exc)}
+                    {"kind": "planner_failed", "wakeup": self._next_id, "reason": str(exc)}
                 )
                 continue
 
