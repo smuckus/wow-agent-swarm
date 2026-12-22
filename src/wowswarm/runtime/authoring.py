@@ -137,17 +137,19 @@ async def author_skill(backend: ModelBackend, *, goal: str, evidence: dict, skil
 async def author_workspace(
     backend: ModelBackend, *, goal: str, evidence: dict, skills: list[dict],
     reserved_names: frozenset[str] = frozenset(),
+    existing_entries: frozenset[str] = frozenset(),
     rejected_drafts: list[dict] | None = None,
 ) -> dict:
     """Ask for a group of related file edits and an entry skill for their trial."""
     return await _propose(
         backend, goal, evidence, skills, workspace=True, reserved_names=reserved_names,
-        rejected_drafts=rejected_drafts,
+        existing_entries=existing_entries, rejected_drafts=rejected_drafts,
     )
 
 
 async def _propose(
-    backend, goal, evidence, skills, *, workspace, reserved_names=frozenset(), rejected_drafts=None,
+    backend, goal, evidence, skills, *, workspace, reserved_names=frozenset(),
+    existing_entries=frozenset(), rejected_drafts=None,
 ):
     instructions = (
         "Author reusable World of Warcraft skills. Use the goal and recorded observations "
@@ -156,8 +158,10 @@ async def _propose(
     if workspace:
         instructions += (
             "\nReturn one object with entry_skill and edits. Include only changed skill "
-            "definitions in edits, up to four. The entry skill can already exist. Use child "
-            "names without per-call revisions. The trial resolves names in one Git commit. "
+            "definitions in edits, up to four. Set entry_skill to the name of one of those "
+            "edits or a name in existing_authored_entries. Built-in skills are available as "
+            "child calls. Use child names without per-call revisions. The trial resolves names "
+            "in one Git commit. "
             "Choose an entry through which the recorded episode exercises every edit. "
             "A new wrapper must use a different name from the skill it calls. "
             "Avoid direct and indirect recursive calls."
@@ -167,6 +171,7 @@ async def _propose(
         {"role": "user", "content": json.dumps({
             "goal": goal, "evidence": evidence, "available_children": skills,
             **({"reserved_built_in_names": sorted(reserved_names)} if reserved_names else {}),
+            **({"existing_authored_entries": sorted(existing_entries)[:64]} if workspace else {}),
         }, ensure_ascii=False)},
     ]
     for attempt in range(3):
@@ -186,12 +191,21 @@ async def _propose(
                     validate_definition(edit, path=f"edits[{index}].")
                     for index, edit in enumerate(proposal["edits"])
                 ]
-                if len({edit["name"] for edit in edits}) != len(edits):
+                edited_names = {edit["name"] for edit in edits}
+                if len(edited_names) != len(edits):
                     raise ValueError("each edited skill must have a unique name")
-                shadowed = {edit["name"] for edit in edits} & reserved_names
+                shadowed = edited_names & reserved_names
                 if shadowed:
                     names = ", ".join(sorted(shadowed))
                     raise ValueError(f"Use new names for wrappers around built-in skills: {names}")
+                entry = proposal["entry_skill"]
+                if entry not in edited_names | existing_entries:
+                    choices = ", ".join(sorted(edited_names))
+                    raise ValueError(
+                        f"entry_skill {entry!r} is not in the authored workspace. "
+                        f"Choose one of these edited skills: {choices}, or supply an authored "
+                        "definition for the entry skill."
+                    )
             else:
                 edits = [validate_definition(proposal)]
             if any("guidance" not in edit for edit in edits):

@@ -51,8 +51,13 @@ class SkillWorkspace:
         except (subprocess.SubprocessError, OSError) as exc:
             raise ValueError("could not create the local Git skill commit") from exc
 
-    def _prepare(self, edits: list[dict], entry_name: str, episode: str) -> SkillWorkspaceTrial:
-        parent = self.library.accepted_workspace()
+    def entry_names(self) -> frozenset[str]:
+        try:
+            return frozenset(self._existing_programs(self.library.accepted_workspace()))
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise ValueError("could not read the local Git skill commit") from exc
+
+    def _existing_programs(self, parent: str | None) -> dict:
         if parent:
             files = self._git("ls-tree", "--name-only", parent).splitlines()
             programs = {
@@ -68,6 +73,11 @@ class SkillWorkspace:
                 definition = self.library.authored_definition(card.ref)
                 if definition is not None:
                     programs[card.ref.name] = definition
+        return programs
+
+    def _prepare(self, edits: list[dict], entry_name: str, episode: str) -> SkillWorkspaceTrial:
+        parent = self.library.accepted_workspace()
+        programs = self._existing_programs(parent)
         edits = [validate_definition(edit) for edit in edits]
         reserved = {edit["name"] for edit in edits} & self.library.built_in_names()
         if reserved:

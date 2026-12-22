@@ -340,6 +340,7 @@ class LearningLoop:
         proposal = await author_workspace(
             self.author, goal=episode["goal"], evidence=evidence, skills=cards,
             reserved_names=await asyncio.to_thread(self.library.built_in_names),
+            existing_entries=await asyncio.to_thread(self.workspace.entry_names),
             rejected_drafts=rejected_drafts,
         )
         if child_name and (

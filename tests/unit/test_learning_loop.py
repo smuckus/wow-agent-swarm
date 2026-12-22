@@ -83,12 +83,19 @@ def test_episode_reflects_validates_publishes_and_checks_observed_trial_progress
                 parent = {**edit, "body": [{"call": {
                     "skill": "craft_child", "inputs": {"recipe": {"get": ["inputs", "recipe"]}},
                 }}]}
+                entry = "craft_once"
+                assert json.loads(messages[1]["content"])["existing_authored_entries"] == []
                 if len(messages) == 2:
                     child["input_schema"] = {"recipe": {"type": "string", "required": "true"}}
-                else:
+                elif len(messages) == 4:
                     assert messages[-1]["content"].endswith(field_error)
+                    entry = "craft"
+                else:
+                    assert "entry_skill 'craft' is not in the authored workspace" in (
+                        messages[-1]["content"]
+                    )
                 return ModelReply(json.dumps({
-                    "entry_skill": "craft_once", "edits": [parent, child],
+                    "entry_skill": entry, "edits": [parent, child],
                 }))
 
         loop = LearningLoop(recorder.directory, library, Reflector(), Author())
@@ -102,7 +109,9 @@ def test_episode_reflects_validates_publishes_and_checks_observed_trial_progress
         [record_path] = loop.outputs.glob("*.json")
         record = json.loads(record_path.read_text())
         assert record["status"] == "published"
-        [draft] = record["rejected_drafts"]
+        draft, bad_entry = record["rejected_drafts"]
+        assert bad_entry["attempt"] == 2
+        assert json.loads(bad_entry["content"])["entry_skill"] == "craft"
         assert draft["attempt"] == 1
         assert draft["error"] == field_error
         assert not draft["truncated"]
