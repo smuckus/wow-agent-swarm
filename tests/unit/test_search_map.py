@@ -1,3 +1,9 @@
+import asyncio
+import json
+from unittest.mock import AsyncMock, Mock
+
+from wowswarm.inference.backend import ModelReply
+from wowswarm.runtime.search_learning import SearchLearner
 from wowswarm.runtime.search_map import SearchMap, road_clue
 
 
@@ -5,6 +11,23 @@ def test_road_clue_keeps_original_bearing_and_landmark():
     text = "You can find her to the west down the road. She's beside the frozen lake."
     assert road_clue({"details": text}) == ("west", text)
     assert road_clue({"details": "She's somewhere by the lake."}) is None
+
+
+def test_search_learner_gets_coverage_and_the_previous_attempt():
+    model = Mock(complete=AsyncMock(return_value=ModelReply('{"north": 25, "west": 75}')))
+    record = Mock()
+    coverage = {
+        "origin": "The guide",
+        "clue": "West down the road",
+        "local_map": {"rows": ["G+?"]},
+        "previous_guesses": [{"north": 0, "west": 25, "status": "done"}],
+    }
+    assert asyncio.run(SearchLearner(model, record).propose("Recipient", coverage)) == {
+        "north": 25, "west": 75,
+    }
+    messages = model.complete.await_args.args[0]
+    assert json.loads(messages[-1]["content"]) == {"target": "Recipient", **coverage}
+    assert record.call_args.args == ("search_learner_call",)
 
 
 def test_map_keeps_giver_origin_and_marks_only_sampled_travel():
@@ -27,15 +50,21 @@ def test_map_keeps_giver_origin_and_marks_only_sampled_travel():
         "event_sequence": 2,
         "journal_id": "session",
         "quest_log": {42: {}},
-        "quests": {42: {"title": "Delivery", "details": "Find the recipient west down the road."}},
+        "quests": {42: {
+            "title": "Delivery", "details": "Find the recipient west down the road.",
+            "objective_text": "Deliver the parcel to the Recipient.",
+        }},
         "travel": {"places": [
             {"kind": "poi", "map_id": 0, "name": "Camp", "position": {"x": 110, "y": 305}},
         ]},
     }
     search = SearchMap(player)
     first = search.observations(state)
+    assert search.matching_quest(state, "Recipient") == 42
+    assert search.matching_quest(state, "camp") is None
     assert first["origin"] == "Giver" and first["player_north_west"] == [0, 0]
     assert first["next_waypoints"][0]["west"] > 0
+    assert first["next_waypoint_source"] == "road"
     assert any("?" in row for row in first["local_map"]["rows"])
     assert first["world_map"]["landmarks"] == [
         {"name": "Camp", "source": "map pin", "north_west": [10, 105]},

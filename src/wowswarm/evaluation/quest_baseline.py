@@ -63,6 +63,7 @@ from wowswarm.runtime.navigation_recovery import (
     recover_geometry,
     repeats_blocked_route,
 )
+from wowswarm.runtime.search_learning import WAYPOINT_SCHEMA, SearchLearner
 from wowswarm.runtime.search_map import MAP_SEARCH_INSTRUCTIONS, MAP_SEARCH_SPEC, SearchMap
 
 from .profession_skills import PROFESSION_ACTIONS, PROFESSION_SKILLS, ProfessionSkills
@@ -1177,7 +1178,7 @@ class QuestBaseline:
         progress_check: Callable[[dict, dict], dict | None] | None = None,
         learning_backends: tuple[ModelBackend, ModelBackend] | None = None,
         memory_journal: Path | None = None,
-        map_guided_search: bool = False,
+        map_search_backend: ModelBackend | None = None,
     ) -> None:
         if required_rewards is not None and required_rewards < 1:
             raise ValueError("required_rewards must be positive")
@@ -1222,7 +1223,10 @@ class QuestBaseline:
         self.state_inspection: StateInspection | None = None
         self.stalled_skills: frozenset[str] = frozenset()
         self.search_map = (
-            SearchMap(player, self.state_dir / "search-map.json") if map_guided_search else None
+            SearchMap(
+                player, self.state_dir / "search-map.json",
+                SearchLearner(map_search_backend, self._audit),
+            ) if map_search_backend is not None else None
         )
         self.skill_specs = SKILL_SPECS
         if profession_skills:
@@ -1581,7 +1585,7 @@ class QuestBaseline:
 
     def _supplement(self, snapshot):
         search_map = getattr(self, "search_map", None)
-        search = search_map.observations(snapshot) if search_map is not None else {}
+        search = search_map.available(snapshot) if search_map is not None else []
         seen, gameobjects, names = [], [], set()
         quest_markers = [
             {key: unit[key] for key in ("name", "distance", "quest_status", "quest_marker")}
@@ -1772,7 +1776,7 @@ class QuestBaseline:
         road_directions = _quest_road_directions(snapshot)
         reward_npcs = _visible_reward_npcs(snapshot)
         return {
-            **({"search_map": search} if search else {}),
+            **({"search_available": search} if search else {}),
             **reflection,
             **({"reward_confirmations": reward_confirmations} if reward_confirmations else {}),
             **({"recent_deaths": recent_deaths} if recent_deaths else {}),
@@ -2216,6 +2220,21 @@ class QuestBaseline:
                     self._audit("invalid_action", reason=str(exc), response=reply.content)
                     continue
                 action = ref.name
+                if action == "goto" and self.search_map is not None and reaction is None:
+                    target = args["target"]
+                    known = observed_inputs["goto"][1]
+                    if (
+                        not any(
+                            isinstance(name, str) and target.strip().casefold() == name.casefold()
+                            for name in known
+                        )
+                        and (quest := self.search_map.matching_quest(snapshot, target)) is not None
+                    ):
+                        action = "map_search"
+                        ref = SkillRef(action, BUILTIN_SKILL_REVISION)
+                        card = self.library.card(ref)
+                        args = {"quest": quest, "target": target}
+                        self._audit("search_delegated", quest=quest, target=target)
                 if action == "turn_in" and args["quest"] not in turn_in_quests:
                     feedback = "Turn in a quest from the current quest log."
                     self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
@@ -2586,6 +2605,10 @@ async def run_evaluation(
                             learning_inference, response_schema=WORKSPACE_SCHEMA,
                         ),
                     )
+                    if learning_inference is not None else None
+                ),
+                map_search_backend=(
+                    OpenAICompatibleBackend(learning_inference, response_schema=WAYPOINT_SCHEMA)
                     if learning_inference is not None else None
                 ),
             )

@@ -16,6 +16,7 @@ from wowswarm.evaluation.quest_experience import QuestExperienceBaseline
 from wowswarm.inference import InferenceSettings, OpenAICompatibleBackend, QwenChatTokens
 from wowswarm.player import PlayerAPI
 from wowswarm.runtime import AgentTelemetry
+from wowswarm.runtime.search_learning import WAYPOINT_SCHEMA
 
 pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 
@@ -66,7 +67,11 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
                 ),
                 tokenizer, state, f"Earn the quest reward for {TITLE}.",
                 completion_check=complete,
-                telemetry=telemetry, map_guided_search=role == "map_guided",
+                telemetry=telemetry,
+                map_search_backend=(
+                    OpenAICompatibleBackend(inference, response_schema=WAYPOINT_SCHEMA)
+                    if role == "map_guided" else None
+                ),
             )
             started = time.time()
             status = "done"
@@ -101,8 +106,10 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
             json.loads(row["messages"][-1]["content"])
             for row in audit if row["kind"] == "planner_input"
         ]
-        maps = [p["task_observations"]["search_map"] for p in prompts
-                if "search_map" in p.get("task_observations", {})]
+        maps = [p["task_observations"]["search_available"] for p in prompts
+                if "search_available" in p.get("task_observations", {})]
+        assert not any("search_map" in p.get("task_observations", {}) for p in prompts)
+        learner_calls = sum(row["kind"] == "search_learner_call" for row in audit)
         output = {
             "role": role, "character": client.character.name, "status": status,
             "elapsed_seconds": round(elapsed, 2),
@@ -114,10 +121,9 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
             ),
             "waypoint_steps": [row for row in audit
                                if row["kind"] == "step" and row["action"] == "map_search"],
-            "maps_in_prompt": len(maps),
+            "search_available_in_planner": len(maps),
+            "learner_calls": learner_calls,
         }
-        if maps:
-            write_report(maps[0], state / "first-search-map.json")
         write_report(output, state / "result.json")
         print(json.dumps(output), flush=True)
         return output
@@ -132,8 +138,8 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
             "limit_seconds": LIMIT, "quest": TITLE, "arms": arms,
         }, report)
         assert arms[0]["planner_calls"] and arms[1]["planner_calls"]
-        assert not arms[0]["maps_in_prompt"]
-        assert arms[1]["maps_in_prompt"] and arms[1]["waypoint_steps"]
+        assert not arms[0]["learner_calls"]
+        assert arms[1]["learner_calls"] and arms[1]["waypoint_steps"]
         assert arms[1]["first_sighting_seconds"] is not None
         assert arms[1]["server"]["rewarded"] == 1
 
