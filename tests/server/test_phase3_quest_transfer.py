@@ -233,18 +233,6 @@ def run_transfer(
             assert target and player.snapshot()["dialog"] is None
             return client, {"name": recipient, "distance": target["distance"], **status}
 
-        client = await at_start()
-        await accept_from_giver(client)
-        player = PlayerAPI(client)
-        walk = await player.move_to(*destination)
-        assert walk["result"] == "arrived", walk
-        npc = await approach_visible_npc(player, recipient)
-        assert (await player.complete_quest(npc, quest[0]))["kind"] == "offer_reward"
-        assert (await player.choose_reward(npc, quest[0]))["result"] == "rewarded"
-        report["scripted_preflight"] = await saved_result(
-            eventually, saveall, client.guid, quest[0], rewarded=True
-        )
-        await client.close()
         write_report(report, report_path)
         if find_recipient:
             training_quest = source["held_out_quest"]
@@ -266,8 +254,18 @@ def run_transfer(
                 if item["id"] == training_quest[0] and item.get("accepted")
             )
             save_to = report_dir / "recipient-lesson.json"
+            search_schema = {
+                **REFLECTION_SCHEMA,
+                "properties": {
+                    **REFLECTION_SCHEMA["properties"],
+                    "evidence_steps": {
+                        "type": "array", "minItems": 2, "maxItems": 2,
+                        "items": {"type": "integer", "enum": [search, confirmed]},
+                    },
+                },
+            }
             memory = await reflect_on_quest(
-                OpenAICompatibleBackend(inference, response_schema=REFLECTION_SCHEMA),
+                OpenAICompatibleBackend(inference, response_schema=search_schema),
                 evidence, save_to, quest_id=training_quest[0], recipient_context={
                     key: quest_text[key] for key in ("objective", "details")
                 },
@@ -304,6 +302,20 @@ def run_transfer(
                 for index, row in zip(memory.evidence_steps, cited_evidence, strict=True)
             ],
         }
+        write_report(report, report_path)
+
+        client = await at_start()
+        await accept_from_giver(client)
+        player = PlayerAPI(client)
+        walk = await player.move_to(*destination)
+        assert walk["result"] == "arrived", walk
+        npc = await approach_visible_npc(player, recipient)
+        assert (await player.complete_quest(npc, quest[0]))["kind"] == "offer_reward"
+        assert (await player.choose_reward(npc, quest[0]))["result"] == "rewarded"
+        report["scripted_preflight"] = await saved_result(
+            eventually, saveall, client.guid, quest[0], rewarded=True
+        )
+        await client.close()
         write_report(report, report_path)
 
         # Alternate first arm within quests and reverse the pattern on odd IDs.

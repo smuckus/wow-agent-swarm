@@ -127,7 +127,8 @@ async def reflect_on_quest(
             "It found the NPC who later gave the confirmed reward. Use the recorded quest text, "
             "failed attempts and successful search to explain how to identify a recipient and "
             "find them when they are out of sight. Explain how to use the next quest's own travel "
-            "clues instead of copying the training direction. Cite both the search and reward."
+            f"clues. Put exactly [{search_step}, {confirmed}] in evidence_steps to cite both "
+            "the successful search and the later server reward."
         )
         episode.update(recipient_search_step=search_step, observed_quest=recipient_context)
     messages = [
