@@ -13,6 +13,7 @@ _TIMELINE_EVENTS = {
     "reaction_armed": "act",
     "reaction_outcome": "act",
     "corpse_recovery": "act",
+    "geometry_recovery": "act",
     "restart_recovered": "observe",
     "state_inspection": "observe",
     "invalid_action": "plan",

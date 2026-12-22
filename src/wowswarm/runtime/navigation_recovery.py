@@ -1,0 +1,85 @@
+"""Local recovery from repeated failed ground routes in the same small area."""
+
+import asyncio
+import math
+
+from wowswarm.navigation import NavigationError
+from wowswarm.runtime.replay_protocol import SkillResult
+
+_ROUTE_ERRORS = ("no route", "no navigation mesh", "off mesh", "off-mesh")
+_ESCAPE_YARDS = 12.0
+
+
+def blocked_routes(position: dict, recent: list[dict]) -> list[dict]:
+    """Require repeated route evidence near the current point, not just inactivity."""
+    local = []
+    for step in reversed(recent[-18:]):
+        point = step.get("position")
+        if point is None or math.dist(point, (position["x"], position["y"])) > 12:
+            break
+        local.append(step)
+    hard = [step for step in local if any(
+        error in step.get("result", "").lower() for error in _ROUTE_ERRORS
+    )]
+    if not hard:
+        return []
+    stalled = [
+        step for step in local
+        if step in hard or (
+            step["action"] in {"search", "scout"}
+            and ("Reached 0 of " in step.get("result", "") or step.get("result") == "partial")
+        )
+    ]
+    return stalled if len(stalled) >= 3 else []
+
+
+def _point(snapshot):
+    char = snapshot["character"]
+    return char["map_id"], tuple(char["position"][axis] for axis in ("x", "y", "z"))
+
+
+async def recover_geometry(ctx) -> SkillResult:
+    snapshot = ctx.snapshot()
+    char = snapshot["character"]
+    if (
+        snapshot.get("transport") or not char.get("position") or char.get("in_combat")
+        or snapshot.get("active_cast") or snapshot.get("channel")
+    ):
+        return SkillResult("needs_replan", "Movement recovery is temporarily unavailable.")
+    map_id, start = _point(snapshot)
+    try:
+        escape = await ctx.action("find_walkable_escape")
+    except NavigationError as exc:
+        return SkillResult("needs_replan", str(exc))
+    if escape is not None:
+        move = await ctx.action("move_to", *escape, max_yards=45)
+        if move["result"] == "interrupted":
+            return SkillResult("needs_replan", "Escape movement was interrupted.")
+        snapshot = ctx.snapshot()
+        char = snapshot["character"]
+        _, end = _point(snapshot)
+        yards = math.dist(start[:2], end[:2])
+        if yards >= _ESCAPE_YARDS:
+            return SkillResult("done", f"Escaped the blocked area on foot ({yards:.1f} yards).")
+        if char.get("in_combat"):
+            return SkillResult("needs_replan", "Escape route stopped short during combat.")
+
+    stone = next((item for item in snapshot["inventory"] if item.get("entry") == 6948), None)
+    if not char["alive"] or stone is None:
+        return SkillResult("needs_replan", "No walkable exit or usable Hearthstone.")
+    cooldowns = await ctx.action("item_cooldowns", stone["guid"])
+    if any(cd.get("remaining_ms", 0) > 0 for cd in cooldowns.values()):
+        return SkillResult("needs_replan", "No walkable exit and Hearthstone is on cooldown.")
+    use = await ctx.action("use_item", stone["guid"])
+    if use["result"] not in {"started", "launched"}:
+        reason = use.get("reason", use["result"])
+        return SkillResult("needs_replan", f"Hearthstone failed: {reason}")
+    for _ in range(48):
+        await asyncio.sleep(0.25)
+        updated = ctx.snapshot()
+        if not updated["character"]["alive"]:
+            break
+        end_map, end = _point(updated)
+        if end_map != map_id or math.dist(start[:2], end[:2]) >= _ESCAPE_YARDS:
+            return SkillResult("done", "Escaped the blocked area with the Hearthstone.")
+    return SkillResult("needs_replan", "Hearthstone did not move the character.")

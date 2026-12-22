@@ -1,0 +1,42 @@
+import asyncio
+
+from wowswarm.runtime.navigation_recovery import blocked_routes, recover_geometry
+
+
+def test_blocked_routes_requires_route_failure_and_constrained_movement():
+    stuck = {"action": "goto", "position": [10, 10], "result": "no route"}
+    partial = {"action": "scout", "position": [15, 12], "result": "partial"}
+    miss = {"action": "search", "position": [10, 10], "result": "Reached 0 of 0 waypoints."}
+    assert blocked_routes({"x": 10, "y": 10}, [stuck, miss, partial])
+    assert not blocked_routes({"x": 10, "y": 10}, [miss, partial, miss])
+    assert not blocked_routes({"x": 30, "y": 10}, [stuck] * 5)
+
+
+def test_geometry_recovery_verifies_position_after_walkable_detour():
+    class Context:
+        x = 0
+
+        def snapshot(self):
+            return {"character": {
+                "map_id": 0, "alive": True, "in_combat": False,
+                "position": {"x": self.x, "y": 0, "z": 0},
+            }, "inventory": []}
+
+        async def action(self, name, *args, **kwargs):
+            if name == "find_walkable_escape":
+                return (18, 0, 0)
+            assert name == "move_to" and args == (18, 0, 0) and kwargs == {"max_yards": 45}
+            return {"result": "arrived"}
+
+    context = Context()
+    assert asyncio.run(recover_geometry(context)).status == "needs_replan"
+    action = context.action
+
+    async def move(name, *args, **kwargs):
+        result = await action(name, *args, **kwargs)
+        if name == "move_to":
+            context.x = 18
+        return result
+
+    context.action = move
+    assert asyncio.run(recover_geometry(context)).status == "done"

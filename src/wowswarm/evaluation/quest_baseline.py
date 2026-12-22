@@ -58,6 +58,7 @@ from wowswarm.runtime.context import (
 from wowswarm.runtime.episodes import LearningEpisodes
 from wowswarm.runtime.learning import REFLECTION_SCHEMA, LearningLoop
 from wowswarm.runtime.memory import MEMORY_SECTIONS, AgentMemory
+from wowswarm.runtime.navigation_recovery import blocked_routes, recover_geometry
 
 from .profession_skills import PROFESSION_ACTIONS, PROFESSION_SKILLS, ProfessionSkills
 from .quest_skills import (
@@ -1338,6 +1339,17 @@ class QuestBaseline:
         if self.scenario_skills:
             action_names = tuple(dict.fromkeys((*action_names, *SCENARIO_ACTIONS)))
         actions = {name: getattr(player, name) for name in action_names}
+
+        async def item_cooldowns(item):
+            return player.item_cooldowns(item)
+
+        recovery = self.scenario_skills or ScenarioSkills(self.sightings, player, (), None)
+        self.corpse_recovery = Skill("recover_corpse", recovery.recover_corpse, timeout=180)
+        self.geometry_recovery = Skill("recover_geometry", recover_geometry, timeout=35)
+        actions.update(
+            release_spirit=player.release_spirit, reclaim_corpse=player.reclaim_corpse,
+            find_walkable_escape=player.find_walkable_escape, item_cooldowns=item_cooldowns,
+        )
         if interrupt_after_accept:
             actions["accept_quest"] = self._interrupting_accept
         self.scheduler = ReactionScheduler(player, actions, library=library)
@@ -1422,7 +1434,7 @@ class QuestBaseline:
                         **({"reaction": record["reaction"]} if "reaction" in record else {}),
                     }
                 )
-        return recent[-7:]
+        return recent[-18:]
 
     def _bind(self, action, function):
         def factory(inputs):
@@ -1950,7 +1962,8 @@ class QuestBaseline:
         repeated: list[dict] = []
         feedback = "Choose the first useful action."
         constrained_targets = frozenset()
-        next_recovery_at = 0.0
+        next_recovery_at = next_geometry_at = 0.0
+        blocked = []
         if self.recent:
             feedback = f"Continue after: {self.recent[-1]['action']} — {self.recent[-1]['result']}"
         if self._finish_if_satisfied():
@@ -1963,19 +1976,42 @@ class QuestBaseline:
                 self.tracker.observe(snapshot)
                 if self.tracker.data["deaths"] > self.death_budget:
                     raise RuntimeError("character death budget exceeded")
-                if (
-                    "recover_corpse" in self.skill_specs
-                    and not snapshot["character"]["alive"]
-                    and time.monotonic() >= next_recovery_at
-                ):
-                    recovery = await self.scheduler.run(
-                        SkillRef("recover_corpse", BUILTIN_SKILL_REVISION)
-                    )
+                character = snapshot["character"]
+                if not character["alive"]:
+                    if time.monotonic() < next_recovery_at:
+                        await asyncio.sleep(min(5, next_recovery_at - time.monotonic()))
+                        continue
+                    recovery = await self.scheduler.run(self.corpse_recovery)
                     feedback = recovery.reason or recovery.status
                     self._audit("corpse_recovery", status=recovery.status, result=feedback)
                     next_recovery_at = time.monotonic() + 30 if recovery.status != "done" else 0.0
                     snapshot = self.player.snapshot(radius=RADIUS)
                     self.tracker.observe(snapshot)
+                    character = snapshot["character"]
+                    if not character["alive"]:
+                        continue
+                position = character.get("position")
+                blocked = blocked_routes(position, self.recent) if position else []
+                if (
+                    blocked and not character.get("in_combat") and not snapshot.get("transport")
+                    and not snapshot.get("active_cast") and not snapshot.get("channel")
+                    and time.monotonic() >= next_geometry_at
+                ):
+                    recovery = await self.scheduler.run(self.geometry_recovery)
+                    feedback = recovery.reason or recovery.status
+                    snapshot = self.player.snapshot(radius=RADIUS)
+                    self.tracker.observe(snapshot)
+                    self._audit(
+                        "geometry_recovery", status=recovery.status, result=feedback,
+                        before=position, after=snapshot["character"]["position"],
+                    )
+                    next_geometry_at = time.monotonic() + 90
+                    if recovery.status == "done":
+                        blocked = []
+                        self.stalled_skills = frozenset()
+                        repeated.clear()
+                    if not snapshot["character"]["alive"]:
+                        continue
                 observed_inputs = _observed_skill_inputs(snapshot, self.sightings)
                 turn_in_quests = sorted(snapshot["quest_log"])
                 quest_names = quest_labels(snapshot)
@@ -2220,6 +2256,12 @@ class QuestBaseline:
                     feedback = unavailable_actions[action]
                     self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                     self._audit("invalid_action", reason=feedback, response=reply.content)
+                    continue
+                if blocked and any(row["action"] == action and row["args"] == args
+                                   for row in blocked):
+                    feedback = "This route is blocked from here. Choose another route."
+                    self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
+                    self._audit("blocked_route", action=action, args=args, result=feedback)
                     continue
                 if action in self.stalled_skills:
                     feedback = (

@@ -1,5 +1,7 @@
 """Player-facing observations and controls for a single logged-in character."""
 
+import asyncio
+import math
 from collections import Counter
 from collections.abc import Callable, Iterable
 from copy import deepcopy
@@ -337,6 +339,46 @@ class PlayerAPI:
             return None
         point = await navigator.anearest(map_id, (x, y, z), search=search)
         return point if self._client.map_id == map_id else None
+
+    async def find_walkable_escape(self) -> tuple[float, float, float] | None:
+        """Find a bounded, complete mesh route out of the current local area."""
+        client = self._client
+        navigator, map_id, position = client.navigator, client.map_id, client.position
+        if navigator is None or map_id is None or position is None:
+            return None
+        start = (position.x, position.y, position.z)
+        failures = self.events(("move_failed",))
+        destination = failures[-1].get("to") if failures else None
+        if destination:
+            bearing = math.atan2(start[1] - destination["y"], start[0] - destination["x"])
+        else:
+            bearing = position.orientation + math.pi
+
+        async def candidate(angle, radius):
+            wanted = (start[0] + radius * math.cos(angle),
+                      start[1] + radius * math.sin(angle), start[2])
+            ground = await navigator.anearest(map_id, wanted, search=(3, 3, 7))
+            if ground is None or math.dist(start[:2], ground[:2]) < 12:
+                return None
+            route = await navigator.apath(map_id, start, ground)
+            if route.status == "complete" and route.found and route.length <= 45:
+                return ground
+            return None
+
+        for radius in (18, 30):
+            for offset in (0, 4):
+                points = await asyncio.gather(*(
+                    candidate(bearing + turn * math.pi / 4, radius)
+                    for turn in range(offset, offset + 4)
+                ))
+                if client.map_id != map_id or client.position is None:
+                    return None
+                current = (client.position.x, client.position.y, client.position.z)
+                if math.dist(start, current) > 1:
+                    return None
+                if point := next((point for point in points if point is not None), None):
+                    return point
+        return None
 
     def nearby_roads(self, radius: float = DEFAULT_ROAD_VIEW_RADIUS) -> dict:
         return self._client.nearby_roads(radius)
