@@ -111,6 +111,35 @@ class SkillContext:
         finally:
             self._delegating = False
 
+    async def watch_call(
+        self,
+        ref: SkillRef,
+        condition: Precondition | None,
+        kinds: Iterable[str] | None,
+        inputs: dict[str, Any],
+    ) -> tuple[SkillResult, bool, ObservationEvent | None]:
+        """Watch observations while a child owns actions, then return control to the parent."""
+        self._check_owner()
+        self._delegating = True
+        triggered = False
+        cause = None
+
+        def watch(snapshot, event):
+            nonlocal triggered, cause
+            if condition is not None and condition(snapshot, event):
+                triggered, cause = True, event
+            return triggered
+
+        try:
+            result = await self._scheduler._call_child(
+                self._invocation, ref, inputs,
+                watch=watch if condition is not None else None,
+                watch_kinds=None if kinds is None else frozenset(kinds), validate=True,
+            )
+            return result, triggered, cause
+        finally:
+            self._delegating = False
+
     def _record(self, kind: str, **data: Any) -> int:
         return self._scheduler._record_skill(kind, self._invocation, **data)
 
@@ -383,11 +412,16 @@ class ReactionScheduler:
         return self._library.resolve(ref, inputs)
 
     async def _call_child(
-        self, parent: _Invocation, ref: SkillRef, inputs: dict[str, Any]
+        self, parent: _Invocation, ref: SkillRef, inputs: dict[str, Any], *,
+        watch: Precondition | None = None,
+        watch_kinds: frozenset[str] | None = None,
+        validate: bool = False,
     ) -> SkillResult:
         try:
             if parent.depth >= self._max_nesting:
                 raise ValueError("maximum skill nesting reached")
+            if validate and self._library is not None:
+                self._library.validate_inputs(ref, inputs)
             skill, arguments = self._resolve(ref, inputs)
         except (KeyError, ValueError) as exc:
             self._record_skill(
@@ -402,15 +436,26 @@ class ReactionScheduler:
         invocation = self._new_invocation(
             skill, parent.priority, parent.cause, inputs=arguments, parent=parent
         )
-        cursor = self._player.snapshot()["event_sequence"]
+        snapshot = (
+            self._player.snapshot(radius=None) if watch is not None else self._player.snapshot()
+        )
+        if watch is not None and watch(snapshot, None):
+            self._record_skill(
+                "child_watch_matched", parent, child=ref.name,
+                state_version=snapshot["state_version"], trigger_sequence=None,
+            )
+            return SkillResult("needs_replan", "child_watch_matched")
+        cursor = snapshot["event_sequence"]
         child = self._start(invocation)
         if child is None:
             return SkillResult("needs_replan", "precondition")
         try:
-            if skill.precondition is None:
+            if skill.precondition is None and watch is None:
                 await asyncio.wait((child.task,))
             else:
-                interrupted = await self._watch_child(child, cursor, skill.precondition)
+                interrupted = await self._watch_child(
+                    child, cursor, watch=watch, watch_kinds=watch_kinds,
+                )
                 if interrupted is not None:
                     return interrupted
             if child.task.cancelled():
@@ -424,13 +469,28 @@ class ReactionScheduler:
                 await self._interrupt(child, "parent_stopped")
 
     async def _watch_child(
-        self, child: _Running, cursor: int, precondition: Precondition
+        self,
+        child: _Running,
+        cursor: int,
+        *,
+        watch: Precondition | None,
+        watch_kinds: frozenset[str] | None,
     ) -> SkillResult | None:
         invocation = child.invocation
+        precondition = invocation.skill.precondition
+        child_kinds = invocation.skill.recheck_on
+        kinds = child_kinds
+        if watch is not None:
+            kinds = watch_kinds
+            if precondition is not None:
+                kinds = (
+                    None if child_kinds is None or watch_kinds is None
+                    else watch_kinds.union(child_kinds)
+                )
         pending = None
         try:
             async with self._player.observe_events(
-                invocation.skill.recheck_on, after=cursor, max_pending=self._max_pending
+                kinds, after=cursor, max_pending=self._max_pending,
             ) as events:
                 while not child.task.done():
                     pending = asyncio.create_task(anext(events))
@@ -438,15 +498,31 @@ class ReactionScheduler:
                     if child.task.done():
                         return None
                     event = pending.result()
-                    snapshot = self._player.snapshot()
-                    if not precondition(snapshot, invocation.cause):
-                        await self._interrupt(
-                            child,
-                            "precondition_invalidated",
-                            trigger_sequence=event.sequence,
-                            state_version=snapshot["state_version"],
-                        )
-                        return SkillResult("needs_replan", "precondition_invalidated")
+                    if watch is not None and (watch_kinds is None or event.kind in watch_kinds):
+                        full = self._player.snapshot(radius=None)
+                        if watch(full, event):
+                            self._record_skill(
+                                "child_watch_matched", invocation,
+                                trigger_sequence=event.sequence,
+                                state_version=full["state_version"],
+                            )
+                            await self._interrupt(
+                                child, "child_watch_matched",
+                                trigger_sequence=event.sequence,
+                                state_version=full["state_version"],
+                            )
+                            return SkillResult("needs_replan", "child_watch_matched")
+                    if precondition is not None and (
+                        child_kinds is None or event.kind in child_kinds
+                    ):
+                        snapshot = self._player.snapshot()
+                        if not precondition(snapshot, invocation.cause):
+                            await self._interrupt(
+                                child, "precondition_invalidated",
+                                trigger_sequence=event.sequence,
+                                state_version=snapshot["state_version"],
+                            )
+                            return SkillResult("needs_replan", "precondition_invalidated")
         except ObservationGap as exc:
             self._record_skill("observation_stale", invocation, after=exc.after)
             await self._interrupt(child, "observation_gap")

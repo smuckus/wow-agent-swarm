@@ -22,7 +22,7 @@ class ObservedPlayer:
         self.journal = Journal()
         self.eligible = True
 
-    def snapshot(self):
+    def snapshot(self, **_options):
         return {
             "state_version": self.journal.state_version,
             "event_sequence": self.journal.sequence,
@@ -495,3 +495,144 @@ def test_preemption_and_resumption_record_distinct_attempts(tmp_path):
         } == {success.attempt_id, interruption.attempt_id}
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_authored_watch_sees_full_state_and_events_and_pins_children(tmp_path):
+    class Player(ObservedPlayer):
+        def snapshot(self, *, radius=50):
+            return {
+                **super().snapshot(),
+                "character": {"guid": "self"},
+                "nearby": [{"level": 5}, {"level": 5}] if radius is None else [],
+            }
+
+    async def scenario():
+        player = Player()
+        child_started = asyncio.Event()
+        effects = []
+
+        async def travel(context):
+            effects.append(context.inputs["heading"])
+            child_started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                effects.append("travel_stopped")
+
+        async def newer_travel(_):
+            pytest.fail("the authored revision must use its pinned child")
+
+        async def retreat(_):
+            effects.append("retreated")
+            return SkillResult("done")
+
+        implementations = {
+            "travel_v1": lambda _: Skill("travel", travel),
+            "travel_v2": lambda _: Skill("travel", newer_travel),
+            "retreat": lambda _: Skill("retreat", retreat),
+        }
+        library = SkillLibrary(tmp_path / "authored.sqlite", implementations)
+        library.save(SkillRef("travel", "1"), "travel_v1", input_schema={
+            "heading": {"type": "string", "required": True},
+        })
+        library.save(SkillRef("retreat", "1"), "retreat", input_schema={})
+        definition = {
+            "name": "watch_while_moving",
+            "description": "Move with a check on observations.",
+            "input_schema": {"heading": {"type": "string", "required": True}},
+            "body": [{
+                "call": {
+                    "skill": "travel", "inputs": {"heading": {"get": ["inputs", "heading"]}},
+                },
+                "watch": {
+                    "when": {"all": [
+                        {"eq": [
+                            {"get": ["event", "data", "target"]},
+                            {"get": ["snapshot", "character", "guid"]},
+                        ]},
+                        {"ge": [{"count": [
+                            {"get": ["snapshot", "nearby"]},
+                            {"eq": [{"get": ["item", "level"]}, 5]},
+                        ]}, 2]},
+                    ]},
+                    "then": [
+                        {"call": {"skill": "retreat", "inputs": {}}},
+                        {"return": {"status": "needs_replan", "reason": "route unsafe"}},
+                    ],
+                },
+            }],
+        }
+        ref = library.publish_authored(definition)
+        assert library.publish_authored(definition) == ref
+        library.save(SkillRef("travel", "2"), "travel_v2", input_schema={
+            "heading": {"type": "string", "required": True},
+        })
+        reopened = SkillLibrary(tmp_path / "authored.sqlite", implementations)
+        assert [card.ref for card in reopened.authored_cards()] == [ref]
+        scheduler = ReactionScheduler(player, {}, library=reopened)
+        action = asyncio.create_task(scheduler.run(ref, heading="S"))
+        try:
+            async with asyncio.timeout(2):
+                await child_started.wait()
+                player.journal.record("attack_started", target="someone-else")
+                player.journal.record("chat", chat_type="whisper", target="self")
+                player.journal.record("attack_started", target="self")
+                assert await action == SkillResult("needs_replan", "route unsafe")
+        finally:
+            if not action.done():
+                action.cancel()
+                await asyncio.gather(action, return_exceptions=True)
+        assert effects == ["S", "travel_stopped", "retreated"]
+        [trigger] = [row for row in scheduler.trace if row["kind"] == "child_watch_matched"]
+        assert trigger["trigger_sequence"] == 3
+        assert reopened.metrics(SkillRef("travel", "1")).interruptions == 1
+        assert reopened.metrics(ref).failures == 1
+
+    asyncio.run(scenario())
+
+
+def test_authored_revision_rejects_executable_source_and_builtin_shadowing(tmp_path):
+    library = SkillLibrary(tmp_path / "authored.sqlite", {"travel": lambda _: None})
+    library.save(SkillRef("travel", "1"), "travel", input_schema={})
+    definition = {
+        "name": "travel",
+        "description": "Try to replace a built-in.",
+        "input_schema": {},
+        "body": [{"return": {"status": "done", "reason": "complete"}}],
+    }
+    with pytest.raises(ValueError, match="cannot replace"):
+        library.publish_authored(definition)
+    definition.update(name="unknown_instruction", body=[{"exec": "open('secret')"}])
+    with pytest.raises(ValueError, match="unknown authored instruction"):
+        library.publish_authored(definition)
+
+
+def test_authored_skill_can_handle_failed_child_using_its_result(tmp_path):
+    async def scenario():
+        player = ObservedPlayer()
+
+        async def blocked(_):
+            return SkillResult("needs_replan", "route blocked")
+
+        library = SkillLibrary(tmp_path / "authored.sqlite", {
+            "blocked": lambda _: Skill("blocked", blocked),
+        })
+        library.save(SkillRef("blocked", "1"), "blocked", input_schema={})
+        ref = library.publish_authored({
+            "name": "handle_blocked_route",
+            "description": "Handle a blocked child.",
+            "input_schema": {},
+            "body": [{
+                "call": {"skill": "blocked", "inputs": {}},
+                "on_failure": [{
+                    "if": {"eq": [{"get": ["result", "reason"]}, "route blocked"]},
+                    "then": [{
+                        "return": {"status": "needs_replan", "reason": "choose another route"},
+                    }],
+                }],
+            }],
+        })
+        scheduler = ReactionScheduler(player, {}, library=library)
+        assert await scheduler.run(ref) == SkillResult("needs_replan", "choose another route")
+
+    asyncio.run(scenario())

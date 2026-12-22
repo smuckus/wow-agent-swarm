@@ -1764,3 +1764,49 @@ def test_vendor_catalogues_are_remembered_and_reopened_only_for_new_options():
         assert skills.observed_inputs(snapshot)["open_vendor"] == ("target", ["Second vendor"])
 
     asyncio.run(scenario())
+
+
+def test_planner_can_select_a_published_authored_revision(tmp_path):
+    async def scenario():
+        journal = Journal()
+
+        async def sync():
+            return None
+
+        player = PlayerAPI(SimpleNamespace(
+            journal=journal, closed=asyncio.Event(), conn=object(), me=object(), sync=sync,
+        ))
+        player.snapshot = lambda **_options: {
+            "character": {"guid": "agent", "alive": True, "map_id": 0, "position": None},
+            "journal_id": journal.id, "state_version": journal.state_version,
+            "event_sequence": journal.sequence, "quest_log": {}, "quests": {}, "dialog": None,
+            "nearby": [], "spellbook": [], "inventory": [],
+        }
+
+        class Backend:
+            calls = 0
+
+            async def complete(self, messages, **_kwargs):
+                self.calls += 1
+                if self.calls > 1:
+                    return ModelReply('{"action":"finish"}')
+                options = baseline.response_schema["anyOf"]
+                assert any(
+                    option["properties"]["action"]["const"] == "confirm_position"
+                    for option in options
+                )
+                return ModelReply('{"action":"confirm_position","reason":"Inspect the location"}')
+
+        baseline = QuestBaseline(player, Backend(), lambda _: 1, tmp_path, "Confirm the position")
+        ref = baseline.library.publish_authored({
+            "name": "confirm_position",
+            "description": "Confirm the position.",
+            "input_schema": {},
+            "body": [{"return": {"status": "done", "reason": "position checked"}}],
+        })
+        await baseline.run(max_decisions=2)
+        assert baseline.library.metrics(ref).successes == 1
+        assert baseline.report()["steps"] == 1
+        assert baseline.store.load().status == "done"
+
+    asyncio.run(scenario())

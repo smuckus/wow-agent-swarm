@@ -16,6 +16,7 @@ from wowswarm.config import ServerSettings, load_env
 from wowswarm.gm import GMCommandError, GMError, SoapGM
 from wowswarm.inference import InferenceError, InferenceSettings, OpenAICompatibleBackend
 from wowswarm.runtime import SandboxError, SkillDebugger, SkillLibrary
+from wowswarm.runtime.authoring import AUTHOR_SCHEMA, author_skill
 from wowswarm.server.console import send_console_line
 from wowswarm.viewer import ViewerConfigError, run_viewer
 
@@ -145,6 +146,43 @@ def cmd_replay_skill(args: argparse.Namespace) -> int:
     return 0 if report.matched else 1
 
 
+def cmd_author_skill(args: argparse.Namespace) -> int:
+    if not args.library.is_file():
+        print(f"Skill library does not exist at {args.library}", file=sys.stderr)
+        return 2
+    try:
+        library = SkillLibrary(args.library, {})
+        settings = InferenceSettings.from_env()
+        if args.model is not None:
+            settings = replace(settings, model=args.model)
+        backend = OpenAICompatibleBackend(settings, response_schema=AUTHOR_SCHEMA)
+        definition = asyncio.run(author_skill(
+            backend, goal=args.goal, evidence=json.loads(args.evidence.read_text()),
+            skills=[card.to_dict() for card in library.find_skills(
+                args.goal, limit=12, include_unmatched=True,
+            )],
+        ))
+    except (OSError, ValueError, InferenceError, sqlite3.Error) as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    print(json.dumps(definition, indent=2))
+    return 0
+
+
+def cmd_publish_skill(args: argparse.Namespace) -> int:
+    if not args.library.is_file():
+        print(f"Skill library does not exist at {args.library}", file=sys.stderr)
+        return 2
+    try:
+        library = SkillLibrary(args.library, {})
+        ref = library.publish_authored(json.loads(args.definition.read_text()))
+    except (KeyError, OSError, ValueError, sqlite3.Error) as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    print(f"{ref.name}@{ref.revision}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="wowswarm")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -173,6 +211,20 @@ def main(argv: list[str] | None = None) -> int:
     p_replay.add_argument("library", type=Path, help="path to the SQLite skill library")
     p_replay.add_argument("attempt_id", help="attempt ID from the skill outcome history")
     p_replay.set_defaults(func=cmd_replay_skill)
+
+    p_author = sub.add_parser("author-skill", help="have a model draft a data-only skill")
+    p_author.add_argument("library", type=Path, help="path to the agent's SQLite skill library")
+    p_author.add_argument("evidence", type=Path, help="JSON containing the observed episode")
+    p_author.add_argument("--goal", required=True, help="capability the skill should provide")
+    p_author.add_argument("--model", help="override WOWSWARM_MODEL for the skill author")
+    p_author.set_defaults(func=cmd_author_skill)
+
+    p_publish = sub.add_parser(
+        "publish-skill", help="validate and store an authored skill revision",
+    )
+    p_publish.add_argument("library", type=Path, help="path to the agent's SQLite skill library")
+    p_publish.add_argument("definition", type=Path, help="JSON authored skill definition")
+    p_publish.set_defaults(func=cmd_publish_skill)
 
     args = parser.parse_args(argv)
     return args.func(args)

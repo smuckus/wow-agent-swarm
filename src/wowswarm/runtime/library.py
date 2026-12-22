@@ -14,6 +14,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from .authoring import IMPLEMENTATION, bind_authored, child_calls, validate_definition
 from .replay_protocol import MAX_SOURCE_BYTES, SkillRef, bind_source
 
 if TYPE_CHECKING:
@@ -227,11 +228,15 @@ class SkillLibrary:
         description: str = "",
         input_schema: Mapping[str, Any] | None = None,
         tags: Iterable[str] = (),
+        _program: str | None = None,
     ) -> None:
         """Publish an immutable revision with planner-facing metadata."""
         if not ref.name or not ref.revision:
             raise ValueError("skill name and revision are required")
-        if implementation not in self._implementations:
+        if implementation == IMPLEMENTATION:
+            if _program is None:
+                raise ValueError("use publish_authored for a program")
+        elif implementation not in self._implementations:
             raise KeyError(f"unknown skill implementation: {implementation}")
         if isinstance(expected_effects, str):
             raise ValueError("expected_effects must contain separate effect descriptions")
@@ -269,9 +274,17 @@ class SkillLibrary:
             schema_text,
             json.dumps(normalized_tags),
         )
-        binding = self._implementations[implementation]
-        source = binding.text if isinstance(binding, SkillSource) else None
+        binding = self._implementations.get(implementation)
+        source = binding.text if isinstance(binding, SkillSource) else _program
         with closing(sqlite3.connect(self._path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if _program is not None and (
+                ref.name in self._implementations or db.execute(
+                    "SELECT 1 FROM skill_revision WHERE name = ? AND implementation != ?",
+                    (ref.name, IMPLEMENTATION),
+                ).fetchone()
+            ):
+                raise ValueError(f"authored skills cannot replace a built-in skill: {ref.name}")
             inserted = db.execute(
                 "INSERT INTO skill_revision "
                 "(name, revision, implementation, defaults, expected_effects, description, "
@@ -285,6 +298,45 @@ class SkillLibrary:
                 )
             if self._lookup(db, ref) != definition or self._source(db, ref) != source:
                 raise ValueError(f"skill revision is already saved: {ref.name}@{ref.revision}")
+
+    def publish_authored(self, definition: dict) -> SkillRef:
+        """Validate a data-only skill and pin every child to an immutable revision."""
+        program = validate_definition(definition)
+        for child in child_calls(program["body"]):
+            requested = child.get("revision", "latest")
+            ref = (
+                self.latest(child["skill"]).ref if requested == "latest"
+                else SkillRef(child["skill"], requested)
+            )
+            target = self.describe(ref)
+            if target.input_schema is not None:
+                provided = set(child["inputs"])
+                required = {
+                    key for key, spec in target.input_schema.items() if spec.get("required")
+                }
+                if (
+                    provided - target.input_schema.keys()
+                    or required - provided - target.defaults.keys()
+                ):
+                    raise ValueError(f"authored call has invalid arguments for {ref.name}")
+            child["revision"] = ref.revision
+        source = json.dumps(program, sort_keys=True, allow_nan=False)
+        ref = SkillRef(program["name"], "authored-" + sha256(source.encode()).hexdigest()[:16])
+        self.save(
+            ref, IMPLEMENTATION, description=program["description"],
+            input_schema=program["input_schema"], tags=("authored",), _program=source,
+        )
+        return ref
+
+    def authored_cards(self) -> list[SkillCard]:
+        """Return the latest published revision of each agent-authored skill."""
+        with closing(sqlite3.connect(self._path)) as db:
+            revisions = db.execute(
+                "SELECT name, revision FROM skill_revision r WHERE implementation = ? AND "
+                "rowid = (SELECT MAX(rowid) FROM skill_revision WHERE name = r.name) ORDER BY name",
+                (IMPLEMENTATION,),
+            ).fetchall()
+        return [self.card(SkillRef(*revision)) for revision in revisions]
 
     def describe(self, ref: SkillRef) -> SkillRevision:
         """Read revision metadata even when the implementation is unavailable."""
@@ -437,14 +489,21 @@ class SkillLibrary:
 
     def resolve(self, ref: SkillRef, inputs: Mapping[str, Any]) -> tuple[Skill, dict[str, Any]]:
         revision = self.describe(ref)
-        if revision.implementation not in self._implementations:
+        if revision.implementation not in self._implementations and (
+            revision.implementation != IMPLEMENTATION
+        ):
             raise KeyError(f"skill implementation is unavailable: {revision.implementation}")
         arguments = {**revision.defaults, **inputs}
-        binding = self._implementations[revision.implementation]
+        binding = self._implementations.get(revision.implementation)
         with closing(sqlite3.connect(self._path)) as db:
             source = self._source(db, ref)
         digest = None
-        if isinstance(binding, SkillSource):
+        if revision.implementation == IMPLEMENTATION:
+            if source is None:
+                raise ValueError("authored skill revision has no definition")
+            self.validate_inputs(ref, inputs)
+            skill = bind_authored(validate_definition(json.loads(source)))
+        elif isinstance(binding, SkillSource):
             if source != binding.text:
                 raise ValueError("approved source does not match the saved skill revision")
             from .scheduler import Skill

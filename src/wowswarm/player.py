@@ -137,8 +137,9 @@ class PlayerAPI:
     def _spell_id(self, reference: Reference) -> int:
         return _row_id(reference, "spell", self.spellbook, "id")
 
-    def snapshot(self, *, radius: float = 50.0) -> dict:
-        """Return a detached view of the character's observations and current UI."""
+    def snapshot(self, *, radius: float | None = 50.0) -> dict:
+        """Read observations and UI state. None includes all client-visible entities."""
+        entity_radius = float("inf") if radius is None else radius
         client = self._client
         client._sync_transport_position()
         me = client.me
@@ -165,13 +166,13 @@ class PlayerAPI:
             "spellbook": self.spellbook(),
             "active_cast": client.cast_state(),
             "channel": client.channel_state(),
-            "nearby": client.nearby(radius),
+            "nearby": client.nearby(entity_radius),
             "dialog": client.quest_dialog_snapshot(),
             "readable": deepcopy(client.readable),
             "page_texts": deepcopy(client.page_texts),
             "professions": client.professions(),
             "tracked_resources": client.tracked_resources(),
-            "tracked_nodes": client.tracked_nodes(radius),
+            "tracked_nodes": client.tracked_nodes(entity_radius),
             "recipes": client.recipes(),
             "last_area_trigger_message": deepcopy(client.last_area_trigger_message),
             "transports": client.cached_transports(),
@@ -189,7 +190,7 @@ class PlayerAPI:
             "talent_points": client.talent_points(),
             "auction": deepcopy(client.auction_house),
             "flight": deepcopy(client.flight),
-            "roads": client.nearby_roads(radius),
+            "roads": client.nearby_roads() if radius is None else client.nearby_roads(radius),
             "journal_id": client.journal.id,
             "state_version": client.journal.state_version,
             "event_sequence": client.journal.sequence,

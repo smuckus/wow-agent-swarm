@@ -211,11 +211,13 @@ class WorkPlanRunner:
         checks: Mapping[str, Reconciler],
         *,
         wakeups: PlannerWakeups | None = None,
+        on_result: Callable[[WorkStep, SkillResult], None] | None = None,
     ) -> None:
         self._store = store
         self._scheduler = scheduler
         self._checks = dict(checks)
         self._wakeups = wakeups
+        self._on_result = on_result
         self._last_wakeup: tuple | None = None
 
     async def advance(self) -> PlanState:
@@ -257,6 +259,8 @@ class WorkPlanRunner:
             last_result=None,
         )
         result = await self._scheduler.run(step.skill, **step.inputs)
+        if self._on_result is not None:
+            self._on_result(step, result)
         state, decision = await self._observe(replace(state, last_result=result), step)
         if decision == "ready":
             if state.attempts >= step.max_attempts:

@@ -338,3 +338,25 @@ assistant generation prefix. When changing models or chat templates, supply
 the counter for that deployment. The OpenAI-compatible backend passes the
 completion cap as `max_tokens`. [Qwen tokenizer files](https://huggingface.co/Qwen/Qwen2.5-14B-Instruct/tree/main)
 and [Ollama chat completion fields](https://docs.ollama.com/api/openai-compatibility).
+
+### Authored skill programs
+
+An authored skill is a JSON program that calls saved child skills. The library
+pins those calls to exact revisions when it publishes the program. The planner
+can then select the program as a skill.
+
+```sh
+wowswarm author-skill /path/to/skills.sqlite /path/to/episode.json \
+  --goal 'Explore while reacting to attacks' --model qwen3.8:27b > draft.json
+wowswarm publish-skill /path/to/skills.sqlite draft.json
+```
+
+Expressions can read the whole player snapshot and the current player-visible
+event. The snapshot includes every currently observed nearby entity, with
+distance, level, and position per entity. A watched child checks its condition
+before starting and again on subscribed events. Omitting event kinds subscribes
+to the full player-visible stream. After a match, the scheduler stops the child
+before the authored continuation runs.
+
+Programs read data and compose existing skills. The scheduler retains action
+ownership, stream-gap handling, timeouts, and nesting limits.

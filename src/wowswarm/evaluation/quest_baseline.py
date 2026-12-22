@@ -1292,7 +1292,10 @@ class QuestBaseline:
         if interrupt_after_accept:
             actions["accept_quest"] = self._interrupting_accept
         self.scheduler = ReactionScheduler(player, actions, library=library)
-        self.runner = WorkPlanRunner(self.store, self.scheduler, {"observe": self._check})
+        self.runner = WorkPlanRunner(
+            self.store, self.scheduler, {"observe": self._check},
+            on_result=self._record_authored_result,
+        )
         self.replies: asyncio.Queue[tuple[PlannerWakeup, ModelReply]] = asyncio.Queue(maxsize=1)
         self.backend = AuditedBackend(
             backend, self._audit, capture_inputs=os.getenv("WOWSWARM_PHASE2_AUDIT") == "1"
@@ -1308,7 +1311,9 @@ class QuestBaseline:
                 supplement=self._supplement,
                 supplement_row_sections=(VISIBLE_CREATURES,),
                 skills=library,
-                skill_limit=len(PROFESSION_SKILLS) if profession_skills else len(SKILL_SPECS),
+                skill_limit=min(100, (
+                    len(PROFESSION_SKILLS) if profession_skills else len(SKILL_SPECS)
+                ) + len(library.authored_cards())),
                 inspection=lambda: self.state_inspection,
                 inspection_sources=inspection_sources,
                 named_quests=True,
@@ -1444,11 +1449,21 @@ class QuestBaseline:
             os._exit(75)
         return result
 
+    def _record_authored_result(self, step: WorkStep, result: SkillResult) -> None:
+        if step.skill.revision.startswith("authored-"):
+            self.results[step.id] = result
+
     def _check(self, snapshot, step: WorkStep) -> StepCheck:
         if result := self.results.get(step.id):
             if result.status == "done":
                 return StepCheck("satisfied", result.reason or "action completed")
             return StepCheck("ready", result.reason or "action failed")
+        if step.skill.revision.startswith("authored-"):
+            state = self.store.load()
+            if state is not None and state.outcome_unknown:
+                return StepCheck(
+                    "unknown", "authored skill was interrupted; choose from fresh state",
+                )
         if step.skill.name == "accept" and step.inputs["quest"] in snapshot["quest_log"]:
             return StepCheck("satisfied", "fresh quest log confirms acceptance")
         if step.skill.name == "turn_in" and step.inputs["quest"] in self.rewards:
@@ -1822,7 +1837,9 @@ class QuestBaseline:
                     after_unknown=after.outcome_unknown,
                     status=after.status,
                 )
-                if after.outcome_unknown:
+                if after.outcome_unknown and not before.current_step.skill.revision.startswith(
+                    "authored-"
+                ):
                     raise RuntimeError("could not reconcile the interrupted work step")
 
         inspected: set[SkillRef] = set()
@@ -1886,7 +1903,13 @@ class QuestBaseline:
                     )
                     | ({"finish"} if self.requires_evidence else set()),
                     observed_inputs,
-                    specs=self.skill_specs,
+                    specs={
+                        **self.skill_specs,
+                        **{
+                            card.ref.name: {"input_schema": card.inputs}
+                            for card in self.library.authored_cards()
+                        },
+                    },
                     inspection_sections=self.inspection_sections,
                     constrained_targets=constrained_targets,
                     turn_in_quests=turn_in_quests,
