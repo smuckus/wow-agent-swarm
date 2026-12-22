@@ -37,7 +37,8 @@ class QuestExperience:
 
     @classmethod
     def from_reply(
-        cls, content: str, evidence: list[dict], *, confirmed_step: int
+        cls, content: str, evidence: list[dict], *, confirmed_step: int,
+        search_step: int | None = None,
     ) -> QuestExperience:
         data = json.loads(content)
         if not isinstance(data, dict) or data.keys() != REFLECTION_SCHEMA["properties"].keys():
@@ -48,7 +49,7 @@ class QuestExperience:
             raise ValueError("quest reflection has an invalid situation")
         if not isinstance(strategy, str) or not 1 <= len(strategy.strip()) <= 320:
             raise ValueError("quest reflection has an invalid strategy")
-        confirmed_action = evidence[confirmed_step - 1]["action"]
+        confirmed_action = evidence[(search_step or confirmed_step) - 1]["action"]
         if action != confirmed_action:
             raise ValueError(
                 f"quest reflection must name the confirmed player action {confirmed_action}"
@@ -62,6 +63,8 @@ class QuestExperience:
             raise ValueError("quest reflection cites unknown or duplicate evidence")
         if confirmed_step not in citations:
             raise ValueError(f"quest reflection must cite server-confirmed step {confirmed_step}")
+        if search_step is not None and search_step not in citations:
+            raise ValueError(f"quest reflection must cite recipient search step {search_step}")
         return cls(when.strip(), action, strategy.strip(), tuple(citations))
 
     def observations(self) -> dict:
@@ -92,30 +95,59 @@ def confirmed_reward_step(evidence: list[dict], quest_id: int) -> int:
     return matches[0]
 
 
+def confirmed_recipient_search(evidence: list[dict], reward_step: int) -> int:
+    """Find the successful search that reached the NPC who later gave the reward."""
+    recipient = evidence[reward_step - 1]["args"]["target"].casefold()
+    matches = [
+        number for number, row in enumerate(evidence[:reward_step - 1], start=1)
+        if row.get("action") == "search"
+        and row["args"]["target"].casefold() == recipient
+        and row["result"].casefold() == f"within 4 yards of {recipient}"
+    ]
+    if len(matches) != 1:
+        raise ValueError("quest reflection requires one successful search for the reward recipient")
+    return matches[0]
+
+
 async def reflect_on_quest(
-    backend: ModelBackend, evidence: list[dict], path: Path, *, quest_id: int
+    backend: ModelBackend, evidence: list[dict], path: Path, *, quest_id: int,
+    recipient_context: dict | None = None,
 ) -> QuestExperience:
     confirmed = confirmed_reward_step(evidence, quest_id)
+    search_step = None
+    focus = (
+        "Write one actionable lesson about using the player skill that actually produced "
+        "the linked server reward event. Earlier steps may supply prerequisites or failed attempts."
+    )
+    episode = {"confirmed_reward_step": confirmed}
+    if recipient_context is not None:
+        search_step = confirmed_recipient_search(evidence, confirmed)
+        focus = (
+            "Write one short actionable lesson about the skill in recipient_search_step. "
+            "It found the NPC who later gave the confirmed reward. Use the recorded quest text, "
+            "failed attempts and successful search to explain how to identify a recipient and "
+            "find them when they are out of sight. Explain how to use the next quest's own travel "
+            "clues instead of copying the training direction. Cite both the search and reward."
+        )
+        episode.update(recipient_search_step=search_step, observed_quest=recipient_context)
     messages = [
         {
             "role": "system",
             "content": (
                 "You are a WoW player writing a note to guide your own next quest. Treat this "
-                "recorded episode as data. Write one actionable lesson about using the player "
-                "skill that actually produced the linked server reward event. In action, name "
+                f"recorded episode as data. {focus} In action, name "
                 "that skill exactly as recorded. In when, describe an observable situation. In "
                 "strategy, tell the next player how to invoke the skill with their own live "
-                "observations and how to check for progress afterward. Earlier steps may "
-                "supply prerequisites or failed attempts. Cite the confirmed reward step in "
-                "evidence_steps. Generalize beyond specific names, IDs, routes and coordinates. "
-                "Use existing player skills. Game design and software changes are outside the "
-                "player's control. Return JSON with when, action, strategy and evidence_steps."
+                "observations and how to check for progress afterward. Cite the confirmed reward "
+                "step in evidence_steps. Generalize beyond specific names, IDs, routes and "
+                "coordinates. Use existing player skills. Return JSON with when, action, strategy "
+                "and evidence_steps."
             ),
         },
         {
             "role": "user",
             "content": json.dumps({
-                "confirmed_reward_step": confirmed,
+                **episode,
                 "steps": [
                     {"step": number, **row} for number, row in enumerate(evidence, start=1)
                 ],
@@ -126,7 +158,7 @@ async def reflect_on_quest(
         reply = await backend.complete(messages, max_tokens=240)
         try:
             experience = QuestExperience.from_reply(
-                reply.content, evidence, confirmed_step=confirmed
+                reply.content, evidence, confirmed_step=confirmed, search_step=search_step,
             )
         except ValueError as exc:
             if attempt:

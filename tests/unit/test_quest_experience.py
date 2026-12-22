@@ -6,6 +6,7 @@ import pytest
 
 from wowswarm.evaluation.quest_experience import (
     QuestExperience,
+    confirmed_recipient_search,
     episode_evidence,
     reflect_on_quest,
     reward_confirmation,
@@ -97,3 +98,36 @@ def test_reward_confirmation_rejects_wrong_quest_ambiguous_request_and_unrelated
     assert reward_confirmation(783, [sent, {**receipt, "sequence": 8}]) is None
     assert reward_confirmation(783, [sent, {**receipt, "journal_id": "other"}]) is None
     assert reward_confirmation(783, [sent, {**receipt, "event_source": "client"}]) is None
+
+
+def test_recipient_reflection_requires_both_the_search_and_reward(tmp_path):
+    search = {"action": "search", "args": {"target": "Recipient"},
+              "result": "within 4 yards of Recipient"}
+    reward = {"action": "turn_in", "args": {"target": "Recipient"}, "result": "rewarded",
+              "reward_confirmation": reward_confirmation(783, reward_events())}
+    unrelated = {**search, "args": {"target": "Quest giver"}}
+    evidence = [unrelated, search, reward]
+    with pytest.raises(ValueError, match="one successful search"):
+        confirmed_recipient_search([unrelated, reward, search], 2)
+    assert confirmed_recipient_search(evidence, 3) == 2
+    lesson = {
+        "when": "A quest names an out-of-sight recipient.", "action": "search",
+        "strategy": "Use the quest's directions to search for the recipient.",
+        "evidence_steps": [2, 3],
+    }
+    replies = iter([{**lesson, "evidence_steps": [3]}, lesson])
+
+    async def complete(messages, *, max_tokens):
+        body = json.loads(messages[1]["content"])
+        assert body["recipient_search_step"] == 2
+        assert body["confirmed_reward_step"] == 3
+        assert body["observed_quest"] == {"objective": "Speak to Recipient."}
+        return SimpleNamespace(content=json.dumps(next(replies)))
+
+    path = tmp_path / "experience.json"
+    result = asyncio.run(reflect_on_quest(
+        SimpleNamespace(complete=complete), evidence, path, quest_id=783,
+        recipient_context={"objective": "Speak to Recipient."},
+    ))
+    assert result.action == "search"
+    assert json.loads(path.read_text()) == lesson
