@@ -16,6 +16,7 @@ from wowswarm.evaluation.quest_baseline import (
     _observations_changed,
     _observed_skill_inputs,
     _planner_response_schema,
+    _resolve_quest_label,
     decision,
 )
 from wowswarm.evaluation.quest_skills import QuestSkills
@@ -23,7 +24,7 @@ from wowswarm.evaluation.scenario_skills import SCENARIO_SKILLS, ScenarioSkills
 from wowswarm.inference import ModelReply
 from wowswarm.player import PlayerAPI
 from wowswarm.runtime import AgentTelemetry, SkillRef, SkillResult
-from wowswarm.runtime.context import StateInspection
+from wowswarm.runtime.context import StateInspection, quest_labels
 
 
 def test_decision_uses_skill_refs_and_accepts_legacy_action_shape():
@@ -101,6 +102,31 @@ def test_service_schema_lists_real_npcs_and_can_constrain_goto_after_rejection(c
     assert choices["repair"]["target"]["enum"] == ["Dermot Johns"]
     assert choices["open_flight_map"]["target"]["enum"] == ["Dungar Longdrink"]
     assert choices["goto"]["target"].get("enum") == (["Dermot Johns"] if constrain_goto else None)
+
+
+def test_quest_action_schema_and_dispatch_use_the_same_observed_labels():
+    labels = quest_labels({
+        "quests": {1: {"title": "A Humble Task"}, 8: {"title": "Sarkoth"}},
+        "quest_log": {1: {}, 9: {}},
+        "dialog": {"quests": [{"quest_id": 2, "title": "A Humble Task"}]},
+    })
+    schema = _planner_response_schema(
+        observed_inputs={"accept": ("quest", [2]), "read": ("quest", [1, 2, 8, 9])},
+        turn_in_quests=[1, 9], quest_names=labels,
+    )
+    choices = {
+        row["properties"]["action"]["const"]: row["properties"]["quest"]
+        for row in schema["anyOf"] if "quest" in row["properties"]
+    }
+    assert choices["accept"]["enum"] == ["A Humble Task [#2]"]
+    assert choices["turn_in"]["enum"] == ["A Humble Task [#1]", "Quest #9"]
+    assert choices["read"]["enum"] == [
+        "A Humble Task [#1]", "A Humble Task [#2]", "Sarkoth", "Quest #9",
+    ]
+    assert all(row["type"] == "string" for row in choices.values())
+    assert _resolve_quest_label(" a HUMBLE task [#2] ", labels) == 2
+    with pytest.raises(ValueError, match="exact quest label"):
+        _resolve_quest_label("A Humble Task", labels)
 
 
 def test_auction_search_uses_item_text_and_an_observed_counterpart():
@@ -815,7 +841,7 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
                 {"skill": read, "inputs": {"quest": 0}},
                 {"skill": "equip", "inputs": {"item": 25, "slot": 19}},
                 {"action": "turn_in", "quest": 790},
-                *[{"skill": read, "inputs": {"quest": 790}}] * 4,
+                *[{"skill": read, "inputs": {"quest": "Sarkoth"}}] * 4,
                 {"action": "describe_skill", "skill": read},
                 {"action": "finish"},
             )
@@ -871,7 +897,7 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
         assert cards["read"]["revision"] == revision
         described = contexts[1]["task_observations"]["described_skill"]
         assert described["revision"] == revision
-        assert described["inputs"]["quest"]["minimum"] == 1
+        assert described["inputs"]["quest"]["type"] == "string"
         assert "already inspected read@" in contexts[2]["wakeup"]["causes"][0]["reason"]
         assert "already inspected read@" in contexts[-1]["wakeup"]["causes"][0]["reason"]
         assert "described_skill" not in contexts[-1]["task_observations"]

@@ -264,12 +264,19 @@ def run_transfer(
                     },
                 },
             }
-            memory = await reflect_on_quest(
-                OpenAICompatibleBackend(inference, response_schema=search_schema),
-                evidence, save_to, quest_id=training_quest[0], recipient_context={
-                    key: quest_text[key] for key in ("objective", "details")
-                },
-            )
+            if saved_lesson := os.environ.get("WOWSWARM_PHASE3_RECIPIENT_LESSON"):
+                content = Path(saved_lesson).read_text()
+                memory = QuestExperience.from_reply(
+                    content, evidence, confirmed_step=confirmed, search_step=search,
+                )
+                save_to.write_text(content)
+            else:
+                memory = await reflect_on_quest(
+                    OpenAICompatibleBackend(inference, response_schema=search_schema),
+                    evidence, save_to, quest_id=training_quest[0], recipient_context={
+                        key: quest_text[key] for key in ("objective", "details")
+                    },
+                )
             reflection = json.loads(save_to.read_text())
             planner_models = training["planner"]["models"]
             report.update(training_audit=str(audit), recipient_search_step=search)

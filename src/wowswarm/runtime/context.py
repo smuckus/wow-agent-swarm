@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from itertools import islice
@@ -40,6 +42,51 @@ INSPECTABLE_SECTIONS = (
     "travel",
     "learned_directions",
 )
+
+QUEST_INPUT = {"type": "string", "description": "Quest label from the current observations."}
+_QUEST_NUMBER = re.compile(r"\bquest (\d+)\b", re.IGNORECASE)
+
+
+def quest_labels(snapshot: Mapping) -> dict[int, str]:
+    """Use the observed title, qualifying collisions and unlabeled quests by ID."""
+    dialog = snapshot.get("dialog") or {}
+    titles = {
+        quest: row.get("title") for quest, row in snapshot.get("quests", {}).items()
+    }
+    for quest in snapshot.get("quest_log", {}):
+        titles.setdefault(quest, None)
+    for row in [*(dialog.get("quests", dialog.get("quest_items")) or ()), dialog]:
+        if type(quest := row.get("quest_id")) is int and not titles.get(quest):
+            titles[quest] = row.get("title")
+    counts = Counter(title.casefold() for title in titles.values() if title)
+    return {
+        quest: (
+            title if counts[title.casefold()] == 1 else f"{title} [#{quest}]"
+        ) if title else f"Quest #{quest}"
+        for quest, title in titles.items()
+    }
+
+
+def _named_quest_fields(value: Any, labels: Mapping[int, str]) -> Any:
+    if isinstance(value, list | tuple):
+        return [_named_quest_fields(item, labels) for item in value]
+    if not isinstance(value, Mapping):
+        return value
+    row = {}
+    for key, item in value.items():
+        if key in {"quest_id", "quest"} and type(item) is int:
+            row["quest"] = labels.get(item, f"Quest #{item}")
+        elif key == "quest" and isinstance(item, Mapping) and item.get("type") == "integer":
+            row[key] = QUEST_INPUT.copy()
+            if "required" in item:
+                row[key]["required"] = item["required"]
+        elif key in {"reason", "result", "goal", "goal_hint"} and isinstance(item, str):
+            row[key] = _QUEST_NUMBER.sub(
+                lambda match: labels.get(int(match[1]), f"Quest #{match[1]}"), item
+            )
+        else:
+            row[key] = _named_quest_fields(item, labels)
+    return row
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,6 +248,7 @@ class PlannerContext:
         skill_query: str | None = None,
         inspection: Callable[[], StateInspection | None] | None = None,
         inspection_sources: Mapping[str, Callable[[dict], Any]] | None = None,
+        named_quests: bool = False,
     ) -> None:
         if type(skill_limit) is not int or skill_limit < 1:
             raise ValueError("skill_limit must be a positive integer")
@@ -217,6 +265,7 @@ class PlannerContext:
         self._skill_query = skill_query
         self._inspection = inspection
         self._inspection_sources = inspection_sources or {}
+        self._named_quests = named_quests
 
     async def __call__(self, wakeup: PlannerWakeup) -> PlannerPrompt:
         state = await asyncio.to_thread(self._plans.load)
@@ -253,6 +302,12 @@ class PlannerContext:
                 inspected = query.rows(source(snapshot))
             elif query.section == "learned_directions":
                 inspected = query.rows(learned_directions(snapshot))
+            elif self._named_quests and query.section in {"quests", "quest_log"}:
+                labels = quest_labels(snapshot)
+                inspected = query.rows([
+                    _named_quest_fields({**row, "quest": quest}, labels)
+                    for quest, row in snapshot.get(query.section, {}).items()
+                ])
             elif query.section in INSPECTABLE_SECTIONS:
                 inspected = query.rows(snapshot.get(query.section))
         skill_cards: list[SkillCard] = []
@@ -327,10 +382,12 @@ class PlannerContext:
             "observations": observations,
             "wakeup": triggers,
         }
+        labels = quest_labels(snapshot) if self._named_quests else {}
 
         def render() -> tuple[list[dict], int]:
             # Preserve the JSON data while keeping game text from becoming chat delimiters.
-            body = json.dumps(context, separators=(",", ":")).replace("<", "\\u003c")
+            display = _named_quest_fields(context, labels) if self._named_quests else context
+            body = json.dumps(display, separators=(",", ":")).replace("<", "\\u003c")
             messages = [
                 {"role": "system", "content": self._instructions},
                 {"role": "user", "content": body},

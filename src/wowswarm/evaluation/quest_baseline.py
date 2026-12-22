@@ -45,7 +45,13 @@ from wowswarm.runtime import (
     WorkPlanStore,
     WorkStep,
 )
-from wowswarm.runtime.context import INSPECTABLE_SECTIONS, StateInspection, learned_directions
+from wowswarm.runtime.context import (
+    INSPECTABLE_SECTIONS,
+    QUEST_INPUT,
+    StateInspection,
+    learned_directions,
+    quest_labels,
+)
 
 from .profession_skills import PROFESSION_ACTIONS, PROFESSION_SKILLS, ProfessionSkills
 from .quest_skills import (
@@ -80,7 +86,8 @@ which work advances the goal. Reconsider the current plan when new evidence arri
 Return one flat JSON object with reason, action, and that action's inputs.
 In one short sentence, name the next unmet part of the goal and cite the observation
 that supports the chosen action. Include the required inputs from the signatures.
-A question mark marks an optional input. Use exact observed names and IDs.
+A question mark marks an optional input. For a quest input, copy the quest label
+shown in the observations. Use exact observed names and IDs for other inputs.
 
 When observations.active_cast or observations.channel shows a spell in progress,
 wait in place if the spell serves the goal. Moving or starting another action can interrupt it.
@@ -111,7 +118,7 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "38"
+BUILTIN_SKILL_REVISION = "39"
 SKILL_SPECS = {
     "talk": {
         "description": (
@@ -130,7 +137,7 @@ SKILL_SPECS = {
         "tags": ("social", "dialogue", "quest"),
     },
     "read": {
-        "description": "Read an observed quest ID to cache its objectives and directions.",
+        "description": "Read an observed quest to cache its objectives and directions.",
         "input_schema": {
             "quest": {"type": "integer", "required": True, "minimum": 1, "description": "Quest ID."}
         },
@@ -474,6 +481,7 @@ def _planner_response_schema(
     inspection_sections: tuple[str, ...] = INSPECTABLE_SECTIONS,
     constrained_targets: frozenset[str] = frozenset(),
     turn_in_quests: list[int] | None = None,
+    quest_names: Mapping[int, str] | None = None,
 ) -> dict:
     """Constrain the reply format while leaving the action and values to the model."""
     choices = []
@@ -499,14 +507,21 @@ def _planner_response_schema(
             properties[name] = {key: value for key, value in schema.items() if key != "required"}
             if schema.get("required"):
                 required.append(name)
+        if quest_names is not None and "quest" in properties:
+            properties["quest"] = QUEST_INPUT.copy()
+            if observed_key == "quest":
+                observed_values = [quest_names[quest] for quest in observed_values]
         if action == "turn_in" and turn_in_quests is not None:
             if not turn_in_quests:
                 continue
-            properties["quest"]["enum"] = turn_in_quests
+            properties["quest"]["enum"] = (
+                turn_in_quests if quest_names is None else [quest_names[q] for q in turn_in_quests]
+            )
         # Some actions select from an observed list, such as visible repair NPCs or corpses.
         # Free-form names are validated before dispatch and constrained after a rejection.
         if observed_key is not None and (
             properties[observed_key]["type"] != "string"
+            or observed_key == "quest"
             or action in OBSERVED_TARGET_ACTIONS
             or action in constrained_targets
         ):
@@ -520,6 +535,14 @@ def _planner_response_schema(
             }
         )
     return {"anyOf": choices}
+
+
+def _resolve_quest_label(value: str, labels: Mapping[int, str]) -> int:
+    name = value.strip().casefold()
+    matches = [quest for quest, label in labels.items() if name == label.casefold()]
+    if len(matches) != 1:
+        raise ValueError("use the exact quest label shown in the current observations")
+    return matches[0]
 
 
 def _known_destinations(snapshot: dict) -> list[str]:
@@ -1154,6 +1177,7 @@ class QuestBaseline:
             {"finish"} if self.requires_evidence else set(),
             specs=self.skill_specs,
             inspection_sections=self.inspection_sections,
+            quest_names={},
         )
         quest_skills = self.professions or QuestSkills(self.sightings)
         instructions = (
@@ -1245,6 +1269,7 @@ class QuestBaseline:
                 skill_limit=len(PROFESSION_SKILLS) if profession_skills else len(SKILL_SPECS),
                 inspection=lambda: self.state_inspection,
                 inspection_sources=inspection_sources,
+                named_quests=True,
             ),
             self._reply,
             coalesce_for=0,
@@ -1519,7 +1544,7 @@ class QuestBaseline:
                 })
             current_quests.append(
                 {
-                    "id": quest,
+                    "quest": quest,
                     "title": observed.get("title"),
                     **level,
                     "accepted": quest in quest_log,
@@ -1750,6 +1775,7 @@ class QuestBaseline:
                     self.tracker.observe(snapshot)
                 observed_inputs = _observed_skill_inputs(snapshot, self.sightings)
                 turn_in_quests = sorted(snapshot["quest_log"])
+                quest_names = quest_labels(snapshot)
                 if self.professions:
                     observed_inputs.update(self.professions.observed_inputs(snapshot))
                     exhausted = self.professions.exhausted_local_trainer_targets(
@@ -1779,6 +1805,7 @@ class QuestBaseline:
                     inspection_sections=self.inspection_sections,
                     constrained_targets=constrained_targets,
                     turn_in_quests=turn_in_quests,
+                    quest_names=quest_names,
                 )
                 self.wakeups.request(WakeupCause("step_ready", feedback[:250]))
                 try:
@@ -1897,7 +1924,11 @@ class QuestBaseline:
                         if ref.revision == "1" and ref.name in self.skill_specs
                         else ref
                     )
-                    args = self.library.validate_inputs(schema_ref, plan.inputs)
+                    inputs = plan.inputs
+                    if "quest" in card.inputs and isinstance(inputs.get("quest"), str):
+                        quest_id = _resolve_quest_label(inputs["quest"], quest_names)
+                        inputs = {**inputs, "quest": quest_id}
+                    args = self.library.validate_inputs(schema_ref, inputs)
                     reaction = self._reaction(plan.reaction) if plan.reaction else None
                 except (KeyError, ValueError) as exc:
                     feedback = f"Invalid skill or inputs: {exc}"

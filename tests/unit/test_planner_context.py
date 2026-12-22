@@ -26,6 +26,36 @@ from wowswarm.runtime.context import StateInspection
 GUID = "0x0000000000000001"
 
 
+def test_named_quests_use_one_label_in_the_plan_dialog_and_inspection(tmp_path):
+    player = PlayerAPI(SimpleNamespace(journal=Journal()))
+    player.snapshot = lambda: {
+        "journal_id": "live", "event_sequence": 1, "state_version": 1,
+        "character": {"guid": GUID},
+        "quests": {2158: {"title": "Rest and Relaxation"}},
+        "quest_log": {2158: {"quest_id": 2158, "complete": False}},
+        "dialog": {"kind": "offer_reward", "quest_id": 2158},
+    }
+    store = WorkPlanStore(tmp_path / "plan.sqlite")
+    store.install(GUID, WorkPlan("Claim the reward", (
+        WorkStep("reward", SkillRef("turn_in", "1"), "observe", {"quest": 2158}),
+    )))
+    context = PlannerContext(
+        player, store, lambda _: 10, named_quests=True,
+        inspection=lambda: StateInspection("quest_log", "rest and relaxation"),
+        supplement=lambda _: {"recent_actions": [{"args": {"quest": 2158}}]},
+    )
+    prompt = asyncio.run(context(PlannerWakeup(1, 1, (WakeupCause("step_ready"),))))
+    body = json.loads(prompt.messages[1]["content"])
+    assert body["plan"]["step"]["inputs"]["quest"] == "Rest and Relaxation"
+    assert body["observations"]["dialog"]["quest"] == "Rest and Relaxation"
+    assert body["observations"]["quests"][0]["quest"] == "Rest and Relaxation"
+    assert body["inspection_result"]["rows"] == [
+        {"quest": "Rest and Relaxation", "complete": False},
+    ]
+    assert body["task_observations"]["recent_actions"][0]["args"]["quest"] == "Rest and Relaxation"
+    assert "quest_id" not in json.dumps(body)
+
+
 def test_requested_observations_take_priority_and_paginate_within_budget(tmp_path):
     journal = Journal()
     player = PlayerAPI(SimpleNamespace(journal=journal))
