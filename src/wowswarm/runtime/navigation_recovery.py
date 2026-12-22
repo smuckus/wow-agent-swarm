@@ -33,6 +33,23 @@ def blocked_routes(position: dict, recent: list[dict]) -> list[dict]:
     return stalled if len(stalled) >= 3 else []
 
 
+def repeats_blocked_route(action: str, args: dict, blocked: list[dict]) -> bool:
+    """Match failed routes across alternate approach skills aimed at the same target."""
+    target = args.get("target")
+    for row in blocked:
+        if row["action"] == action and row["args"] == args:
+            return True
+        previous = row["args"].get("target")
+        if (
+            action in {"goto", "travel", "fight", "engage", row["action"]}
+            and action != "search"
+            and isinstance(target, str) and isinstance(previous, str)
+            and target.strip().casefold() == previous.strip().casefold()
+        ):
+            return True
+    return False
+
+
 def _point(snapshot):
     char = snapshot["character"]
     return char["map_id"], tuple(char["position"][axis] for axis in ("x", "y", "z"))

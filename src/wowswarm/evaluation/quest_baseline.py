@@ -58,7 +58,11 @@ from wowswarm.runtime.context import (
 from wowswarm.runtime.episodes import LearningEpisodes
 from wowswarm.runtime.learning import REFLECTION_SCHEMA, LearningLoop
 from wowswarm.runtime.memory import MEMORY_SECTIONS, AgentMemory
-from wowswarm.runtime.navigation_recovery import blocked_routes, recover_geometry
+from wowswarm.runtime.navigation_recovery import (
+    blocked_routes,
+    recover_geometry,
+    repeats_blocked_route,
+)
 
 from .profession_skills import PROFESSION_ACTIONS, PROFESSION_SKILLS, ProfessionSkills
 from .quest_skills import (
@@ -1963,7 +1967,7 @@ class QuestBaseline:
         feedback = "Choose the first useful action."
         constrained_targets = frozenset()
         next_recovery_at = next_geometry_at = 0.0
-        blocked = []
+        bypassed_routes = []
         if self.recent:
             feedback = f"Continue after: {self.recent[-1]['action']} — {self.recent[-1]['result']}"
         if self._finish_if_satisfied():
@@ -1991,6 +1995,8 @@ class QuestBaseline:
                     if not character["alive"]:
                         continue
                 position = character.get("position")
+                if time.monotonic() >= next_geometry_at:
+                    bypassed_routes = []
                 blocked = blocked_routes(position, self.recent) if position else []
                 if (
                     blocked and not snapshot.get("transport")
@@ -2005,9 +2011,16 @@ class QuestBaseline:
                         "geometry_recovery", status=recovery.status, result=feedback,
                         before=position, after=snapshot["character"]["position"],
                     )
-                    next_geometry_at = time.monotonic() + 90
+                    next_geometry_at = time.monotonic() + (180 if recovery.status == "done" else 90)
                     if recovery.status == "done":
+                        bypassed_routes = blocked
                         blocked = []
+                        targets = sorted({
+                            row["args"]["target"] for row in bypassed_routes
+                            if isinstance(row["args"].get("target"), str)
+                        })
+                        if targets:
+                            feedback += " Avoid the blocked approach to " + ", ".join(targets) + "."
                         self.stalled_skills = frozenset()
                         repeated.clear()
                     if not snapshot["character"]["alive"]:
@@ -2257,9 +2270,8 @@ class QuestBaseline:
                     self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                     self._audit("invalid_action", reason=feedback, response=reply.content)
                     continue
-                if blocked and any(row["action"] == action and row["args"] == args
-                                   for row in blocked):
-                    feedback = "This route is blocked from here. Choose another route."
+                if repeats_blocked_route(action, args, blocked + bypassed_routes):
+                    feedback = "That route led into blocked terrain. Choose a different approach."
                     self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                     self._audit("blocked_route", action=action, args=args, result=feedback)
                     continue

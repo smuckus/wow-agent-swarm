@@ -1,6 +1,10 @@
 import asyncio
 
-from wowswarm.runtime.navigation_recovery import blocked_routes, recover_geometry
+from wowswarm.runtime.navigation_recovery import (
+    blocked_routes,
+    recover_geometry,
+    repeats_blocked_route,
+)
 
 
 def test_blocked_routes_requires_route_failure_and_constrained_movement():
@@ -10,6 +14,14 @@ def test_blocked_routes_requires_route_failure_and_constrained_movement():
     assert blocked_routes({"x": 10, "y": 10}, [stuck, miss, partial])
     assert not blocked_routes({"x": 10, "y": 10}, [miss, partial, miss])
     assert not blocked_routes({"x": 30, "y": 10}, [stuck] * 5)
+
+
+def test_repeated_route_detects_alternate_approach_but_allows_a_new_search_heading():
+    old_route = {"action": "engage_combat", "args": {"target": "Nightsaber"}}
+    assert repeats_blocked_route("goto", {"target": "nightsaber"}, [old_route])
+    assert not repeats_blocked_route("goto", {"target": "Boar"}, [old_route])
+    search = {"target": "Nightsaber", "heading": "N"}
+    assert not repeats_blocked_route("search", search, [old_route])
 
 
 def test_geometry_recovery_verifies_position_after_walkable_detour():
