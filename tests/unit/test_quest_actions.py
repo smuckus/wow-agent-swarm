@@ -169,7 +169,9 @@ def test_turn_in_passes_the_selected_reward_name_to_the_player_api():
         ctx.inputs.pop("choice")
         result = await skills.turn_in(ctx)
         assert result.status == "needs_replan"
-        assert result.reason == "choose a reward from the current dialog"
+        assert result.reason == (
+            "Pass choice to turn_in using one of these rewards: 0 (4656), 1 (159)."
+        )
         assert calls[-1] == ("quest_status", (10,))
 
     asyncio.run(scenario())

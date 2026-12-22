@@ -957,8 +957,11 @@ class QuestSkills:
         choices = offered.get("choice_item_rewards")
         choice = None if choices == [] else ctx.inputs.get("choice")
         if choices and len(choices) > 1 and choice is None:
+            labels = ", ".join(
+                f"{index} ({row.get('name') or row['item']})" for index, row in enumerate(choices)
+            )
             return await self._reward_issue(
-                ctx, guid, target, "choose a reward from the current dialog",
+                ctx, guid, target, f"Pass choice to turn_in using one of these rewards: {labels}.",
             )
         result = await ctx.action("choose_reward", guid, quest, 0 if choice is None else choice)
         if result.get("reason") == "timeout":

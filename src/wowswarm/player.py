@@ -186,6 +186,7 @@ class PlayerAPI:
             "party": client.party,
             "trade": client.trade,
             "inventory": inventory,
+            "storage_capacity": client.storage_capacity(inventory),
             "equipment": client.equipment,
             "buyback": client.buyback,
             "home": deepcopy(client.home),

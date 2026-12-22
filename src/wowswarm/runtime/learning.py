@@ -53,6 +53,12 @@ def _evidence(episode: dict) -> dict:
                 "inventory": [
                     pick(row, "entry name count") for row in snapshot.get("inventory", [])[:18]
                 ],
+                "storage_capacity": snapshot.get("storage_capacity"),
+                "equipment": [
+                    pick(row, "slot_name name item_level durability max_durability broken "
+                         "stat_bonuses damage resistances")
+                    for row in snapshot.get("equipment", []) if row
+                ],
                 "quests": [
                     pick(row, "title quest_level objective_text objectives")
                     for row in list(snapshot.get("quests", {}).values())[:3]
@@ -98,6 +104,9 @@ async def _reflect(
             "array if action results are the evidence. Set author_skill true only if a reusable "
             "skill can address the episode using player-visible state and existing actions. "
             "If choosing an existing skill already solves it, record a strategy without code. "
+            "Address the observed blocker before proposing unrelated work. "
+            "For a full inventory, an observed bag and empty bag slot allow equip without a slot. "
+            "In a death episode, consider equipped gear and wear when the observations support it. "
             "Keep each sentence short. Propose only abilities the available skills can execute. "
             "Set dependency_to_revise only when one listed authored child needs to be revised "
             "with its parent. Otherwise use null."

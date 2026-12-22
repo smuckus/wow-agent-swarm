@@ -106,6 +106,8 @@ the recipient interaction. Check the server dialog when readiness is unconfirmed
 Item requirements describe what to obtain. Read the quest details for the source:
 if it says enemies carry the item, fight and loot the named enemies.
 For quests without structured requirements, use the quest text and dialog.
+When inventory is full and storage_capacity lists a bag to equip, call equip
+with the bag name and omit the slot. This adds storage without discarding items.
 
 Return one flat JSON object with reason, action, and that action's inputs.
 In one short sentence, name the next unmet part of the goal and cite the observation
@@ -526,6 +528,7 @@ def _planner_response_schema(
     inspection_sections: tuple[str, ...] = INSPECTABLE_SECTIONS,
     constrained_targets: frozenset[str] = frozenset(),
     turn_in_quests: list[int] | None = None,
+    reward_choice_quest: int | None = None,
     quest_names: Mapping[int, str] | None = None,
 ) -> dict:
     """Constrain the reply format while leaving the action and values to the model."""
@@ -576,6 +579,18 @@ def _planner_response_schema(
             or action in constrained_targets
         ):
             properties[observed_key]["enum"] = observed_values
+        if action == "turn_in" and reward_choice_quest in (turn_in_quests or ()):
+            label = reward_choice_quest if quest_names is None else quest_names[reward_choice_quest]
+            others = [value for value in properties["quest"]["enum"] if value != label]
+            if others:
+                choices.append({
+                    "type": "object",
+                    "properties": {**properties, "quest": {**properties["quest"], "enum": others}},
+                    "required": list(required),
+                    "additionalProperties": False,
+                })
+            properties["quest"]["enum"] = [label]
+            required.append("choice")
         choices.append(
             {
                 "type": "object",
@@ -640,6 +655,25 @@ def _visible_reward_npcs(snapshot: dict) -> list[str]:
         and unit.get("quest_marker") in REWARD_MARKERS
         and ((flags := unit.get("npc_flags")) is None or flags & UNIT_NPC_FLAG_QUESTGIVER)
     ))
+
+
+def _reward_choice_offer(snapshot: dict) -> dict:
+    dialog = snapshot.get("dialog") or {}
+    choices = dialog.get("choice_item_rewards") or []
+    quest, guid = dialog.get("quest_id"), dialog.get("guid")
+    if (
+        dialog.get("kind") != "offer_reward" or len(choices) < 2
+        or quest not in snapshot["quest_log"] or not isinstance(guid, int)
+    ):
+        return {}
+    unit = next((row for row in snapshot["nearby"] if int(row["guid"], 16) == guid), None)
+    if unit is None or not {unit.get("name"), unit["guid"]} & set(_visible_reward_npcs(snapshot)):
+        return {}
+    return {
+        "quest": quest, "recipient": unit["name"],
+        "choices": [{"choice": index, "item": row.get("name") or row["item"]}
+                    for index, row in enumerate(choices)],
+    }
 
 
 def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tuple[str, list]]:
@@ -729,7 +763,8 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
                 (
                     row
                     for row in inventory
-                    if row.get("inventory_type") and row.get("guid") not in equipped
+                    if (row.get("inventory_type") or row.get("category") == "Bag")
+                    and row.get("guid") not in equipped
                 ),
                 key="entry",
             ),
@@ -1403,7 +1438,9 @@ class QuestBaseline:
                 observation_radius=RADIUS,
                 supplement=self._supplement,
                 supplement_row_sections=("quest_progress", VISIBLE_CREATURES),
-                priority_supplement_sections=("goal_hint", "quest_progress"),
+                priority_supplement_sections=(
+                    "goal_hint", "storage_capacity", "reward_choice", "quest_progress",
+                ),
                 skills=library,
                 skill_limit=min(100, (
                     len(self.skill_specs)
@@ -1805,7 +1842,11 @@ class QuestBaseline:
         road_headings = QuestSkills._road_headings(snapshot)
         road_directions = _quest_road_directions(snapshot)
         reward_npcs = _visible_reward_npcs(snapshot)
+        reward_choice = _reward_choice_offer(snapshot)
         return {
+            **({"storage_capacity": snapshot["storage_capacity"]}
+               if snapshot.get("storage_capacity") else {}),
+            **({"reward_choice": reward_choice} if reward_choice else {}),
             **({"quest_progress": quest_progress[:10]} if quest_progress else {}),
             **({"search_available": search} if search else {}),
             **reflection,
@@ -2093,6 +2134,8 @@ class QuestBaseline:
                 observed_inputs = _observed_skill_inputs(snapshot, self.sightings)
                 turn_in_quests = sorted(snapshot["quest_log"])
                 quest_names = quest_labels(snapshot)
+                reward_choice_quest = _reward_choice_offer(snapshot).get("quest")
+                stalled = self.stalled_skills - ({"turn_in"} if reward_choice_quest else set())
                 if self.professions:
                     observed_inputs.update(self.professions.observed_inputs(snapshot))
                     exhausted = self.professions.exhausted_local_trainer_targets(
@@ -2110,7 +2153,7 @@ class QuestBaseline:
                     observed_inputs.update(self.scenario_skills.observed_inputs(snapshot))
                     unavailable_actions = self.scenario_skills.unavailable_actions(snapshot)
                 self.response_schema = _planner_response_schema(
-                    self.stalled_skills | unavailable_actions.keys()
+                    stalled | unavailable_actions.keys()
                     | (
                         {"inspect_state", "remember_social"}
                         if inspection_blocked or len(state_queries) >= 2
@@ -2128,6 +2171,7 @@ class QuestBaseline:
                     inspection_sections=self.inspection_sections,
                     constrained_targets=constrained_targets,
                     turn_in_quests=turn_in_quests,
+                    reward_choice_quest=reward_choice_quest,
                     quest_names=quest_names,
                 )
                 self.wakeups.request(WakeupCause("step_ready", feedback[:250]))
@@ -2356,7 +2400,11 @@ class QuestBaseline:
                     self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                     self._audit("blocked_route", action=action, args=args, result=feedback)
                     continue
-                if action in self.stalled_skills:
+                advancing_reward_choice = (
+                    action == "turn_in" and args["quest"] == reward_choice_quest
+                    and args.get("choice") is not None
+                )
+                if action in self.stalled_skills and not advancing_reward_choice:
                     feedback = (
                         f"Repeated {action} left observations unchanged. Choose another skill."
                     )

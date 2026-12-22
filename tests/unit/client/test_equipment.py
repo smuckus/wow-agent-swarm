@@ -119,6 +119,38 @@ def test_equipment_observes_owned_slots_and_metadata_without_leaking_mutation():
     assert client.equipment[6]["entry"] == 39
 
 
+def test_equip_carried_bag_adds_storage_without_replacing_equipment():
+    async def scenario():
+        client = equipment_client()
+        bag = 0x4000000000000020
+        client.objects.objects[bag] = WorldObject(
+            bag, "container", {F.OBJECT_ENTRY: 805, F.CONTAINER_NUM_SLOTS: 6},
+        )
+        client._item_info[805] = {
+            "name": "Small Red Pouch", "category": "Bag", "container_slots": 6,
+        }
+        set_guid(client.me.fields, PLAYER_INVENTORY_FIELD + 25 * 2, bag)
+        before = client.storage_capacity(client.carried_inventory)
+
+        async def request(opcode, body, predicate, timeout):
+            assert opcode == packets.CMSG_SWAP_ITEM
+            assert body == packets.swap_item(MAIN_BAG, 19, MAIN_BAG, 25)
+            move_player_slot(client, 25, 19)
+            packet = SimpleNamespace(name="SMSG_UPDATE_OBJECT", message=None)
+            assert predicate(packet)
+            return packet
+
+        client._request = request
+        result = await client.equip_item(bag)
+        after = client.storage_capacity(client.carried_inventory)
+        assert result["result"] == "equipped" and result["slot_name"] == "bag 1"
+        assert after["free_slots"] == before["free_slots"] + 7
+        assert not after["bags_to_equip"]
+        assert client.equipment[6]["entry"] == 39
+
+    asyncio.run(scenario())
+
+
 def test_unequip_and_auto_equip_move_the_observed_item_and_wait_for_server_state():
     async def scenario():
         client = equipment_client()

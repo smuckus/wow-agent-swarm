@@ -429,6 +429,36 @@ class ItemMixin:
     def _equipment_guids(self) -> dict[int, int]:
         return {slot: guid for slot in EQUIPMENT_SLOTS if (guid := self._equipment_guid(slot))}
 
+    def storage_capacity(self, inventory: list[dict]) -> dict:
+        free = sum(not self._equipment_guid(slot) for slot in BACKPACK_SLOTS)
+        empty_bag_slots = 0
+        for slot in BAG_SLOTS:
+            guid = self._equipment_guid(slot)
+            if not guid:
+                empty_bag_slots += 1
+                continue
+            bag = self.objects.get(guid)
+            if bag is None or bag.kind != "container":
+                continue
+            size = bag.fields.get(CONTAINER_NUM_SLOTS, 0) or self._item_info.get(
+                bag.entry, {},
+            ).get("container_slots", 0)
+            free += sum(
+                not self._item_field_guid(bag, CONTAINER_FIRST_SLOT + index * 2)
+                for index in range(min(max(int(size), 0), MAX_BAG_SLOTS))
+            )
+        return {
+            "free_slots": free,
+            "empty_bag_slots": empty_bag_slots,
+            "bags_to_equip": [
+                {"name": row.get("name"), "entry": row["entry"],
+                 "adds_slots": self._item_info[row["entry"]]["container_slots"]}
+                for row in inventory if row.get("category") == "Bag"
+                and self._item_info.get(row["entry"], {}).get("container_slots")
+                and self._bag_item_position(int(row["guid"], 16)) is not None
+            ] if empty_bag_slots else [],
+        }
+
     def _empty_storage_position(self, exclude: int | None = None) -> tuple[int, int] | None:
         """First empty backpack slot, then first empty slot in an equipped bag."""
         me = self.me
@@ -738,6 +768,13 @@ class ItemMixin:
 
             item_text = guid_text(item)
             before = self._equipment_guids()
+            bag_slot = None
+            if slot is None and self._item_info.get(obj.entry, {}).get("category") == "Bag":
+                bag_slot = next((bag_slot for bag_slot in BAG_SLOTS
+                                 if not self._equipment_guid(bag_slot)), None)
+                if bag_slot is None:
+                    return self._failure(action, "no_empty_bag_slot", item=item_text)
+                slot = bag_slot
             if slot is None:
                 opcode = packets.CMSG_AUTOEQUIP_ITEM
                 body = packets.auto_equip_item(*position)
@@ -770,7 +807,10 @@ class ItemMixin:
                 return self._failure(action, "timeout", item=item_text)
             if reply.name == "SMSG_INVENTORY_CHANGE_FAILURE":
                 return self._failure(action, reason_name(reply.message.result), item=item_text)
-            equipped_slot = self._equipped_slot(item)
+            equipped_slot = (
+                bag_slot if bag_slot is not None and self._equipment_guid(bag_slot) == item
+                else self._equipped_slot(item)
+            )
             if equipped_slot is None:
                 return self._failure(action, "no_equipment_update", item=item_text)
             result = {
@@ -778,7 +818,8 @@ class ItemMixin:
                 "item": item_text,
                 "entry": _unsigned(obj.entry),
                 "slot": equipped_slot,
-                "slot_name": EQUIPMENT_SLOT_NAMES[equipped_slot],
+                "slot_name": (f"bag {equipped_slot - BAG_SLOTS.start + 1}" if bag_slot is not None
+                              else EQUIPMENT_SLOT_NAMES[equipped_slot]),
             }
             replaced = before.get(equipped_slot)
             if replaced is not None and replaced != item:
