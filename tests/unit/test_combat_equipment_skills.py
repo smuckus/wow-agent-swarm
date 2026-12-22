@@ -11,6 +11,32 @@ def position(x, y=0.0):
     return {"x": x, "y": y, "z": 0.0}
 
 
+def test_fight_keeps_the_selected_target_with_multiple_attackers_and_low_health():
+    enemies = [
+        {"name": name, "guid": guid, "type": "creature", "alive": True,
+         "distance": 3, "target": "01"}
+        for name, guid in (("Wolf", "02"), ("Spider", "03"))
+    ]
+    snapshot = {
+        "character": {"guid": "01", "alive": True, "in_combat": True,
+                      "health": 30, "max_health": 100},
+        "nearby": enemies,
+        "spellbook": [],
+    }
+    actions = []
+
+    async def action(name, guid):
+        actions.append((name, guid))
+        return {"result": "target_died"} if name == "attack" else {"result": "faced"}
+
+    ctx = SimpleNamespace(
+        inputs={"target": "Wolf"}, snapshot=lambda **_: snapshot, action=action,
+    )
+    result = asyncio.run(QuestSkills({}).fight(ctx))
+    assert result.reason == "defeated Wolf"
+    assert actions == [("face", 2), ("attack", 2)]
+
+
 def test_fight_self_heals_and_stops_retrying_a_rejected_weapon_spell():
     async def scenario():
         enemy = {

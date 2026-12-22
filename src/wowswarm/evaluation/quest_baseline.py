@@ -122,6 +122,7 @@ Talk opens a dialog. Opening the same dialog again does not make progress.
 Being within reach is a completed approach. Choose the interaction now. Fight
 approaches and attacks the named enemy. Turn_in approaches the reward giver and
 requests the reward. Neither requires a separate goto.
+Choose retreat explicitly when health or the observed attackers make disengaging appropriate.
 Use turn_in only when the quest's recipient appears in visible_reward_npcs.
 If the intended NPC is missing from that list, keep looking for them. A remembered
 quest giver cannot stand in for the recipient.
@@ -244,7 +245,7 @@ SKILL_SPECS = {
     "fight": {
         "description": (
             "Fight a visible enemy, pulling at spell range when possible. "
-            "Optionally specify a damage spell and a self-heal spell."
+            "Optionally specify a damage spell and a self-heal spell. Choose retreat to disengage."
         ),
         "input_schema": {
             "target": {

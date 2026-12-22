@@ -654,12 +654,6 @@ class QuestSkills:
                     maximum = character.get("max_health") or 0
                     health = character.get("health") or 0
                     ratio = health / maximum if maximum else 1.0
-                    attackers = active_attackers(snapshot)
-                    if ratio <= 0.35 or len(attackers) >= 2:
-                        if character.get("in_combat") or attackers:
-                            retreat = await self.retreat(ctx)
-                            return SkillResult("needs_replan", f"fight abandoned: {retreat.reason}")
-                        return SkillResult("needs_replan", "health is too low to start a fight")
 
                     distance = unit["distance"]
                     if distance > 4 and (standoff is None or distance > standoff + 0.5):
