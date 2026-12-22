@@ -208,6 +208,10 @@ def run_browser(base, bridge_requests):
                         "item_level": 5,
                         "required_level": 1,
                     },
+                    "752": {
+                        "name": "Red Burlap Bandana", "quality": "normal", "category": "Quest item",
+                        "subtype": "Quest", "display_id": 0, "item_level": 1, "required_level": 0,
+                    },
                     "4500": {
                         "name": "Linen Bag",
                         "quality": "normal",
@@ -371,7 +375,7 @@ def run_browser(base, bridge_requests):
                 }],
                 "memory": {"world": 14, "episode": 2, "social": 3},
                 "world_facts": [
-                    {"kind": "loot_source", "name": "Red Burlap Bandana", "time": 101,
+                    {"kind": "loot_source", "name": "Item #752", "time": 101,
                      "detail": "Seen in loot from Defias Thug.", "confidence": "observed",
                      "source": "SMSG_LOOT_RESPONSE", "sequence": 47},
                     {"kind": "quest", "name": "Brotherhood of Thieves", "time": 100,

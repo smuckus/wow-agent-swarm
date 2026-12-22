@@ -545,7 +545,16 @@ function renderAgentLifecycle(character) {
     $("agent-world-facts").open = false;
     $("agent-world-facts-list").scrollTop = 0;
   }
-  worldFacts = { guid, total: data?.memory?.world || 0, rows: data?.world_facts || [] };
+  const questItems = new Map((character?.quests || []).flatMap(quest =>
+    (quest.objectives || []).filter(row => row.required_item_id && row.label)
+      .map(row => [String(row.required_item_id), row.label])
+  ));
+  const factRows = (data?.world_facts || []).map(fact => {
+    const id = fact.kind === "loot_source" && fact.name?.match(/^Item #(\d+)$/)?.[1];
+    const label = id && (character?.inventory?.items?.[id]?.name || questItems.get(id));
+    return label ? { ...fact, name: label } : fact;
+  });
+  worldFacts = { guid, total: data?.memory?.world || 0, rows: factRows };
   renderWorldFacts();
   renderSearchMap(data?.search_map, character);
   if (!data) {
