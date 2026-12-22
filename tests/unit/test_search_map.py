@@ -58,7 +58,7 @@ def test_numbered_waypoints_stay_local_and_exclude_failed_cells():
     assert all(75 <= math.hypot(point["north"], point["west"]) <= 85 for point in options)
 
 
-def test_map_keeps_giver_origin_and_marks_only_sampled_travel():
+def test_map_keeps_giver_origin_and_marks_only_sampled_travel(tmp_path):
     class Player:
         events_seen = [
             {"kind": "quest_accepted", "sequence": 1, "quest_id": 42, "map_id": 0,
@@ -86,11 +86,13 @@ def test_map_keeps_giver_origin_and_marks_only_sampled_travel():
             {"kind": "poi", "map_id": 0, "name": "Camp", "position": {"x": 110, "y": 305}},
         ]},
     }
-    search = SearchMap(player)
+    report_path = tmp_path / "search-map.json"
+    search = SearchMap(player, report_path)
     first = search.observations(state)
     assert search.matching_quest(state, "Recipient") == 42
     assert search.matching_quest(state, "camp") is None
     assert first["origin"] == "Giver" and first["player_north_west"] == [0, 0]
+    assert SearchMap(player, report_path).anchors == {42: (0, (100, 200), "Giver")}
     assert first["next_waypoints"][0]["west"] > 0
     assert first["next_waypoint_source"] == "road"
     assert any("?" in row for row in first["local_map"]["rows"])

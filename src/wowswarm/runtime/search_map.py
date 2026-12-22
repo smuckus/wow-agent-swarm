@@ -75,6 +75,15 @@ class SearchMap:
         self.cursor = 0
         self.event_map = None
         self.anchors = {}
+        self.anchor_path = report_path.with_name("search-anchors.json") if report_path else None
+        if self.anchor_path is not None:
+            with suppress(OSError, ValueError, TypeError):
+                saved = json.loads(self.anchor_path.read_text())
+                if isinstance(saved, dict):
+                    self.anchors = {
+                        int(quest): (map_id, tuple(position), giver)
+                        for quest, (map_id, position, giver) in saved.items()
+                    }
         self.traversed = defaultdict(set)
         self.world = defaultdict(set)
         self.checked = defaultdict(set)
@@ -92,6 +101,7 @@ class SearchMap:
             self.journal = snapshot["journal_id"]
             self.cursor = 0
             self.event_map = None
+        anchors_changed = False
         for event in self.player.events(_EVENTS, after=self.cursor):
             if event["kind"] in {"entered_world", "teleported"}:
                 self.event_map = event.get("map", self.event_map)
@@ -99,10 +109,16 @@ class SearchMap:
                 self.anchors[event["quest_id"]] = (
                     event["map_id"], _xy(event["giver_position"]), event["giver_name"],
                 )
+                anchors_changed = True
             elif event.get("position") and self.event_map is not None:
                 self._visit(self.event_map, _xy(event["position"]))
         self.cursor = snapshot["event_sequence"]
         self._visit(map_id, _xy(position))
+        if anchors_changed and self.anchor_path is not None:
+            temporary = self.anchor_path.with_suffix(".tmp")
+            with suppress(OSError):
+                temporary.write_text(json.dumps(self.anchors) + "\n")
+                temporary.replace(self.anchor_path)
 
     def _visit(self, map_id, point):
         self.traversed[map_id].add(_tile(point))
