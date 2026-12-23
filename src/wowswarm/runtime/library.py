@@ -201,11 +201,13 @@ class SkillLibrary:
     """Save exact revisions and bind them to registered implementations."""
 
     def __init__(
-        self, path: str | Path, implementations: Mapping[str, SkillFactory | SkillSource]
+        self, path: str | Path, implementations: Mapping[str, SkillFactory | SkillSource],
+        *, hidden_names: Iterable[str] = (),
     ) -> None:
         self._path = Path(path).resolve()
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._implementations = dict(implementations)
+        self._hidden_names = frozenset(hidden_names)
         with closing(sqlite3.connect(self._path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("""
@@ -457,7 +459,7 @@ class SkillLibrary:
             ).fetchall()
         refs = {}
         for name, revision, implementation in rows:
-            if implementation in self._implementations:
+            if implementation in self._implementations and name not in self._hidden_names:
                 refs.setdefault(name, SkillRef(name, revision))
         return refs
 
@@ -465,6 +467,8 @@ class SkillLibrary:
         return {name: self.card(ref) for name, ref in self.starter_refs().items()}
 
     def starter_card(self, name: str) -> SkillCard | None:
+        if name in self._hidden_names:
+            return None
         with closing(sqlite3.connect(self._path)) as db:
             revision = next((
                 rev for rev, implementation in db.execute(
@@ -776,10 +780,11 @@ class SkillLibrary:
                 "SELECT r.name, r.revision FROM visible_skill_revision r WHERE implementation = ? "
                 "AND r.id = (SELECT MAX(s.id) FROM visible_skill_revision s "
                 "WHERE s.name = r.name AND s.implementation = r.implementation) "
-                f"{order} LIMIT ?",
-                (IMPLEMENTATION, recent if recent is not None else -1),
+                f"{order}",
+                (IMPLEMENTATION,),
             ).fetchall()
-        return [self.card(SkillRef(*revision)) for revision in revisions]
+        visible = [row for row in revisions if row[0] not in self._hidden_names]
+        return [self.card(SkillRef(*row)) for row in visible[:recent]]
 
     def describe(self, ref: SkillRef) -> SkillRevision:
         """Read revision metadata even when the implementation is unavailable."""
@@ -936,10 +941,11 @@ class SkillLibrary:
                     ON (child_name, child_revision) = (r.name, r.revision)
                 LEFT JOIN skill_trial b ON (b.name, b.revision) = (d.parent_name, d.parent_revision)
                 LEFT JOIN skill_outcome o ON o.name = r.name AND o.revision = r.revision
-                GROUP BY r.rowid ORDER BY r.name COLLATE NOCASE LIMIT ?
+                GROUP BY r.rowid ORDER BY r.name COLLATE NOCASE
                 """,
-                (IMPLEMENTATION, IMPLEMENTATION, -1 if limit is None else limit),
+                (IMPLEMENTATION, IMPLEMENTATION),
             )
+            visible = [row for row in rows if row[0] not in self._hidden_names]
             return [
                 SkillCard(
                     SkillRef(name, revision), description, json.loads(schema) if schema else {},
@@ -948,7 +954,7 @@ class SkillLibrary:
                     json.loads(source).get("guidance") if source else None, status,
                 )
                 for name, revision, description, schema, defaults, effects, tags, source, status,
-                *counts in rows
+                *counts in visible[:limit]
             ]
 
     def resolve(self, ref: SkillRef, inputs: Mapping[str, Any]) -> tuple[Skill, dict[str, Any]]:

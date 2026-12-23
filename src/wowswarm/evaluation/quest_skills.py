@@ -191,6 +191,8 @@ def is_loot_target(unit: dict) -> bool:
 
 def action_result(result: dict, expected: str) -> SkillResult:
     reason = result.get("reason") or result.get("kind") or result["result"]
+    if reason == "gossip":
+        reason = "conversation opened"
     return SkillResult("done" if result["result"] == expected else "needs_replan", reason)
 
 

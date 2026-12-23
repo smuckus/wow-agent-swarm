@@ -538,6 +538,7 @@ GAME_ACTIONS = (
     "release_loot",
 )
 VENDOR_SKILLS = ("open_vendor", "buy", "sell")
+DIALOG_OPTION_SKILL = "choose_dialog_option"
 VENDOR_ACTIONS = ("list_vendor_stock", "buy_item", "sell_item")
 
 
@@ -846,6 +847,7 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
             and unit.get("npc_flags") != 0
             and unit["name"] in npcs
         ))),
+        DIALOG_OPTION_SKILL: ("option", reference_options(options, key="id")),
         "gossip": ("option", reference_options(options, key="id")),
         "goto": ("target", known),
         "travel": ("destination", _known_destinations(snapshot)),
@@ -1372,7 +1374,12 @@ class QuestBaseline:
         self.professions = ProfessionSkills(self.sightings) if profession_skills else None
         standard_vendor_skills = scenario_skills is None and not profession_skills
         if scenario_skills is None:
-            scenario_skills = VENDOR_SKILLS if standard_vendor_skills else ()
+            scenario_skills = (
+                (*VENDOR_SKILLS, DIALOG_OPTION_SKILL) if standard_vendor_skills else ()
+            )
+        scenario_skills = tuple(dict.fromkeys(
+            DIALOG_OPTION_SKILL if name == "gossip" else name for name in scenario_skills
+        ))
         self.scenario_skills = None
         if scenario_skills:
             self.scenario_skills = ScenarioSkills(
@@ -1485,7 +1492,13 @@ class QuestBaseline:
             )
             for action in self.skill_specs
         }
-        library = SkillLibrary(self.state_dir / "skills.sqlite", implementations)
+        if DIALOG_OPTION_SKILL in self.skill_specs:
+            implementations["gossip"] = self._bind(
+                "gossip", self.scenario_skills.choose_dialog_option,
+            )
+        library = SkillLibrary(
+            self.state_dir / "skills.sqlite", implementations, hidden_names={"gossip"},
+        )
         revisions = {"map_search": MAP_SEARCH_REVISION, "fight": FIGHT_SKILL_REVISION}
         for action, spec in self.skill_specs.items():
             if action == "fight":
@@ -1524,6 +1537,10 @@ class QuestBaseline:
         if self.scenario_skills:
             extra_actions = VENDOR_ACTIONS if standard_vendor_skills else SCENARIO_ACTIONS
             action_names = tuple(dict.fromkeys((*action_names, *extra_actions)))
+        if DIALOG_OPTION_SKILL in self.skill_specs:
+            action_names = tuple(dict.fromkeys(
+                (*action_names, DIALOG_OPTION_SKILL, "select_gossip"),
+            ))
         actions = {name: getattr(player, name) for name in action_names}
 
         async def item_cooldowns(item):
@@ -1938,6 +1955,8 @@ class QuestBaseline:
             display_dialog["text"] = dialog_excerpt.get("quest_details", "")
             if "quest_text_next_offset" in dialog_excerpt:
                 display_dialog["quest_text_next_offset"] = dialog_excerpt["quest_text_next_offset"]
+        if display_dialog.get("kind") == "gossip":
+            display_dialog["kind"] = "dialog_options"
         if isinstance(dialog.get("guid"), int):
             source = next(
                 (unit for unit in snapshot["nearby"] if int(unit["guid"], 16) == dialog["guid"]),
@@ -2122,7 +2141,8 @@ class QuestBaseline:
         self.replies.put_nowait((wakeup, reply))
 
     def _skill_card(self, ref: SkillRef):
-        card = self.library.latest(ref.name) if ref.revision == "latest" else self.library.card(ref)
+        name = DIALOG_OPTION_SKILL if ref.name == "gossip" else ref.name
+        card = self.library.latest(name) if ref.revision == "latest" else self.library.card(ref)
         if card.trial_status and self.library.selection_blocked(card.ref):
             raise ValueError("this skill revision is unavailable outside its trial")
         return card

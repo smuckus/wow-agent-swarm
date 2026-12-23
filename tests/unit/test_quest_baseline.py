@@ -573,9 +573,9 @@ def test_mail_receipts_remain_visible_when_the_inbox_closes():
     }
 
 
-def test_gossip_resolves_menu_text_and_preserves_numeric_option_zero():
+def test_choose_dialog_option_resolves_text_and_preserves_numeric_option_zero():
     async def scenario():
-        skills = ScenarioSkills({}, None, ("gossip",), None)
+        skills = ScenarioSkills({}, None, ("choose_dialog_option",), None)
         label = "Where is the Deeprun Tram?"
         snapshot = {
             "character": {"map_id": 0},
@@ -610,24 +610,25 @@ def test_gossip_resolves_menu_text_and_preserves_numeric_option_zero():
             return {
                 row["properties"]["action"]["const"]: row["properties"]
                 for row in _planner_response_schema(
-                    observed_inputs=observed, specs={"gossip": SCENARIO_SKILLS["gossip"]}
+                    observed_inputs=observed,
+                    specs={"choose_dialog_option": SCENARIO_SKILLS["choose_dialog_option"]},
                 )["anyOf"]
             }
 
-        assert schema()["gossip"]["option"]["enum"] == [0, 1, 2, label]
+        assert schema()["choose_dialog_option"]["option"]["enum"] == [0, 1, 2, label]
         ctx = SimpleNamespace(snapshot=lambda: snapshot, action=action)
         for option in (f" {label.lower()} ", 0):
             ctx.inputs = {"option": option}
-            assert (await skills.gossip(ctx)).reason == (
+            assert (await skills.choose_dialog_option(ctx)).reason == (
                 "Learned directions from the NPC: The Deeprun Tram"
             )
         ctx.inputs = {"option": "Train me"}
-        assert (await skills.gossip(ctx)).status == "needs_replan"
+        assert (await skills.choose_dialog_option(ctx)).status == "needs_replan"
         snapshot["nearby"][0]["distance"] = 20
         ctx.inputs = {"option": label}
-        assert (await skills.gossip(ctx)).status == "needs_replan"
-        assert "gossip" not in schema()
-        assert actions == [("select_gossip", (15, 0)), ("select_gossip", (15, 0))]
+        assert (await skills.choose_dialog_option(ctx)).status == "needs_replan"
+        assert "choose_dialog_option" not in schema()
+        assert actions == [("choose_dialog_option", (15, 0))] * 2
 
     asyncio.run(scenario())
 
@@ -671,7 +672,7 @@ def test_planner_omits_already_known_gossip_directions():
         },
     }
     choices = _observed_skill_inputs(snapshot, {})
-    assert choices["gossip"] == ("option", [1, "Bank"])
+    assert choices["choose_dialog_option"] == ("option", [1, "Bank"])
     assert choices["talk"] == ("target", ["Guard"])
     snapshot["dialog"]["options"].clear()
     assert _observed_skill_inputs(snapshot, {})["talk"] == ("target", [])
@@ -1076,6 +1077,8 @@ def test_repeated_approaches_leave_interaction_available(tmp_path):
         assert "goto" not in choices[3] and "talk" in choices[3]
         assert conversations == [10]
         assert baseline.report()["invalid_actions"] == 0
+        rows = [json.loads(line) for line in baseline.audit_path.read_text().splitlines()]
+        assert any(row.get("result") == "conversation opened" for row in rows)
 
     asyncio.run(scenario())
 

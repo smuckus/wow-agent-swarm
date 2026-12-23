@@ -74,8 +74,8 @@ SCENARIO_SKILLS = {
     "recover_corpse": _spec("Release if needed, return to the observed corpse, and reclaim it."),
     "say": _spec("Speak locally so nearby characters can hear you.", message=TARGET),
     "join_party": _spec("Accept the currently observed party invitation."),
-    "gossip": _spec(
-        "Select an open gossip option by text or ID and report any map pin it provides.",
+    "choose_dialog_option": _spec(
+        "Choose an option in the open NPC conversation by its text or ID. Use talk to open it.",
         option={**NAME_OR_ID, "minimum": 0, "required": True},
     ),
     "read_object": _spec("Read a visible sign or other readable object.", target=TARGET),
@@ -147,7 +147,7 @@ SCENARIO_ACTIONS = (
     "reclaim_corpse",
     "say",
     "accept_invite",
-    "select_gossip",
+    "choose_dialog_option",
     "read_object",
     "follow_road",
     "flight_map",
@@ -372,16 +372,16 @@ class ScenarioSkills(ProfessionSkills):
             )
         return action_result(result, "started")
 
-    async def gossip(self, ctx):
+    async def choose_dialog_option(self, ctx):
         dialog = active_gossip(ctx.snapshot())
         if dialog is None:
-            return SkillResult("needs_replan", "open a gossip menu with a nearby NPC first")
+            return SkillResult("needs_replan", "talk to a nearby NPC to open a conversation first")
         option = observed_reference(gossip_options(dialog), ctx.inputs["option"], key="id")
         if option is None:
             return SkillResult(
-                "needs_replan", "option is missing or ambiguous in the open gossip menu"
+                "needs_replan", "option is missing or ambiguous in the open conversation"
             )
-        result = await ctx.action("select_gossip", dialog["guid"], option["id"])
+        result = await ctx.action("choose_dialog_option", dialog["guid"], option["id"])
         if directions := result.get("directions"):
             names = ", ".join(pin["name"] for pin in directions if pin.get("name"))
             return SkillResult("done", f"Learned directions from the NPC: {names or 'map pin'}")
@@ -929,8 +929,8 @@ class ScenarioSkills(ProfessionSkills):
         if "join_party" in self.skills:
             facts["party"] = snapshot["party"]
             facts["local_chat"] = self.player.events(("chat",))[-5:]
-        if "gossip" in self.skills:
-            facts["gossip"] = (active_gossip(snapshot) or {}).get("options")
+        if "choose_dialog_option" in self.skills:
+            facts["dialog_options"] = (active_gossip(snapshot) or {}).get("options")
         if "read_object" in self.skills:
             facts["readable"] = snapshot["readable"]
         if "follow_road" in self.skills:
