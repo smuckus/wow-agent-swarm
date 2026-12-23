@@ -21,9 +21,10 @@ def test_dreamer_can_read_success_and_failure_then_filters_unseen_citations():
         "kind": "chat", "chat_type": "whisper", "message": "Private conversation.",
     }}
     replies = iter([
-        {"reads": [{"view": "client", "quest_id": 45}, {"view": "client", "ids": ["J2"]}]},
-        {"reads": []},
-        {"proposals": [
+        {"status": "investigate", "notes": "", "proposals": [], "reads": [
+            {"view": "client", "quest_id": 45}, {"view": "client", "ids": ["J2"]},
+        ]},
+        {"status": "complete", "notes": "", "reads": [], "proposals": [
             {"kind": "lesson", "when": "Recipient differs", "change": "Read the quest text.",
              "verify": "Watch for a quest reward event.", "evidence": ["P2", "J1", "J3"]},
             {"kind": "skill", "when": "A quest is active", "change": "Change the combat skill.",
@@ -35,7 +36,7 @@ def test_dreamer_can_read_success_and_failure_then_filters_unseen_citations():
 
     def reply(messages, schema, tokens):
         assert "Private conversation." not in json.dumps(messages)
-        return next(replies)
+        return next(replies), 10
 
     result = review_hour([rewarded, quest_text, whisper, *wrong_npc], reply)
     assert result["proposals"][0]["evidence"] == ["P2", "J1", "J3"]
@@ -59,11 +60,10 @@ def test_dreamer_bounds_reads_and_caps_hour_window(tmp_path):
 
     def reply(messages, schema, tokens):
         calls.append(tokens)
-        if "reads" in schema["properties"]:
-            return {"reads": [{"view": "client"}]}
-        return {"proposals": []}
+        return {"status": "investigate", "reads": [{"view": "client"}], "proposals": []}, 50
 
-    report = review_hour(events, reply)
-    assert len(calls) == 4
+    report = review_hour(events, reply, turns=30, generated_tokens=150, turn_tokens=55)
+    assert calls == [55, 55, 50]
+    assert report["status"] == "budget_exhausted"
     assert len(report["history_reads"]) == 3
     assert report["proposals"] == []

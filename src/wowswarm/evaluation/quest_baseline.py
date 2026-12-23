@@ -59,6 +59,7 @@ from wowswarm.runtime.context import (
     quest_labels,
     quest_text_excerpt,
 )
+from wowswarm.runtime.dream_cycle import dream_proposals, upcoming_sleep
 from wowswarm.runtime.episodes import LearningEpisodes
 from wowswarm.runtime.hypothesis import EVENT_FIELDS, observe_trial
 from wowswarm.runtime.learning import REFLECTION_SCHEMA, LearningLoop
@@ -1541,6 +1542,7 @@ class QuestBaseline:
         completion_check: Callable[[], str | None] | None = None,
         progress_check: Callable[[dict, dict], dict | None] | None = None,
         learning_backends: tuple[ModelBackend, ModelBackend] | None = None,
+        dreaming: bool | None = None,
         memory_journal: Path | None = None,
         map_search_backend: ModelBackend | None = None,
         player_view_search: bool = False,
@@ -1549,6 +1551,12 @@ class QuestBaseline:
     ) -> None:
         if required_rewards is not None and required_rewards < 1:
             raise ValueError("required_rewards must be positive")
+        if dreaming is None:
+            dreaming = os.getenv("WOWSWARM_DREAMING") == "1"
+        self.dreaming = dreaming
+        if dreaming:
+            learning_backends = None
+            map_search_backend = None
         self.player = player
         self.goal = goal
         self.goal_hint = goal_hint
@@ -1562,6 +1570,7 @@ class QuestBaseline:
         self.telemetry = telemetry or AgentTelemetry()
         self.state_dir = Path(state_dir).resolve()
         self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.dream_candidates = dream_proposals(self.state_dir) if dreaming else []
         self.audit_path = self.state_dir / "decisions.jsonl"
         self.episodes = LearningEpisodes(player, self.state_dir / "episodes", goal)
         self.memory_path = self.state_dir / "sightings.json"
@@ -1838,7 +1847,8 @@ class QuestBaseline:
             priority_supplement_sections=(
                 "combat_situation", "consumables", "interaction_feedback", "current_dialog",
                 "equipment_options",
-                "goal_hint", "progress_evidence", "map_search_learning", "storage_capacity",
+                "upcoming_sleep", "goal_hint", "progress_evidence", "map_search_learning",
+                "storage_capacity", "dream_proposals",
                 "quest_progress",
             ),
             skills=library,
@@ -2216,6 +2226,12 @@ class QuestBaseline:
             and not getattr(self, "memory", None)
             else {}
         )
+        if getattr(self, "dreaming", False):
+            notice = upcoming_sleep(self.state_dir)
+            if notice:
+                reflection["upcoming_sleep"] = notice
+            if self.dream_candidates:
+                reflection["dream_proposals"] = self.dream_candidates
         progress = self._progress_evidence(snapshot)[:8]
         progress_fields = {"progress_evidence": progress} if progress else {}
         item_context = {
@@ -2497,8 +2513,9 @@ class QuestBaseline:
     async def run(self, *, max_decisions: int = 64) -> None:
         learning = self.learning.run() if self.learning is not None else nullcontext()
         waypoints = self.search_map.learning if self.search_map is not None else None
+        episodes = nullcontext() if self.dreaming else self.episodes.watch()
         async with (
-            self.memory.watch(self.player, self.memory_journal), learning, self.episodes.watch(),
+            self.memory.watch(self.player, self.memory_journal), learning, episodes,
             waypoints.run() if waypoints is not None else nullcontext(),
         ):
             try:
