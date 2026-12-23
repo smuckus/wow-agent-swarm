@@ -8,6 +8,7 @@ import logging
 import sqlite3
 import time
 from contextlib import asynccontextmanager, suppress
+from functools import lru_cache
 from pathlib import Path
 
 from wowswarm.client.events import ObservationEvent
@@ -23,6 +24,7 @@ from .replay_protocol import SkillRef, SkillResult
 from .skill_workspace import SkillWorkspace, SkillWorkspaceTrial
 
 _LOG = logging.getLogger(__name__)
+_REPEAT_WINDOW_SECONDS = 600
 REFLECTION_SCHEMA = {
     "type": "object",
     "properties": {
@@ -112,6 +114,54 @@ def _episode_attempt(episode: dict) -> dict:
         return {**trial, "action": trial["skill"]}
     return (episode.get("failed_attempt") or episode.get("active_attempt")
             or (episode.get("attempts") or [{}])[-1])
+
+
+def _failure_loop(episode: dict) -> str | None:
+    kind = episode.get("kind")
+    if kind not in {"death", "action_cycle", "no_verified_progress", "starter_failed"}:
+        return None
+    snapshot = episode.get("observations") or {}
+    character = snapshot.get("character") or {}
+    location = character.get("location") or {}
+    attempt = _episode_attempt(episode)
+
+    def action_key(row):
+        return json.dumps([row.get("action"), row.get("revision"), row.get("args")], sort_keys=True)
+
+    if kind == "death":
+        victim = character.get("guid")
+        nearby = {row.get("guid"): row for row in snapshot.get("nearby", [])}
+        attackers = {
+            event.get("attacker") or event.get("caster")
+            for event in episode.get("events", [])
+            if event.get("kind") in {"melee", "spell_damage"}
+            and (event.get("target") or event.get("victim")) == victim
+        }
+        threats = sorted({
+            (row.get("name") or str(row.get("entry")), row.get("level") or 0)
+            for guid in attackers if guid and (row := nearby.get(guid))
+        })
+        failure = threats or action_key(attempt)
+    elif kind == "action_cycle":
+        failure = sorted({action_key(row) for row in episode.get("cycle") or [attempt]})
+    else:
+        failure = action_key(attempt)
+    return json.dumps([
+        kind, episode.get("goal"), character.get("map_id"), location.get("area_id"),
+        episode.get("last_verified_progress"), failure,
+    ], sort_keys=True)
+
+
+@lru_cache(maxsize=1024)
+def _episode_failure_loop(path: Path) -> str | None:
+    # Capture writes episode files once. Cache only the signature, not the snapshot.
+    return _failure_loop(json.loads(path.read_text()))
+
+
+def _write_learning_record(path: Path, record: dict) -> None:
+    pending = path.with_suffix(".tmp")
+    pending.write_text(json.dumps(record, default=str, allow_nan=False) + "\n")
+    pending.replace(path)
 
 
 async def _reflect(
@@ -376,6 +426,7 @@ class LearningLoop:
     def _pending(self) -> list[tuple[Path, dict | None]]:
         ready = []
         latest_deferred = None
+        recent_loops = {}
         waiting = self.library.workspace_trial_pending()
         now = time.time()
         for path in sorted(self.episodes.glob("*.json")):
@@ -385,6 +436,10 @@ class LearningLoop:
                 continue
             record = json.loads(output.read_text())
             status = record.get("status")
+            if (loop := record.get("failure_loop")) and record.get("processed_at", 0) > (
+                now - _REPEAT_WINDOW_SECONDS
+            ):
+                recent_loops[loop] = path.name
             if status == "deferred" and not waiting:
                 latest_deferred = (path, record)
             elif (
@@ -393,6 +448,7 @@ class LearningLoop:
             ):
                 ready.append((path, record))
         if self.prioritize_recent:
+            ready = self._coalesce(ready, recent_loops)
             rejected_trials = [
                 row for row in ready if row[0].name.endswith(("-trial_failed.json",
                                                                "-starter_failed.json"))
@@ -401,6 +457,40 @@ class LearningLoop:
                 return rejected_trials[-1:]
             return [latest_deferred] if latest_deferred else ready[-1:]
         return [latest_deferred, *ready] if latest_deferred else ready
+
+    def _coalesce(self, ready, recent_loops):
+        groups = {}
+        remaining = []
+        for path, previous in reversed(ready):
+            if previous is not None:
+                remaining.append((path, previous))
+                continue
+            try:
+                loop = _episode_failure_loop(path)
+            except (OSError, ValueError):
+                remaining.append((path, previous))
+                continue
+            if loop is None:
+                remaining.append((path, previous))
+                continue
+            if representative := recent_loops.get(loop):
+                self._mark_coalesced(path, representative)
+                continue
+            groups.setdefault(loop, []).append(path)
+
+        for loop, paths in groups.items():
+            representative, *duplicates = paths
+            # Keep the newest full evidence. Write duplicate markers only once that
+            # representative actually reaches the worker.
+            remaining.append((representative, {
+                "failure_loop": loop, "coalesced_episodes": [path.name for path in duplicates],
+            }))
+        return sorted(remaining)
+
+    def _mark_coalesced(self, path: Path, representative: str) -> None:
+        _write_learning_record(self.outputs / path.name, {
+            "episode": path.name, "status": "coalesced", "representative": representative,
+        })
 
     async def _work(self, stop: asyncio.Event):
         self.outputs.mkdir(parents=True, exist_ok=True)
@@ -676,6 +766,12 @@ class LearningLoop:
 
     async def _process(self, path: Path, prior_record: dict | None = None) -> None:
         record = {"episode": path.name}
+        prior_record = prior_record or {}
+        if loop := prior_record.get("failure_loop"):
+            record["failure_loop"] = loop
+        occurrences = prior_record.get("coalesced_episodes", [])
+        if occurrences:
+            record["coalesced_episodes"] = occurrences
         rejected_drafts = []
         self._report_activity(path.name, "reflecting")
         try:
@@ -685,6 +781,8 @@ class LearningLoop:
                 record.update(status="published", skill=prior.name, revision=prior.revision)
             else:
                 evidence = _evidence(episode)
+                if occurrences:
+                    evidence["same_failure_occurrences"] = len(occurrences) + 1
                 if episode.get("kind") in {"action_cycle", "no_verified_progress"} and (
                     objectives := await asyncio.to_thread(self._quest_item_context, episode)
                 ):
@@ -715,7 +813,7 @@ class LearningLoop:
                     } if "previous_authored_revision" in previous else {}),
                 }
                 cards = await asyncio.to_thread(self._candidate_children, episode, previous)
-                reflection = (prior_record or {}).get("reflection") or await _reflect(
+                reflection = prior_record.get("reflection") or await _reflect(
                     self.reflector, episode["goal"], reflection_evidence, cards,
                 )
                 record.update(reflection=reflection, status="reflected")
@@ -744,7 +842,7 @@ class LearningLoop:
                         skill=ref.name, revision=ref.revision,
                     )
         except AdmissionQueueFull as exc:
-            retries = min((prior_record or {}).get("admission_retries", 0) + 1, 5)
+            retries = min(prior_record.get("admission_retries", 0) + 1, 5)
             record.update(
                 status="waiting_for_admission", error=str(exc), admission_retries=retries,
                 retry_at=time.time() + min(2**retries, 30),
@@ -755,9 +853,11 @@ class LearningLoop:
         if rejected_drafts:
             record["rejected_drafts"] = rejected_drafts
         target = self.outputs / path.name
-        pending = target.with_suffix(".tmp")
-        pending.write_text(json.dumps(record, default=str, allow_nan=False) + "\n")
-        pending.replace(target)
+        if "failure_loop" in record:
+            record["processed_at"] = time.time()
+        _write_learning_record(target, record)
+        for duplicate in occurrences:
+            self._mark_coalesced(self.episodes / duplicate, path.name)
         self._report_activity("", "")
         if record.get("reflection"):
             self.latest_reflection = {"episode": path.name, **record["reflection"]}

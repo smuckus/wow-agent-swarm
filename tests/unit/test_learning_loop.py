@@ -587,3 +587,38 @@ def test_temporary_admission_limit_keeps_a_learning_episode_retryable(tmp_path):
         assert json.loads(result_path.read_text())["status"] == "reflected"
 
     asyncio.run(scenario())
+
+
+def test_repeated_deaths_share_work_but_new_progress_and_trial_rejections_do_not(tmp_path):
+    library = SkillLibrary(tmp_path / "skills.sqlite", {})
+    episodes = tmp_path / "episodes"
+    episodes.mkdir()
+
+    def death(number, *, enemy="Wendigo", progress=None):
+        path = episodes / f"{number:02}-death.json"
+        path.write_text(json.dumps({
+            "kind": "death", "goal": "Explore", "last_verified_progress": progress,
+            "observations": {
+                "character": {"guid": "player", "map_id": 0, "location": {"area_id": 12}},
+                "nearby": [{"guid": f"enemy-{number}", "name": enemy, "level": 4}],
+            },
+            "events": [{"kind": "melee", "attacker": f"enemy-{number}", "target": "player"}],
+        }))
+        return path
+
+    old, latest = death(1), death(2)
+    distinct = death(3, enemy="Wolf")
+    after_progress = death(4, progress={"kind": "quest_rewarded", "quest": 9})
+    trial = episodes / "05-trial_failed.json"
+    trial.write_text('{"kind":"trial_failed"}')
+    loop = LearningLoop(episodes, library, None, None, prioritize_recent=True)
+    loop.outputs.mkdir()
+
+    groups = dict(loop._coalesce(
+        [(path, None) for path in (old, latest, distinct, after_progress, trial)], {},
+    ))
+    assert set(groups) == {latest, distinct, after_progress, trial}
+    assert groups[latest]["coalesced_episodes"] == [old.name]
+    assert groups[trial] is None
+    assert loop._coalesce([(old, None)], {groups[latest]["failure_loop"]: latest.name}) == []
+    assert json.loads((loop.outputs / old.name).read_text())["representative"] == latest.name
