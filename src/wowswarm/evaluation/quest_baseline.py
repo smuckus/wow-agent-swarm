@@ -2885,6 +2885,10 @@ class QuestBaseline:
                                "evidence": evidence, "died": died}
                     self._audit("skill_trial", **outcome)
                     if status == "rejected":
+                        # The library blocks this revision. A replacement with the same name
+                        # must be selectable with the same inputs.
+                        self.stalled_skills -= {action}
+                        repeated = [row for row in repeated if row["action"] != action]
                         self.episodes.record_trial_failure(snapshot, {
                             **outcome, "args": args, "step_id": step_id,
                             "action_status": recent["status"], "result": recent["result"],
