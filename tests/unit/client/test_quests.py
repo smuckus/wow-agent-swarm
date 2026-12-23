@@ -42,7 +42,16 @@ def test_player_can_select_an_observed_reward_by_name_id_or_slot():
         ]
         for choice in (" refreshing spring WATER ", "Refreshng Spring Watr", 159, "159", 1, "1"):
             assert (await player.choose_reward(10, 2158, choice))["result"] == "rewarded"
-        assert selections == [packets.quest_reward(10, 2158, 1)] * 6
+        assert (await player.choose_reward(10, 2158, " 0 (Small  Pumpkin) "))["result"] == (
+            "rewarded"
+        )
+        assert selections == (
+            [packets.quest_reward(10, 2158, 1)] * 6 + [packets.quest_reward(10, 2158, 0)]
+        )
+        for choice in (
+            "0 (Refreshing Spring Water)", "1 (Refreshng Spring Watr)", "2 (Small Pumpkin)",
+        ):
+            assert (await player.choose_reward(10, 2158, choice))["reason"] == "no_such_choice"
         assert (await player.choose_reward(10, 2158, "Water"))["reason"] == "no_such_choice"
         assert (await player.choose_reward(10, 2158, "?"))["reason"] == "no_such_choice"
         client._item_info[4656]["name"] = "Refreshing Spring Waters"
@@ -55,7 +64,7 @@ def test_player_can_select_an_observed_reward_by_name_id_or_slot():
         )
         client.dialog["choice_item_rewards"] = []
         assert (await player.choose_reward(10, 2158, "?"))["reason"] == "no_such_choice"
-        assert len(selections) == 6
+        assert len(selections) == 7
 
     asyncio.run(scenario())
 

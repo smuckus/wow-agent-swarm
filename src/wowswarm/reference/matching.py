@@ -1,5 +1,6 @@
 """Resolve model-supplied references against a bounded list of observed choices."""
 
+import re
 from collections.abc import Callable, Iterable
 from difflib import SequenceMatcher
 from string import hexdigits
@@ -19,16 +20,20 @@ def numeric_reference(value: object) -> int | None:
     return None
 
 
+def _normalized_name(name: str) -> str:
+    return " ".join(name.casefold().split())
+
+
 def ranked_name_matches(query: str, aliases: Iterable[Iterable[str]]) -> list[int]:
     """Return exact matches, or close candidates whose scores warrant confirmation.
 
     Multiple returned candidates are ambiguous. Never match a poor or very short
     approximation, even when there is only one observed choice.
     """
-    wanted = " ".join(query.casefold().split())
+    wanted = _normalized_name(query)
     if not wanted:
         return []
-    names = [tuple(" ".join(name.casefold().split()) for name in group) for group in aliases]
+    names = [tuple(_normalized_name(name) for name in group) for group in aliases]
     exact = [index for index, group in enumerate(names) if wanted in group]
     if exact or len(wanted) < 5:
         return exact
@@ -50,7 +55,7 @@ def resolve_id(
     choices: Callable[[], Iterable[tuple[int, Iterable[str]]]] | None = None,
     hexadecimal: bool = False,
 ) -> int:
-    """Convert exact IDs cheaply, or choose one identity from observed aliases."""
+    """Resolve bare IDs, observed aliases, or a consistent observed ID and label."""
     if (number := numeric_reference(reference)) is not None:
         return number
     if isinstance(reference, str):
@@ -65,6 +70,14 @@ def resolve_id(
             names: dict[int, list[str]] = {}
             for ident, aliases in choices():
                 names.setdefault(ident, []).extend(name for name in aliases if name)
+            if labelled := re.fullmatch(r"([0-9]+)\s*\((.*)\)", text):
+                ident = numeric_reference(labelled[1])
+                label = _normalized_name(labelled[2])
+                if ident is not None and label and any(
+                    label == _normalized_name(name) for name in names.get(ident, ())
+                ):
+                    return ident
+                raise ValueError(f"{field} ID and name do not match an observed choice")
             ids = list(names)
             matches = ranked_name_matches(text, names.values())
             if len(matches) == 1:

@@ -13,7 +13,7 @@ import wow_world_messages.vanilla as wm
 from wowswarm.client import packets
 from wowswarm.client.gameplay import reason_name
 from wowswarm.client.objects import UNIT_NPC_FLAG_QUESTGIVER, WorldObject
-from wowswarm.reference.matching import numeric_reference, ranked_name_matches
+from wowswarm.reference.matching import AmbiguousReference, numeric_reference, resolve_id
 
 QUEST_LOG_START = int(wm.UpdateMaskValue.PLAYER_QUEST_LOG_1_1)
 QUEST_LOG_SLOTS = 20
@@ -532,7 +532,7 @@ class QuestMixin:
         return dialog
 
     async def choose_reward(self, guid: int, quest: int, choice: int | str = 0) -> dict:
-        """Select a reward from the current offer by slot, item ID, or exact item name."""
+        """Select a reward by slot, item ID, name, or the displayed slot and name."""
         async with self._actions:
             if error := self._questgiver_error(guid):
                 return self._failure("choose_reward", error)
@@ -562,14 +562,24 @@ class QuestMixin:
                         return self._failure(
                             "choose_reward", "reward_names_unavailable", choices=choices
                         )
-                matches = (
-                    ranked_name_matches(choice, ((row["name"],) for row in choices))
-                    if named else [row["choice_index"] for row in choices if number == row["item"]]
-                )
-                if len(matches) != 1:
-                    reason = "ambiguous_reward" if matches else "no_such_choice"
-                    return self._failure("choose_reward", reason, choices=choices)
-                slot = matches[0]
+                if named:
+                    try:
+                        slot = resolve_id(
+                            choice, field="reward",
+                            choices=lambda: (
+                                (row["choice_index"], (row["name"],)) for row in choices
+                            ),
+                        )
+                    except AmbiguousReference:
+                        return self._failure("choose_reward", "ambiguous_reward", choices=choices)
+                    except ValueError:
+                        return self._failure("choose_reward", "no_such_choice", choices=choices)
+                else:
+                    matches = [row["choice_index"] for row in choices if number == row["item"]]
+                    if len(matches) != 1:
+                        reason = "ambiguous_reward" if matches else "no_such_choice"
+                        return self._failure("choose_reward", reason, choices=choices)
+                    slot = matches[0]
             p = await self._game_request(
                 "choose_reward",
                 packets.CMSG_QUESTGIVER_CHOOSE_REWARD,
