@@ -241,6 +241,30 @@ def review_hour(
         if not isinstance(proposed, list) or not isinstance(requests, list):
             raise ValueError("Invalid dream session response.")
         if answer.get("status") == "complete" and not requests:
+            ungrounded = [candidate for candidate in proposed[:8]
+                          if not _is_proposal(candidate, citations, outcomes)]
+            if ungrounded and turn + 1 < turns and remaining > 0:
+                refs = list(dict.fromkeys(
+                    ref for candidate in ungrounded
+                    if isinstance(candidate, dict) and isinstance(candidate.get("evidence"), list)
+                    for ref in candidate["evidence"] if isinstance(ref, str)
+                ))
+                recent.extend((
+                    _message("assistant", answer),
+                    _message("user", {
+                        "review_feedback": (
+                            "Some proposals did not cite an inspected action result or server "
+                            "outcome. Fetch the relevant receipt and any missing context, then "
+                            "reassess whether the action truly advances the objective. Use "
+                            "separate exact-ID reads: P IDs in actions, J IDs in client. "
+                            "For quest details, read the specific quest_info record by itself. "
+                            "Use next to continue a partial result. Omit unsupported proposals."
+                        ),
+                        "cited_ids_to_check": refs[:16],
+                    }),
+                ))
+                proposed = []
+                continue
             status = "complete"
             break
         if answer.get("status") != "investigate" or not 1 <= len(requests) <= 4 or proposed:

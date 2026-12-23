@@ -25,6 +25,10 @@ def test_dreamer_can_read_success_and_failure_then_filters_unseen_citations():
             {"view": "client", "quest_id": 45}, {"view": "client", "ids": ["J2"]},
         ]},
         {"status": "complete", "notes": "", "reads": [], "proposals": [
+            {"kind": "skill", "when": "A quest is active", "change": "Change the combat skill.",
+             "verify": "Watch for a quest reward event.", "evidence": ["J1", "J2"]},
+        ]},
+        {"status": "complete", "notes": "", "reads": [], "proposals": [
             {"kind": "lesson", "when": "Recipient differs", "change": "Read the quest text.",
              "verify": "Watch for a quest reward event.", "evidence": ["P2", "J1", "J3"]},
             {"kind": "skill", "when": "A quest is active", "change": "Change the combat skill.",
@@ -34,11 +38,17 @@ def test_dreamer_can_read_success_and_failure_then_filters_unseen_citations():
         ]},
     ])
 
+    seen_feedback = []
+
     def reply(messages, schema, tokens):
         assert "Private conversation." not in json.dumps(messages)
+        seen_feedback.extend(
+            message["content"] for message in messages if "review_feedback" in message["content"]
+        )
         return next(replies), 10
 
-    result = review_hour([rewarded, quest_text, whisper, *wrong_npc], reply)
+    result = review_hour([rewarded, quest_text, whisper, *wrong_npc], reply, turns=3)
+    assert len(seen_feedback) == 1
     assert result["proposals"][0]["evidence"] == ["P2", "J1", "J3"]
     assert [p["evidence"] for p in result["rejected_proposals"]] == [
         ["J1", "J2"], ["J1", "P1"],
