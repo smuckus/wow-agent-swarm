@@ -1543,6 +1543,7 @@ class QuestBaseline:
         progress_check: Callable[[dict, dict], dict | None] | None = None,
         learning_backends: tuple[ModelBackend, ModelBackend] | None = None,
         dreaming: bool | None = None,
+        dream_advice: bool = True,
         memory_journal: Path | None = None,
         map_search_backend: ModelBackend | None = None,
         player_view_search: bool = False,
@@ -1570,7 +1571,7 @@ class QuestBaseline:
         self.telemetry = telemetry or AgentTelemetry()
         self.state_dir = Path(state_dir).resolve()
         self.state_dir.mkdir(parents=True, exist_ok=True)
-        self.dream_candidates = dream_proposals(self.state_dir) if dreaming else []
+        self.dream_candidates = dream_proposals(self.state_dir) if dreaming and dream_advice else []
         self.audit_path = self.state_dir / "decisions.jsonl"
         self.episodes = LearningEpisodes(player, self.state_dir / "episodes", goal)
         self.memory_path = self.state_dir / "sightings.json"
@@ -1649,6 +1650,21 @@ class QuestBaseline:
             }
         if self.search_map is not None:
             self.skill_specs = {**self.skill_specs, "map_search": MAP_SEARCH_SPEC}
+        dream_points = {
+            row["waypoint_id"]: row["waypoint"] for row in self.dream_candidates
+            if "waypoint_id" in row
+        }
+        if dreaming:
+            self.skill_specs = {
+                **self.skill_specs,
+                "scout_waypoint": {
+                    "description": "Try a short leg toward a suggested dream waypoint.",
+                    "input_schema": {"waypoint": {
+                        "type": "string", "required": True, "minLength": 1,
+                    }},
+                    "tags": ("movement", "explore"),
+                },
+            }
         inspection_sources = {
             "sightings": lambda _: (
                 {"name": name, **sighting} for name, sighting in self.sightings.items()
@@ -1677,6 +1693,27 @@ class QuestBaseline:
             quest_names={},
         )
         quest_skills = self.professions or QuestSkills(self.sightings)
+
+        async def scout_waypoint(ctx):
+            point = dream_points.get(ctx.inputs["waypoint"])
+            if point is None:
+                return SkillResult("needs_replan", "That suggested waypoint is no longer active.")
+            character = ctx.snapshot().get("character") or {}
+            if character.get("map_id") != point["map_id"] or not character.get("position"):
+                return SkillResult("needs_replan", "Dream waypoint is on a different map.")
+            ground = await ctx.action(
+                "project_walkable", point["x"], point["y"], character["position"]["z"],
+                search=(5, 5, 22),
+            )
+            if ground is None:
+                return SkillResult("needs_replan", "No walkable ground near the dream waypoint.")
+            receipt = await ctx.action("move_to", *ground, max_yards=70)
+            if receipt.get("stopped") == "step_limit":
+                return SkillResult("progress", "Reached a waypoint leg. Check fresh surroundings.")
+            if receipt["result"] == "arrived":
+                return SkillResult("done", "Reached the dream waypoint. Check for the target.")
+            return SkillResult("needs_replan", receipt.get("reason") or receipt["result"])
+
         instructions = (
             PROFESSION_INSTRUCTIONS + "\nSkill signatures: " + _skill_signatures(self.skill_specs)
             if profession_skills
@@ -1688,6 +1725,17 @@ class QuestBaseline:
         )
         if self.search_map is not None:
             instructions += "\n" + MAP_SEARCH_INSTRUCTIONS
+        if dreaming:
+            instructions += (
+                "\nWhen upcoming_sleep is present, find a safe place away from active threats. "
+                "Then use wait until logout. Continue defensive actions if attacked."
+            )
+        if self.dream_candidates:
+            instructions += (
+                "\nDream proposals are hypotheses. Apply only relevant advice and verify progress. "
+                "If using one, include its advice_id in your reason. "
+                "Use scout_waypoint with the waypoint_id if you choose a suggested location."
+            )
         instructions += (
             "\nMemory records describe past observations. Confirm changing facts in current state. "
             "Use inspect_state for world_memory, episode_memory, or social_memory. "
@@ -1764,8 +1812,10 @@ class QuestBaseline:
                     action,
                 ),
             )
-            for action in self.skill_specs
+            for action in self.skill_specs if action != "scout_waypoint"
         }
+        if dreaming:
+            implementations["scout_waypoint"] = self._bind("scout_waypoint", scout_waypoint)
         library = SkillLibrary(self.state_dir / "skills.sqlite", implementations)
         revisions = {"map_search": MAP_SEARCH_REVISION, "fight": FIGHT_SKILL_REVISION}
         for action, spec in self.skill_specs.items():
@@ -1847,8 +1897,8 @@ class QuestBaseline:
             priority_supplement_sections=(
                 "combat_situation", "consumables", "interaction_feedback", "current_dialog",
                 "equipment_options",
-                "upcoming_sleep", "goal_hint", "progress_evidence", "map_search_learning",
-                "storage_capacity", "dream_proposals",
+                "upcoming_sleep", "dream_proposals", "goal_hint", "progress_evidence",
+                "map_search_learning", "storage_capacity",
                 "quest_progress",
             ),
             skills=library,
@@ -2694,6 +2744,10 @@ class QuestBaseline:
                                 [name for name in names if name.casefold() not in exhausted],
                             )
                 unavailable_actions = {}
+                if self.dreaming and not any(
+                    row.get("waypoint_id") for row in self.dream_candidates
+                ):
+                    unavailable_actions["scout_waypoint"] = "No suggested waypoint is active."
                 if self.scenario_skills:
                     observed_inputs.update(self.scenario_skills.observed_inputs(snapshot))
                     unavailable_actions = self.scenario_skills.unavailable_actions(snapshot)
@@ -3079,7 +3133,9 @@ class QuestBaseline:
                         # new observations after each batch.
                         while (
                             card.trial_status != "pending"
-                            and action not in {"scout", "search", "wait_for_transport"}
+                            and action not in {
+                                "scout", "scout_waypoint", "search", "wait_for_transport",
+                            }
                             and result.status == "progress"
                             and not result.outcome_unknown
                         ):

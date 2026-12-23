@@ -356,17 +356,30 @@ class HeadlessClient(
         if self._cinematic is not None:  # a new character: the intro plays first
             await self._cinematic
 
-    async def logout(self) -> None:
-        """Log out cleanly (characters near no inn wait ~20 s, as a real client would)."""
+    async def logout(self) -> bool:
+        """Log out cleanly and return whether the server confirmed it."""
         if self.conn is None:
-            return
+            return False
         await self._let_movement_land()
-        with contextlib.suppress(Exception):
+        confirmed = False
+        reply = asyncio.ensure_future(
+            self._wait_for(lambda packet: packet.name == "SMSG_LOGOUT_COMPLETE", timeout=30)
+        )
+        try:
             self.conn.send(packets.CMSG_LOGOUT_REQUEST)
             await self.conn.drain()
-            await self._wait_for(lambda p: p.name == "SMSG_LOGOUT_COMPLETE", timeout=30)
-        self.journal.record("logged_out")
-        await self.close()
+            await reply
+            confirmed = True
+        except (OSError, ClientError, TimeoutError):
+            pass
+        finally:
+            if not reply.done():
+                reply.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await reply
+            self.journal.record("logged_out", confirmed=confirmed)
+            await self.close()
+        return confirmed
 
     async def _let_movement_land(self) -> None:
         # The server handles movement in its own queue, apart from logout and

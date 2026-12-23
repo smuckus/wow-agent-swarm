@@ -384,3 +384,11 @@ a { color: #bbd3bc; text-underline-offset: 2px; }
   border-radius: 6px; border: 1px solid var(--line); background: #cfdcdc;
 }
 #agent-search-art { margin-top: 10px; }
+
+
+.fleet-dreaming { padding: 7px 10px; border-bottom: 1px solid var(--line); font-size: .8rem; }
+.fleet-dreaming summary { cursor: pointer; }
+.dream-metrics-row { display: flex; flex-wrap: wrap; gap: 4px 8px; }
+#agent-dreaming { grid-column: 1 / -1; }
+#agent-dream-review { max-height: 360px; overflow: auto; }
+.dream-views { gap: 15px; margin: 7px 0; }

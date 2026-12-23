@@ -60,3 +60,27 @@ python -m wowswarm.evaluation.dreaming /path/to/frozen.jsonl /path/to/report.jso
 It can also read a directory with `client.jsonl` and `decisions.jsonl` when
 given `--start UNIX_TIMESTAMP`. A report citation records what the reviewer
 examined. Its interpretation still needs validation before a lasting change.
+
+## Measuring live advice
+
+A paired fleet trial can start two fresh characters per race/class and assign
+one per pair to receive advice. Create both with ordinary starting resources.
+Construct the runtime with `dreaming=True` for both arms and
+`dream_advice=False` for the control. Give every character the same warning
+and disconnected review interval. After wake, advice appears in the planning
+context with a stable ID, and a suggested waypoint can be tried with
+`scout_waypoint`. Movement is projected to observed navigation geometry and
+bounded to short legs. Skill ideas can be shown as guidance during this trial.
+Publishing a code revision still requires a separate sandbox trial.
+
+Log the warning prompt exposure, the character's alive and combat state
+before logout, and the server logout confirmation separately. Compare
+server-confirmed quest rewards and XP, corpse releases, and repeated action
+failures across equally long active windows. Keep prompts and advice mentions
+as evidence of exposure or use. An advice mention alone cannot prove impact.
+
+The dashboard accepts an optional read-only export at
+`dashboard/dreams/trial.json` under the local data directory. It can include
+the fleet phase, warning deadline, per-agent review and logout summaries,
+and the discovered zone and local route images. Export only display data,
+with no connection files, credentials, or raw journals.

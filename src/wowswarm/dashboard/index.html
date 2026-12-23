@@ -24,6 +24,10 @@
         <h2>Characters</h2>
         <span id="characters-total" class="badge">0</span>
       </div>
+      <details id="fleet-dreaming" class="fleet-dreaming" hidden>
+        <summary>Dream trial <span class="badge" id="fleet-dreaming-phase"></span></summary>
+        <div id="fleet-dreaming-metrics"></div>
+      </details>
       <nav id="character-list" class="character-list" aria-label="Characters"></nav>
     </aside>
     <section id="viewport" aria-label="Azeroth map" tabindex="0">
@@ -66,6 +70,17 @@
       <div class="inspector-tab-panels">
         <section id="tab-agent" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-agent">
           <div class="agent-page">
+            <section id="agent-dreaming" class="agent-stream" aria-labelledby="agent-dream-title" hidden>
+              <div class="row">
+                <h3 id="agent-dream-title">Dreaming</h3>
+                <span id="agent-dream-status" class="badge"></span>
+              </div>
+              <p id="agent-dream-summary" class="hint"></p>
+              <details id="agent-dream-proposals" class="agent-lifecycle-fold" hidden>
+                <summary>Latest review</summary>
+                <div id="agent-dream-review"></div>
+              </details>
+            </section>
             <section id="agent-lifecycle" class="agent-stream" aria-labelledby="agent-lifecycle-heading" hidden>
               <div class="row">
                 <h3 id="agent-lifecycle-heading">Agent lifecycle</h3>

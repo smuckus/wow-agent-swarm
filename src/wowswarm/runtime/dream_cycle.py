@@ -1,6 +1,7 @@
 """Exclusive fleet sleep and dream session orchestration."""
 
 import asyncio
+import hashlib
 import json
 import math
 import time
@@ -48,12 +49,28 @@ def dream_proposals(directory: Path) -> list[dict]:
         return []
     candidates = []
     for row in report.get("proposals", ()):
-        if isinstance(row, dict) and row.get("kind") in ("lesson", "waypoint"):
-            candidates.append({
+        if isinstance(row, dict) and row.get("kind") in ("lesson", "skill", "waypoint"):
+            candidate = {
                 key: row[key]
                 for key in ("kind", "when", "change", "verify", "evidence", "waypoint")
                 if key in row
-            })
+            }
+            if row["kind"] == "waypoint":
+                point = row.get("waypoint")
+                if (
+                    not isinstance(point, dict) or point.keys() != {"map_id", "x", "y"}
+                    or type(point["map_id"]) is not int
+                    or any(
+                        type(point[axis]) not in (int, float)
+                        or not -1e5 <= point[axis] <= 1e5 for axis in ("x", "y")
+                    )
+                ):
+                    continue
+                key = json.dumps(point, sort_keys=True).encode()
+                candidate["waypoint_id"] = "dream-" + hashlib.sha256(key).hexdigest()[:10]
+            evidence_key = json.dumps(candidate, sort_keys=True).encode()
+            candidate["advice_id"] = "advice-" + hashlib.sha256(evidence_key).hexdigest()[:10]
+            candidates.append(candidate)
     return candidates[:4]
 
 

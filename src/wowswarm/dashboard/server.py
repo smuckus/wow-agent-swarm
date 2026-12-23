@@ -787,6 +787,7 @@ class Dashboard:
         if not art_dir and data_dir:
             art_dir = str(Path(data_dir) / "zone-art")
         self.art_dir = Path(art_dir) if art_dir else None
+        self.dream_dir = Path(data_dir) / "dreams" if data_dir else None
         self.viewer_url = os.environ.get("WOWSWARM_VIEWER_URL") or None
         self.viewer_token = os.environ.get("WOWSWARM_VIEWER_TOKEN") or ""
         icon_dir = os.environ.get("WOWSWARM_DASHBOARD_ICON_DIR")
@@ -906,6 +907,22 @@ class Dashboard:
                 return 200, "text/plain", b"ok"
             if path == "/api/viewer":
                 return await self._viewer_status()
+            if path == "/api/dreaming":
+                report = self.dream_asset("trial.json", 128 * 1024)
+                return 200, "application/json", report if report is not None else b"null"
+            if path.startswith("/api/dreaming/maps/"):
+                name = path.removeprefix("/api/dreaming/maps/")
+                stem, dot, suffix = name.partition(".")
+                parts = stem.split("-")
+                if (
+                    dot and suffix == "png" and len(parts) == 3
+                    and all(value.isascii() and value.isdigit() and len(value) <= 12
+                            for value in parts[:2]) and parts[2] in ("zone", "local")
+                ):
+                    data = self.dream_asset(name, 2 * 1024 * 1024)
+                    if data and data.startswith(b"\x89PNG\r\n\x1a\n"):
+                        return 200, "image/png", data, "private, max-age=60"
+                return 404, "text/plain", b"Dream map unavailable"
             if path == "/api/characters":
                 return 200, "application/json", json.dumps(self.store.read()).encode()
             if path.startswith("/api/zones/") and self.store.areas:
@@ -1156,6 +1173,17 @@ class Dashboard:
         output = io.BytesIO()
         image.convert("RGB").save(output, "JPEG", quality=87)
         return output.getvalue()
+
+    def dream_asset(self, name: str, limit: int) -> bytes | None:
+        """Read an explicitly exported experiment asset from the read-only mount."""
+        if self.dream_dir is None:
+            return None
+        try:
+            with (self.dream_dir / name).open("rb") as file:
+                data = file.read(limit + 1)
+        except OSError:
+            return None
+        return data if len(data) <= limit else None
 
     def zone_art(self, name: str) -> bytes | None:
         """Read <map>-<zone>.jpg from the private art folder; nothing else is reachable."""

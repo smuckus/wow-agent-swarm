@@ -13,6 +13,7 @@ import json
 import struct
 import tempfile
 import threading
+import time
 import urllib.request
 from pathlib import Path
 from zipfile import ZipFile
@@ -72,6 +73,22 @@ def main():
         fixture_data(root)
         app = Dashboard()
         app.store.areas = AreaLookup(root)
+        app.dream_dir = root / "dreams"
+        app.dream_dir.mkdir()
+        (app.dream_dir / "trial.json").write_text(json.dumps({
+            "phase": "logout_warning", "deadline": time.time() + 180, "cycle": 2,
+            "groups": {"dream": {"quest_rewards": 4, "xp": 210},
+                       "control": {"quest_rewards": 2, "xp": 130}},
+            "logout_counts": {"recorded": 10, "safe": 9, "acknowledged": 8},
+            "agents": {"99": {
+                "arm": "dream", "warning_prompts": 3, "dream_prompts": 2,
+                "logout": {"safe": True, "acknowledged": True},
+                "proposals": [{"kind": "waypoint", "change": "Check the road to the west.",
+                               "waypoint": {"map_id": 0, "x": 31, "y": -25}}],
+                "maps": ["99-1-zone.png", "99-1-local.png"],
+            }},
+        }))
+        Image.new("RGB", (32, 32)).save(app.dream_dir / "99-1-zone.png")
         app.art_dir = root / "zone-art"
         app.art_dir.mkdir()
         Image.new("RGB", (256, 160), (150, 116, 70)).save(app.art_dir / "0-10.jpg")
@@ -499,6 +516,20 @@ def run_browser(base, bridge_requests):
             expect(page.locator("#agent-journal .agent-event")).to_have_count(2)
             expect(page.locator("#agent-journal")).to_contain_text("quest accepted")
             expect(page.locator("#agent-journal-count")).to_have_text("2")
+            dreaming = page.locator("#agent-dreaming")
+            expect(dreaming).to_be_visible()
+            expect(dreaming).to_contain_text("Logout in")
+            expect(dreaming).to_contain_text("Server acknowledged logout")
+            dreaming.get_by_text("Latest review").click()
+            expect(dreaming).to_contain_text("Map 0 · X 31 · Y -25")
+            expect(dreaming.get_by_role("link", name="Zone map")).to_have_attribute(
+                "href", "/api/dreaming/maps/99-1-zone.png",
+            )
+            assert page.request.get(base + "/api/dreaming/maps/99-1-zone.png").ok
+            assert not page.request.get(base + "/api/dreaming/maps/99-1-invalid.png").ok
+            fleet_panel = page.locator("#fleet-dreaming")
+            fleet_panel.locator("summary").click()
+            expect(fleet_panel).to_contain_text("4 rewards · 210 XP")
             lifecycle = page.locator("#agent-lifecycle")
             expect(lifecycle).to_contain_text("Deliver the necklace")
             expect(lifecycle).to_contain_text("follow_road → scout")

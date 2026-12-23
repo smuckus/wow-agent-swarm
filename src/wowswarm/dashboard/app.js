@@ -9,6 +9,7 @@ let characterListSignature = null;
 let viewerStatus = { configured: false, reachable: false };
 let viewerPending = null, viewerError = null;
 let activeTab = "agent", loopAngle = null;
+let dreamTrial = null, nextDreamPoll = 0;
 let llmLatest = [], llmCalls = [], llmSelected = null, llmPaused = false;
 let llmHistory = false, llmBefore = null, llmHistoryRequest = 0, llmSearchTimer = null;
 let skillPage = null, skillRequest = 0, skillSearchTimer = null;
@@ -870,7 +871,92 @@ function clearAgentPane() {
   $("agent-llm-history-status").textContent = "";
   renderLlmFeed();
 }
+const DREAM_PHASES = {
+  baseline_play: "Baseline", logout_warning: "Logout warning", dream_review: "Reviewing",
+  post_dream_play: "After waking", final_post_dream_play: "Follow-up",
+  complete: "Complete", failed: "Interrupted",
+};
+function dreamPhase() {
+  if (dreamTrial?.phase === "logout_warning" && dreamTrial.deadline) {
+    const remaining = Math.max(0, Math.ceil(dreamTrial.deadline - Date.now() / 1000));
+    if (remaining) return `Logout in ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}`;
+    return "Logging out";
+  }
+  return DREAM_PHASES[dreamTrial?.phase] || "Running";
+}
+function renderFleetDreaming() {
+  $("fleet-dreaming").hidden = !dreamTrial;
+  if (!dreamTrial) return;
+  $("fleet-dreaming-phase").textContent = dreamPhase();
+  const box = $("fleet-dreaming-metrics");
+  const byArm = dreamTrial.groups || {};
+  const stop = dreamTrial.logout_counts || {};
+  replaceAgentFeed(box, JSON.stringify([byArm, stop, dreamTrial.cycle]), [
+    node("p", `Play window ${dreamTrial.cycle || 1}`, "hint"),
+    ...[["dream", "Advice"], ["control", "Control"]].map(([key, name]) => {
+      const value = byArm[key] || {};
+      const line = node("p", undefined, "dream-metrics-row");
+      line.append(node("strong", name),
+        node("span", `${value.quest_rewards ?? 0} rewards · ${value.xp ?? 0} XP`));
+      return line;
+    }),
+    ...(stop.recorded ? [node("p",
+      `${stop.safe} of ${stop.recorded} safe · ${stop.acknowledged} acknowledged`, "hint")] : []),
+  ], "");
+}
+function renderAgentDreaming(character) {
+  const box = $("agent-dreaming");
+  const data = dreamTrial?.agents?.[character.guid];
+  box.hidden = !data;
+  if (!data) return;
+  $("agent-dream-status").textContent = dreamPhase();
+  const arm = data.arm === "dream" ? "Receives advice" : "Control · advice withheld";
+  const states = [arm];
+  if (data.review_status === "running") states.push("27B review running");
+  if (data.warning_prompts) states.push(`${data.warning_prompts} warning prompts`);
+  if (data.logout) states.push(data.logout.acknowledged ? "Server acknowledged logout"
+    : data.logout.safe ? "Logout confirmation missing" : "Disconnected while unsafe");
+  if (data.dream_prompts) states.push(`${data.dream_prompts} prompts included advice`);
+  $("agent-dream-summary").textContent = states.join(" · ");
+  const proposals = data.proposals || [];
+  $("agent-dream-proposals").hidden = !proposals.length && !data.review_status && !data.maps?.length;
+  const items = proposals.map(proposal => {
+    const entry = node("article", undefined, "agent-event");
+    entry.append(node("strong", lifecycleText(proposal.kind)),
+      node("p", proposal.change));
+    if (proposal.when) entry.append(node("p", proposal.when, "hint"));
+    if (proposal.waypoint) {
+      const p = proposal.waypoint;
+      entry.append(node("p", `Map ${p.map_id} · X ${p.x} · Y ${p.y}`, "hint"));
+    }
+    if (proposal.verify) entry.append(node("p", `Check · ${proposal.verify}`, "hint"));
+    return entry;
+  });
+  if (data.maps?.length) {
+    const views = node("div", undefined, "row dream-views");
+    for (const map of data.maps) {
+      if (!/^\d+-\d+-(zone|local)\.png$/.test(map)) continue;
+      const link = node("a", map.endsWith("-zone.png") ? "Zone map" : "Route close-up");
+      link.href = `/api/dreaming/maps/${map}`;
+      link.target = "_blank";
+      link.rel = "noopener";
+      views.append(link);
+    }
+    items.unshift(views);
+  }
+  replaceAgentFeed($("agent-dream-review"), JSON.stringify([data.review_status, proposals, data.maps]), items,
+    data.review_status === "running" ? "Review in progress." : "No proposals available.");
+}
+async function refreshDreaming() {
+  if (Date.now() >= nextDreamPoll) {
+    nextDreamPoll = Date.now() + 5000;
+    try { dreamTrial = await get("/api/dreaming"); } catch (_) { /* keep last snapshot */ }
+  }
+  renderFleetDreaming();
+}
+
 function renderAgentPane(character) {
+  renderAgentDreaming(character);
   renderAgentLifecycle(character);
   renderLearningTrial(character.learning);
   renderSkillCatalog(character.skill_count);
@@ -1599,7 +1685,7 @@ async function poll() {
   try {
     if (!document.hidden) {
       characters = await get("/api/characters");
-      await refreshViewerStatus();
+      await Promise.all([refreshViewerStatus(), refreshDreaming()]);
       if (selected && !llmHistory && !characters.some(c => c.guid === selected)) deselect();
       renderCharacterList();
       search();
