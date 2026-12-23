@@ -771,6 +771,23 @@ function skillCard(card) {
     row.append(node("strong", label), document.createTextNode(` · ${value}`));
     detail.append(row);
   }
+  if (card.hypothesis) {
+    const {claim, metric, minimum_improvement} = card.hypothesis;
+    const labels = {
+      completion: "completion", elapsed_seconds: "elapsed seconds",
+      displacement_yards: "displacement in yards", health_lost: "health lost",
+    };
+    const label = labels[metric] || metric;
+    detail.append(node("p", `Hypothesis · ${claim}`));
+    detail.append(node("p", `Minimum improvement · ${minimum_improvement} · ${label}`, "hint"));
+    if (card.comparison) {
+      const {starter_value, candidate_value, verdict} = card.comparison;
+      const display = value => value ?? "unmeasured";
+      detail.append(node("p",
+        `Starter ${display(starter_value)} · Candidate ${display(candidate_value)} · ${verdict.replaceAll("_", " ")}`,
+        "hint"));
+    }
+  }
   if (card.inputs.length) detail.append(node("p", `Inputs · ${card.inputs.join(", ")}`, "hint"));
   const stats = card.metrics;
   detail.append(node("p", [

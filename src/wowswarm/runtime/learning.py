@@ -14,6 +14,7 @@ from wowswarm.inference import InferenceError, ModelBackend
 from wowswarm.reference.matching import numeric_reference
 
 from .authoring import author_workspace, bind_authored, child_calls
+from .hypothesis import snapshot_proves_nearby
 from .library import SkillLibrary, validate_skill_inputs
 from .memory import AgentMemory, pending_quest_items
 from .replay_protocol import SkillRef, SkillResult
@@ -290,7 +291,16 @@ async def _validate_candidate(
     if edited_skills - exercised:
         raise ValueError("the episode did not exercise every edited skill")
     if not context.calls:
-        raise ValueError("candidate did not exercise a child skill in the recorded episode")
+        hypothesis = program.get("hypothesis")
+        if not (
+            hypothesis and result.status == "done"
+            and snapshot_proves_nearby(hypothesis["evidence"], args, before)
+        ):
+            raise ValueError(
+                "The recorded path performed no child calls and did not prove its declared "
+                "read-only effect. Conditions must evaluate to true, not a list. For an "
+                "already-visible target, check its name and distance and return done."
+            )
     if episode.get("kind") == "combat_trial":
         book = before.get("spellbook", ())
         for call in context.calls:
@@ -507,6 +517,11 @@ class LearningLoop:
                 raise ValueError(f"Revise {child_name} and use {parent} as the entry_skill")
             if starter_revision and proposal["entry_skill"] != starter_revision["name"]:
                 raise ValueError(f"Revise {starter_revision['name']} as the entry_skill")
+            if starter_revision or previous and previous.get("hypothesis"):
+                entry_edit = next((edit for edit in proposal["edits"]
+                                   if edit["name"] == proposal["entry_skill"]), None)
+                if not entry_edit or not entry_edit.get("hypothesis"):
+                    raise ValueError("Include a measurable hypothesis on the revised entry")
             if revision_entry:
                 name = revision_entry["name"]
                 if proposal["entry_skill"] != name:

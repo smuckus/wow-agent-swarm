@@ -323,6 +323,9 @@ def validate_skill_catalog(report: object) -> tuple[str, int, list[dict]]:
         or report["total"] < len(report["cards"])
     ):
         raise ValueError("invalid skill catalog")
+    def finite(value):
+        return type(value) in (int, float) and abs(value) <= 10**9
+
     cards = report["cards"]
     keys = {"name", "revision", "description", "tags", "inputs", "metrics"}
     for card in cards:
@@ -330,6 +333,7 @@ def validate_skill_catalog(report: object) -> tuple[str, int, list[dict]]:
             not isinstance(card, dict)
             or not keys <= card.keys() <= keys | {
                 "guidance", "trial_status", "active_revision", "starter_revision",
+                "hypothesis", "comparison",
             }
             or any(key in card and not text(card[key], 128)
                    for key in ("active_revision", "starter_revision"))
@@ -355,6 +359,23 @@ def validate_skill_catalog(report: object) -> tuple[str, int, list[dict]]:
             or any(not text(value, 160) for value in guidance.values())
         ):
             raise ValueError("invalid skill guidance")
+        hypothesis = card.get("hypothesis")
+        if hypothesis is not None and (
+            not isinstance(hypothesis, dict)
+            or hypothesis.keys() != {"claim", "metric", "minimum_improvement"}
+            or not text(hypothesis["claim"], 240) or not text(hypothesis["metric"], 32)
+            or not finite(hypothesis["minimum_improvement"])
+        ):
+            raise ValueError("invalid skill hypothesis")
+        comparison = card.get("comparison")
+        if comparison is not None and (
+            not isinstance(comparison, dict)
+            or comparison.keys() != {"starter_value", "candidate_value", "improvement", "verdict"}
+            or not text(comparison["verdict"], 64)
+            or any(comparison[key] is not None and not finite(comparison[key])
+                   for key in ("starter_value", "candidate_value", "improvement"))
+        ):
+            raise ValueError("invalid skill comparison")
     return str(int(report["guid"])), report["total"], cards
 
 

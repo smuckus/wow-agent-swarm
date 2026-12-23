@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from .authoring import IMPLEMENTATION, bind_authored, child_calls, validate_definition
+from .hypothesis import assess_hypothesis, comparable
 from .replay_protocol import MAX_SOURCE_BYTES, SkillRef, bind_source
 
 if TYPE_CHECKING:
@@ -274,6 +275,7 @@ class SkillLibrary:
                 ("published_at", "REAL"),
                 ("planner_decisions", "INTEGER NOT NULL DEFAULT 0"),
                 ("expiry", "TEXT"),
+                ("baseline_revision", "TEXT"),
             ):
                 if name not in trial_columns:
                     db.execute(f"ALTER TABLE skill_trial ADD COLUMN {name} {declaration}")
@@ -296,6 +298,21 @@ class SkillLibrary:
                     evidence TEXT,
                     FOREIGN KEY (name, revision) REFERENCES skill_trial (name, revision)
                 )
+            """)
+            if "assessment" not in {
+                row[1] for row in db.execute("PRAGMA table_info(skill_trial_attempt)")
+            }:
+                db.execute("ALTER TABLE skill_trial_attempt ADD COLUMN assessment TEXT")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS skill_observation (
+                    id INTEGER PRIMARY KEY, attempt_id TEXT UNIQUE,
+                    name TEXT NOT NULL, revision TEXT NOT NULL,
+                    inputs TEXT NOT NULL, observation TEXT NOT NULL
+                )
+            """)
+            db.execute("""
+                CREATE INDEX IF NOT EXISTS skill_observation_skill
+                ON skill_observation (name, revision, inputs, id)
             """)
             db.execute("""
                 CREATE TABLE IF NOT EXISTS skill_trial_dependency (
@@ -538,7 +555,26 @@ class SkillLibrary:
                 "SELECT 1 FROM skill_trial WHERE status = 'pending' AND length(revision) = 49",
             ).fetchone():
                 raise ValueError("the previous workspace trial is still pending")
+            baseline = None
+            if programs[entry].get("hypothesis"):
+                starter = self.starter_card(entry.name)
+                if starter is not None:
+                    baseline = starter.ref.revision
+                else:
+                    row = db.execute(
+                        "SELECT revision FROM visible_skill_revision WHERE name = ? "
+                        "ORDER BY id DESC LIMIT 1", (entry.name,),
+                    ).fetchone()
+                    if row:
+                        baseline = row[0]
+                if baseline is None:
+                    raise ValueError(
+                        "a comparative hypothesis needs an existing reference revision"
+                    )
             self._save_program(programs[entry], episode, db=db, revision=entry.revision)
+            if baseline is not None:
+                db.execute("UPDATE skill_trial SET baseline_revision=? WHERE episode=?",
+                           (baseline, episode))
             for ref, program in programs.items():
                 if ref == entry:
                     continue
@@ -637,9 +673,64 @@ class SkillLibrary:
                 (ref.name, ref.revision),
             ).rowcount == 1
 
+    def record_observation(
+        self, ref: SkillRef, attempt_id: str, inputs: dict, observation: dict,
+    ) -> None:
+        with closing(sqlite3.connect(self._path)) as db, db:
+            db.execute(
+                "INSERT OR IGNORE INTO skill_observation "
+                "(attempt_id, name, revision, inputs, observation) VALUES (?, ?, ?, ?, ?)",
+                (attempt_id, ref.name, ref.revision, json.dumps(inputs, sort_keys=True),
+                 json.dumps(observation, allow_nan=False)),
+            )
+            db.execute(
+                "DELETE FROM skill_observation WHERE id IN (SELECT id FROM skill_observation "
+                "WHERE name=? ORDER BY id DESC LIMIT -1 OFFSET 64)",
+                (ref.name,),
+            )
+            db.execute(
+                "DELETE FROM skill_observation WHERE id IN (SELECT id FROM skill_observation "
+                "ORDER BY id DESC LIMIT -1 OFFSET 512)",
+            )
+
+    def compare_trial(self, ref: SkillRef, hypothesis: dict, inputs: dict, candidate: dict) -> dict:
+        with closing(sqlite3.connect(self._path)) as db:
+            row = db.execute(
+                "SELECT baseline_revision FROM skill_trial WHERE name=? AND revision=?",
+                (ref.name, ref.revision),
+            ).fetchone()
+            baseline_revision = row[0] if row else None
+            samples = db.execute(
+                "SELECT attempt_id, observation FROM skill_observation "
+                "WHERE name=? AND revision=? AND inputs=? ORDER BY id DESC",
+                (ref.name, baseline_revision, json.dumps(inputs, sort_keys=True)),
+            ).fetchall()
+        target_input = (hypothesis["evidence"]["input"]
+                        if hypothesis["evidence"]["kind"] == "target_nearby" else None)
+        baseline = None
+        baseline_attempt = None
+        for attempt_id, serialized in samples:
+            observation = json.loads(serialized)
+            if comparable(observation, candidate, target_input):
+                baseline, baseline_attempt = observation, attempt_id
+                break
+        return {
+            **assess_hypothesis(hypothesis, inputs, candidate, baseline),
+            "starter_revision": baseline_revision, "starter_attempt": baseline_attempt,
+        }
+
+    def latest_assessment(self, ref: SkillRef) -> dict | None:
+        with closing(sqlite3.connect(self._path)) as db:
+            row = db.execute(
+                "SELECT assessment FROM skill_trial_attempt WHERE name=? AND revision=? "
+                "AND assessment IS NOT NULL ORDER BY rowid DESC LIMIT 1",
+                (ref.name, ref.revision),
+            ).fetchone()
+        return json.loads(row[0]) if row else None
+
     def assess_trial(
         self, ref: SkillRef, attempt_id: str, *, died: bool, proof: dict | None,
-        failed: bool = False,
+        failed: bool = False, assessment: dict | None = None,
     ) -> str | None:
         """Assess a live attempt once using independently observed evidence."""
         with closing(sqlite3.connect(self._path)) as db, db:
@@ -651,10 +742,13 @@ class SkillLibrary:
             if row is None or row[0] != "pending":
                 return row[0] if row else None
             inserted = db.execute(
-                "INSERT OR IGNORE INTO skill_trial_attempt VALUES (?, ?, ?, ?, ?)",
+                "INSERT OR IGNORE INTO skill_trial_attempt "
+                "(attempt_id, name, revision, died, evidence, assessment) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     attempt_id, ref.name, ref.revision, int(died),
                     json.dumps(proof) if proof else None,
+                    json.dumps(assessment) if assessment else None,
                 ),
             ).rowcount
             if not inserted:

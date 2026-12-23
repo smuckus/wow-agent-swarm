@@ -357,6 +357,14 @@ def run_browser(base, bridge_requests):
         cards.append({
             **cards[-1], "name": "safe_search", "revision": "authored-trial", "tags": ["authored"],
             "trial_status": "rejected", "active_revision": "43", "starter_revision": "43",
+            "hypothesis": {
+                "claim": "Reach a visible target with less movement.",
+                "metric": "displacement_yards", "minimum_improvement": 5,
+            },
+            "comparison": {
+                "starter_value": 16, "candidate_value": 13, "improvement": 3,
+                "verdict": "not_improved",
+            },
             "guidance": {
                 "episode_observation": "Combat interrupted the search.",
                 "when_to_use": "An unsafe approach is visible.",
@@ -554,6 +562,9 @@ def run_browser(base, bridge_requests):
             skills.get_by_text("safe_search").click()
             evidence = skills.get_by_text("Combat interrupted the search.", exact=False)
             expect(evidence).to_be_visible()
+            expect(skills.get_by_text("Reach a visible target with less movement.", exact=False)
+                   ).to_be_visible()
+            expect(skills.get_by_text("Starter 16 · Candidate 13 · not improved")).to_be_visible()
             skills.locator("summary").first.click()
             expect(page.locator("#agent-skills-search")).to_be_hidden()
             expect(page.locator("#viewport")).to_be_hidden()

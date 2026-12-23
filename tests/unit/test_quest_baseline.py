@@ -1851,3 +1851,42 @@ def test_planner_fight_schema_has_only_target_and_cast_keeps_spell():
     }
     assert set(actions["fight"]["properties"]) == {"action", "reason", "target"}
     assert "spell" in actions["cast"]["required"]
+
+
+def test_new_call_after_completed_run_executes_again_on_same_connection(tmp_path):
+    async def scenario():
+        journal = Journal()
+        conversations = []
+
+        async def synchronize():
+            pass
+
+        async def talk_to(guid):
+            conversations.append(guid)
+            return {"result": "opened", "kind": "gossip"}
+
+        player = PlayerAPI(SimpleNamespace(
+            journal=journal, closed=asyncio.Event(), conn=object(), me=object(),
+            sync=synchronize, talk_to=talk_to,
+        ))
+        player.snapshot = lambda **_: {
+            "character": {"guid": "agent", "alive": True, "map_id": 0, "position": None},
+            "journal_id": journal.id, "event_sequence": journal.sequence,
+            "state_version": journal.state_version, "quest_log": {}, "quests": {},
+            "dialog": None, "spellbook": [], "inventory": [],
+            "nearby": [
+                {"name": "Guide", "guid": "0x0A", "distance": 3, "type": "creature", "alive": True},
+            ],
+        }
+
+        class Backend:
+            async def complete(self, _messages, **_options):
+                return ModelReply('{"action":"talk","target":"Guide"}')
+
+        baseline = QuestBaseline(player, Backend(), lambda _: 1, tmp_path, "Speak to the guide")
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="planner decision budget exhausted"):
+                await baseline.run(max_decisions=1)
+        assert conversations == [10, 10]
+
+    asyncio.run(scenario())

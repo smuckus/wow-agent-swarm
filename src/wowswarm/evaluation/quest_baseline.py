@@ -60,6 +60,7 @@ from wowswarm.runtime.context import (
     quest_text_excerpt,
 )
 from wowswarm.runtime.episodes import LearningEpisodes
+from wowswarm.runtime.hypothesis import EVENT_FIELDS, observe_trial
 from wowswarm.runtime.learning import REFLECTION_SCHEMA, LearningLoop
 from wowswarm.runtime.memory import MEMORY_SECTIONS, AgentMemory
 from wowswarm.runtime.navigation_recovery import (
@@ -2269,7 +2270,7 @@ class QuestBaseline:
             return
         decision_completed = False
         async with self.wakeups:
-            for index in range(max_decisions):
+            for _ in range(max_decisions):
                 if self._finish_if_satisfied():
                     return
                 if self.learning is not None:
@@ -2696,9 +2697,9 @@ class QuestBaseline:
                 constrained_targets = frozenset()
                 self.state_inspection = None
                 previous_snapshot = snapshot
-                step_id = f"{snapshot['journal_id'][:8]}-{index}-{action}"
                 current = self.store.load()
                 assert current is not None
+                step_id = f"{snapshot['journal_id'][:8]}-{current.version}-{action}"
                 self.store.install(
                     self.character,
                     WorkPlan(
@@ -2732,10 +2733,11 @@ class QuestBaseline:
                 self.telemetry.record_action_result(
                     reply.call_id, "running", revision=ref.revision,
                 )
+                sample_trial = self.learning is not None or card.trial_status == "pending"
                 trial_before = (
-                    self.player.snapshot(radius=RADIUS) if card.trial_status == "pending"
-                    else previous_snapshot
+                    self.player.snapshot(radius=RADIUS) if sample_trial else previous_snapshot
                 )
+                trial_started = time.monotonic()
                 self.episodes.before_active_attempt = trial_before
                 self.episodes.active_attempt = {
                     "action": action, "revision": ref.revision, "args": args, "step_id": step_id,
@@ -2798,6 +2800,7 @@ class QuestBaseline:
                             cause_sequence=completed["cause_sequence"],
                         )
                 snapshot = self.player.snapshot(radius=RADIUS)
+                trial_elapsed = time.monotonic() - trial_started
                 self.tracker.observe(snapshot)
                 skill_result = result.last_result
                 if skill_result is not None and skill_result.status != "done":
@@ -2831,6 +2834,7 @@ class QuestBaseline:
                 gameplay_changed = _observations_changed(
                     previous_snapshot, snapshot, action, include_navigation=False
                 )
+                starter_failure = False
                 if gameplay_changed:
                     repeated.clear()
                 else:
@@ -2853,15 +2857,45 @@ class QuestBaseline:
                         self.stalled_skills = self.stalled_skills | {action}
                         stalled_revisions[action] = ref.revision
                         self._audit("skill_stalled", action=action, inputs=args, result=feedback)
-                        if same_failure and not ref.revision.startswith("authored-"):
-                            self.episodes.record_starter_failure(snapshot, recent)
+                        starter_failure = same_failure and not ref.revision.startswith("authored-")
                         feedback = (
                             f"{action} repeatedly returned {feedback} without gameplay progress. "
                             "Choose another skill using the current observations."
                         )
                 self.recent.append(recent)
                 self._audit("step", **recent, gameplay_changed=gameplay_changed)
-                if self.progress_check is not None:
+                observation = None
+                # Each installed plan starts with no result. A reconciled step can
+                # complete without executing, and completion resets its attempt counter.
+                executed = skill_result is not None
+                if sample_trial and executed:
+                    events = self.player.events(
+                        tuple(EVENT_FIELDS), after=trial_before.get("event_sequence", 0),
+                    )
+                    observation = observe_trial(
+                        trial_before, snapshot, args, events, trial_elapsed, search_target,
+                        status=recent["status"],
+                    )
+                    if card.trial_status != "pending":
+                        await asyncio.to_thread(
+                            self.library.record_observation, ref,
+                            f"{self.run_number}:{step_id}", args, observation,
+                        )
+                definition = (
+                    self.library.authored_definition(ref)
+                    if card.trial_status == "pending" else None
+                )
+                hypothesis = definition.get("hypothesis") if definition else None
+                assessment = None
+                if hypothesis and observation is not None:
+                    assessment = await asyncio.to_thread(
+                        self.library.compare_trial, ref, hypothesis, args, observation,
+                    )
+                    evidence = (
+                        {"kind": "hypothesis_verified", **assessment}
+                        if assessment["verdict"] == "improved" else None
+                    )
+                elif self.progress_check is not None:
                     evidence = self.progress_check(trial_before, snapshot)
                 elif action == "search" and card.trial_status == "pending":
                     target = search_target(snapshot, args["target"])
@@ -2891,10 +2925,15 @@ class QuestBaseline:
                     )
                 if evidence is not None:
                     self.episodes.verified_progress(evidence)
-                self.episodes.record_attempt(
-                    {**recent, "revision": ref.revision, "step_id": step_id}, snapshot
-                )
-                if card.trial_status == "pending":
+                measured_attempt = {**recent, "step_id": step_id}
+                if observation:
+                    measured_attempt["measurement"] = {
+                        "metrics": observation["metrics"], "targets": observation["targets"],
+                    }
+                self.episodes.record_attempt(measured_attempt, snapshot)
+                if starter_failure:
+                    self.episodes.record_starter_failure(snapshot, measured_attempt)
+                if card.trial_status == "pending" and executed:
                     died = (
                         trial_before["character"]["alive"] and not latest["alive"]
                     ) or any(
@@ -2907,13 +2946,17 @@ class QuestBaseline:
                     failed = (
                         skill_result is not None and skill_result.status == "needs_replan"
                         and self.library.starter_card(action) is not None
-                    )
+                    ) or assessment is not None and assessment["verdict"] == "not_improved"
+                    if assessment is not None and evidence is not None and (died or failed):
+                        assessment["verdict"] = "execution_failed"
+                        evidence = None
                     status = await asyncio.to_thread(
                         self.library.assess_trial, ref, step_id, died=died, proof=evidence,
-                        failed=failed,
+                        failed=failed, assessment=assessment,
                     )
                     outcome = {"skill": action, "revision": ref.revision, "status": status,
-                               "evidence": evidence, "died": died}
+                               "evidence": evidence, "died": died,
+                               **({"comparison": assessment} if assessment else {})}
                     self._audit("skill_trial", **outcome)
                     if status == "rejected":
                         # The library blocks this revision. A replacement with the same name

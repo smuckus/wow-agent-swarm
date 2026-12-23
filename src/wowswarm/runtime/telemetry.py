@@ -273,6 +273,12 @@ class AgentTelemetry:
         starters = self._skill_library.starter_refs()
         for card in self._skill_library.catalog():
             name = card.ref.name
+            hypothesis = assessment = None
+            if "authored" in card.tags:
+                definition = self._skill_library.authored_definition(card.ref)
+                hypothesis = definition.get("hypothesis") if definition else None
+                if hypothesis and card.trial_status:
+                    assessment = self._skill_library.latest_assessment(card.ref)
             cards.append({
                 "name": card.ref.name,
                 "revision": card.ref.revision,
@@ -282,6 +288,14 @@ class AgentTelemetry:
                 "inputs": list(card.inputs),
                 **({"active_revision": active[name]} if name in active else {}),
                 **({"starter_revision": starters[name].revision} if name in starters else {}),
+                **({"hypothesis": {
+                    key: hypothesis[key] for key in ("claim", "metric", "minimum_improvement")
+                }} if hypothesis else {}),
+                **({"comparison": {
+                    key: assessment[key] for key in (
+                        "starter_value", "candidate_value", "improvement", "verdict",
+                    )
+                }} if assessment else {}),
                 **({"guidance": card.guidance} if card.guidance else {}),
                 **({"trial_status": card.trial_status} if card.trial_status else {}),
             })

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from wowswarm.inference import ModelBackend
 
+from .hypothesis import EVENT_FIELDS, METRICS, validate_hypothesis
 from .replay_protocol import SkillRef, SkillResult
 
 if TYPE_CHECKING:
@@ -103,6 +104,21 @@ AUTHOR_SCHEMA = {
             },
         },
         "body": _BODY_SCHEMA,
+        "hypothesis": _closed_object({
+            "claim": {"type": "string", "minLength": 1, "maxLength": 240},
+            "evidence": {"oneOf": [
+                _closed_object({
+                    "kind": {"const": "target_nearby"}, "input": {"type": "string"},
+                    "within_yards": {"type": "number", "exclusiveMinimum": 0, "maximum": 130},
+                }, "kind", "input", "within_yards"),
+                _closed_object({
+                    "kind": {"const": "event"}, "input": {"type": "string"},
+                    "event": {"enum": list(EVENT_FIELDS)}, "field": {"type": "string"},
+                }, "kind", "input", "event", "field"),
+            ]},
+            "metric": {"enum": list(METRICS)},
+            "minimum_improvement": {"type": "number", "exclusiveMinimum": 0, "maximum": 10000},
+        }, "claim", "evidence", "metric", "minimum_improvement"),
         "guidance": {
             "type": "object",
             "properties": {
@@ -141,6 +157,14 @@ Start with one skill and the simplest sequence of existing calls that changes
 the failed behavior. Use the exact child names and arguments in available_children.
 A successful child call already completes before the next instruction runs.
 Use a watch only to interrupt a call while it is still running.
+An if guard must evaluate to boolean true. A list is not a boolean test. Nearby
+entities are at snapshot.nearby with name, guid, distance in yards and alive.
+The character position has coordinates, no distance to a target. This expression
+checks whether a nearby entity has the name supplied in the target input:
+{"gt":[{"count":[{"get":["snapshot","nearby"]},{"eq":[{"get":["item","name"]},{"get":["inputs","target"]}]}]},0]}
+Use return done when a read-only guard independently establishes the effect.
+Otherwise call the relevant child or return needs_replan. Handle a failed child
+with on_failure. A watch evaluates fresh observations while the child is running.
 Use a lowercase identifier. input_schema is a flat argument map, for example
 {"heading":{"type":"string","required":true},"yards":{"type":"number","minimum":1}}.
 Use {} when there are no inputs. Each argument requires a type from string, integer,
@@ -222,7 +246,14 @@ async def _propose(
             "It inherits the listed input contract, so supply an empty input_schema for it. "
             "To call its shipped implementation from the same name, use a normal child call "
             "to that name. To call any shipped implementation directly, use revision starter. "
-            "Other recursive calls are invalid."
+            "Other recursive calls are invalid. For a revision, put a hypothesis on the entry "
+            "edit: claim, evidence, metric, and minimum_improvement. Evidence is either "
+            "{kind: target_nearby, input: target, within_yards: N} or "
+            "{kind: event, event: KIND, field: FIELD, input: ARG}. ARG is a public input, "
+            "never a hardcoded target value. Metric completion requires a one-point gain, "
+            "meaning only the candidate met the evidence. For elapsed_seconds, "
+            "displacement_yards or health_lost both runs must meet the evidence, and a lower "
+            "value is better. Use the live observations, not the skill's return text."
         )
     messages = [
         {"role": "system", "content": instructions},
@@ -231,6 +262,7 @@ async def _propose(
             **({"reserved_built_in_names": sorted(reserved_names)} if reserved_names else {}),
             **({"existing_authored_entries": sorted(existing_entries)[:64]} if workspace else {}),
             **({"starter_input_contracts": starter_inputs} if starter_inputs else {}),
+            **({"hypothesis_event_fields": EVENT_FIELDS} if workspace else {}),
         }, ensure_ascii=False)},
     ]
     for attempt in range(3):
@@ -418,6 +450,8 @@ def validate_definition(
         ):
             raise ValueError("invalid authored skill guidance")
     _validate_body(definition["body"], path=f"{path}body")
+    if "hypothesis" in definition:
+        validate_hypothesis(definition["hypothesis"], definition["input_schema"])
     serialized = json.dumps(definition, allow_nan=False, sort_keys=True)
     if len(serialized.encode()) > 16384:
         raise ValueError("authored definition is too large")
