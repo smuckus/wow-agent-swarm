@@ -157,23 +157,11 @@ class ProfessionSkills(QuestSkills):
         if moved.status != "done":
             return moved
         result = await ctx.action("list_trainer", int(unit["guid"], 16))
-        self.trainer = None
-        if result["result"] == "opened":
-            snapshot = ctx.snapshot()
-            self.trainer = {
-                "target": unit["name"],
-                "guid": unit["guid"],
-                "training_state": self._training_state(snapshot),
-                "observed_sequence": snapshot.get("event_sequence"),
-                "offers": [
-                    {key: row[key] for key in ("offer", "name", "state", "price", "rank")}
-                    for row in result["offers"]
-                ],
-            }
-            self.trainers[unit["guid"]] = self.trainer
+        self._remember_trainer(ctx, unit, result)
+        if self.trainer:
             offers = [
                 f"{row['name']} (offer {row['offer']})"
-                for row in self._affordable_offers(self.trainer, snapshot)
+                for row in self._affordable_offers(self.trainer, ctx.snapshot())
                 if row["state"] == "available"
             ][:3]
             if offers:
@@ -181,6 +169,22 @@ class ProfessionSkills(QuestSkills):
                     "done", f"{unit['name']} offers training now: {', '.join(offers)}."
                 )
         return action_result(result, "opened")
+
+    def _remember_trainer(self, ctx, unit, result):
+        self.trainer = None
+        if result["result"] != "opened":
+            return
+        snapshot = ctx.snapshot()
+        self.trainer = {
+            "target": unit["name"], "guid": unit["guid"],
+            "training_state": self._training_state(snapshot),
+            "observed_sequence": snapshot.get("event_sequence"),
+            "offers": [
+                {key: row[key] for key in ("offer", "name", "state", "price", "rank")}
+                for row in result["offers"]
+            ],
+        }
+        self.trainers[unit["guid"]] = self.trainer
 
     async def train(self, ctx):
         if not self.trainer:
@@ -254,6 +258,10 @@ class ProfessionSkills(QuestSkills):
 
     async def _read_vendor(self, ctx, unit):
         result = await ctx.action("list_vendor_stock", int(unit["guid"], 16))
+        self._remember_vendor(ctx, unit, result)
+        return result
+
+    def _remember_vendor(self, ctx, unit, result):
         self.vendor = None
         if result["result"] == "opened":
             self.vendor = {
@@ -271,7 +279,6 @@ class ProfessionSkills(QuestSkills):
             self.vendor["checked_options"] = self._vendor_opportunities(self.vendor, snapshot)
             self.vendor["observed_sequence"] = snapshot.get("event_sequence")
             self.vendors[unit["guid"]] = self.vendor
-        return result
 
     async def open_vendor(self, ctx):
         unit = self._npc(ctx, "is_vendor")

@@ -183,6 +183,41 @@ def test_list_trainer_maps_offers_and_client_visible_metadata(monkeypatch):
     asyncio.run(scenario())
 
 
+
+def test_dialog_option_opens_training_from_the_server_reply(monkeypatch):
+    async def scenario():
+        client, _ = trainer_client()
+        client.dialog = {"kind": "gossip", "guid": TRAINER, "options": [
+            {"id": 0, "message": "I am interested in training."},
+        ]}
+        calls = []
+
+        def describe(spell_ids, **_options):
+            return [{"id": spell, "name": str(spell), "rank": ""} for spell in spell_ids]
+
+        monkeypatch.setattr(trainer_module, "describe_spells", describe)
+
+        async def request(opcode, body, predicate, _timeout):
+            calls.append((opcode, body))
+            assert not predicate(SimpleNamespace(
+                name="SMSG_TRAINER_LIST", message=SimpleNamespace(guid=OTHER_TRAINER),
+            ))
+            reply = SimpleNamespace(name="SMSG_TRAINER_LIST", message=trainer_list())
+            assert predicate(reply)
+            return reply
+
+        client._request = request
+        screen = await client.select_gossip(TRAINER, 0)
+        assert screen["result"] == "opened" and screen["kind"] == "trainer_list"
+        assert calls == [
+            (packets.CMSG_GOSSIP_SELECT_OPTION, packets.gossip_option(TRAINER, 0, None)),
+        ]
+        assert client.dialog is None
+        assert client._trainer_offers == (TRAINER, {1875, 10321, 2018})
+        assert client.journal.query(["trainer_offers"])[-1]["offers"] == screen["offers"]
+
+    asyncio.run(scenario())
+
 def test_list_trainer_validates_the_training_npc_and_range():
     async def scenario():
         client, trainer = trainer_client()

@@ -382,6 +382,15 @@ class ScenarioSkills(ProfessionSkills):
                 "needs_replan", "option is missing or ambiguous in the open conversation"
             )
         result = await ctx.action("choose_dialog_option", dialog["guid"], option["id"])
+        if result.get("kind") in {"trainer_list", "vendor_stock"}:
+            unit = visible(ctx.snapshot(), f"0x{dialog['guid']:016X}", alive=True)
+            if result["kind"] == "trainer_list":
+                if unit:
+                    self._remember_trainer(ctx, unit, result)
+                return SkillResult("done", "Trainer offers opened")
+            if unit:
+                self._remember_vendor(ctx, unit, result)
+            return SkillResult("done", "Vendor stock opened")
         if directions := result.get("directions"):
             names = ", ".join(pin["name"] for pin in directions if pin.get("name"))
             return SkillResult("done", f"Learned directions from the NPC: {names or 'map pin'}")
@@ -859,7 +868,7 @@ class ScenarioSkills(ProfessionSkills):
                 facts["vendor_stock"] = self.vendor["items"][:16]
             if "buy_back" in self.skills:
                 facts["buyback"] = snapshot["buyback"]
-        if "open_trainer" in self.skills:
+        if "open_trainer" in self.skills or self.trainer:
             facts["visible_trainers"] = [
                 {"name": unit["name"], "distance": unit["distance"]}
                 for unit in self._visible_service(snapshot, "is_trainer")
@@ -929,8 +938,6 @@ class ScenarioSkills(ProfessionSkills):
         if "join_party" in self.skills:
             facts["party"] = snapshot["party"]
             facts["local_chat"] = self.player.events(("chat",))[-5:]
-        if "choose_dialog_option" in self.skills:
-            facts["dialog_options"] = (active_gossip(snapshot) or {}).get("options")
         if "read_object" in self.skills:
             facts["readable"] = snapshot["readable"]
         if "follow_road" in self.skills:

@@ -673,7 +673,10 @@ def test_planner_omits_already_known_gossip_directions():
     }
     choices = _observed_skill_inputs(snapshot, {})
     assert choices["choose_dialog_option"] == ("option", [1, "Bank"])
-    assert choices["talk"] == ("target", ["Guard"])
+    assert choices["talk"] == ("target", [])
+    assert _observed_skill_inputs(
+        snapshot, {}, dialog_choices_enabled=False,
+    )["talk"] == ("target", ["Guard"])
     snapshot["dialog"]["options"].clear()
     assert _observed_skill_inputs(snapshot, {})["talk"] == ("target", [])
     snapshot["dialog"]["quests"] = [{"quest_id": 1}]

@@ -44,42 +44,45 @@ class TrainerMixin:
             )
             if reply is None:
                 return self._failure(action, "timeout", trainer=guid_text(trainer))
-            trainer_list = reply.message
-            metadata = {
-                spell["id"]: spell
-                for spell in describe_spells(
-                    [row.spell for row in trainer_list.spells], data_dir=self.settings.data_dir
-                )
+            return self._observe_trainer_list(reply.message)
+
+    def _observe_trainer_list(self, trainer_list) -> dict:
+        trainer = trainer_list.guid
+        metadata = {
+            spell["id"]: spell
+            for spell in describe_spells(
+                [row.spell for row in trainer_list.spells], data_dir=self.settings.data_dir
+            )
+        }
+        # The generated protocol reader names the two profession fields
+        # ``talent_point_cost`` and ``first_rank``. In 1.12 they report
+        # whether a primary profession can be learned and whether this is
+        # the first rank of one.
+        offers = [
+            {
+                "offer": row.spell,
+                "name": metadata[row.spell]["name"],
+                "rank": metadata[row.spell]["rank"],
+                "state": TRAINER_STATES.get(row.state.name.lower(), "unknown"),
+                "price": row.spell_cost,
+                "required_level": row.required_level,
+                "required_skill": row.required_skill.value,
+                "required_skill_value": row.required_skill_value,
+                "required_spells": [spell for spell in row.required_spells if spell],
+                "first_profession_rank": bool(row.first_rank),
+                "can_learn_profession": bool(row.talent_point_cost),
             }
-            # The generated protocol reader names the two profession fields
-            # ``talent_point_cost`` and ``first_rank``. In 1.12 they report
-            # whether a primary profession can be learned and whether this is
-            # the first rank of one.
-            offers = [
-                {
-                    "offer": row.spell,
-                    "name": metadata[row.spell]["name"],
-                    "rank": metadata[row.spell]["rank"],
-                    "state": TRAINER_STATES.get(row.state.name.lower(), "unknown"),
-                    "price": row.spell_cost,
-                    "required_level": row.required_level,
-                    "required_skill": row.required_skill.value,
-                    "required_skill_value": row.required_skill_value,
-                    "required_spells": [spell for spell in row.required_spells if spell],
-                    "first_profession_rank": bool(row.first_rank),
-                    "can_learn_profession": bool(row.talent_point_cost),
-                }
-                for row in trainer_list.spells
-            ]
-            self._trainer_offers = (trainer, {row["offer"] for row in offers})
-            screen = {
-                "trainer": guid_text(trainer),
-                "trainer_type": trainer_list.trainer_type,
-                "greeting": trainer_list.greeting,
-                "offers": offers,
-            }
-            self.journal.record("trainer_offers", **screen)
-            return {"result": "opened", **screen}
+            for row in trainer_list.spells
+        ]
+        self._trainer_offers = (trainer, {row["offer"] for row in offers})
+        screen = {
+            "trainer": guid_text(trainer),
+            "trainer_type": trainer_list.trainer_type,
+            "greeting": trainer_list.greeting,
+            "offers": offers,
+        }
+        self.journal.record("trainer_offers", **screen)
+        return {"result": "opened", **screen}
 
     async def train_spell(self, trainer: int, offer: int) -> dict:
         """Buy an observed trainer offer and wait for the server's response."""

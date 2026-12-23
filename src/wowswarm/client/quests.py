@@ -27,6 +27,12 @@ DIALOG_KINDS = {
     "SMSG_QUESTGIVER_OFFER_REWARD": "offer_reward",
 }
 
+DIALOG_SERVICE_KINDS = {
+    "SMSG_TRAINER_LIST": "trainer_list",
+    "SMSG_LIST_INVENTORY": "vendor_stock",
+    "SMSG_SHOW_BANK": "bank",
+}
+
 QUESTGIVER_MARKERS = {
     "available": "yellow_exclamation",
     "incomplete": "gray_question_mark",
@@ -317,7 +323,7 @@ class QuestMixin:
             )
         return self._failure(action, reason)
 
-    async def _dialog_action(self, action, opcode, guid, body, quest=None):
+    async def _dialog_action(self, action, opcode, guid, body, quest=None, *, service=False):
         error = self._questgiver_error(guid)
         if error:
             return self._failure(action, error)
@@ -330,11 +336,23 @@ class QuestMixin:
                     self._is_dialog_reply(p, guid)
                     and (quest is None or getattr(p.message, "quest_id", None) == quest)
                 )
+                or service and p.name in DIALOG_SERVICE_KINDS
+                and getattr(p.message, "vendor", self._dialog_guid(p.message)) == guid
                 or self._is_quest_failure(p, quest)
             ),
         )
         if p is None or self._is_quest_failure(p, quest):
             return self._quest_failure(action, p)
+        if p.name in DIALOG_SERVICE_KINDS:
+            if self.dialog and self.dialog.get("guid") == guid:
+                self.dialog = None
+                self.journal.record("dialog_closed")
+            kind = DIALOG_SERVICE_KINDS[p.name]
+            if kind == "trainer_list":
+                return {**self._observe_trainer_list(p.message), "kind": kind}
+            if kind == "vendor_stock":
+                return {**await self._observe_vendor_stock(p.message), "kind": kind}
+            return {"result": "opened", "kind": kind}
         opened = self._dialog_data(DIALOG_KINDS[p.name], p.message)
         if p.name == "SMSG_GOSSIP_MESSAGE":
             text_id = p.message.title_text_id
@@ -383,6 +401,7 @@ class QuestMixin:
                     packets.CMSG_GOSSIP_SELECT_OPTION,
                     guid,
                     packets.gossip_option(guid, option, code),
+                    service=True,
                 )
                 if directions := (self._travel_gossip_pending or {}).get("directions"):
                     result["directions"] = directions

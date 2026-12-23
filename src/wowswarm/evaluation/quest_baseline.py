@@ -734,7 +734,33 @@ def _reward_choice_offer(snapshot: dict) -> dict:
     }
 
 
-def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tuple[str, list]]:
+def _dialog_source(snapshot: dict, dialog: dict) -> dict | None:
+    guid = dialog.get("guid")
+    if type(guid) is not int:
+        return None
+    return next(
+        (row for row in snapshot["nearby"] if int(row["guid"], 16) == guid), None,
+    )
+
+
+def _open_dialog_options(snapshot: dict) -> tuple[dict, list[dict]]:
+    dialog = active_gossip(snapshot)
+    if dialog is None:
+        return {}, []
+    npc_key = f"0x{dialog['guid']:016x}"
+    known = {
+        (row.get("option_id"), row.get("option_text"))
+        for row in learned_directions(snapshot)
+        if (row.get("npc_guid") or "").casefold() == npc_key
+    }
+    return dialog, [
+        row for row in gossip_options(dialog) if (row["id"], row["name"]) not in known
+    ]
+
+
+def _observed_skill_inputs(
+    snapshot: dict, sightings: Mapping, *, dialog_choices_enabled: bool = True,
+) -> dict[str, tuple[str, list]]:
     """Enumerate player-visible inputs for UI actions and discovered travel."""
     nearby = snapshot["nearby"]
     map_id = snapshot["character"]["map_id"]
@@ -775,28 +801,15 @@ def _observed_skill_inputs(snapshot: dict, sightings: Mapping) -> dict[str, tupl
         int(unit["guid"], 16) == dialog["guid"] and unit["distance"] <= 6 for unit in nearby
     ):
         quest_ids = []
-    gossip = active_gossip(snapshot)
-    options = gossip_options(gossip)
-    if gossip:
-        npc_guid = gossip["guid"]
-        npc_key = f"0x{npc_guid:016x}"
-        known_pins = {
-            (row.get("option_id"), row.get("option_text"))
-            for row in pins
-            if (row.get("npc_guid") or "").casefold() == npc_key
-        }
-        if known_pins:
-            options = [row for row in options if (row["id"], row["name"]) not in known_pins]
-            if not options and not offered:
-                finished_npc = next(
-                    (
-                        unit.get("name")
-                        for unit in nearby
-                        if unit["guid"].casefold() == npc_key and unit["distance"] <= 6
-                    ),
-                    None,
-                )
-                npcs = [name for name in npcs if name != finished_npc]
+    gossip, options = _open_dialog_options(snapshot)
+    source = _dialog_source(snapshot, gossip)
+    if source and (
+        (dialog_choices_enabled and options)
+        or (not options and not offered and any(
+            (pin.get("npc_guid") or "").casefold() == source["guid"].casefold() for pin in pins
+        ))
+    ):
+        npcs = [name for name in npcs if name != source.get("name")]
 
     inventory = snapshot.get("inventory", ())
     equipped = {row["guid"] for row in snapshot.get("equipment", ()) if row}
@@ -1479,6 +1492,12 @@ class QuestBaseline:
                 "to see the actual attachment letter ID. A null mail_inbox means you have not "
                 "opened a mailbox yet."
             )
+        if DIALOG_OPTION_SKILL in self.skill_specs:
+            instructions += (
+                "\nContinue an already open NPC conversation with choose_dialog_option and "
+                "an option from current_dialog.options. Use accept or turn_in for listed "
+                "quests. Only choose an option relevant to your goal."
+            )
         if profession_skills:
             instructions += "\n" + GATHER_WATCH_EXAMPLE
         recovery = self.scenario_skills or ScenarioSkills(self.sightings, player, (), None)
@@ -1576,8 +1595,9 @@ class QuestBaseline:
             supplement=self._supplement,
             supplement_row_sections=("quest_progress", VISIBLE_CREATURES),
             priority_supplement_sections=(
-                "combat_situation", "interaction_feedback", "goal_hint", "map_search_learning",
-                "storage_capacity", "reward_choice", "quest_progress",
+                "combat_situation", "interaction_feedback", "current_dialog",
+                "dialog_quest_choices", "goal_hint", "map_search_learning", "storage_capacity",
+                "reward_choice", "quest_progress",
             ),
             skills=library,
             skill_limit=min(100, (
@@ -1957,16 +1977,18 @@ class QuestBaseline:
                 display_dialog["quest_text_next_offset"] = dialog_excerpt["quest_text_next_offset"]
         if display_dialog.get("kind") == "gossip":
             display_dialog["kind"] = "dialog_options"
-        if isinstance(dialog.get("guid"), int):
-            source = next(
-                (unit for unit in snapshot["nearby"] if int(unit["guid"], 16) == dialog["guid"]),
-                None,
-            )
-            display_dialog["source_distance_yards"] = source["distance"] if source else None
-            if source and source.get("name"):
+            if DIALOG_OPTION_SKILL in self.skill_specs:
+                _, options = _open_dialog_options(snapshot)
+                if options:
+                    display_dialog["options"] = options[:16]
+                    display_dialog["continue_with"] = DIALOG_OPTION_SKILL
+        source = _dialog_source(snapshot, dialog)
+        if source:
+            display_dialog["source_distance_yards"] = source["distance"]
+            if source.get("name"):
                 display_dialog["source_name"] = source["name"]
-                if source.get("quest_marker") is not None:
-                    display_dialog["source_quest_marker"] = source["quest_marker"]
+            if source.get("quest_marker") is not None:
+                display_dialog["source_quest_marker"] = source["quest_marker"]
         quest_log = snapshot["quest_log"]
         offers = dialog.get("quests", dialog.get("quest_items")) or []
         offers_by_id = {
@@ -2367,7 +2389,10 @@ class QuestBaseline:
                         repeated.clear()
                     if not snapshot["character"]["alive"]:
                         continue
-                observed_inputs = _observed_skill_inputs(snapshot, self.sightings)
+                dialog_choices_enabled = DIALOG_OPTION_SKILL in self.skill_specs
+                observed_inputs = _observed_skill_inputs(
+                    snapshot, self.sightings, dialog_choices_enabled=dialog_choices_enabled,
+                )
                 turn_in_quests = sorted(snapshot["quest_log"])
                 quest_names = quest_labels(snapshot)
                 reward_choice_quest = _reward_choice_offer(snapshot).get("quest")
@@ -2621,6 +2646,20 @@ class QuestBaseline:
                     self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                     self._audit("invalid_action", reason=feedback, response=reply.content)
                     continue
+                if action == "talk" and dialog_choices_enabled:
+                    fresh = self.player.snapshot(radius=RADIUS)
+                    dialog, options = _open_dialog_options(fresh)
+                    source = _dialog_source(fresh, dialog)
+                    if options and source and args["target"].casefold() in (
+                        (source.get("name") or "").casefold(), source["guid"].casefold(),
+                    ):
+                        feedback = (
+                            "This NPC's conversation is already open. Use choose_dialog_option "
+                            "for an open option, or accept or turn_in for a listed quest."
+                        )
+                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
+                        self._audit("invalid_action", reason=feedback, response=reply.content)
+                        continue
                 if action in observed_inputs:
                     key, allowed = observed_inputs[action]
                     value = args.get(key)

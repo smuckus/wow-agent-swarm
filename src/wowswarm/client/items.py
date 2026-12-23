@@ -939,38 +939,42 @@ class ItemMixin:
                 return self._failure(action, "timeout")
             if reply.name == "SMSG_SELL_ITEM":
                 return self._failure(action, reply.message.reason)
-            stock = {
-                row.item: {
-                    # The generated reader calls the vendor slot "item_stack_count"
-                    # and the bundle size "durability".
-                    "slot": row.item_stack_count,
-                    "entry": row.item,
-                    "display_id": row.item_display_id,
-                    "available": None if row.max_items == 0xFFFFFFFF else row.max_items,
-                    "price": row.price,
-                    "max_durability": row.max_durability,
-                    "bundle_size": row.durability,
-                }
-                for row in reply.message.items
+            return await self._observe_vendor_stock(reply.message)
+
+    async def _observe_vendor_stock(self, vendor_list) -> dict:
+        vendor = vendor_list.vendor
+        stock = {
+            row.item: {
+                # The generated reader calls the vendor slot "item_stack_count"
+                # and the bundle size "durability".
+                "slot": row.item_stack_count,
+                "entry": row.item,
+                "display_id": row.item_display_id,
+                "available": None if row.max_items == 0xFFFFFFFF else row.max_items,
+                "price": row.price,
+                "max_durability": row.max_durability,
+                "bundle_size": row.durability,
             }
-            self._vendor_inventory = (vendor, set(stock))
-            for entry in stock.keys() - self._item_info.keys():
-                self._query(
-                    "item", entry, packets.CMSG_ITEM_QUERY_SINGLE, packets.item_query(entry, 0)
-                )
-            if stock.keys() - self._item_info.keys():
-                await self.conn.drain()
-                await self.wait_until(lambda: stock.keys() <= self._item_info.keys(), timeout=2.0)
-            items = [
-                {**row, "name": self._item_info.get(entry, {}).get("name")}
-                for entry, row in stock.items()
-            ]
-            self.journal.record("vendor_stock", vendor=guid_text(vendor), items=items)
-            return {
-                "result": "opened",
-                "vendor": guid_text(vendor),
-                "items": [row.copy() for row in items],
-            }
+            for row in vendor_list.items
+        }
+        self._vendor_inventory = (vendor, set(stock))
+        for entry in stock.keys() - self._item_info.keys():
+            self._query(
+                "item", entry, packets.CMSG_ITEM_QUERY_SINGLE, packets.item_query(entry, 0)
+            )
+        if stock.keys() - self._item_info.keys():
+            await self.conn.drain()
+            await self.wait_until(lambda: stock.keys() <= self._item_info.keys(), timeout=2.0)
+        items = [
+            {**row, "name": self._item_info.get(entry, {}).get("name")}
+            for entry, row in stock.items()
+        ]
+        self.journal.record("vendor_stock", vendor=guid_text(vendor), items=items)
+        return {
+            "result": "opened",
+            "vendor": guid_text(vendor),
+            "items": [row.copy() for row in items],
+        }
 
     async def buy_item(self, vendor: int, item: int, bundles: int = 1) -> dict:
         """Buy an item from the last observed catalogue. Count is in vendor bundles."""
