@@ -9,6 +9,7 @@ import pytest
 from wowswarm.client.events import ObservationStream
 from wowswarm.client.journal import Journal
 from wowswarm.inference import ModelReply
+from wowswarm.inference.admission import AdmissionQueueFull
 from wowswarm.runtime import ReactionScheduler, Skill, SkillLibrary, SkillRef, SkillResult
 from wowswarm.runtime.episodes import LearningEpisodes
 from wowswarm.runtime.learning import LearningLoop, _validate_candidate
@@ -546,5 +547,43 @@ def test_same_name_trial_pins_starter_and_falls_back_after_failure(tmp_path):
         )
         assert library.reject_trial(replacement.entry)
         assert library.latest("search").ref == next_trial.entry
+
+    asyncio.run(scenario())
+
+
+def test_temporary_admission_limit_keeps_a_learning_episode_retryable(tmp_path):
+    async def scenario():
+        library = SkillLibrary(tmp_path / "skills.sqlite", {})
+        player = Player()
+        recorder = LearningEpisodes(player, tmp_path / "episodes", "Learn from one failed trial")
+        recorder.record_success(player.snapshot(), {"kind": "quest_rewarded"})
+        [episode] = recorder.directory.glob("*.json")
+
+        class Reflector:
+            attempts = 0
+
+            async def complete(self, _messages, **_options):
+                self.attempts += 1
+                if self.attempts == 1:
+                    raise AdmissionQueueFull("full")
+                return ModelReply(json.dumps({
+                    "observation": "The quest was rewarded.",
+                    "strategy": "Remember the successful interaction.",
+                    "event_sequences": [], "author_skill": False,
+                }))
+
+        loop = LearningLoop(recorder.directory, library, Reflector(), None, prioritize_recent=True)
+        loop.outputs.mkdir()
+        await loop._process(episode)
+        result_path = loop.outputs / episode.name
+        result = json.loads(result_path.read_text())
+        assert result["status"] == "waiting_for_admission"
+        assert not loop._pending()
+        result["retry_at"] = 0
+        result_path.write_text(json.dumps(result))
+        [(retry, previous)] = loop._pending()
+        assert retry == episode
+        await loop._process(retry, previous)
+        assert json.loads(result_path.read_text())["status"] == "reflected"
 
     asyncio.run(scenario())

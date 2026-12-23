@@ -6,11 +6,13 @@ import asyncio
 import json
 import logging
 import sqlite3
+import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from wowswarm.client.events import ObservationEvent
 from wowswarm.inference import InferenceError, ModelBackend
+from wowswarm.inference.admission import AdmissionQueueFull
 from wowswarm.reference.matching import numeric_reference
 
 from .authoring import author_workspace, bind_authored, child_calls
@@ -375,14 +377,21 @@ class LearningLoop:
         ready = []
         latest_deferred = None
         waiting = self.library.workspace_trial_pending()
+        now = time.time()
         for path in sorted(self.episodes.glob("*.json")):
             output = self.outputs / path.name
             if not output.exists():
                 ready.append((path, None))
-            elif not waiting:
-                record = json.loads(output.read_text())
-                if record.get("status") == "deferred":
-                    latest_deferred = (path, record)
+                continue
+            record = json.loads(output.read_text())
+            status = record.get("status")
+            if status == "deferred" and not waiting:
+                latest_deferred = (path, record)
+            elif (
+                status == "waiting_for_admission" and record["retry_at"] <= now
+                and (not waiting or not record.get("reflection", {}).get("author_skill"))
+            ):
+                ready.append((path, record))
         if self.prioritize_recent:
             rejected_trials = [
                 row for row in ready if row[0].name.endswith(("-trial_failed.json",
@@ -734,6 +743,12 @@ class LearningLoop:
                         status="published" if status == "pending" else "already_saved",
                         skill=ref.name, revision=ref.revision,
                     )
+        except AdmissionQueueFull as exc:
+            retries = min((prior_record or {}).get("admission_retries", 0) + 1, 5)
+            record.update(
+                status="waiting_for_admission", error=str(exc), admission_retries=retries,
+                retry_at=time.time() + min(2**retries, 30),
+            )
         except (InferenceError, OSError, KeyError, TypeError, ValueError, sqlite3.Error) as exc:
             record.update(status="failed", error=str(exc))
             _LOG.warning("Learning failed for %s: %s", path.name, exc)

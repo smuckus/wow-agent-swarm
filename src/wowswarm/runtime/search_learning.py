@@ -88,7 +88,9 @@ class SearchLearner:
             if self.admission is None:
                 reply = await infer()
             else:
-                async with self.admission.lease(self.agent, planner=False) as slot:
+                async with self.admission.lease(
+                    self.agent, planner=False, lane="map_search",
+                ) as slot:
                     queue_seconds = slot.queue_seconds
                     self.record(
                         "inference_admitted", role="map_search", queue_seconds=queue_seconds,

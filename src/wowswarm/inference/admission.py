@@ -7,8 +7,12 @@ import math
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from typing import Literal
 
 from .backend import InferenceUnavailable, ModelBackend, ModelReply
+
+type BackgroundLane = Literal["learning", "map_search"]
+type AdmissionKey = tuple[str, bool, BackgroundLane | None]
 
 
 class AdmissionQueueFull(InferenceUnavailable):
@@ -60,15 +64,15 @@ class InferenceAdmission:
         self.planner_timeout = planner_timeout
         self.background_timeout = background_timeout
         self.observe = observe
-        self._pending: dict[tuple[str, bool], tuple[float, asyncio.Future]] = {}
-        self._active: set[tuple[str, bool]] = set()
+        self._pending: dict[AdmissionKey, tuple[float, asyncio.Future]] = {}
+        self._active: set[AdmissionKey] = set()
 
     def snapshot(self) -> dict[str, int]:
         return {
-            "planner_queued": sum(planner for _, planner in self._pending),
-            "background_queued": sum(not planner for _, planner in self._pending),
-            "planner_active": sum(planner for _, planner in self._active),
-            "background_active": sum(not planner for _, planner in self._active),
+            "planner_queued": sum(planner for _, planner, _ in self._pending),
+            "background_queued": sum(not planner for _, planner, _ in self._pending),
+            "planner_active": sum(planner for _, planner, _ in self._active),
+            "background_active": sum(not planner for _, planner, _ in self._active),
         }
 
     def _notify(self, event: str) -> None:
@@ -80,10 +84,10 @@ class InferenceAdmission:
             eligible = [key for key in self._pending if key not in self._active]
             planner = (
                 next((key for key in eligible if key[1]), None)
-                if sum(role for _, role in self._active) < self.planner_slots else None
+                if sum(role for _, role, _ in self._active) < self.planner_slots else None
             )
             background = None
-            if not any(not key[1] for key in self._active):
+            if not any(not planner for _, planner, _ in self._active):
                 background = next((key for key in eligible if not key[1]), None)
             now = asyncio.get_running_loop().time()
             if background and (planner is None or now - self._pending[background][0]
@@ -108,10 +112,18 @@ class InferenceAdmission:
         self._drain()
 
     @asynccontextmanager
-    async def lease(self, agent: str, *, planner: bool):
-        key = (agent, planner)
-        if key in self._pending or sum(role == planner for _, role in self._pending) >= self.agents:
-            raise AdmissionQueueFull("the fleet admission queue is full for this request")
+    async def lease(
+        self, agent: str, *, planner: bool, lane: BackgroundLane = "learning",
+    ):
+        if lane not in ("learning", "map_search"):
+            raise ValueError("unknown background inference lane")
+        key = (agent, planner, None if planner else lane)
+        if key in self._pending:
+            self._notify("duplicate_request")
+            raise AdmissionQueueFull("this agent already has a request waiting in this lane")
+        if sum(other[1:] == key[1:] for other in self._pending) >= self.agents:
+            self._notify("queue_full")
+            raise AdmissionQueueFull("the fleet admission queue is full for this lane")
         loop = asyncio.get_running_loop()
         future = loop.create_future()
         self._pending[key] = (loop.time(), future)

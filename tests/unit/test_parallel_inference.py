@@ -4,7 +4,7 @@ from contextlib import suppress
 import pytest
 
 from wowswarm.inference import InferenceError, InferenceUnavailable, ModelReply, ParallelBackend
-from wowswarm.inference.admission import InferenceAdmission, InferenceDeadline
+from wowswarm.inference.admission import AdmissionQueueFull, InferenceAdmission, InferenceDeadline
 
 
 def test_admission_prefers_planners_and_cancellation_returns_the_slot():
@@ -139,3 +139,29 @@ def test_shared_backend_admits_five_agents_and_releases_failed_calls():
         assert pool.in_flight == pool.queued == 0
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=3))
+
+
+def test_map_and_learning_requests_from_one_agent_can_wait_independently():
+    async def scenario():
+        pool = InferenceAdmission(slots=2, agents=2, planner_slots=1)
+        admitted = []
+
+        async def request(lane):
+            async with pool.lease("agent", planner=False, lane=lane):
+                admitted.append(lane)
+
+        async with pool.lease("other", planner=False):
+            map_search = asyncio.create_task(request("map_search"))
+            learner = asyncio.create_task(request("learning"))
+            await asyncio.sleep(0)
+            assert pool.snapshot()["background_queued"] == 2
+            with pytest.raises(AdmissionQueueFull, match="already has a request"):
+                await request("map_search")
+            async with pool.lease("agent", planner=True):
+                assert pool.snapshot()["planner_active"] == 1
+                assert pool.snapshot()["background_active"] == 1
+        await asyncio.gather(map_search, learner)
+        assert admitted == ["map_search", "learning"]
+        assert not any(pool.snapshot().values())
+
+    asyncio.run(asyncio.wait_for(scenario(), 2))
