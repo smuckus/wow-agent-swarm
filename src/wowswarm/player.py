@@ -16,9 +16,10 @@ from wowswarm.client.events import (
     invoke_callback,
     player_visible,
 )
+from wowswarm.client.item_context import consumable_options, equipment_options
 from wowswarm.client.items import EQUIPMENT_SLOT_NAMES
 from wowswarm.client.objects import F
-from wowswarm.client.spells import describe_spells
+from wowswarm.client.spells import describe_spells, load_spell_catalog
 from wowswarm.reference.matching import numeric_reference, resolve_id
 from wowswarm.roads import DEFAULT_ROAD_VIEW_RADIUS
 
@@ -163,6 +164,9 @@ class PlayerAPI:
         transport = client.transport_ride_summary()
         quest_log = client.quest_log
         inventory = client.carried_inventory
+        equipment = client.equipment
+        storage = client.storage_capacity(inventory)
+        skills = {row["id"]: row["value"] for row in client.skills()}
         return {
             "character": character,
             "explored_area_flags": client.explored_area_flags,
@@ -186,8 +190,15 @@ class PlayerAPI:
             "party": client.party,
             "trade": client.trade,
             "inventory": inventory,
-            "storage_capacity": client.storage_capacity(inventory),
-            "equipment": client.equipment,
+            "storage_capacity": storage,
+            "equipment": equipment,
+            "equipment_options": equipment_options(
+                inventory, equipment, storage, character or {}, skills, client.spells,
+            ),
+            "consumables": consumable_options(
+                inventory, character or {}, skills, client.spells,
+                load_spell_catalog(client.settings.data_dir), client.cooldown,
+            ),
             "buyback": client.buyback,
             "home": deepcopy(client.home),
             "corpse": client.corpse_summary(),

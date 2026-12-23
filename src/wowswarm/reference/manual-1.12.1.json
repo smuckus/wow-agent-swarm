@@ -14,6 +14,12 @@
       "title": "VMaNGOS 1.12.1 server mechanics",
       "version": "1.12.1",
       "kind": "reference-server-behavior"
+    },
+    {
+      "id": "blizzard-classic-manual",
+      "title": "Blizzard's World of Warcraft manual, Attributes and Secondary Characteristics",
+      "version": "Original World of Warcraft",
+      "kind": "game-manual"
     }
   ],
   "entries": [
@@ -103,6 +109,26 @@
       "source_ids": ["client-5875", "server-1121"]
     },
     {
+      "id": "equipment_stats",
+      "title": "Equipment stats and weapon comparisons",
+      "category": "character",
+      "tags": ["equipment", "stats", "stamina", "strength", "agility", "intellect", "spirit", "armor", "weapon dps", "resistance", "healing"],
+      "summary": "Compare an item's actual stats with what it replaces. Which stats matter depends on how the character fights and what threatens it.",
+      "body": [
+        "Stamina raises maximum health. Strength raises melee attack power.",
+        "Agility helps armor, dodge and weapon critical hits. Its attack-power benefit varies by class and attack type.",
+        "Intellect increases the mana pool and helps spell critical chance. Spirit helps regeneration, and mana regeneration is reduced shortly after spending mana.",
+        "Armor reduces physical damage. Resistances apply to spells of their own school. Neither changes the other.",
+        "Weapon DPS compares sustained base weapon damage. Weapon speed and damage per hit can matter for individual attacks. Check both hands when switching to a two-handed weapon.",
+        "Spell damage and bonus healing improve applicable spells. Check any school restrictions. Item effects and auras can matter alongside primary stats."
+      ],
+      "mechanics": {},
+      "limitations": [
+        "Stats alone do not establish which item is best for a specific character or encounter. Check item eligibility and the current equipment first."
+      ],
+      "source_ids": ["blizzard-classic-manual", "client-5875", "server-1121"]
+    },
+    {
       "id": "items_inventory_equipment",
       "title": "Inventory, bags, equipment and item use",
       "category": "inventory",
@@ -110,7 +136,8 @@
       "summary": "Items occupy backpack or bag slots; usable items are activated from a bag slot and equipped items occupy a matching equipment slot.",
       "body": [
         "Consumables normally decrement their stack or charge when the server accepts the use. Food and drink restore health or mana over time and can be interrupted by damage. Some items have cast times, cooldowns or target requirements.",
-        "Equipment must match the character's allowed weapon, armor or slot type. Equipping and unequipping moves items through normal inventory slots. Damaged equipment loses durability and must be repaired at a repair-capable vendor."
+        "Equipment must match the character's allowed weapon, armor or slot type. Equipping and unequipping moves items through normal inventory slots. Damaged equipment loses durability and must be repaired at a repair-capable vendor.",
+        "A ready healing potion can restore health during combat when its tooltip allows combat use. Food and drink require time to recover outside combat."
       ],
       "mechanics": {
         "stack_decrements_after_accepted_use": true,

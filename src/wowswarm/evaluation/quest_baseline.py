@@ -528,6 +528,15 @@ current position. Use inspect_state with section progress_evidence for more rows
 When the goal is confirmed and finish is available, choose finish.
 """
 
+ITEM_CONTEXT_INSTRUCTIONS = """Equipment options compare carried gear with the
+slot it would replace. Skip blocked items, and omit the slot to let the game
+equip the item in its natural slot. Compare the actual stats for your situation.
+Use inspect_state with section game_manual and match equipment_stats for definitions.
+Consumables list carried count, effect, combat restriction and cooldown in
+milliseconds. Consider a ready self-heal when your health is low. Use the listed
+use action for a combat healing potion and rest for food or drink outside combat.
+"""
+
 
 GAME_ACTIONS = (
     "move_to",
@@ -1602,6 +1611,8 @@ class QuestBaseline:
                 "fight",
                 "engage",
                 "cast",
+                "equip",
+                "use",
                 "retreat",
                 "rest",
                 "loot",
@@ -1662,7 +1673,10 @@ class QuestBaseline:
             if profession_skills
             else INSTRUCTIONS
         )
-        instructions += "\n" + PROGRESS_EVIDENCE_INSTRUCTIONS + "\n" + REACTION_INSTRUCTIONS
+        instructions += (
+            "\n" + PROGRESS_EVIDENCE_INSTRUCTIONS + "\n" + ITEM_CONTEXT_INSTRUCTIONS
+            + "\n" + REACTION_INSTRUCTIONS
+        )
         if self.search_map is not None:
             instructions += "\n" + MAP_SEARCH_INSTRUCTIONS
         instructions += (
@@ -1817,9 +1831,13 @@ class QuestBaseline:
             instructions=instructions,
             observation_radius=RADIUS,
             supplement=self._supplement,
-            supplement_row_sections=("progress_evidence", "quest_progress", VISIBLE_CREATURES),
+            supplement_row_sections=(
+                "progress_evidence", "quest_progress", "equipment_options", "consumables",
+                VISIBLE_CREATURES,
+            ),
             priority_supplement_sections=(
-                "combat_situation", "interaction_feedback", "current_dialog",
+                "combat_situation", "consumables", "interaction_feedback", "current_dialog",
+                "equipment_options",
                 "goal_hint", "progress_evidence", "map_search_learning", "storage_capacity",
                 "quest_progress",
             ),
@@ -2200,11 +2218,16 @@ class QuestBaseline:
         )
         progress = self._progress_evidence(snapshot)[:8]
         progress_fields = {"progress_evidence": progress} if progress else {}
+        item_context = {
+            key: snapshot[key][:8] for key in ("equipment_options", "consumables")
+            if snapshot.get(key)
+        }
 
         if self.professions:
             return {
                 **reflection,
                 **progress_fields,
+                **item_context,
                 **({"active_attackers": attackers} if attackers else {}),
                 **self.professions.observations(snapshot),
                 **({"goal_hint": self.goal_hint} if self.goal_hint else {}),
@@ -2317,6 +2340,7 @@ class QuestBaseline:
         return {
             **({"combat_situation": combat} if in_danger else {}),
             **progress_fields,
+            **item_context,
             **({"interaction_feedback": interaction} if interaction else {}),
             **({"storage_capacity": snapshot["storage_capacity"]}
                if snapshot.get("storage_capacity") else {}),

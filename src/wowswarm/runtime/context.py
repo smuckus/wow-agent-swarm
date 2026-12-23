@@ -13,6 +13,7 @@ from typing import Any
 
 from wowswarm.client.quests import observed_quest_level
 from wowswarm.player import PlayerAPI
+from wowswarm.reference.manual import load_manual
 
 from .library import SkillCard, SkillLibrary, SkillRef
 from .memory import MEMORY_SECTIONS, AgentMemory
@@ -30,6 +31,9 @@ INSPECTABLE_SECTIONS = (
     "nearby",
     "inventory",
     "equipment",
+    "equipment_options",
+    "consumables",
+    "game_manual",
     "spellbook",
     "active_cast",
     "channel",
@@ -397,6 +401,14 @@ class PlannerContext:
             source = self._inspection_sources.get(query.section)
             if source is not None:
                 rows = query.rows(source(snapshot))
+            elif query.section == "game_manual":
+                manual = load_manual()
+                exact = manual.get(query.match)
+                entries = [exact["entry"]] if exact["found"] else [
+                    manual.get(match["id"])["entry"]
+                    for match in manual.search(query.match, limit=20)["matches"]
+                ]
+                rows = [_pick(entry, "id title summary body") for entry in entries]
             elif query.section == "learned_directions":
                 rows = query.rows(learned_directions(snapshot))
             elif self._named_quests and query.section in {"quests", "quest_log"}:

@@ -15,7 +15,7 @@ from dataclasses import asdict
 import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
-from wowswarm.client.objects import PLAYER_FLAGS_GHOST, F, Position
+from wowswarm.client.objects import PLAYER_FLAGS_GHOST, UNIT_FLAG_IN_COMBAT, F, Position
 
 
 def guid_text(guid: int) -> str:
@@ -584,6 +584,17 @@ class GameplayMixin:
             damage=m.damage,
             absorbed=m.absorbed_damage,
             resisted=m.resisted,
+        )
+
+    def _on_SMSG_SPELLHEALLOG(self, m):
+        in_combat = (
+            bool(self.me.fields.get(F.UNIT_FLAGS, 0) & UNIT_FLAG_IN_COMBAT)
+            if self.me is not None and self.guid in (m.caster, m.victim) else None
+        )
+        self.journal.record(
+            "spell_heal", caster=guid_text(m.caster), target=guid_text(m.victim),
+            spell=m.id, amount=m.damage, critical=m.critical,
+            **({"in_combat": in_combat} if in_combat is not None else {}),
         )
 
     def _on_SMSG_CAST_RESULT(self, m):

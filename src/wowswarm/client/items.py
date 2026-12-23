@@ -163,7 +163,9 @@ class ItemQueryResponse:
     inventory_type: int | None = None
     item_level: int | None = None
     required_level: int | None = None
+    requirements: dict | None = None
     container_slots: int | None = None
+    weapon_delay_ms: int = 0
     stat_bonuses: tuple[tuple[int, int], ...] = ()
     damage: tuple[tuple[float, float, int], ...] = ()
     resistances: tuple[int, ...] = ()
@@ -209,7 +211,12 @@ class ItemQueryResponse:
             inventory_type=fields[5],
             item_level=fields[8],
             required_level=fields[9],
+            requirements=dict(zip((
+                "class_mask", "race_mask", "level", "skill", "skill_rank", "spell",
+                "honor_rank", "city_rank", "reputation_faction", "reputation_rank",
+            ), fields[6:8] + fields[9:17], strict=True)),
             container_slots=fields[19],
+            weapon_delay_ms=struct.unpack_from("<I", body, resistance_offset + 28)[0],
             stat_bonuses=tuple(
                 (stat, amount)
                 for stat, amount in struct.iter_unpack("<Ii", body[stats_offset:damage_offset])
@@ -336,11 +343,17 @@ class ItemMixin:
     @property
     def carried_inventory(self) -> list[dict]:
         """Items in equipment slots, the backpack, or equipped bags."""
-        return [
-            {**item, **self._item_metadata(item["entry"])}
-            for item in self.inventory
-            if self._item_position(int(item["guid"], 16)) is not None
-        ]
+        items = []
+        for item in self.inventory:
+            position = self._item_position(int(item["guid"], 16))
+            if position is None:
+                continue
+            bag, slot = position
+            items.append({
+                **item, **self._item_metadata(item["entry"]),
+                **({"equipped_bag": True} if bag == MAIN_BAG and slot in BAG_SLOTS else {}),
+            })
+        return items
 
     def _identify_item(self, obj) -> None:
         info = self._item_info.get(obj.entry)
@@ -374,6 +387,9 @@ class ItemMixin:
             "required_level": _unsigned(m.required_level),
             "container_slots": min(_unsigned(m.container_slots), MAX_BAG_SLOTS),
         }
+        for key in ("requirements", "weapon_delay_ms"):
+            if (value := getattr(m, key, None)) is not None:
+                info[key] = value
         for key in ("stat_bonuses", "damage", "resistances", "item_spells"):
             if value := getattr(m, key, ()):
                 info[key] = value
@@ -409,7 +425,10 @@ class ItemMixin:
             ),
             **{
                 key: info[key]
-                for key in ("stat_bonuses", "damage", "resistances", "item_spells")
+                for key in (
+                    "stat_bonuses", "damage", "resistances", "item_spells",
+                    "requirements", "weapon_delay_ms",
+                )
                 if player_details and key in info
             },
         }

@@ -39,6 +39,8 @@ class SpellInfo:
     range_id: int = 0
     around_caster: bool = False
     caster_only: bool = False
+    out_of_combat_only: bool = False
+    base_heal: tuple[int, int] | None = None
 
 
 POWER_TYPES = {
@@ -95,7 +97,12 @@ def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
             (row[82 + index], row[85 + index]) for index, effect in enumerate(effects) if effect
         }
         outputs = []
+        heals = []
         for effect_index, effect in enumerate(effects):
+            if effect == 10:  # SPELL_EFFECT_HEAL
+                base = _signed32(row[76 + effect_index])
+                dice = row[64 + effect_index]
+                heals.append((base + 1, base + max(1, dice)))
             if effect != 24:  # SPELL_EFFECT_CREATE_ITEM
                 continue
             item = int(row[103 + effect_index])
@@ -117,6 +124,9 @@ def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
             around_caster=targets == {(22, 15)},
             # Target 1 is the caster. A secondary target of 9 is their home destination.
             caster_only=bool(targets) and targets <= {(1, 0), (1, 9)},
+            out_of_combat_only=bool(row[6] & 0x10000000),
+            base_heal=(sum(low for low, _ in heals), sum(high for _, high in heals))
+            if heals else None,
             effects=effects,
             effect_misc=tuple(_signed32(int(value)) for value in row[106:109]),
             reagents=reagents,

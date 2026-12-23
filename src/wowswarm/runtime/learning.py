@@ -71,6 +71,15 @@ def _evidence(episode: dict) -> dict:
                          "stat_bonuses damage resistances")
                     for row in snapshot.get("equipment", []) if row
                 ],
+                "equipment_options": [
+                    pick(row, "name slots eligibility blockers broken currently_equipped "
+                         "stat_changes adds_slots")
+                    for row in snapshot.get("equipment_options", [])[:5]
+                ],
+                "consumables": [
+                    pick(row, "name carried effect usable_in_combat cooldown_ms base_heal blockers")
+                    for row in snapshot.get("consumables", [])[:5]
+                ],
                 "quests": [
                     {**pick(row, "title quest_level objective_text objectives"),
                      "details": (row.get("details") or row.get("text") or "")[:450]}
@@ -88,7 +97,8 @@ def _evidence(episode: dict) -> dict:
             "attack_started", "unit_changed", "cast_started", "spell_launched", "spell_miss",
             "melee", "spell_damage", "quest_rewarded", "quest_complete",
             "crafted", "area_discovered", "action_failed", "loot_opened", "item_received",
-            "item_equipped", "item_bought", "item_sold", "items_repaired",
+            "item_equipped", "item_bought", "item_sold", "items_repaired", "item_use_result",
+            "spell_heal",
         }
     ]
     selected = {row["sequence"]: row for row in [*essential[-8:], *events[-10:]]}
@@ -103,7 +113,8 @@ def _evidence(episode: dict) -> dict:
         "events": [
             pick(selected[key], "sequence kind event_source action name entry target attacker "
                  "damage health level quest_id result reason spell position outputs item "
-                 "hits misses victim caster loot_source count slot_name repaired_count vendor")
+                 "hits misses victim caster loot_source count slot_name repaired_count vendor "
+                 "item_name amount in_combat")
             for key in sorted(selected)
         ],
     }
@@ -213,6 +224,8 @@ async def _reflect(
             "when the evidence shows that item in that source's loot window. "
             "For a full inventory, an observed bag and empty bag slot allow equip without a slot. "
             "In a death episode, consider equipped gear and wear when the observations support it. "
+            "Check the pre-action snapshot for a carried, ready consumable allowed in combat "
+            "before proposing it. Treat whether it would have prevented the death as uncertain. "
             "Keep each sentence short. Propose only abilities the available skills can execute. "
             "Set dependency_to_revise only when one listed authored child needs to be revised "
             "with its parent. Otherwise use null."
