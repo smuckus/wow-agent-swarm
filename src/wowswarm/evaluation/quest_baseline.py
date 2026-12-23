@@ -124,6 +124,8 @@ Support the chosen quest target with text or confirmed evidence. Satisfied
 objectives already have enough credit. A quest marked ready_to_turn_in or
 requirements_met_check_turn_in needs
 the recipient interaction. Check the server dialog when readiness is unconfirmed.
+If the quest supplied an item for delivery, carrying it satisfies the item
+requirement. Use the recipient interaction to confirm and finish delivery.
 Item requirements describe what to obtain. Read the quest details for the source:
 if it says enemies carry the item, fight and loot the named enemies. Use observed
 or remembered creatures to test a plausible source when it is uncertain. Check the
@@ -2118,6 +2120,16 @@ class QuestBaseline:
                 requirements_met = quest_objectives_satisfied(
                     quest_log[quest], observed, snapshot.get("inventory", ()),
                 )
+                # A quest-supplied delivery item can satisfy the visible requirements
+                # before the quest log marks the delivery complete.
+                source_item_id = observed.get("source_item_id")
+                carried_delivery = bool(source_item_id) and any(
+                    requirement.get("required_item_id") == source_item_id
+                    and 0 < requirement.get("required_item_count", 0)
+                    <= requirement.get("inventory_count", 0)
+                    for requirement in objectives
+                )
+                requirements_met = requirements_met or (carried_delivery and not remaining)
                 stage = (
                     "ready_to_turn_in" if server_complete else
                     "requirements_met_check_turn_in" if requirements_met else

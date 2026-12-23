@@ -115,6 +115,17 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     assert met["stage"] == "requirements_met_check_turn_in"
     assert "complete" not in met
 
+    snapshot["quests"][790]["source_item_id"] = 42
+    snapshot["quests"][790]["objectives"].append({
+        "item_name": "Sealed Letter", "required_item_id": 42,
+        "required_item_count": 1, "inventory_count": 1,
+    })
+    delivery = baseline._supplement(snapshot)["quest_progress"][0]
+    assert delivery["stage"] == "requirements_met_check_turn_in"
+    assert delivery["satisfied_objectives"][-1]["item"] == "Sealed Letter"
+    snapshot["quests"][790]["objectives"].pop()
+    snapshot["quests"][790].pop("source_item_id")
+
     snapshot["character"].update({"position": position(5), "alive": True})
     for alive in (True, False, True, False, True):
         snapshot["character"]["alive"] = alive
