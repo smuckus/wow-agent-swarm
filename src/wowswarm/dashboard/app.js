@@ -9,7 +9,7 @@ let characterListSignature = null;
 let viewerStatus = { configured: false, reachable: false };
 let viewerPending = null, viewerError = null;
 let activeTab = "agent", loopAngle = null;
-let dreamTrial = null, nextDreamPoll = 0;
+let dreamTrial = null, nextDreamPoll = 0, offlineDreamSelection = null;
 let llmLatest = [], llmCalls = [], llmSelected = null, llmPaused = false;
 let llmHistory = false, llmBefore = null, llmHistoryRequest = 0, llmSearchTimer = null;
 let skillPage = null, skillRequest = 0, skillSearchTimer = null;
@@ -110,6 +110,7 @@ function renderCharacterList() {
       character.level,
       character.location?.zone || character.map,
       character.stale,
+      character.dreamOnly,
     ]),
   ]);
   if (signature === characterListSignature) return;
@@ -137,7 +138,8 @@ function renderCharacterList() {
     const place = character.location?.zone || `Map ${show(character.map)}`;
     button.append(
       top,
-      node("small", character.stale ? `${place} · offline` : place),
+      node("small", character.dreamOnly ? "Offline · dream trial"
+        : character.stale ? `${place} · offline` : place),
     );
     button.title = `Select ${character.name}`;
     button.addEventListener("click", () => select(character));
@@ -844,6 +846,7 @@ function renderSkillCatalog(count) {
 }
 
 function clearAgentPane() {
+  renderAgentDreaming(null);
   renderAgentLifecycle(null);
   renderLearningTrial(null);
   renderSkillCatalog(null);
@@ -906,7 +909,7 @@ function renderFleetDreaming() {
 }
 function renderAgentDreaming(character) {
   const box = $("agent-dreaming");
-  const data = dreamTrial?.agents?.[character.guid];
+  const data = dreamTrial?.agents?.[character?.guid];
   box.hidden = !data;
   if (!data) return;
   $("agent-dream-status").textContent = dreamPhase();
@@ -981,6 +984,7 @@ function renderAgentPane(character) {
   renderLlmFeed();
 }
 function select(character) {
+  offlineDreamSelection = null;
   selected = character.guid;
   viewerError = null;
   inventorySignature = null;
@@ -993,7 +997,7 @@ function select(character) {
   $("inventory-panel").hidden = true;
   $("quests").replaceChildren();
   clearAgentPane();
-  setTab(activeTab, { interactive: false });
+  setTab(character.dreamOnly ? "agent" : activeTab, { interactive: false });
   renderCharacterList();
   zoneMap.clear();
   zoneMap.show("Loading zone map…");
@@ -1575,6 +1579,7 @@ async function requestWatch(character) {
 }
 
 function detail(character) {
+  offlineDreamSelection = null;
   const fragment = document.createDocumentFragment();
   const heading = node("div", undefined, "section-heading");
   const identity = node("div");
@@ -1665,9 +1670,33 @@ async function get(path, timeout = 2000) {
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json();
 }
+function renderOfflineDream(character) {
+  $("detail").replaceChildren(
+    node("h2", character.name, "character-name"),
+    node("p", "Offline · latest dream trial record", "subtitle"),
+  );
+  renderAgentDreaming(character);
+  if (offlineDreamSelection !== character.guid) {
+    offlineDreamSelection = character.guid;
+    zoneMap.clear();
+    minimap.clear();
+    zoneMap.show("Live observations resume after wake-up.");
+    minimap.show("Character offline");
+    for (const id of ["tab-character", "quests"]) {
+      $(id).replaceChildren(node("p", "Live observations resume after wake-up.", "hint"));
+    }
+    $("inventory-panel").hidden = true;
+  }
+}
+
 async function refreshDetail() {
   if (!selected || pendingDetail) return;
   const requested = selected;
+  const fallback = characters.find(character => character.guid === requested && character.dreamOnly);
+  if (fallback) {
+    renderOfflineDream(fallback);
+    return;
+  }
   pendingDetail = true;
   try {
     const data = await get(`/api/characters/${requested}`);
@@ -1686,6 +1715,12 @@ async function poll() {
     if (!document.hidden) {
       characters = await get("/api/characters");
       await Promise.all([refreshViewerStatus(), refreshDreaming()]);
+      const reporting = new Set(characters.map(character => character.guid));
+      for (const [guid, report] of Object.entries(dreamTrial?.agents || {})) {
+        if (!reporting.has(guid) && typeof report?.name === "string") {
+          characters.push({guid, name: report.name, stale: true, dreamOnly: true});
+        }
+      }
       if (selected && !llmHistory && !characters.some(c => c.guid === selected)) deselect();
       renderCharacterList();
       search();

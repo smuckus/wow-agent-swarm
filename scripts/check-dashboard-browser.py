@@ -153,13 +153,13 @@ def main():
         thread.start()
         assert ready.wait(5), "test server didn't start"
         try:
-            run_browser(address[0], bridge_requests)
+            run_browser(address[0], bridge_requests, app.dream_dir)
         finally:
             stop.set()
             thread.join(5)
 
 
-def run_browser(base, bridge_requests):
+def run_browser(base, bridge_requests, dream_dir):
 
     history_page = 25
 
@@ -851,6 +851,20 @@ def run_browser(base, bridge_requests):
             assert exact["center"] == {"x": 740 + 370, "y": exact["center"]["y"]}
             assert abs(exact["center"]["y"] - 740 * 668 / 1002 / 2) < 1e-9
             assert exact["nw"] == {"x": 0, "y": 0}
+            # The trial survives when the last chart entry expired during a long sleep.
+            trial_path = dream_dir / "trial.json"
+            trial = json.loads(trial_path.read_text())
+            trial["phase"] = "dream_review"
+            trial["agents"]["222"] = {
+                **trial["agents"]["99"], "name": "Sleeper",
+                "maps": [], "review_status": "complete",
+            }
+            trial_path.write_text(json.dumps(trial))
+            page.set_viewport_size({"width": 1400, "height": 980})
+            page.locator('#character-list [data-guid="222"]').click(timeout=12000)
+            expect(page.locator("#detail")).to_contain_text("Offline")
+            expect(page.locator("#agent-dreaming")).to_be_visible()
+            expect(page.locator("#agent-dream-status")).to_have_text("Reviewing")
             assert not errors, errors
             print(
                 "Browser checks passed: artwork, map projection, clustering, bounded groups, "
