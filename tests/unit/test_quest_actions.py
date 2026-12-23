@@ -7,6 +7,7 @@ from wowswarm.evaluation.quest_baseline import (
     SKILL_SPECS,
     QuestBaseline,
     TrialTracker,
+    _dialog_entries,
     _observed_skill_inputs,
     _planner_response_schema,
     decision,
@@ -23,6 +24,7 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     baseline = QuestBaseline.__new__(QuestBaseline)
     baseline.rewards = {}
     baseline.required_rewards = None
+    baseline.skill_specs = SKILL_SPECS
     baseline.goal = "Clear Net with Escape Artist."
     baseline.goal_hint = None
     baseline.scenario_skills = None
@@ -140,6 +142,43 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     }
 
 
+def test_dialog_entries_distinguish_quest_choices_services_and_reward_offers():
+    trainer = {
+        "guid": "0x000000000000000A", "name": "Trainer", "type": "creature", "alive": True,
+        "distance": 2, "quest_marker": "yellow_question_mark",
+    }
+    snapshot = {
+        "nearby": [trainer], "quest_log": {3089: {"complete": False}},
+        "quests": {3089: {"title": "Parchment"}, 792: {"title": "Another quest"}},
+        "dialog": {
+            "guid": 10, "kind": "gossip", "quests": [
+                {"quest_id": 3089, "quest_icon": 4}, {"quest_id": 792, "quest_icon": 5},
+            ], "options": [{"id": 0, "message": "Train me."}],
+        },
+    }
+    assert _dialog_entries(snapshot, snapshot["dialog"], gossip_enabled=True) == [
+        {"label": "Turn in Parchment",
+         "call": {"action": "turn_in", "target": "Trainer", "quest": 3089}},
+        {"label": "Accept Another quest", "call": {"action": "accept", "quest": 792}},
+        {"label": "Train me.", "call": {"action": "choose_dialog_option", "option": 0}},
+    ]
+    snapshot["dialog"] = {
+        "guid": 10, "kind": "offer_reward", "quest_id": 3089,
+        "choice_item_rewards": [{"item": 4656, "name": "Small Pumpkin"}, {"item": 159}],
+    }
+    assert _dialog_entries(snapshot, snapshot["dialog"], gossip_enabled=True) == [
+        {"label": "Small Pumpkin", "call": {
+            "action": "turn_in", "target": "Trainer", "quest": 3089,
+            "choice": "0 (Small Pumpkin)",
+        }},
+        {"label": "Reward item #159", "call": {
+            "action": "turn_in", "target": "Trainer", "quest": 3089, "choice": 1,
+        }},
+    ]
+    trainer["quest_marker"] = "none"
+    assert _dialog_entries(snapshot, snapshot["dialog"], gossip_enabled=True) == []
+
+
 def test_turn_in_passes_the_selected_reward_name_to_the_player_api():
     async def scenario():
         snapshot = {
@@ -168,10 +207,8 @@ def test_turn_in_passes_the_selected_reward_name_to_the_player_api():
         assert calls == [("choose_reward", (10, 2158, "Small Pumpkin"))]
         ctx.inputs.pop("choice")
         result = await skills.turn_in(ctx)
-        assert result.status == "needs_replan"
-        assert result.reason == (
-            "Pass choice to turn_in using one of these rewards: 0 (4656), 1 (159)."
-        )
+        assert result.status == "waiting_for_reward_selection"
+        assert result.reason == "Select a reward from the open offer."
         assert calls[-1] == ("quest_status", (10,))
 
     asyncio.run(scenario())

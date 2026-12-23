@@ -45,6 +45,34 @@ def ready(_snapshot, _step):
     return StepCheck("ready", "the action remains available")
 
 
+def test_waiting_reward_selection_survives_checkpoint_without_retry(tmp_path):
+    async def scenario():
+        class RewardScheduler(ObservedScheduler):
+            async def run(self, skill, **inputs):
+                self.calls.append((skill, inputs))
+                return SkillResult("waiting_for_reward_selection", "Select a reward.")
+
+        path = tmp_path / "plan.sqlite"
+        store = WorkPlanStore(path)
+        store.install(CHARACTER, WorkPlan("Claim reward", (
+            WorkStep("offer", CLAIM, "offer", max_attempts=1),
+        )))
+        scheduler = RewardScheduler("before")
+        state = await WorkPlanRunner(store, scheduler, {"offer": ready}).advance()
+        assert state.status == "waiting_for_reward_selection"
+        assert not state.outcome_unknown and state.attempts == 1
+        assert len(scheduler.calls) == 1
+
+        restarted = WorkPlanStore(path)
+        scheduler = RewardScheduler("after")
+        state = await WorkPlanRunner(restarted, scheduler, {"offer": ready}).advance()
+        assert state.status == "waiting_for_reward_selection"
+        assert state.reason == "Select a reward."
+        assert scheduler.calls == []
+
+    asyncio.run(scenario())
+
+
 async def crash_in_dispatch(path):
     class CrashingScheduler(ObservedScheduler):
         async def run(self, skill, **inputs):

@@ -199,6 +199,9 @@ function disclosure(label, text, key, open) {
   section.append(node("summary", label), node("pre", printJSON(text), "agent-llm-code"));
   return section;
 }
+function actionStatusLabel(status) {
+  return status === "waiting_for_reward_selection" ? "Waiting for reward selection" : status;
+}
 function failedPlannerCall(call) {
   return call.status === "error"
     || ["needs_replan", "rejected", "failed", "interrupted", "blocked"].includes(call.action_result?.status);
@@ -289,7 +292,7 @@ function renderLlmCall(call) {
   if (call.action_result) {
     const {status, reason, revision} = call.action_result;
     const outcome = node("div", undefined, "agent-llm-result agent-llm-goal");
-    outcome.append(node("strong", "Action result"), node("p", [status, reason].filter(Boolean).join(" · ")));
+    outcome.append(node("strong", "Action result"), node("p", [actionStatusLabel(status), reason].filter(Boolean).join(" · ")));
     if (revision) outcome.append(node("small", `Executed revision · ${revision}`, "hint"));
     content.append(outcome);
   }
@@ -328,7 +331,7 @@ function renderLlmFeed() {
       return `${name}=${display}`;
     }).join(" · ");
     const outcome = call.action_result;
-    const result = outcome ? [outcome.status, outcome.reason].filter(Boolean).join(" · ") : "";
+    const result = outcome ? [actionStatusLabel(outcome.status), outcome.reason].filter(Boolean).join(" · ") : "";
     return [plannerCallKey(call), call.id, call.status, decision?.action, args, call.started_at, result, failedPlannerCall(call)];
   });
   const signature = JSON.stringify([llmSelected, llmPaused, rows]);
@@ -1373,7 +1376,10 @@ function questText(value, character) {
     .replace(/\$[Bb]/g, "\n");
 }
 
-function questProgressRows(quest) {
+function questProgressRows(quest, inventory) {
+  const carried = Array.isArray(inventory?.bags)
+    ? [...(inventory.equipment || []), ...inventory.bags.flatMap(bag => bag.slots || [])]
+    : null;
   const objectives = Array.isArray(quest.objectives) ? quest.objectives : [];
   const counts = Array.isArray(quest.counts) ? quest.counts : [];
   const lines = Array.isArray(quest.objective_lines) ? quest.objective_lines : [];
@@ -1385,7 +1391,11 @@ function questProgressRows(quest) {
       Number(objective.required_item_count) || 0,
     );
     if (!required) return;
-    const current = Math.max(0, Number(counts[index]) || 0);
+    const item = Number(objective.required_item_id);
+    const current = item && !objective.kill_count && carried
+      ? carried.reduce((total, slot) =>
+        total + (slot?.entry === item ? Number(slot.count) || 0 : 0), 0)
+      : Math.max(0, Number(counts[index]) || 0);
     const explicit = typeof lines[index] === "string" ? lines[index].trim() : "";
     const name = typeof objective.label === "string" ? objective.label.trim() : "";
     let label = explicit;
@@ -1524,7 +1534,7 @@ function detail(character) {
     card.append(title, node("small", `#${quest.quest_id} · Slot ${quest.slot + 1}`, "quest-meta"));
     const objectiveText = questText(quest.objective_text, character).trim();
     if (objectiveText) card.append(node("p", objectiveText, "quest-objective-text"));
-    const rows = questProgressRows(quest);
+    const rows = questProgressRows(quest, character.inventory);
     if (rows.length) {
       const list = node("div", undefined, "quest-objectives");
       for (const row of rows) {

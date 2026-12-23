@@ -679,8 +679,9 @@ def test_planner_omits_already_known_gossip_directions():
     )["talk"] == ("target", ["Guard"])
     snapshot["dialog"]["options"].clear()
     assert _observed_skill_inputs(snapshot, {})["talk"] == ("target", [])
-    snapshot["dialog"]["quests"] = [{"quest_id": 1}]
-    assert _observed_skill_inputs(snapshot, {})["talk"] == ("target", ["Guard"])
+    snapshot["dialog"]["quests"] = [{"quest_id": 1, "quest_icon": 5}]
+    assert _observed_skill_inputs(snapshot, {})["talk"] == ("target", [])
+    assert _observed_skill_inputs(snapshot, {})["accept"] == ("quest", [1])
 
 
 def test_skill_results_bind_by_active_step_without_planner_input():
@@ -1237,7 +1238,7 @@ def test_turn_in_reuses_an_open_reward_offer_and_honors_reward_choice():
             {"hana'zua": {"position": {"x": 1.0, "y": 2.0, "z": 3.0}, "map_id": 1}}
         )
         needs_choice = await skill.turn_in(Context())
-        assert needs_choice.status == "needs_replan"
+        assert needs_choice.status == "waiting_for_reward_selection"
         assert actions == [("quest_status", 16)]
         actions.clear()
 

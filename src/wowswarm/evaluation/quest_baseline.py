@@ -68,6 +68,7 @@ from wowswarm.runtime.navigation_recovery import (
     recover_geometry,
     repeats_blocked_route,
 )
+from wowswarm.runtime.replay_protocol import WAITING_FOR_REWARD
 from wowswarm.runtime.search_learning import VISION_WAYPOINT_SCHEMA, WAYPOINT_SCHEMA, SearchLearner
 from wowswarm.runtime.search_map import (
     MAP_SEARCH_INSTRUCTIONS,
@@ -617,18 +618,25 @@ def _planner_response_schema(
             or action in constrained_targets
         ):
             properties[observed_key]["enum"] = observed_values
-        if action == "turn_in" and reward_choice_quest in (turn_in_quests or ()):
-            label = reward_choice_quest if quest_names is None else quest_names[reward_choice_quest]
-            others = [value for value in properties["quest"]["enum"] if value != label]
-            if others:
-                choices.append({
-                    "type": "object",
-                    "properties": {**properties, "quest": {**properties["quest"], "enum": others}},
-                    "required": list(required),
-                    "additionalProperties": False,
-                })
-            properties["quest"]["enum"] = [label]
-            required.append("choice")
+        if action == "turn_in" and turn_in_quests is not None:
+            choice_schema = properties.pop("choice", None)
+            if choice_schema is not None and reward_choice_quest in turn_in_quests:
+                label = (
+                    reward_choice_quest if quest_names is None else quest_names[reward_choice_quest]
+                )
+                others = [value for value in properties["quest"]["enum"] if value != label]
+                if others:
+                    choices.append({
+                        "type": "object",
+                        "properties": {
+                            **properties, "quest": {**properties["quest"], "enum": others},
+                        },
+                        "required": list(required),
+                        "additionalProperties": False,
+                    })
+                properties["quest"]["enum"] = [label]
+                properties["choice"] = choice_schema
+                required.append("choice")
         choices.append(
             {
                 "type": "object",
@@ -718,20 +726,31 @@ def _visible_reward_npcs(snapshot: dict) -> list[str]:
 def _reward_choice_offer(snapshot: dict) -> dict:
     dialog = snapshot.get("dialog") or {}
     choices = dialog.get("choice_item_rewards") or []
-    quest, guid = dialog.get("quest_id"), dialog.get("guid")
+    quest = dialog.get("quest_id")
     if (
         dialog.get("kind") != "offer_reward" or len(choices) < 2
-        or quest not in snapshot["quest_log"] or not isinstance(guid, int)
+        or quest not in snapshot["quest_log"]
     ):
         return {}
-    unit = next((row for row in snapshot["nearby"] if int(row["guid"], 16) == guid), None)
-    if unit is None or not {unit.get("name"), unit["guid"]} & set(_visible_reward_npcs(snapshot)):
+    unit = _dialog_source(snapshot, dialog)
+    if (not unit or not unit.get("alive") or unit["distance"] > 6
+            or unit.get("quest_marker") not in REWARD_MARKERS):
         return {}
     return {
-        "quest": quest, "recipient": unit["name"],
-        "choices": [{"choice": index, "item": row.get("name") or row["item"]}
-                    for index, row in enumerate(choices)],
+        "quest": quest, "recipient": _dialog_target(snapshot, unit), "guid": unit["guid"],
+        "choices": [(row["item"], row.get("name")) for row in choices],
     }
+
+
+def _dialog_target(snapshot: dict, source: dict) -> str:
+    name = source.get("name")
+    if name and sum(
+        unit.get("type") == "creature" and unit.get("alive")
+        and (unit.get("name") or "").casefold() == name.casefold()
+        for unit in snapshot["nearby"]
+    ) == 1:
+        return name
+    return source["guid"]
 
 
 def _dialog_source(snapshot: dict, dialog: dict) -> dict | None:
@@ -757,6 +776,64 @@ def _open_dialog_options(snapshot: dict) -> tuple[dict, list[dict]]:
         row for row in gossip_options(dialog) if (row["id"], row["name"]) not in known
     ]
 
+
+
+def _dialog_quest_entries(snapshot: dict, dialog: dict) -> list[dict]:
+    source = _dialog_source(snapshot, dialog)
+    if not source or not source.get("alive") or source["distance"] > 6:
+        return []
+    quest_log = snapshot["quest_log"]
+    target = _dialog_target(snapshot, source)
+    kind = dialog.get("kind")
+    offers = (dialog.get("quests", dialog.get("quest_items")) or []
+              if kind in {"gossip", "quest_list"} else [])
+    label = quest_labels(snapshot)
+    entries = []
+    for row in offers:
+        quest = row.get("quest_id")
+        if type(quest) is not int:
+            continue
+        # The server marks reward entries with quest icon 4, independently of quest log flags.
+        if quest in quest_log and row.get("quest_icon") == 4:
+            call = {"action": "turn_in", "target": target, "quest": quest}
+            entries.append({"label": f"Turn in {label[quest]}", "call": call})
+        elif quest not in quest_log and row.get("quest_icon") != 4:
+            entries.append({"label": f"Accept {label[quest]}",
+                            "call": {"action": "accept", "quest": quest}})
+
+    quest = dialog.get("quest_id")
+    if type(quest) is int:
+        if kind == "quest_details" and quest not in quest_log:
+            entries.append({"label": f"Accept {label[quest]}",
+                            "call": {"action": "accept", "quest": quest}})
+        elif quest in quest_log and (
+            kind == "offer_reward" and source.get("quest_marker") in REWARD_MARKERS
+            or kind == "request_items" and dialog.get("completable") == "completeable"
+        ):
+            entries.append({"label": f"Turn in {label[quest]}",
+                            "call": {"action": "turn_in", "target": target, "quest": quest}})
+    return entries
+
+
+def _dialog_entries(snapshot: dict, dialog: dict, *, gossip_enabled: bool) -> list[dict]:
+    if offer := _reward_choice_offer(snapshot):
+        entries = []
+        for index, (item, name) in enumerate(offer["choices"]):
+            choice = f"{index} ({name})" if name else index
+            entries.append({
+                "label": name or f"Reward item #{item}",
+                "call": {"action": "turn_in", "target": offer["recipient"],
+                         "quest": offer["quest"], "choice": choice},
+            })
+        return entries
+    entries = _dialog_quest_entries(snapshot, dialog)
+    if gossip_enabled and dialog.get("kind") == "gossip":
+        _, options = _open_dialog_options(snapshot)
+        entries.extend({
+            "label": option["name"] or f"Option {option['id']}",
+            "call": {"action": DIALOG_OPTION_SKILL, "option": option["id"]},
+        } for option in options)
+    return entries
 
 def _observed_skill_inputs(
     snapshot: dict, sightings: Mapping, *, dialog_choices_enabled: bool = True,
@@ -803,6 +880,10 @@ def _observed_skill_inputs(
         quest_ids = []
     gossip, options = _open_dialog_options(snapshot)
     source = _dialog_source(snapshot, gossip)
+    dialog_entries = _dialog_entries(snapshot, dialog, gossip_enabled=dialog_choices_enabled)
+    dialog_npc = _dialog_source(snapshot, dialog)
+    if dialog_entries and dialog_npc:
+        npcs = [name for name in npcs if name != dialog_npc.get("name")]
     if source and (
         (dialog_choices_enabled and options)
         or (not options and not offered and any(
@@ -822,6 +903,11 @@ def _observed_skill_inputs(
             for reference in (spell["id"], *reference_names(spell))
         )
     )
+    reward_targets = list(dict.fromkeys([
+        *_visible_reward_npcs(snapshot),
+        *(entry["call"]["target"] for entry in dialog_entries
+          if entry["call"]["action"] == "turn_in"),
+    ]))
     return {
         "read": ("quest", sorted({*snapshot.get("quests", {}), *snapshot["quest_log"]})),
         "follow_road": (
@@ -865,7 +951,7 @@ def _observed_skill_inputs(
         "goto": ("target", known),
         "travel": ("destination", _known_destinations(snapshot)),
         "turn_in": (
-            "target", _visible_reward_npcs(snapshot) if snapshot["quest_log"] else []
+            "target", reward_targets if snapshot["quest_log"] else []
         ),
         "loot": (
             "target",
@@ -1492,12 +1578,14 @@ class QuestBaseline:
                 "to see the actual attachment letter ID. A null mail_inbox means you have not "
                 "opened a mailbox yet."
             )
-        if DIALOG_OPTION_SKILL in self.skill_specs:
-            instructions += (
-                "\nContinue an already open NPC conversation with choose_dialog_option and "
-                "an option from current_dialog.options. Use accept or turn_in for listed "
-                "quests. Only choose an option relevant to your goal."
-            )
+        instructions += (
+            "\nFor an open conversation, current_dialog.entries lists the available menu "
+            "entries with the exact call for each. Copy the action and inputs from the "
+            "entry that advances your goal. A Turn in entry requests server verification "
+            "and hands over required items. The read skill only returns quest text. "
+            "When the dialog is waiting_for_reward_selection, pick a reward from "
+            "current_dialog.entries and copy its choice."
+        )
         if profession_skills:
             instructions += "\n" + GATHER_WATCH_EXAMPLE
         recovery = self.scenario_skills or ScenarioSkills(self.sightings, player, (), None)
@@ -1596,8 +1684,7 @@ class QuestBaseline:
             supplement_row_sections=("quest_progress", VISIBLE_CREATURES),
             priority_supplement_sections=(
                 "combat_situation", "interaction_feedback", "current_dialog",
-                "dialog_quest_choices", "goal_hint", "map_search_learning", "storage_capacity",
-                "reward_choice", "quest_progress",
+                "goal_hint", "map_search_learning", "storage_capacity", "quest_progress",
             ),
             skills=library,
             skill_limit=min(100, (
@@ -1975,13 +2062,15 @@ class QuestBaseline:
             display_dialog["text"] = dialog_excerpt.get("quest_details", "")
             if "quest_text_next_offset" in dialog_excerpt:
                 display_dialog["quest_text_next_offset"] = dialog_excerpt["quest_text_next_offset"]
+        entries = _dialog_entries(
+            snapshot, dialog, gossip_enabled=DIALOG_OPTION_SKILL in self.skill_specs,
+        )
+        if entries:
+            display_dialog["entries"] = entries[:16]
+        if _reward_choice_offer(snapshot):
+            display_dialog["status"] = WAITING_FOR_REWARD
         if display_dialog.get("kind") == "gossip":
             display_dialog["kind"] = "dialog_options"
-            if DIALOG_OPTION_SKILL in self.skill_specs:
-                _, options = _open_dialog_options(snapshot)
-                if options:
-                    display_dialog["options"] = options[:16]
-                    display_dialog["continue_with"] = DIALOG_OPTION_SKILL
         source = _dialog_source(snapshot, dialog)
         if source:
             display_dialog["source_distance_yards"] = source["distance"]
@@ -2077,7 +2166,6 @@ class QuestBaseline:
         road_headings = QuestSkills._road_headings(snapshot)
         road_directions = _quest_road_directions(snapshot)
         reward_npcs = _visible_reward_npcs(snapshot)
-        reward_choice = _reward_choice_offer(snapshot)
         combat = self._combat_context(snapshot)
         interaction = self._interaction_feedback(snapshot)
         in_danger = combat["in_combat"] or combat["active_attackers"]
@@ -2086,7 +2174,6 @@ class QuestBaseline:
             **({"interaction_feedback": interaction} if interaction else {}),
             **({"storage_capacity": snapshot["storage_capacity"]}
                if snapshot.get("storage_capacity") else {}),
-            **({"reward_choice": reward_choice} if reward_choice else {}),
             **({"quest_progress": quest_progress[:10]} if quest_progress else {}),
             **({"search_available": search} if search else {}),
             **({"map_search_recovery": search_recovery} if search_recovery else {}),
@@ -2102,9 +2189,6 @@ class QuestBaseline:
             **({"nearby_road": {
                 "distance_yards": snapshot["roads"]["distance"], "local_headings": road_headings,
             }} if road_headings and not snapshot.get("transport") else {}),
-            "dialog_quest_choices": [
-                {**offer, "accepted": offer.get("quest_id") in quest_log} for offer in offers
-            ],
             **({"goal_hint": self.goal_hint} if self.goal_hint else {}),
             **({"confirmed_item_uses": confirmed_item_uses} if confirmed_item_uses else {}),
             **(
@@ -2395,7 +2479,8 @@ class QuestBaseline:
                 )
                 turn_in_quests = sorted(snapshot["quest_log"])
                 quest_names = quest_labels(snapshot)
-                reward_choice_quest = _reward_choice_offer(snapshot).get("quest")
+                reward_offer = _reward_choice_offer(snapshot)
+                reward_choice_quest = reward_offer.get("quest")
                 authored = self.library.authored_cards()
                 for card in authored:
                     name = card.ref.name
@@ -2647,17 +2732,14 @@ class QuestBaseline:
                     self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                     self._audit("invalid_action", reason=feedback, response=reply.content)
                     continue
-                if action == "talk" and dialog_choices_enabled:
+                if action == "talk":
                     fresh = self.player.snapshot(radius=RADIUS)
-                    dialog, options = _open_dialog_options(fresh)
+                    dialog = fresh.get("dialog") or {}
                     source = _dialog_source(fresh, dialog)
-                    if options and source and args["target"].casefold() in (
+                    if source and args["target"].casefold() in (
                         (source.get("name") or "").casefold(), source["guid"].casefold(),
-                    ):
-                        feedback = (
-                            "This NPC's conversation is already open. Use choose_dialog_option "
-                            "for an open option, or accept or turn_in for a listed quest."
-                        )
+                    ) and _dialog_entries(fresh, dialog, gossip_enabled=dialog_choices_enabled):
+                        feedback = "This conversation is open. Use an entry from current_dialog."
                         self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                         self._audit("invalid_action", reason=feedback, response=reply.content)
                         continue
@@ -2734,6 +2816,26 @@ class QuestBaseline:
                     action == "turn_in" and args["quest"] == reward_choice_quest
                     and args.get("choice") is not None
                 )
+                if action == "turn_in" and args.get("choice") is not None:
+                    fresh_offer = _reward_choice_offer(self.player.snapshot(radius=RADIUS))
+                    if not advancing_reward_choice:
+                        feedback = "Open the quest reward offer before choosing a reward."
+                    elif (
+                        fresh_offer.get("guid") != reward_offer["guid"]
+                        or fresh_offer.get("quest") != reward_choice_quest
+                        or [i for i, _ in fresh_offer["choices"]]
+                        != [i for i, _ in reward_offer["choices"]]
+                        or args["target"].casefold() not in {
+                            reward_offer["recipient"].casefold(), reward_offer["guid"].casefold(),
+                        }
+                    ):
+                        feedback = "That reward offer has changed. Check the current dialog."
+                    else:
+                        feedback = None
+                    if feedback:
+                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
+                        self._audit("invalid_action", reason=feedback, response=reply.content)
+                        continue
                 addressing_attacker = action == "fight" and any(
                     args["target"].casefold() in (unit["guid"].casefold(),
                                                   (unit.get("name") or "").casefold())
@@ -2903,7 +3005,8 @@ class QuestBaseline:
                     previous_snapshot, snapshot, action, include_navigation=False
                 )
                 starter_failure = False
-                if gameplay_changed:
+                waiting_for_reward = recent["status"] == WAITING_FOR_REWARD
+                if gameplay_changed or waiting_for_reward:
                     repeated.clear()
                 else:
                     repeated.append(recent)
@@ -3001,7 +3104,7 @@ class QuestBaseline:
                 self.episodes.record_attempt(measured_attempt, snapshot)
                 if starter_failure:
                     self.episodes.record_starter_failure(snapshot, measured_attempt)
-                if card.trial_status == "pending" and executed:
+                if card.trial_status == "pending" and executed and not waiting_for_reward:
                     died = (
                         trial_before["character"]["alive"] and not latest["alive"]
                     ) or any(

@@ -20,7 +20,7 @@ from wowswarm.player import PlayerAPI
 from .library import Outcome, SkillLibrary
 from .planner import PlannerWakeups, WakeupCause
 from .replay_capture import ReplayCapture
-from .replay_protocol import SkillRef, SkillResult, Status
+from .replay_protocol import WAITING_FOR_REWARD, SkillRef, SkillResult, Status
 
 type Action = Callable[..., Awaitable[Any]]
 type Condition = Callable[[ObservationEvent, dict], bool]
@@ -319,6 +319,7 @@ class ReactionScheduler:
                 outcomes: dict[Status, tuple[str, Outcome]] = {
                     "done": ("skill_completed", "success"),
                     "progress": ("skill_progress", "progress"),
+                    WAITING_FOR_REWARD: ("skill_progress", "progress"),
                     "needs_replan": ("skill_needs_replan", "failure"),
                 }
                 kind, outcome = outcomes[result.status]
@@ -611,10 +612,12 @@ class ReactionScheduler:
                     result = await self._run(foreground, inputs)
             else:
                 result = await self._run(foreground, inputs)
-            if self._wakeups is not None and result.status in {"done", "needs_replan"}:
+            wakeup_kinds = {"done": "skill_finished", "needs_replan": "skill_needs_replan",
+                            WAITING_FOR_REWARD: WAITING_FOR_REWARD}
+            if self._wakeups is not None and result.status in wakeup_kinds:
                 self._wakeups.request(
                     WakeupCause(
-                        "skill_finished" if result.status == "done" else "skill_needs_replan",
+                        wakeup_kinds[result.status],
                         result.reason,
                         {
                             "skill": ref.name,

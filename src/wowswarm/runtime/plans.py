@@ -14,6 +14,7 @@ from wowswarm.client.client import ClientError
 
 from .library import SkillRef
 from .planner import PlannerWakeups, WakeupCause
+from .replay_protocol import WAITING_FOR_REWARD
 from .scheduler import ReactionScheduler, SkillResult, Status
 
 type Decision = Literal["satisfied", "ready", "blocked", "unknown", "abandon"]
@@ -243,6 +244,10 @@ class WorkPlanRunner:
         state, decision = await self._observe(state, step)
         if decision != "ready":
             return self._checkpoint(previous, state)
+        if previous.status == WAITING_FOR_REWARD:
+            return self._checkpoint(
+                previous, replace(state, status=WAITING_FOR_REWARD, reason=previous.reason)
+            )
         if state.attempts >= step.max_attempts:
             return self._checkpoint(
                 previous, replace(state, status="needs_replan", reason="attempt_limit")
@@ -263,7 +268,9 @@ class WorkPlanRunner:
             self._on_result(step, result)
         state, decision = await self._observe(replace(state, last_result=result), step)
         if decision == "ready":
-            if state.attempts >= step.max_attempts:
+            if result.status == WAITING_FOR_REWARD:
+                state = replace(state, status=WAITING_FOR_REWARD, reason=result.reason)
+            elif state.attempts >= step.max_attempts:
                 state = replace(state, status="needs_replan", reason="attempt_limit")
             elif result.status == "needs_replan":
                 state = replace(state, status="needs_replan", reason=result.reason)
@@ -305,9 +312,10 @@ class WorkPlanRunner:
         self._last_wakeup = signature
         step = result.current_step
         evidence = result.evidence
+        kinds = {"done": "plan_finished", WAITING_FOR_REWARD: WAITING_FOR_REWARD}
         self._wakeups.request(
             WakeupCause(
-                "plan_finished" if result.status == "done" else "step_blocked",
+                kinds.get(result.status, "step_blocked"),
                 result.reason,
                 {
                     "plan_version": result.version,

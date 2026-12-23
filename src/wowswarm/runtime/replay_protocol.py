@@ -11,7 +11,8 @@ class SkillRef:
     revision: str
 
 
-type Status = Literal["done", "progress", "needs_replan"]
+WAITING_FOR_REWARD = "waiting_for_reward_selection"
+type Status = Literal["done", "progress", "needs_replan", "waiting_for_reward_selection"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,7 +21,7 @@ class SkillResult:
     reason: str | None = None
 
     def __post_init__(self) -> None:
-        if self.status not in {"done", "progress", "needs_replan"}:
+        if self.status not in {"done", "progress", "needs_replan", WAITING_FOR_REWARD}:
             raise ValueError(f"invalid skill status: {self.status}")
 
 

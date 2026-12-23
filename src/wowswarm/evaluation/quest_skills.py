@@ -10,6 +10,7 @@ from wowswarm.reference.matching import numeric_reference, ranked_name_matches
 from wowswarm.roads import DEFAULT_ROAD_SNAP
 from wowswarm.runtime import SkillResult
 from wowswarm.runtime.context import learned_directions
+from wowswarm.runtime.replay_protocol import WAITING_FOR_REWARD
 
 RADIUS = 130.0
 BASIC_MELEE_SPELL = 6603
@@ -968,11 +969,8 @@ class QuestSkills:
         choices = offered.get("choice_item_rewards")
         choice = None if choices == [] else ctx.inputs.get("choice")
         if choices and len(choices) > 1 and choice is None:
-            labels = ", ".join(
-                f"{index} ({row.get('name') or row['item']})" for index, row in enumerate(choices)
-            )
             return await self._reward_issue(
-                ctx, guid, target, f"Pass choice to turn_in using one of these rewards: {labels}.",
+                ctx, guid, target, "Select a reward from the open offer.", waiting=True,
             )
         result = await ctx.action("choose_reward", guid, quest, 0 if choice is None else choice)
         if result.get("reason") == "timeout":
@@ -990,7 +988,7 @@ class QuestSkills:
             )
         return action_result(result, "rewarded")
 
-    async def _reward_issue(self, ctx, guid, target, reason):
+    async def _reward_issue(self, ctx, guid, target, reason, *, waiting=False):
         status = await ctx.action("quest_status", guid)
         if status.get("result") == "read" and status.get("marker") in {
             "none", "yellow_exclamation", "gray_question_mark", "chat_bubble",
@@ -1000,6 +998,8 @@ class QuestSkills:
                 f"{target} showed the reward choices, but the server reports no reward marker "
                 "there. The reward is still pending. Check the objective for the recipient.",
             )
+        if waiting and status.get("marker") in {"yellow_question_mark", "blue_question_mark"}:
+            return SkillResult(WAITING_FOR_REWARD, reason)
         return SkillResult("needs_replan", reason)
 
     async def wait(self, _ctx) -> SkillResult:
