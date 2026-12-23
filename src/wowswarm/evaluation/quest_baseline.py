@@ -2258,6 +2258,7 @@ class QuestBaseline:
         self.state_inspection = None
         self.inspection_answers.clear()
         repeated: list[dict] = []
+        stalled_revisions: dict[str, str] = {}
         feedback = "Choose the first useful action."
         constrained_targets = frozenset()
         next_recovery_at = next_geometry_at = 0.0
@@ -2349,6 +2350,13 @@ class QuestBaseline:
                 turn_in_quests = sorted(snapshot["quest_log"])
                 quest_names = quest_labels(snapshot)
                 reward_choice_quest = _reward_choice_offer(snapshot).get("quest")
+                authored = self.library.authored_cards()
+                for card in authored:
+                    name = card.ref.name
+                    if name in stalled_revisions and stalled_revisions[name] != card.ref.revision:
+                        self.stalled_skills -= {name}
+                        stalled_revisions.pop(name)
+                        repeated = [row for row in repeated if row["action"] != name]
                 stalled = self.stalled_skills - ({"turn_in"} if reward_choice_quest else set())
                 fighting_units = active_attackers(snapshot)
                 if fighting_units:
@@ -2389,7 +2397,7 @@ class QuestBaseline:
                         **self.skill_specs,
                         **{
                             card.ref.name: {"input_schema": card.inputs}
-                            for card in self.library.authored_cards()
+                            for card in authored
                         },
                     },
                     inspection_sections=inspection_sections,
@@ -2701,7 +2709,10 @@ class QuestBaseline:
                                 ref,
                                 "observe",
                                 args,
-                                max_attempts=1 if action in {"buy", "sell"} else 3,
+                                max_attempts=(
+                                    1 if card.trial_status == "pending" or action in {"buy", "sell"}
+                                    else 3
+                                ),
                             ),
                         ),
                     ),
@@ -2718,7 +2729,9 @@ class QuestBaseline:
                         skill=reaction.skill.name,
                         inputs=dict(reaction.inputs),
                     )
-                self.telemetry.record_action_result(reply.call_id, "running")
+                self.telemetry.record_action_result(
+                    reply.call_id, "running", revision=ref.revision,
+                )
                 trial_before = (
                     self.player.snapshot(radius=RADIUS) if card.trial_status == "pending"
                     else previous_snapshot
@@ -2733,7 +2746,8 @@ class QuestBaseline:
                         # Keep search and docking waits bounded so the planner can use
                         # new observations after each batch.
                         while (
-                            action not in {"scout", "search", "wait_for_transport"}
+                            card.trial_status != "pending"
+                            and action not in {"scout", "search", "wait_for_transport"}
                             and result.status == "progress"
                             and not result.outcome_unknown
                         ):
@@ -2797,6 +2811,7 @@ class QuestBaseline:
                 p = latest["position"]
                 recent = {
                     "action": action,
+                    "revision": ref.revision,
                     "args": args,
                     "result": feedback,
                     "status": skill_result.status if skill_result else result.status,
@@ -2836,7 +2851,10 @@ class QuestBaseline:
                     )
                     if not repeatable_wait and (same_failure or repeated.count(recent) >= 3):
                         self.stalled_skills = self.stalled_skills | {action}
+                        stalled_revisions[action] = ref.revision
                         self._audit("skill_stalled", action=action, inputs=args, result=feedback)
+                        if same_failure and not ref.revision.startswith("authored-"):
+                            self.episodes.record_starter_failure(snapshot, recent)
                         feedback = (
                             f"{action} repeatedly returned {feedback} without gameplay progress. "
                             "Choose another skill using the current observations."
@@ -2845,6 +2863,14 @@ class QuestBaseline:
                 self._audit("step", **recent, gameplay_changed=gameplay_changed)
                 if self.progress_check is not None:
                     evidence = self.progress_check(trial_before, snapshot)
+                elif action == "search" and card.trial_status == "pending":
+                    target = search_target(snapshot, args["target"])
+                    evidence = (
+                        {"kind": "search_target_reached", "guid": target["guid"],
+                         "name": target.get("name"), "distance": target["distance"]}
+                        if skill_result and skill_result.status == "done"
+                        and target and target["distance"] <= 4 else None
+                    )
                 else:
                     events = self.player.events(
                         ("area_discovered", "crafted", "quest_kill", "quest_complete",
@@ -2878,8 +2904,13 @@ class QuestBaseline:
                             ("unit_changed",), after=trial_before.get("event_sequence", 0),
                         )
                     )
+                    failed = (
+                        skill_result is not None and skill_result.status == "needs_replan"
+                        and self.library.starter_card(action) is not None
+                    )
                     status = await asyncio.to_thread(
                         self.library.assess_trial, ref, step_id, died=died, proof=evidence,
+                        failed=failed,
                     )
                     outcome = {"skill": action, "revision": ref.revision, "status": status,
                                "evidence": evidence, "died": died}
@@ -2888,6 +2919,7 @@ class QuestBaseline:
                         # The library blocks this revision. A replacement with the same name
                         # must be selectable with the same inputs.
                         self.stalled_skills -= {action}
+                        stalled_revisions.pop(action, None)
                         repeated = [row for row in repeated if row["action"] != action]
                         self.episodes.record_trial_failure(snapshot, {
                             **outcome, "args": args, "step_id": step_id,

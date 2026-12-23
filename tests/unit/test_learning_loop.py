@@ -374,8 +374,6 @@ def test_workspace_rejects_recursive_drafts_and_allows_repeated_road_calls(tmp_p
             }
 
         workspace = SkillWorkspace(tmp_path / "skills.git", library)
-        with pytest.raises(ValueError, match="Built-in skill names cannot be replaced"):
-            workspace.prepare([draft("follow_road", "follow_road")], "follow_road", "bad-name")
         with pytest.raises(ValueError, match="Recursive skill dependency"):
             workspace.prepare([draft("a", "b"), draft("b", "a")], "a", "cycle")
         assert not workspace.path.exists()
@@ -491,5 +489,62 @@ def test_rejected_noncombat_trial_revises_exact_entry_with_its_recorded_inputs(t
         assert result["skill"] == old.entry.name and result["revision"] != old.entry.revision
         assert result["sandbox"]["calls"][0]["inputs"] == {"item": "Field Boots"}
         assert library.trial_status(old.entry) == "rejected"
+
+    asyncio.run(scenario())
+
+
+def test_same_name_trial_pins_starter_and_falls_back_after_failure(tmp_path):
+    async def scenario():
+        calls = []
+
+        async def search(context):
+            calls.append(context.inputs)
+            return SkillResult("needs_replan", "target remained out of sight")
+
+        library = SkillLibrary(
+            tmp_path / "skills.sqlite", {"search": lambda _: Skill("search", search)},
+        )
+        starter = SkillRef("search", "43")
+        contract = {
+            "target": {"type": "string", "required": True, "minLength": 1},
+            "heading": {"type": ["string", "null"]},
+        }
+        library.save(starter, "search", input_schema=contract, defaults={"heading": "N"})
+        draft = {
+            "name": "search", "description": "Search using an eastern bearing.", "input_schema": {},
+            "body": [{"call": {"skill": "search", "inputs": {
+                "target": {"get": ["inputs", "target"]}, "heading": "E",
+            }}}],
+        }
+        workspace = SkillWorkspace(tmp_path / "skills.git", library)
+        trial = workspace.prepare([draft], "search", "search-failed.json")
+        library.publish_workspace(trial.programs, trial.entry, episode="search-failed.json")
+        library.save(
+            SkillRef("search", "44"), "search", input_schema=contract, defaults={"heading": "N"},
+        )
+        active = library.latest("search")
+        assert active.ref == trial.entry and active.inputs == contract
+        assert library.authored_definition(active.ref)["body"][0]["call"]["revision"] == "43"
+        scheduler = ReactionScheduler(Player(), {}, library=library)
+        result = await scheduler.run(active.ref, target="Traveler")
+        assert result.status == "needs_replan" and calls[-1]["heading"] == "E"
+        assert library.assess_trial(
+            active.ref, "trial", died=False, proof=None, failed=True,
+        ) == "rejected"
+        assert library.latest("search").ref == SkillRef("search", "44")
+        await scheduler.run(library.latest("search").ref, target="Traveler")
+        assert calls[-1]["heading"] == "N"
+        assert library.catalog()[0].ref == active.ref
+        next_trial = workspace.prepare([draft], "search", "learned.json")
+        library.publish_workspace(next_trial.programs, next_trial.entry, episode="learned.json")
+        assert library.assess_trial(
+            next_trial.entry, "success", died=False, proof={"kind":"search_target_reached"},
+        ) == "accepted"
+        replacement = workspace.prepare([draft], "search", "replacement.json")
+        library.publish_workspace(
+            replacement.programs, replacement.entry, episode="replacement.json",
+        )
+        assert library.reject_trial(replacement.entry)
+        assert library.latest("search").ref == next_trial.entry
 
     asyncio.run(scenario())

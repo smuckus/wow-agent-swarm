@@ -287,9 +287,10 @@ function renderLlmCall(call) {
     content.append(node("pre", printJSON(output), "agent-llm-code agent-llm-output"));
   }
   if (call.action_result) {
-    const {status, reason} = call.action_result;
+    const {status, reason, revision} = call.action_result;
     const outcome = node("div", undefined, "agent-llm-result agent-llm-goal");
     outcome.append(node("strong", "Action result"), node("p", [status, reason].filter(Boolean).join(" · ")));
+    if (revision) outcome.append(node("small", `Executed revision · ${revision}`, "hint"));
     content.append(outcome);
   }
   const goal = promptGoal(input);
@@ -753,6 +754,14 @@ function skillCard(card) {
   }
   const detail = node("div", undefined, "agent-skill-details");
   if (card.description) detail.append(node("p", card.description));
+  if (card.active_revision) {
+    const active = card.active_revision === card.starter_revision ? "Starter" : "Current";
+    const label = card.active_revision !== card.revision ? "Fallback" : active;
+    detail.append(node("p", `${label} for name-only calls · ${card.active_revision}`, "hint"));
+    if (card.active_revision !== card.revision) {
+      heading.append(node("small", `Fallback · ${card.active_revision}`, "agent-skill-type"));
+    }
+  }
   for (const [key, label] of [
     ["episode_observation", "Episode"], ["when_to_use", "When to use"], ["how_to_use", "How to use"],
   ]) {

@@ -189,25 +189,27 @@ async def author_workspace(
     backend: ModelBackend, *, goal: str, evidence: dict, skills: list[dict],
     reserved_names: frozenset[str] = frozenset(),
     existing_entries: frozenset[str] = frozenset(),
+    starter_inputs: dict[str, dict] | None = None,
     rejected_drafts: list[dict] | None = None,
     check_workspace: Callable[[dict], Awaitable[None]] | None = None,
 ) -> dict:
     """Ask for a group of related file edits and an entry skill for their trial."""
     return await _propose(
         backend, goal, evidence, skills, workspace=True, reserved_names=reserved_names,
-        existing_entries=existing_entries, rejected_drafts=rejected_drafts,
-        check_workspace=check_workspace,
+        existing_entries=existing_entries, starter_inputs=starter_inputs,
+        rejected_drafts=rejected_drafts, check_workspace=check_workspace,
     )
 
 
 async def _propose(
     backend, goal, evidence, skills, *, workspace, reserved_names=frozenset(),
-    existing_entries=frozenset(), rejected_drafts=None, check_workspace=None,
+    existing_entries=frozenset(), starter_inputs=None, rejected_drafts=None, check_workspace=None,
 ):
     instructions = (
         "Author reusable World of Warcraft skills. Use the goal and recorded observations "
         "as evidence. Keep locations and entities parameterized. " + AUTHOR_CONTRACT
     )
+    starter_inputs = starter_inputs or {}
     if workspace:
         instructions += (
             "\nReturn one object with entry_skill and edits. Include only changed skill "
@@ -216,8 +218,11 @@ async def _propose(
             "child calls. Use child names without per-call revisions. The trial resolves names "
             "in one Git commit. "
             "Choose an entry through which the recorded episode exercises every edit. "
-            "A new wrapper must use a different name from the skill it calls. "
-            "Avoid direct and indirect recursive calls."
+            "A skill listed in starter_input_contracts may be revised under its own name. "
+            "It inherits the listed input contract, so supply an empty input_schema for it. "
+            "To call its shipped implementation from the same name, use a normal child call "
+            "to that name. To call any shipped implementation directly, use revision starter. "
+            "Other recursive calls are invalid."
         )
     messages = [
         {"role": "system", "content": instructions},
@@ -225,6 +230,7 @@ async def _propose(
             "goal": goal, "evidence": evidence, "available_children": skills,
             **({"reserved_built_in_names": sorted(reserved_names)} if reserved_names else {}),
             **({"existing_authored_entries": sorted(existing_entries)[:64]} if workspace else {}),
+            **({"starter_input_contracts": starter_inputs} if starter_inputs else {}),
         }, ensure_ascii=False)},
     ]
     for attempt in range(3):
@@ -241,7 +247,11 @@ async def _propose(
                 ):
                     raise ValueError("a workspace proposal needs an entry and up to four edits")
                 edits = [
-                    validate_definition(edit, path=f"edits[{index}].")
+                    validate_definition(
+                        edit, path=f"edits[{index}].",
+                        inherited_inputs=starter_inputs.get(edit.get("name"))
+                        if isinstance(edit, dict) and isinstance(edit.get("name"), str) else None,
+                    )
                     for index, edit in enumerate(proposal["edits"])
                 ]
                 for index, edit in enumerate(edits):
@@ -374,7 +384,9 @@ def _validate_input_schema(schema, path: str) -> None:
                 raise ValueError(f"{field}.{key} must be {label}")
 
 
-def validate_definition(definition: dict, *, path: str = "") -> dict:
+def validate_definition(
+    definition: dict, *, path: str = "", inherited_inputs: dict | None = None,
+) -> dict:
     """Reject unsupported programs before their definitions can enter the library."""
     required = {"name", "description", "body"}
     if (
@@ -389,7 +401,12 @@ def validate_definition(definition: dict, *, path: str = "") -> dict:
         raise ValueError("an authored skill needs a description")
     if "input_schema" not in definition:
         raise ValueError(f"{path}input_schema is required")
-    _validate_input_schema(definition["input_schema"], f"{path}input_schema")
+    if inherited_inputs is None:
+        _validate_input_schema(definition["input_schema"], f"{path}input_schema")
+    else:
+        if not isinstance(definition["input_schema"], dict):
+            raise ValueError(f"{path}input_schema must be an object")
+        definition = {**definition, "input_schema": inherited_inputs}
     if "guidance" in definition:
         guidance = definition["guidance"]
         if (

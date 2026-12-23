@@ -219,16 +219,20 @@ class AgentTelemetry:
                 "recent": calls,
             }
 
-    def record_action_result(self, call_id: int | None, status: str, reason: str = "") -> None:
+    def record_action_result(
+        self, call_id: int | None, status: str, reason: str = "", *, revision: str | None = None,
+    ) -> None:
         """Put an executed or rejected decision on its originating planner call."""
         if call_id is None:
             return
         with self._lock:
             for call in self._inference["recent"]:
                 if call.get("id") == call_id:
+                    revision = revision or call.get("action_result", {}).get("revision")
                     call["action_result"] = {
                         "status": status[:32],
                         "reason": _short_text(reason, 300),
+                        **({"revision": revision} if revision else {}),
                     }
                     return
 
@@ -263,7 +267,12 @@ class AgentTelemetry:
 
     def _catalog_body(self, guid: str) -> bytes:
         cards = []
+        active = {
+            card.ref.name: card.ref.revision for card in self._skill_library.list_skills(limit=100)
+        }
+        starters = self._skill_library.starter_refs()
         for card in self._skill_library.catalog():
+            name = card.ref.name
             cards.append({
                 "name": card.ref.name,
                 "revision": card.ref.revision,
@@ -271,6 +280,8 @@ class AgentTelemetry:
                 "tags": list(card.tags),
                 "metrics": card.metrics.as_dict(),
                 "inputs": list(card.inputs),
+                **({"active_revision": active[name]} if name in active else {}),
+                **({"starter_revision": starters[name].revision} if name in starters else {}),
                 **({"guidance": card.guidance} if card.guidance else {}),
                 **({"trial_status": card.trial_status} if card.trial_status else {}),
             })

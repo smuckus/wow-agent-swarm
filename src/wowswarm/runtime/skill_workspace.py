@@ -78,11 +78,20 @@ class SkillWorkspace:
     def _prepare(self, edits: list[dict], entry_name: str, episode: str) -> SkillWorkspaceTrial:
         parent = self.library.accepted_workspace()
         programs = self._existing_programs(parent)
-        edits = [validate_definition(edit) for edit in edits]
-        reserved = {edit["name"] for edit in edits} & self.library.built_in_names()
+        starters = self.library.starter_cards()
+        normalized = []
+        for edit in edits:
+            name = edit.get("name") if isinstance(edit, dict) else None
+            starter = starters.get(name) if isinstance(name, str) else None
+            normalized.append(validate_definition(
+                edit, inherited_inputs=starter.inputs if starter else None,
+            ))
+        edits = normalized
+        reserved = self.library.built_in_names() - starters.keys()
+        reserved = {edit["name"] for edit in edits} & reserved
         if reserved:
             names = ", ".join(sorted(reserved))
-            raise ValueError(f"Built-in skill names cannot be replaced: {names}. Use a new name.")
+            raise ValueError(f"These names have no public skill contract: {names}")
         for edit in edits:
             programs[edit["name"]] = edit
         if entry_name not in programs:
@@ -94,11 +103,17 @@ class SkillWorkspace:
             edges = graph[name] = set()
             for call in child_calls(program["body"]):
                 child_name = call["skill"]
-                if child_name in programs:
+                if call.get("revision") == "starter" or child_name == name and name in starters:
+                    if child_name not in starters:
+                        raise ValueError(f"{child_name} has no shipped starter revision")
+                    builtins[child_name] = starters[child_name].ref.revision
+                    call["revision"] = "starter"
+                elif child_name in programs:
                     call.pop("revision", None)
                     edges.add(child_name)
                 else:
-                    ref = self.library.latest(child_name).ref
+                    ref = (starters[child_name] if child_name in starters
+                           else self.library.latest(child_name)).ref
                     if ref.revision.startswith("authored-"):
                         raise ValueError("a workspace child is missing from the proposed commit")
                     builtins[child_name] = ref.revision
@@ -147,7 +162,10 @@ class SkillWorkspace:
         for name, program in programs.items():
             for call in child_calls(program["body"]):
                 child_name = call["skill"]
-                call["revision"] = revision if child_name in programs else builtins[child_name]
+                call["revision"] = (
+                    builtins[child_name] if call.get("revision") == "starter"
+                    or child_name not in programs else revision
+                )
             workspace[SkillRef(name, revision)] = program
         prepared = {
             ref: self.library.prepare_authored(program, workspace=workspace)

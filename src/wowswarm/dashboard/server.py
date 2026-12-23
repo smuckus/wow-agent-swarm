@@ -239,11 +239,14 @@ def _validate_llm_call(value) -> dict | None:
             raise ValueError(f"invalid LLM {key}")
     if "action_result" in value:
         result = value["action_result"]
-        if not isinstance(result, dict) or result.keys() != {"status", "reason"}:
+        if not isinstance(result, dict) or not (
+            {"status", "reason"} <= result.keys() <= {"status", "reason", "revision"}
+        ):
             raise ValueError("invalid LLM action result")
         if any(
             not isinstance(result[key], str) or len(result[key]) > limit
-            for key, limit in (("status", 32), ("reason", 300))
+            for key, limit in (("status", 32), ("reason", 300), ("revision", 128))
+            if key in result
         ):
             raise ValueError("invalid LLM action result")
     return {**value, "input": input_text, "duration_seconds": float(duration)}
@@ -325,7 +328,11 @@ def validate_skill_catalog(report: object) -> tuple[str, int, list[dict]]:
     for card in cards:
         if (
             not isinstance(card, dict)
-            or not keys <= card.keys() <= keys | {"guidance", "trial_status"}
+            or not keys <= card.keys() <= keys | {
+                "guidance", "trial_status", "active_revision", "starter_revision",
+            }
+            or any(key in card and not text(card[key], 128)
+                   for key in ("active_revision", "starter_revision"))
             or any(not text(card[key], limit) for key, limit in (
                 ("name", 128), ("revision", 128), ("description", 500),
             ))

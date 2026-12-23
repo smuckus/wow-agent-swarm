@@ -32,6 +32,7 @@ class LearningEpisodes:
         self._character_guid = None
         self._reported_idle = False
         self._cycles: set[tuple[str, ...]] = set()
+        self._starter_failures: set[tuple[str, str]] = set()
         self._last_proof: dict | None = None
         self.active_attempt: dict | None = None
         self.before_active_attempt: dict | None = None
@@ -42,9 +43,16 @@ class LearningEpisodes:
     def record_trial_failure(self, snapshot: dict, trial: dict) -> None:
         self._emit("trial_failed", snapshot, trial=trial)
 
+    def record_starter_failure(self, snapshot: dict, attempt: dict) -> None:
+        identity = (attempt["action"], attempt["revision"])
+        if identity not in self._starter_failures:
+            self._starter_failures.add(identity)
+            self._emit("starter_failed", snapshot, failed_attempt=attempt)
+
     def verified_progress(self, evidence: dict) -> None:
         """Reset the streak after a caller independently checks a new observable milestone."""
         self._last_proof = evidence
+        self._starter_failures.clear()
         self._reset_streak()
 
     def _reset_streak(self) -> None:

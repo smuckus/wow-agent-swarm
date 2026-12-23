@@ -400,7 +400,7 @@ class SkillLibrary:
                     "SELECT 1 FROM skill_revision WHERE name = ? AND implementation != ?",
                     (ref.name, IMPLEMENTATION),
                 ).fetchone()
-            ):
+            ) and (_connection is None or self.starter_card(ref.name) is None):
                 raise ValueError(f"authored skills cannot replace a built-in skill: {ref.name}")
             inserted = db.execute(
                 "INSERT INTO skill_revision "
@@ -430,16 +430,50 @@ class SkillLibrary:
             )
             return frozenset(self._implementations) | frozenset(name for (name,) in saved)
 
+    def starter_refs(self) -> dict[str, SkillRef]:
+        """Return shipped planner-facing skills with a published input contract."""
+        with closing(sqlite3.connect(self._path)) as db:
+            rows = db.execute(
+                "SELECT name, revision, implementation FROM skill_revision "
+                "WHERE implementation != ? AND input_schema IS NOT NULL ORDER BY rowid DESC",
+                (IMPLEMENTATION,),
+            ).fetchall()
+        refs = {}
+        for name, revision, implementation in rows:
+            if implementation in self._implementations:
+                refs.setdefault(name, SkillRef(name, revision))
+        return refs
+
+    def starter_cards(self) -> dict[str, SkillCard]:
+        return {name: self.card(ref) for name, ref in self.starter_refs().items()}
+
+    def starter_card(self, name: str) -> SkillCard | None:
+        with closing(sqlite3.connect(self._path)) as db:
+            revision = next((
+                rev for rev, implementation in db.execute(
+                    "SELECT revision, implementation FROM skill_revision WHERE name = ? "
+                    "AND implementation != ? AND input_schema IS NOT NULL ORDER BY rowid DESC",
+                    (name, IMPLEMENTATION),
+                ) if implementation in self._implementations
+            ), None)
+        return self.card(SkillRef(name, revision)) if revision is not None else None
+
     def prepare_authored(
         self, definition: dict, *, workspace: dict[SkillRef, dict] | None = None,
     ) -> dict:
         """Validate a program and pin its child revisions without publishing it."""
-        program = validate_definition(definition)
+        name = definition.get("name") if isinstance(definition, dict) else None
+        starter = self.starter_card(name) if isinstance(name, str) else None
+        program = validate_definition(
+            definition, inherited_inputs=starter.inputs if starter else None,
+        )
         for child in child_calls(program["body"]):
             requested = child.get("revision", "latest")
             ref = SkillRef(child["skill"], requested)
             if workspace and ref in workspace:
-                schema, defaults = workspace[ref]["input_schema"], {}
+                child_starter = self.starter_card(ref.name)
+                schema = workspace[ref]["input_schema"]
+                defaults = child_starter.defaults if child_starter else {}
             else:
                 ref = (
                     self.latest(child["skill"]).ref if requested == "latest"
@@ -482,9 +516,12 @@ class SkillLibrary:
     ) -> SkillRef:
         source = json.dumps(program, sort_keys=True, allow_nan=False)
         ref = SkillRef(program["name"], revision) if revision else self.program_ref(program)
+        starter = self.starter_card(ref.name)
         self.save(
             ref, IMPLEMENTATION, description=program["description"],
-            input_schema=program["input_schema"], tags=("authored",), _program=source,
+            input_schema=program["input_schema"], defaults=starter.defaults if starter else None,
+            expected_effects=starter.expected_effects if starter else (),
+            tags=("authored", *(starter.tags if starter else ())), _program=source,
             _trial_episode=episode, _connection=db,
         )
         return ref
@@ -602,6 +639,7 @@ class SkillLibrary:
 
     def assess_trial(
         self, ref: SkillRef, attempt_id: str, *, died: bool, proof: dict | None,
+        failed: bool = False,
     ) -> str | None:
         """Assess a live attempt once using independently observed evidence."""
         with closing(sqlite3.connect(self._path)) as db, db:
@@ -625,7 +663,7 @@ class SkillLibrary:
                 "SELECT count(*) FROM skill_trial_attempt WHERE name = ? AND revision = ?",
                 (ref.name, ref.revision),
             ).fetchone()[0]
-            status = "rejected" if died else "accepted" if proof else (
+            status = "rejected" if died or failed else "accepted" if proof else (
                 "rejected" if count >= 3 else "pending"
             )
             db.execute(
@@ -642,7 +680,8 @@ class SkillLibrary:
         with closing(sqlite3.connect(self._path)) as db:
             revisions = db.execute(
                 "SELECT r.name, r.revision FROM visible_skill_revision r WHERE implementation = ? "
-                "AND r.id = (SELECT MAX(s.id) FROM visible_skill_revision s WHERE s.name = r.name) "
+                "AND r.id = (SELECT MAX(s.id) FROM visible_skill_revision s "
+                "WHERE s.name = r.name AND s.implementation = r.implementation) "
                 f"{order} LIMIT ?",
                 (IMPLEMENTATION, recent if recent is not None else -1),
             ).fetchall()
@@ -686,8 +725,8 @@ class SkillLibrary:
         with closing(sqlite3.connect(self._path)) as db:
             row = db.execute(
                 "SELECT revision FROM visible_skill_revision WHERE name = ? "
-                "ORDER BY id DESC LIMIT 1",
-                (name,),
+                "ORDER BY (implementation = ?) DESC, id DESC LIMIT 1",
+                (name, IMPLEMENTATION),
             ).fetchone()
         if row is None:
             raise KeyError(f"unknown skill: {name}")
@@ -784,7 +823,8 @@ class SkillLibrary:
             rows = db.execute(
                 f"""
                 WITH latest AS (
-                    SELECT MAX(id) AS newest
+                    SELECT coalesce(MAX(CASE WHEN implementation = ? THEN id END),
+                                    MAX(id)) AS newest
                     FROM {("(SELECT rowid AS id, * FROM skill_revision)"
                             if include_rejected else "visible_skill_revision")}
                     GROUP BY name
@@ -804,7 +844,7 @@ class SkillLibrary:
                 LEFT JOIN skill_outcome o ON o.name = r.name AND o.revision = r.revision
                 GROUP BY r.rowid ORDER BY r.name COLLATE NOCASE LIMIT ?
                 """,
-                (IMPLEMENTATION, -1 if limit is None else limit),
+                (IMPLEMENTATION, IMPLEMENTATION, -1 if limit is None else limit),
             )
             return [
                 SkillCard(
@@ -837,7 +877,9 @@ class SkillLibrary:
         if revision.implementation == IMPLEMENTATION:
             if source is None:
                 raise ValueError("authored skill revision has no definition")
-            skill = bind_authored(validate_definition(json.loads(source)))
+            skill = bind_authored(validate_definition(
+                json.loads(source), inherited_inputs=revision.input_schema,
+            ))
         elif isinstance(binding, SkillSource):
             if source != binding.text:
                 raise ValueError("approved source does not match the saved skill revision")

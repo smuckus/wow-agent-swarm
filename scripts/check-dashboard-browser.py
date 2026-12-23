@@ -313,7 +313,8 @@ def run_browser(base, bridge_requests):
                         "error": "",
                         "started_at": 100.0,
                         "updated_at": 101.2,
-                        "action_result": {"status": "needs_replan", "reason": "not_visible"},
+                        "action_result": {"status": "needs_replan", "reason": "not_visible",
+                                          "revision": "authored-trial"},
                     }
                 ],
             }
@@ -355,6 +356,7 @@ def run_browser(base, bridge_requests):
         } for index in range(85)]
         cards.append({
             **cards[-1], "name": "safe_search", "revision": "authored-trial", "tags": ["authored"],
+            "trial_status": "rejected", "active_revision": "43", "starter_revision": "43",
             "guidance": {
                 "episode_observation": "Combat interrupted the search.",
                 "when_to_use": "An unsafe approach is visible.",
@@ -548,6 +550,7 @@ def run_browser(base, bridge_requests):
             page.locator("#agent-skills-search").fill("")
             page.locator("#agent-skills-kind").select_option("authored")
             expect(page.locator("#agent-skills-status")).to_have_text("1–1 of 1")
+            expect(skills.get_by_text("Fallback · 43", exact=True)).to_be_visible()
             skills.get_by_text("safe_search").click()
             evidence = skills.get_by_text("Combat interrupted the search.", exact=False)
             expect(evidence).to_be_visible()
@@ -603,6 +606,8 @@ def run_browser(base, bridge_requests):
                 "Talk to Hana'zua"
             )
             expect(feed.locator(".agent-llm-result p")).to_have_text("needs_replan · not_visible")
+            revision = feed.get_by_text("Executed revision · authored-trial", exact=True)
+            expect(revision).to_be_visible()
             expect(feed.locator(".agent-llm-result")).to_have_css(
                 "background-color", "rgb(48, 32, 35)"
             )
