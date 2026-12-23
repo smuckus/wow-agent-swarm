@@ -452,11 +452,19 @@ class SkillLibrary:
                 required = {
                     key for key, spec in schema.items() if spec.get("required")
                 }
-                if (
-                    provided - schema.keys()
-                    or required - provided - defaults.keys()
-                ):
-                    raise ValueError(f"authored call has invalid arguments for {ref.name}")
+                unknown = provided - schema.keys()
+                missing = required - provided - defaults.keys()
+                if unknown or missing:
+                    problems = []
+                    if unknown:
+                        problems.append(f"unexpected {', '.join(sorted(unknown))}")
+                    if missing:
+                        problems.append(f"missing {', '.join(sorted(missing))}")
+                    raise ValueError(
+                        f"authored call has invalid arguments for {ref.name}: "
+                        f"{'; '.join(problems)}. "
+                        f"Allowed inputs: {', '.join(sorted(schema)) or 'none'}"
+                    )
             child["revision"] = ref.revision
         return program
 

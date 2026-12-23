@@ -416,3 +416,80 @@ def test_runtime_failure_cancels_learning_without_draining_episodes(tmp_path, mo
         assert episode.exists()
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=3))
+
+
+def test_rejected_noncombat_trial_revises_exact_entry_with_its_recorded_inputs(tmp_path):
+    async def scenario():
+        player = Player()
+
+        async def equip(_context):
+            raise AssertionError("A revision must replay in the sandbox")
+
+        inputs = {"item": {"type": "string", "required": True}}
+        library = SkillLibrary(
+            tmp_path / "skills.sqlite", {"equip": lambda _: Skill("equip", equip)},
+        )
+        library.save(SkillRef("equip", "1"), "equip", input_schema=inputs)
+        program = {
+            "name": "equip_upgrade", "description": "Equip a carried item.", "input_schema": inputs,
+            "guidance": {
+                "episode_observation": "The first equip attempt failed.",
+                "when_to_use": "When carrying an upgrade.",
+                "how_to_use": "Pass the observed item name.",
+            },
+            "body": [{"call": {"skill": "equip", "inputs": {"item": {"get": ["inputs", "item"]}}}}],
+        }
+        workspace = SkillWorkspace(tmp_path / "skills.git", library)
+        old = workspace.prepare([program], program["name"], "old.json")
+        library.publish_workspace(old.programs, old.entry, episode="old.json")
+        assert library.reject_trial(old.entry)
+        recorder = LearningEpisodes(player, tmp_path / "episodes", "Equip an upgrade")
+        recorder.record_trial_failure(player.snapshot(), {
+            "skill": old.entry.name, "revision": old.entry.revision, "status": "rejected",
+            "args": {"item": "Field Boots"}, "result": "equipping in the wrong slot failed",
+        })
+
+        class Reflector:
+            async def complete(self, messages, **_options):
+                evidence = json.loads(messages[1]["content"])["episode"]
+                assert evidence["previous_authored_revision"]["revision"] == old.entry.revision
+                assert evidence["trial"]["args"] == {"item": "Field Boots"}
+                return ModelReply(json.dumps({
+                    "observation": evidence["trial"]["result"],
+                    "strategy": "Allow equip to resolve the slot from the carried item.",
+                    "event_sequences": [], "author_skill": True,
+                }))
+
+        class Author:
+            async def complete(self, messages):
+                request = json.loads(messages[1]["content"])
+                assert request["available_children"][0]["name"] == "equip"
+                assert "Revise equip_upgrade" in request["evidence"]["revision_task"]
+                if len(messages) == 2:
+                    wrong_name = {**program, "name": "another_equip_skill"}
+                    return ModelReply(json.dumps({
+                        "entry_skill": wrong_name["name"], "edits": [wrong_name],
+                    }))
+                if len(messages) == 4:
+                    assert "Revise equip_upgrade as the entry_skill" in messages[-1]["content"]
+                    wrong_inputs = {**program, "body": [{"call": {
+                        "skill": "equip", "inputs": {"target": {"get": ["inputs", "item"]}},
+                    }}]}
+                    return ModelReply(json.dumps({
+                        "entry_skill": program["name"], "edits": [wrong_inputs],
+                    }))
+                assert "unexpected target; missing item" in messages[-1]["content"]
+                updated = {**program, "description": "Use the item's natural equipment slot."}
+                return ModelReply(json.dumps({"entry_skill": program["name"], "edits": [updated]}))
+
+        loop = LearningLoop(recorder.directory, library, Reflector(), Author())
+        async with loop.run():
+            pass
+        [path] = loop.outputs.glob("*.json")
+        result = json.loads(path.read_text())
+        assert result["status"] == "published"
+        assert result["skill"] == old.entry.name and result["revision"] != old.entry.revision
+        assert result["sandbox"]["calls"][0]["inputs"] == {"item": "Field Boots"}
+        assert library.trial_status(old.entry) == "rejected"
+
+    asyncio.run(scenario())

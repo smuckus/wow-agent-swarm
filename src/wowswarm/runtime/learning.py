@@ -83,6 +83,7 @@ def _evidence(episode: dict) -> dict:
             "attack_started", "unit_changed", "cast_started", "spell_launched", "spell_miss",
             "melee", "spell_damage", "quest_rewarded", "quest_complete",
             "crafted", "area_discovered", "action_failed", "loot_opened", "item_received",
+            "item_equipped", "item_bought", "item_sold", "items_repaired",
         }
     ]
     selected = {row["sequence"]: row for row in [*essential[-8:], *events[-10:]]}
@@ -97,7 +98,7 @@ def _evidence(episode: dict) -> dict:
         "events": [
             pick(selected[key], "sequence kind event_source action name entry target attacker "
                  "damage health level quest_id result reason spell position outputs item "
-                 "hits misses victim caster loot_source")
+                 "hits misses victim caster loot_source count slot_name repaired_count vendor")
             for key in sorted(selected)
         ],
     }
@@ -117,6 +118,13 @@ async def _reflect(
         "possible, never as known. Stay on this item. Set author_skill false."
         if focused else "Address the observed blocker before proposing unrelated work."
     )
+    if evidence.get("kind") == "trial_failed":
+        task = (
+            "Review the failed authored entry and the observed action result. If changing "
+            "the implementation would address the failure, request a revision of that entry. "
+            "Use the same public inputs. If the evidence is inconclusive or the failure came "
+            "from a missing external prerequisite, record a strategy without rewriting it."
+        )
     if evidence.get("kind") == "combat_trial":
         task = (
             "Compare the observed starter fights in combat_baseline. Propose a target-only "
@@ -238,8 +246,11 @@ async def _validate_candidate(
     """Exercise the proposed program on recorded state without binding live actions."""
     program = programs[entry]
     schema = program["input_schema"]
-    sources = [episode.get("active_attempt") or {}, *reversed(episode.get("attempts", [])), {}]
-    for attempt in sources:
+    sources = [
+        episode.get("trial"), episode.get("active_attempt"),
+        *reversed(episode.get("attempts", [])),
+    ]
+    for attempt in [row for row in sources if row and "args" in row] + [{}]:
         args = {key: value for key, value in attempt.get("args", {}).items() if key in schema}
         try:
             args = validate_skill_inputs(entry.name, schema, args, {})
@@ -345,6 +356,9 @@ class LearningLoop:
                 if record.get("status") == "deferred":
                     latest_deferred = (path, record)
         if self.prioritize_recent:
+            rejected_trials = [row for row in ready if row[0].name.endswith("-trial_failed.json")]
+            if rejected_trials and not waiting:
+                return rejected_trials[-1:]
             return [latest_deferred] if latest_deferred else ready[-1:]
         return [latest_deferred, *ready] if latest_deferred else ready
 
@@ -374,7 +388,9 @@ class LearningLoop:
         seen = set()
         for call in child_calls(parent["body"]):
             ref = SkillRef(call["skill"], call["revision"])
-            if ref.name in seen or self.library.trial_status(ref) in (
+            if ref.name in seen:
+                continue
+            if ref.revision != revision and self.library.trial_status(ref) in (
                 "pending", "rejected", "expired_untested", "expired_inconclusive",
             ):
                 continue
@@ -392,13 +408,27 @@ class LearningLoop:
         self, path: Path, evidence: dict, episode: dict, cards: list[dict],
         rejected_drafts: list[dict],
     ) -> tuple[dict, SkillWorkspaceTrial, dict]:
+        previous = evidence["episode"].get("previous_authored_revision", {}).get("definition")
+        revision_entry = previous if episode.get("kind") == "trial_failed" else None
+        if revision_entry:
+            name = revision_entry["name"]
+            evidence = {
+                **evidence, "revision_task": (
+                    f"Revise {name} and use it as the trial entry. Keep its public input schema. "
+                    "Change the smallest part of the implementation that addresses the "
+                    "recorded failure. Use player-visible state and verify the effect "
+                    "before reporting success. Include any needed unpublished dependencies "
+                    "from the prior revision in edits."
+                ),
+            }
         if child_name := evidence["reflection"].get("dependency_to_revise"):
             parent = evidence["episode"]["previous_authored_revision"]["definition"]["name"]
             evidence = {
                 **evidence, "revision_task": (
                     f"Revise {child_name} and use {parent} as the trial entry. The parent "
-                    "automatically sees the child edit inside the new commit. Include a parent "
-                    "edit only if its call also needs to change."
+                    "automatically sees the child edit inside the new commit. Include the "
+                    "parent in edits if it is absent from existing_authored_entries or its "
+                    "implementation needs to change. Preserve its public input schema."
                 ),
             }
         combat_trial = episode.get("kind") == "combat_trial"
@@ -437,6 +467,13 @@ class LearningLoop:
                 or not any(edit["name"] == child_name for edit in proposal["edits"])
             ):
                 raise ValueError(f"Revise {child_name} and use {parent} as the entry_skill")
+            if revision_entry:
+                name = revision_entry["name"]
+                if proposal["entry_skill"] != name:
+                    raise ValueError(f"Revise {name} as the entry_skill")
+                edit = next((row for row in proposal["edits"] if row["name"] == name), None)
+                if edit is not None and edit["input_schema"] != revision_entry["input_schema"]:
+                    raise ValueError(f"Keep the existing input_schema for {name}")
             if combat_trial:
                 if combat_entry and proposal["entry_skill"] != combat_entry:
                     raise ValueError(f"Revise {combat_entry} as the entry_skill")
@@ -478,9 +515,15 @@ class LearningLoop:
         assert candidate is not None and sandbox is not None
         return proposal, candidate, sandbox
 
-    def _candidate_children(self, episode: dict) -> list[dict]:
+    def _candidate_children(self, episode: dict, previous: dict | None = None) -> list[dict]:
         attempts = [episode.get("active_attempt") or {}, *reversed(episode.get("attempts", []))]
         cards = {}
+        if previous and (entry := previous.get("previous_authored_revision")):
+            for call in child_calls(entry["definition"]["body"]):
+                name = call["skill"]
+                if name not in cards:
+                    with suppress(KeyError):
+                        cards[name] = self.library.latest(name)
         for attempt in attempts:
             action = attempt.get("action")
             if action and action not in cards:
@@ -584,6 +627,13 @@ class LearningLoop:
                 reflection_evidence = {
                     **evidence,
                     **({
+                        "previous_authored_revision": {
+                            "revision": previous["previous_authored_revision"]["revision"],
+                            "definition": {
+                                key: previous["previous_authored_revision"]["definition"][key]
+                                for key in ("name", "description", "input_schema")
+                            },
+                        },
                         "authored_dependencies": [
                             {"revision": row["revision"], "definition": {
                                 "name": row["definition"]["name"],
@@ -593,7 +643,7 @@ class LearningLoop:
                         ],
                     } if previous else {}),
                 }
-                cards = await asyncio.to_thread(self._candidate_children, episode)
+                cards = await asyncio.to_thread(self._candidate_children, episode, previous)
                 reflection = (prior_record or {}).get("reflection") or await _reflect(
                     self.reflector, episode["goal"], reflection_evidence, cards,
                 )

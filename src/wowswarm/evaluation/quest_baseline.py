@@ -2848,13 +2848,19 @@ class QuestBaseline:
                 else:
                     events = self.player.events(
                         ("area_discovered", "crafted", "quest_kill", "quest_complete",
-                         "quest_rewarded", "spell_learned"),
+                         "quest_rewarded", "spell_learned", "item_equipped", "item_bought",
+                         "item_sold", "items_repaired"),
                         after=trial_before.get("event_sequence", 0),
                     )
                     evidence = next(
                         (event for event in reversed(events)
                          if event.get("event_source", "").startswith("SMSG_")
-                         or event["kind"] == "crafted" and event.get("outputs")),
+                         or event["kind"] == "crafted" and event.get("outputs")
+                         or event["kind"] == "item_equipped" and event.get("item")
+                         or event["kind"] in {"item_bought", "item_sold"}
+                         and event.get("count", 0) > 0
+                         or event["kind"] == "items_repaired"
+                         and event.get("repaired_count", 0) > 0),
                         None,
                     )
                 if evidence is not None:
@@ -2878,8 +2884,11 @@ class QuestBaseline:
                     outcome = {"skill": action, "revision": ref.revision, "status": status,
                                "evidence": evidence, "died": died}
                     self._audit("skill_trial", **outcome)
-                    if status == "rejected" and not died:
-                        self.episodes.record_trial_failure(snapshot, outcome)
+                    if status == "rejected":
+                        self.episodes.record_trial_failure(snapshot, {
+                            **outcome, "args": args, "step_id": step_id,
+                            "action_status": recent["status"], "result": recent["result"],
+                        })
             raise RuntimeError("planner decision budget exhausted")
 
 
