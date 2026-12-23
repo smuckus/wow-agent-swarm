@@ -762,7 +762,12 @@ class PlannerContext:
                 del context["recalled_memory"]
 
         rows = list(self._extra_observations(snapshot, refs))
+        summarized_quests = {
+            row["quest"] for row in context.get("task_observations", {}).get("quest_progress", ())
+        }
         for group, items in rows[:-1]:
+            if group == "quests" and summarized_quests:
+                items = [row for row in items if row["quest_id"] not in summarized_quests]
             keep_rows(group, items)
         for index, reference in enumerate(context.get("available_skills", ())):
             card = skill_cards[index]

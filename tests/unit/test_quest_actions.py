@@ -14,10 +14,73 @@ from wowswarm.evaluation.quest_baseline import (
 )
 from wowswarm.evaluation.quest_skills import QuestSkills
 from wowswarm.runtime import SkillLibrary, SkillRef
+from wowswarm.runtime.context import PlannerContext, StateInspection
 
 
 def position(x):
     return {"x": x, "y": 0, "z": 0}
+
+
+def test_progress_inspection_distinguishes_craft_and_travel_inputs_from_outcomes():
+    snapshot = {
+        "recipes": [{
+            "recipe": 2330, "name": "Minor Healing Potion", "can_craft": True,
+            "outputs": [{"item": 118, "name": "Minor Healing Potion"}],
+        }],
+        "inventory": [],
+        "travel": {"places": [{"name": "Goldshire", "position": position(5)}]},
+    }
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.goal, baseline.goal_hint = "Craft a potion, then travel to Goldshire.", None
+    baseline.recent = []
+    receipts = []
+    baseline.player = SimpleNamespace(events=lambda _: receipts)
+    context = PlannerContext(
+        baseline.player, None, lambda _: 1,
+        inspection_sources={"progress_evidence": baseline._progress_evidence},
+    )
+
+    async def inspect(subject):
+        answer = await context.answer_inspection(
+            snapshot, StateInspection("progress_evidence", subject),
+        )
+        assert answer.matches == 1
+        [row] = answer.rows
+        assert row in baseline._progress_evidence(snapshot)
+        return row
+
+    async def scenario():
+        craft = await inspect("Minor Healing Potion")
+        assert craft["confirmed"] == ["Recipe ready with carried reagents."]
+        assert craft["needs_verification"] == "Craft output receipt."
+        travel = await inspect("Goldshire")
+        assert travel["confirmed"] == ["Destination has an observed position."]
+        assert travel["needs_verification"] == "Arrival."
+
+        snapshot["inventory"] = [{"entry": 118, "count": 1}]
+        craft = await inspect("Minor Healing Potion")
+        assert "Carrying 1 × Minor Healing Potion." in craft["confirmed"]
+        assert craft["needs_verification"] == "Craft output receipt."
+        receipts.append({"recipe": 2330, "outputs": [{"item": 118, "count": 1}]})
+        baseline.recent.append({
+            "action": "travel", "args": {"destination": "Goldshire"},
+            "revision": "43", "status": "done", "result": "arrived",
+        })
+        craft = await inspect("Minor Healing Potion")
+        assert "Craft and output receipt observed earlier." in craft["confirmed"]
+        assert "Carrying 1 × Minor Healing Potion." in craft["confirmed"]
+        assert craft["needs_verification"] is None
+        travel = await inspect("Goldshire")
+        assert "Arrival verified on the last travel attempt." in travel["confirmed"]
+        assert travel["needs_verification"] is None
+
+        baseline.recent.append({
+            "action": "travel", "args": {"destination": "Goldshire"},
+            "revision": "43", "status": "needs_replan", "result": "blocked",
+        })
+        assert (await inspect("Goldshire"))["needs_verification"] == "Arrival."
+
+    asyncio.run(scenario())
 
 
 def test_planner_gets_observed_quest_state_and_dialog_without_objective_selection(tmp_path):
@@ -114,6 +177,11 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     met = baseline._supplement(snapshot)["quest_progress"][0]
     assert met["stage"] == "requirements_met_check_turn_in"
     assert "complete" not in met
+    quest_evidence = baseline._supplement(snapshot)["progress_evidence"][0]
+    assert "All observed objective requirements are met." in quest_evidence["confirmed"]
+    [inspected] = list(baseline._inspect_quests(snapshot, active_only=True))
+    assert inspected["confirmed"] == quest_evidence["confirmed"]
+    assert inspected["needs_verification"] == quest_evidence["needs_verification"]
 
     snapshot["quests"][790]["source_item_id"] = 42
     snapshot["quests"][790]["objectives"].append({

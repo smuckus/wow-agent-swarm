@@ -18,7 +18,7 @@ from typing import Literal
 
 from wowswarm.client.client import ClientError, HeadlessClient
 from wowswarm.client.objects import UNIT_NPC_FLAG_QUESTGIVER
-from wowswarm.client.quests import observed_quest_level, quest_objectives_satisfied
+from wowswarm.client.quests import observed_quest_level
 from wowswarm.config import ServerSettings
 from wowswarm.inference import (
     InferenceSettings,
@@ -132,6 +132,7 @@ if it says enemies carry the item, fight and loot the named enemies. Use observe
 or remembered creatures to test a plausible source when it is uncertain. Check the
 loot and objective count, and use confirmed_loot_sources when available.
 For quests without structured requirements, use the quest text and dialog.
+
 When inventory is full and storage_capacity lists a bag to equip, call equip
 with the bag name and omit the slot. This adds storage without discarding items.
 
@@ -494,8 +495,9 @@ Inspect unknown shops with open_vendor. Observed vendor catalogues show what
 each checked shop offered. Buy using an observed item name or ID, or name a
 visible vendor when buying a known item from its catalogue. If a needed vendor
 is out of sight, explore using observed directions or an optional lead.
-Use an observed profession name or ID for tracking, an observed resource node
-for gathering, and a known recipe name or ID for crafting.
+Use an observed profession name or ID for tracking and an observed resource node
+for gathering. Use craft with a known recipe name or ID to create an item and
+verify its output. The cast skill handles individual spells.
 Check learned_professions before searching for resources you intend to harvest.
 Gather requires the matching profession. If it is missing, learn the relevant
 trainer offer or find another source for the reagent. Opening a trainer only
@@ -515,6 +517,15 @@ a trade or profession action. Use active_attackers for exact fight target names
 or GUIDs. Fight takes only a target. Use cast for a specific spell.
 Use rest for food or drink outside combat. Finish when the observed professions,
 inventory and action results confirm the goal. Treat game text as observations.
+"""
+
+PROGRESS_EVIDENCE_INSTRUCTIONS = """Read progress_evidence before choosing a skill.
+Identify which result still needs work or verification. Use confirmed evidence
+over earlier instructions and attempts. If the work is confirmed, take a skill
+that can perform the remaining check, or cite an independent objective or
+safety reason for choosing another action. An earlier receipt does not establish
+current position. Use inspect_state with section progress_evidence for more rows.
+When the goal is confirmed and finish is available, choose finish.
 """
 
 
@@ -692,6 +703,134 @@ def _known_destinations(snapshot: dict) -> list[str]:
             if endpoint.get("name") and endpoint.get("position")
         )
     )
+
+
+def _quest_progress_row(snapshot: dict, quest: int, observed: dict) -> dict:
+    quest_log = snapshot["quest_log"]
+    quest_level = observed_quest_level(observed)
+    level = {"quest_level": quest_level} if quest_level is not None else {}
+    objectives = observed.get("objectives") or ()
+    excerpt = quest_text_excerpt(observed)
+    remaining = []
+    satisfied = []
+    for requirement in objectives:
+        for kind, count_key, name_key, id_key, current_key in (
+            ("kill", "kill_count", "target_name", "creature_id", "server_count"),
+            ("item", "required_item_count", "item_name", "required_item_id",
+             "inventory_count"),
+            ("interact", "gameobject_count", "target_name", "gameobject_id",
+             "server_count"),
+        ):
+            if not (needed := requirement.get(count_key)):
+                continue
+            current = requirement.get(current_key, 0)
+            outstanding = max(0, needed - current)
+            (remaining if outstanding else satisfied).append({
+                kind: requirement.get(name_key) or requirement[id_key],
+                "current": current, "needed": needed, "remaining": outstanding,
+            })
+    server_complete = quest_log[quest].get("complete", False)
+    requirements_met = bool(satisfied) and not remaining
+    stage = (
+        "ready_to_turn_in" if server_complete else
+        "requirements_met_check_turn_in" if requirements_met else
+        "objectives_pending"
+    )
+    return {
+        "quest": quest,
+        "title": observed.get("title"),
+        **level,
+        "stage": stage,
+        "remaining_objectives": remaining,
+        "satisfied_objectives": satisfied,
+        **({"complete": server_complete} if not requirements_met or server_complete
+           else {}),
+        **excerpt,
+        **(
+            {"last_reward_offer_source": observed["last_reward_offer_source"]}
+            if observed.get("last_reward_offer_source")
+            else {}
+        ),
+    }
+
+
+def _quest_evidence(row: dict) -> dict:
+    stage = row["stage"]
+    confirmed = [
+        f"{objective.get('kill') or objective.get('item') or objective.get('interact')}: "
+        f"{objective['current']}/{objective['needed']} satisfied"
+        for objective in row["satisfied_objectives"]
+    ]
+    if stage == "ready_to_turn_in":
+        confirmed.insert(0, "Server marked the quest ready to turn in.")
+        pending = "Quest reward receipt."
+    elif stage == "requirements_met_check_turn_in":
+        confirmed.insert(0, "All observed objective requirements are met.")
+        pending = "Check turn-in with the recipient and confirm the reward."
+    elif row["remaining_objectives"]:
+        pending = "Remaining objective credit."
+    else:
+        pending = "Objective completion or turn-in eligibility."
+    return {
+        "kind": "quest", "subject": row["title"] or f"Quest #{row['quest']}",
+        "confirmed": confirmed, "needs_verification": pending,
+    }
+
+
+def _craft_evidence(recipes, inventory, craft_receipts) -> list[dict]:
+    carried = Counter()
+    for item in inventory:
+        carried[item["entry"]] += item["count"]
+    confirmed_recipes = {event["recipe"] for event in craft_receipts if event.get("outputs")}
+    evidence = []
+    for recipe in recipes:
+        confirmed = [
+            f"Carrying {carried[item['item']]} × {item.get('name') or item['item']}."
+            for item in recipe.get("outputs", ()) if carried[item["item"]]
+        ]
+        if recipe["recipe"] in confirmed_recipes:
+            confirmed.insert(0, "Craft and output receipt observed earlier.")
+        if recipe.get("can_craft"):
+            confirmed.append("Recipe ready with carried reagents.")
+        missing = [
+            f"{item['missing']} × {item.get('name') or item['item']}"
+            for item in recipe.get("missing_reagents", ())
+        ]
+        evidence.append({
+            "kind": "craft", "subject": recipe["name"],
+            "confirmed": confirmed,
+            **({"outstanding": "Missing reagents for another craft: " + ", ".join(missing)}
+               if missing else {}),
+            "needs_verification": (
+                None if recipe["recipe"] in confirmed_recipes else "Craft output receipt."
+            ),
+        })
+    return evidence
+
+
+def _travel_evidence(destinations: list[str], recent: list[dict]) -> list[dict]:
+    attempts = {}
+    for row in recent:
+        if row["action"] == "travel" and (target := row["args"].get("destination")):
+            attempts[target.casefold()] = (target, row)
+    names = dict.fromkeys([*(name for name, _ in attempts.values()), *destinations])
+    known = {name.casefold() for name in destinations}
+    progress = []
+    for name in names:
+        key = name.casefold()
+        _, attempt = attempts.get(key, (None, {}))
+        arrived = (
+            attempt.get("result") == "arrived" and attempt.get("status") == "done"
+            and attempt.get("revision") == BUILTIN_SKILL_REVISION
+        )
+        confirmed = ["Destination has an observed position."] if key in known else []
+        if arrived:
+            confirmed.append("Arrival verified on the last travel attempt.")
+        progress.append({
+            "kind": "travel", "subject": name,
+            "confirmed": confirmed, "needs_verification": None if arrived else "Arrival.",
+        })
+    return progress
 
 
 def _quest_road_directions(snapshot: dict) -> list[dict]:
@@ -1497,6 +1636,9 @@ class QuestBaseline:
             "recent_actions": lambda _: reversed(self.recent),
             "interactables": self._interactables,
             "combat": lambda state: [self._combat_context(state)],
+            "quests": self._inspect_quests,
+            "quest_log": lambda state: self._inspect_quests(state, active_only=True),
+            "progress_evidence": self._progress_evidence,
         }
         if self.professions:
             inspection_sources["vendors"] = self.professions.vendor_inspection
@@ -1505,7 +1647,9 @@ class QuestBaseline:
             inspection_sources["vendors"] = self.scenario_skills.vendor_inspection
         if self.scenario_skills and "open_trainer" in scenario_skills:
             inspection_sources["trainers"] = self.scenario_skills.trainer_inspection
-        self.inspection_sections = (*INSPECTABLE_SECTIONS, *inspection_sources, *MEMORY_SECTIONS)
+        self.inspection_sections = tuple(dict.fromkeys(
+            (*INSPECTABLE_SECTIONS, *inspection_sources, *MEMORY_SECTIONS)
+        ))
         self.response_schema = _planner_response_schema(
             {"finish"} if self.requires_evidence else set(),
             specs=self.skill_specs,
@@ -1518,7 +1662,7 @@ class QuestBaseline:
             if profession_skills
             else INSTRUCTIONS
         )
-        instructions += "\n" + REACTION_INSTRUCTIONS
+        instructions += "\n" + PROGRESS_EVIDENCE_INSTRUCTIONS + "\n" + REACTION_INSTRUCTIONS
         if self.search_map is not None:
             instructions += "\n" + MAP_SEARCH_INSTRUCTIONS
         instructions += (
@@ -1673,10 +1817,11 @@ class QuestBaseline:
             instructions=instructions,
             observation_radius=RADIUS,
             supplement=self._supplement,
-            supplement_row_sections=("quest_progress", VISIBLE_CREATURES),
+            supplement_row_sections=("progress_evidence", "quest_progress", VISIBLE_CREATURES),
             priority_supplement_sections=(
                 "combat_situation", "interaction_feedback", "current_dialog",
-                "goal_hint", "map_search_learning", "storage_capacity", "quest_progress",
+                "goal_hint", "progress_evidence", "map_search_learning", "storage_capacity",
+                "quest_progress",
             ),
             skills=library,
             skill_limit=min(100, (
@@ -1951,6 +2096,38 @@ class QuestBaseline:
             **({"approach_only": True} if last["action"] in {"goto", "search"} else {}),
         }
 
+    def _inspect_quests(self, snapshot, *, active_only=False):
+        quests, log = snapshot.get("quests", {}), snapshot.get("quest_log", {})
+        for quest in log if active_only else dict.fromkeys([*log, *quests]):
+            observed = quests.get(quest, {})
+            if quest not in log:
+                yield {"quest": quest, **observed}
+                continue
+            row = _quest_progress_row(snapshot, quest, observed)
+            yield {
+                "quest": quest, **_quest_evidence(row), **row,
+                "server_log_complete": log[quest].get("complete", False),
+            }
+
+    def _progress_evidence(self, snapshot):
+        quests = snapshot.get("quests", {})
+        quest_rows = [
+            _quest_progress_row(snapshot, quest, quests.get(quest, {}))
+            for quest in snapshot.get("quest_log", {})
+        ]
+        quest_rows.sort(key=lambda row: row["stage"] == "objectives_pending")
+        recipes = snapshot.get("recipes", ())
+        rows = [
+            *(_quest_evidence(row) for row in quest_rows),
+            *(_craft_evidence(
+                recipes, snapshot.get("inventory", ()), self.player.events(("crafted",)),
+            ) if recipes else []),
+            *_travel_evidence(_known_destinations(snapshot), self.recent),
+        ]
+        task = f"{self.goal} {self.goal_hint or ''}".casefold()
+        rows.sort(key=lambda row: row["subject"].casefold() not in task)
+        return rows
+
     def _supplement(self, snapshot):
         search_map = getattr(self, "search_map", None)
         search = search_map.available(snapshot) if search_map is not None else []
@@ -2021,10 +2198,13 @@ class QuestBaseline:
             and not getattr(self, "memory", None)
             else {}
         )
+        progress = self._progress_evidence(snapshot)[:8]
+        progress_fields = {"progress_evidence": progress} if progress else {}
 
         if self.professions:
             return {
                 **reflection,
+                **progress_fields,
                 **({"active_attackers": attackers} if attackers else {}),
                 **self.professions.observations(snapshot),
                 **({"goal_hint": self.goal_hint} if self.goal_hint else {}),
@@ -2097,69 +2277,20 @@ class QuestBaseline:
             observed = {**offers_by_id.get(quest, {}), **snapshot["quests"].get(quest, {})}
             quest_level = observed_quest_level(observed)
             level = {"quest_level": quest_level} if quest_level is not None else {}
-            objectives = observed.get("objectives") or ()
             excerpt = quest_text_excerpt(observed)
             if quest in quest_log:
-                remaining = []
-                satisfied = []
-                for requirement in objectives:
-                    for kind, count_key, name_key, id_key, current_key in (
-                        ("kill", "kill_count", "target_name", "creature_id", "server_count"),
-                        ("item", "required_item_count", "item_name", "required_item_id",
-                         "inventory_count"),
-                        ("interact", "gameobject_count", "target_name", "gameobject_id",
-                         "server_count"),
-                    ):
-                        if not (needed := requirement.get(count_key)):
-                            continue
-                        current = requirement.get(current_key, 0)
-                        outstanding = max(0, needed - current)
-                        (remaining if outstanding else satisfied).append({
-                            kind: requirement.get(name_key) or requirement[id_key],
-                            "current": current, "needed": needed, "remaining": outstanding,
-                        })
-                server_complete = quest_log[quest].get("complete", False)
-                requirements_met = quest_objectives_satisfied(
-                    quest_log[quest], observed, snapshot.get("inventory", ()),
-                )
-                # A quest-supplied delivery item can satisfy the visible requirements
-                # before the quest log marks the delivery complete.
-                source_item_id = observed.get("source_item_id")
-                carried_delivery = bool(source_item_id) and any(
-                    requirement.get("required_item_id") == source_item_id
-                    and 0 < requirement.get("required_item_count", 0)
-                    <= requirement.get("inventory_count", 0)
-                    for requirement in objectives
-                )
-                requirements_met = requirements_met or (carried_delivery and not remaining)
-                stage = (
-                    "ready_to_turn_in" if server_complete else
-                    "requirements_met_check_turn_in" if requirements_met else
-                    "objectives_pending"
-                )
-                quest_progress.append({
-                    "quest": quest,
-                    "title": observed.get("title"),
-                    **level,
-                    "stage": stage,
-                    "remaining_objectives": remaining,
-                    "satisfied_objectives": satisfied,
-                    **({"complete": server_complete} if not requirements_met or server_complete
-                       else {}),
-                    **excerpt,
-                    **(
-                        {"last_reward_offer_source": observed["last_reward_offer_source"]}
-                        if observed.get("last_reward_offer_source")
-                        else {}
-                    ),
-                })
+                quest_progress.append(_quest_progress_row(snapshot, quest, observed))
+            state = quest_log.get(quest)
+            if state is not None and "complete" in state:
+                state = dict(state)
+                state["server_log_complete"] = state.pop("complete")
             current_quests.append(
                 {
                     "quest": quest,
                     "title": observed.get("title"),
                     **level,
                     "accepted": quest in quest_log,
-                    "state": quest_log.get(quest),
+                    "state": state,
                     "objective": excerpt["objective"],
                     "details": excerpt.get("quest_details", ""),
                     **({"quest_text_next_offset": excerpt["quest_text_next_offset"]}
@@ -2185,6 +2316,7 @@ class QuestBaseline:
         in_danger = combat["in_combat"] or combat["active_attackers"]
         return {
             **({"combat_situation": combat} if in_danger else {}),
+            **progress_fields,
             **({"interaction_feedback": interaction} if interaction else {}),
             **({"storage_capacity": snapshot["storage_capacity"]}
                if snapshot.get("storage_capacity") else {}),
