@@ -346,6 +346,7 @@ def validate_skill_catalog(report: object) -> tuple[str, int, list[dict]]:
             or any(not text(name, 128) for name in card["inputs"])
             or card.get("trial_status") not in (
                 None, "pending", "accepted", "rejected", "expired_untested", "expired_inconclusive",
+                "superseded_untested",
             )
             or not isinstance(card["metrics"], dict)
             or card["metrics"].keys() != {"successes", "failures", "interruptions", "progress"}

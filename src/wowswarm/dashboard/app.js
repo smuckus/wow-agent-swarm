@@ -749,6 +749,7 @@ function skillCard(card) {
     const status = {
       pending: "Trial", accepted: "Verified progress", rejected: "Rejected",
       expired_untested: "Expired untested", expired_inconclusive: "Expired inconclusive",
+      superseded_untested: "Replaced before trial",
     };
     heading.append(node("small", status[card.trial_status], "agent-skill-type"));
   }

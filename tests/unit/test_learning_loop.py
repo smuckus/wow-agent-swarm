@@ -11,6 +11,7 @@ from wowswarm.client.journal import Journal
 from wowswarm.inference import ModelReply
 from wowswarm.inference.admission import AdmissionQueueFull
 from wowswarm.runtime import ReactionScheduler, Skill, SkillLibrary, SkillRef, SkillResult
+from wowswarm.runtime.authoring import WORKSPACE_DRAFT_TOKENS
 from wowswarm.runtime.episodes import LearningEpisodes
 from wowswarm.runtime.learning import LearningLoop, _validate_candidate
 from wowswarm.runtime.library import WORKSPACE_TRIAL_DECISIONS, WORKSPACE_TRIAL_SECONDS
@@ -80,7 +81,8 @@ def test_episode_reflects_validates_publishes_and_checks_observed_trial_progress
         }
 
         class Author:
-            async def complete(self, messages):
+            async def complete(self, messages, *, max_tokens):
+                assert max_tokens == WORKSPACE_DRAFT_TOKENS
                 evidence = json.loads(messages[1]["content"])["evidence"]
                 assert evidence["reflection"]["author_skill"] is True
                 edit = {
@@ -187,7 +189,7 @@ def test_rejected_trial_stays_in_catalog_and_falls_back_to_previous_revision(tmp
 
 
 @pytest.mark.parametrize("reason", ["time_limit", "decision_limit"])
-def test_expired_workspace_releases_next_candidate_and_retains_unattempted_draft(tmp_path, reason):
+def test_workspace_waits_for_dispatch_and_does_not_block_other_candidates(tmp_path, reason):
     path = tmp_path / "skills.sqlite"
     library = SkillLibrary(path, {})
     definition = {
@@ -196,26 +198,42 @@ def test_expired_workspace_releases_next_candidate_and_retains_unattempted_draft
     }
     ref = SkillRef("scout_safely", "authored-" + "a" * 40)
     library.publish_workspace({ref: definition}, ref, episode="older.json")
-    newer = SkillRef("scout_safely", "authored-" + "b" * 40)
-    with pytest.raises(ValueError, match="still pending"):
-        library.publish_workspace({newer: definition}, newer, episode="newer.json")
+    other = SkillRef("look_around", "authored-" + "b" * 40)
+    library.publish_workspace(
+        {other: {**definition, "name": other.name}}, other, episode="other.json",
+    )
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE skill_trial SET published_at=published_at-?",
+                   (WORKSPACE_TRIAL_SECONDS + 1,))
+    for _ in range(WORKSPACE_TRIAL_DECISIONS + 1):
+        assert not library.advance_workspace_trial_windows(decision_completed=True)
+    assert library.trial_status(ref) == library.trial_status(other) == "pending"
+    assert library.start_workspace_trial(ref)["status"] == "started"
+    assert library.start_workspace_trial(ref) is None
 
     if reason == "decision_limit":
         for _ in range(WORKSPACE_TRIAL_DECISIONS - 1):
-            assert library.advance_workspace_trial_window(decision_completed=True) is None
+            assert not library.advance_workspace_trial_windows(decision_completed=True)
     else:
         with closing(sqlite3.connect(path)) as db, db:
-            db.execute("UPDATE skill_trial SET published_at=published_at-?",
+            db.execute("UPDATE skill_trial SET started_at=started_at-?",
                        (WORKSPACE_TRIAL_SECONDS + 1,))
 
     library = SkillLibrary(path, {})
-    expired = library.advance_workspace_trial_window(decision_completed=reason == "decision_limit")
+    [expired] = library.advance_workspace_trial_windows(
+        decision_completed=reason == "decision_limit",
+    )
     assert expired["status"] == "expired_untested" and expired["reason"] == reason
-    assert expired["attempts"] == 0
-    assert not library.workspace_trial_pending() and library.selection_blocked(ref)
+    assert expired["attempts"] == 0 and library.selection_blocked(ref)
+    assert library.trial_status(other) == "pending"
     assert library.authored_definition(ref) == definition
-    assert library.catalog()[0].trial_status == "expired_untested"
-    assert library.publish_workspace({newer: definition}, newer, episode="newer.json") == newer
+
+    newer = SkillRef(other.name, "authored-" + "c" * 40)
+    library.publish_workspace(
+        {newer: {**definition, "name": newer.name}}, newer, episode="newer.json",
+    )
+    assert library.trial_status(other) == "superseded_untested"
+    assert library.latest(other.name).ref == newer
 
 
 def test_combat_dry_run_rejects_a_cast_from_the_recorded_unready_state(tmp_path):
@@ -460,7 +478,7 @@ def test_rejected_noncombat_trial_revises_exact_entry_with_its_recorded_inputs(t
                 }))
 
         class Author:
-            async def complete(self, messages):
+            async def complete(self, messages, **_options):
                 request = json.loads(messages[1]["content"])
                 assert request["available_children"][0]["name"] == "equip"
                 assert "Revise equip_upgrade" in request["evidence"]["revision_task"]

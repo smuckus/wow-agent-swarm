@@ -2316,11 +2316,11 @@ class QuestBaseline:
                 if self._finish_if_satisfied():
                     return
                 if self.learning is not None:
-                    expired = await asyncio.to_thread(
-                        self.library.advance_workspace_trial_window,
+                    expired_trials = await asyncio.to_thread(
+                        self.library.advance_workspace_trial_windows,
                         decision_completed=decision_completed,
                     )
-                    if expired:
+                    for expired in expired_trials:
                         self._audit("skill_trial", **expired)
                     decision_completed = False
                 snapshot = self.player.snapshot(radius=RADIUS)
@@ -2613,6 +2613,7 @@ class QuestBaseline:
                 action = ref.name
                 if (
                     action in {"goto", "search"}
+                    and (action == "goto" or card.trial_status != "pending")
                     and self.search_map is not None and reaction is None
                 ):
                     target = args["target"]
@@ -2748,6 +2749,14 @@ class QuestBaseline:
                     self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                     self._audit("invalid_action", reason=feedback, response=reply.content)
                     continue
+                if card.trial_status == "pending":
+                    opening = await asyncio.to_thread(self.library.start_workspace_trial, ref)
+                    if opening:
+                        self._audit("skill_trial", **opening, inputs=args)
+                    elif self.library.selection_blocked(ref):
+                        feedback = "That revision was replaced. Choose from the current skill list."
+                        self.telemetry.record_action_result(reply.call_id, "superseded", feedback)
+                        continue
                 state_queries.clear()
                 inspection_blocked = False
                 inspection_rounds = 0

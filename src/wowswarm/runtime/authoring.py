@@ -146,6 +146,9 @@ WORKSPACE_SCHEMA = {
     "additionalProperties": False,
 }
 
+WORKSPACE_DRAFT_TOKENS = 1200
+
+
 AUTHOR_CONTRACT = """
 Return a skill as JSON with name, description, input_schema, body, and guidance.
 Guidance is three short strings. episode_observation states what actually happened
@@ -237,7 +240,8 @@ async def _propose(
     if workspace:
         instructions += (
             "\nReturn one object with entry_skill and edits. Include only changed skill "
-            "definitions in edits, up to four. Set entry_skill to the name of one of those "
+            "definitions in edits, up to four. Prefer one small edit. Use compact JSON and "
+            "omit optional fields you do not need. Set entry_skill to the name of one of those "
             "edits or a name in existing_authored_entries. Built-in skills are available as "
             "child calls. Use child names without per-call revisions. The trial resolves names "
             "in one Git commit. "
@@ -266,8 +270,13 @@ async def _propose(
         }, ensure_ascii=False)},
     ]
     for attempt in range(3):
-        reply = await backend.complete(messages)
+        reply = (
+            await backend.complete(messages, max_tokens=WORKSPACE_DRAFT_TOKENS)
+            if workspace else await backend.complete(messages)
+        )
         try:
+            if reply.finish_reason == "length":
+                raise ValueError("Draft hit the output limit. Use compact JSON and fewer edits.")
             proposal = json.loads(reply.content)
             if workspace:
                 if (
@@ -323,10 +332,11 @@ async def _propose(
                 })
             if attempt == 2:
                 raise
-            messages.extend((
-                {"role": "assistant", "content": reply.content},
-                {"role": "user", "content": f"Revise the definition. Validation failed: {exc}"},
-            ))
+            if reply.finish_reason != "length":
+                messages.append({"role": "assistant", "content": reply.content})
+            messages.append({
+                "role": "user", "content": f"Revise the definition. Validation failed: {exc}",
+            })
 
 
 def _check_proposed_bindings(edit: dict, path: str) -> None:

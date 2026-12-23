@@ -427,7 +427,6 @@ class LearningLoop:
         ready = []
         latest_deferred = None
         recent_loops = {}
-        waiting = self.library.workspace_trial_pending()
         now = time.time()
         for path in sorted(self.episodes.glob("*.json")):
             output = self.outputs / path.name
@@ -440,11 +439,10 @@ class LearningLoop:
                 now - _REPEAT_WINDOW_SECONDS
             ):
                 recent_loops[loop] = path.name
-            if status == "deferred" and not waiting:
+            if status == "deferred":
                 latest_deferred = (path, record)
             elif (
                 status == "waiting_for_admission" and record["retry_at"] <= now
-                and (not waiting or not record.get("reflection", {}).get("author_skill"))
             ):
                 ready.append((path, record))
         if self.prioritize_recent:
@@ -453,7 +451,7 @@ class LearningLoop:
                 row for row in ready if row[0].name.endswith(("-trial_failed.json",
                                                                "-starter_failed.json"))
             ]
-            if rejected_trials and not waiting:
+            if rejected_trials:
                 return rejected_trials[-1:]
             return [latest_deferred] if latest_deferred else ready[-1:]
         return [latest_deferred, *ready] if latest_deferred else ready
@@ -817,11 +815,7 @@ class LearningLoop:
                     self.reflector, episode["goal"], reflection_evidence, cards,
                 )
                 record.update(reflection=reflection, status="reflected")
-                if reflection["author_skill"] and await asyncio.to_thread(
-                    self.library.workspace_trial_pending,
-                ):
-                    record["status"] = "deferred"
-                elif reflection["author_skill"]:
+                if reflection["author_skill"]:
                     self._report_activity(path.name, "authoring")
                     proposal, candidate, sandbox = await self._draft(
                         path, {"episode": {**evidence, **previous}, "reflection": reflection},

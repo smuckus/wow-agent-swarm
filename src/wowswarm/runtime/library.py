@@ -29,6 +29,7 @@ MAX_SKILL_SCHEMA_BYTES = 8192
 MAX_SKILL_TAGS = 16
 WORKSPACE_TRIAL_DECISIONS = 20
 WORKSPACE_TRIAL_SECONDS = 15 * 60
+WAITING_WORKSPACE_LIMIT = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,6 +277,7 @@ class SkillLibrary:
             for name, declaration in (
                 ("published_at", "REAL"),
                 ("planner_decisions", "INTEGER NOT NULL DEFAULT 0"),
+                ("started_at", "REAL"),
                 ("expiry", "TEXT"),
                 ("baseline_revision", "TEXT"),
             ):
@@ -305,6 +307,14 @@ class SkillLibrary:
                 row[1] for row in db.execute("PRAGMA table_info(skill_trial_attempt)")
             }:
                 db.execute("ALTER TABLE skill_trial_attempt ADD COLUMN assessment TEXT")
+            if "started_at" not in trial_columns:
+                db.execute("""
+                    UPDATE skill_trial SET started_at=published_at
+                    WHERE status='pending' AND EXISTS (
+                        SELECT 1 FROM skill_trial_attempt a
+                        WHERE a.name=skill_trial.name AND a.revision=skill_trial.revision
+                    )
+                """)
             db.execute("""
                 CREATE TABLE IF NOT EXISTS skill_observation (
                     id INTEGER PRIMARY KEY, attempt_id TEXT UNIQUE,
@@ -555,10 +565,14 @@ class SkillLibrary:
             raise ValueError("a workspace trial requires one commit and an entry skill")
         with closing(sqlite3.connect(self._path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute(
-                "SELECT 1 FROM skill_trial WHERE status = 'pending' AND length(revision) = 49",
-            ).fetchone():
-                raise ValueError("the previous workspace trial is still pending")
+            if db.execute("SELECT 1 FROM skill_trial WHERE name=? AND revision=?",
+                          (entry.name, entry.revision)).fetchone():
+                if any(
+                    self._source(db, ref) != json.dumps(program, sort_keys=True, allow_nan=False)
+                    for ref, program in programs.items()
+                ):
+                    raise ValueError("workspace revision is already saved with different programs")
+                return entry
             baseline = None
             if programs[entry].get("hypothesis"):
                 starter = self.starter_card(entry.name)
@@ -566,8 +580,12 @@ class SkillLibrary:
                     baseline = starter.ref.revision
                 else:
                     row = db.execute(
-                        "SELECT revision FROM visible_skill_revision WHERE name = ? "
-                        "ORDER BY id DESC LIMIT 1", (entry.name,),
+                        """
+                        SELECT r.revision FROM visible_skill_revision r
+                        LEFT JOIN skill_trial t USING (name, revision)
+                        WHERE r.name=? AND t.status IS NOT 'pending'
+                        ORDER BY r.id DESC LIMIT 1
+                        """, (entry.name,),
                     ).fetchone()
                     if row:
                         baseline = row[0]
@@ -587,6 +605,21 @@ class SkillLibrary:
                     "INSERT INTO skill_trial_dependency VALUES (?, ?, ?, ?)",
                     (ref.name, ref.revision, entry.name, entry.revision),
                 )
+            # An unseen opportunity must not reserve the publisher. Prefer the newest
+            # unstarted candidate for each entry, and bound the dormant set per agent.
+            db.execute("""
+                UPDATE skill_trial SET status='rejected', expiry='superseded_untested'
+                WHERE name=? AND revision<>? AND status='pending'
+                  AND length(revision)=49 AND started_at IS NULL
+            """, (entry.name, entry.revision))
+            db.execute("""
+                UPDATE skill_trial SET status='rejected', expiry='superseded_untested'
+                WHERE rowid IN (
+                    SELECT rowid FROM skill_trial
+                    WHERE status='pending' AND length(revision)=49 AND started_at IS NULL
+                    ORDER BY published_at DESC, rowid DESC LIMIT -1 OFFSET ?
+                )
+            """, (WAITING_WORKSPACE_LIMIT,))
         return entry
 
     def workspace_trial_pending(self) -> bool:
@@ -595,36 +628,53 @@ class SkillLibrary:
                 "SELECT 1 FROM skill_trial WHERE status = 'pending' AND length(revision) = 49",
             ).fetchone() is not None
 
-    def advance_workspace_trial_window(self, *, decision_completed: bool = False) -> dict | None:
-        """Expire an unproven workspace between live skill executions."""
+    def start_workspace_trial(self, ref: SkillRef) -> dict | None:
+        """Open the window on the first validated planner dispatch of this entry."""
+        with closing(sqlite3.connect(self._path)) as db, db:
+            row = db.execute("""
+                UPDATE skill_trial SET started_at=?, planner_decisions=0
+                WHERE name=? AND revision=? AND status='pending'
+                  AND length(revision)=49 AND started_at IS NULL
+                RETURNING episode, started_at
+            """, (time.time(), ref.name, ref.revision)).fetchone()
+        if row is None:
+            return None
+        return {"status": "started", "skill": ref.name, "revision": ref.revision,
+                "episode": row[0], "started_at": row[1]}
+
+    def advance_workspace_trial_windows(self, *, decision_completed: bool = False) -> list[dict]:
+        """Advance only windows opened by actual opportunities."""
+        expired = []
+        now = time.time()
         with closing(sqlite3.connect(self._path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("""
-                SELECT t.name, t.revision, episode, published_at, planner_decisions,
+            rows = db.execute("""
+                SELECT t.name, t.revision, episode, started_at, planner_decisions,
                        (SELECT count(*) FROM skill_trial_attempt a
-                        WHERE a.name = t.name AND a.revision = t.revision)
-                FROM skill_trial t WHERE status = 'pending' AND length(revision) = 49
-            """).fetchone()
-            if row is None:
-                return None
-            name, revision, episode, published_at, previous_decisions, attempts = row
-            decisions = previous_decisions + int(decision_completed)
-            reason = (
-                "decision_limit" if decisions >= WORKSPACE_TRIAL_DECISIONS else
-                "time_limit" if time.time() - published_at >= WORKSPACE_TRIAL_SECONDS else None
-            )
-            if reason is None:
-                if decision_completed:
-                    db.execute("UPDATE skill_trial SET planner_decisions=? WHERE episode=?",
-                               (decisions, episode))
-                return None
-            status = "expired_inconclusive" if attempts else "expired_untested"
-            db.execute(
-                "UPDATE skill_trial SET status='rejected', expiry=?, planner_decisions=? "
-                "WHERE episode=?", (status, decisions, episode),
-            )
-        return {"status": status, "reason": reason, "skill": name, "revision": revision,
-                "episode": episode, "attempts": attempts, "planner_decisions": decisions}
+                        WHERE a.name=t.name AND a.revision=t.revision)
+                FROM skill_trial t WHERE status='pending' AND length(revision)=49
+                  AND started_at IS NOT NULL
+            """).fetchall()
+            for name, revision, episode, started, previous_decisions, attempts in rows:
+                decisions = previous_decisions + int(decision_completed)
+                reason = (
+                    "decision_limit" if decisions >= WORKSPACE_TRIAL_DECISIONS else
+                    "time_limit" if now - started >= WORKSPACE_TRIAL_SECONDS else None
+                )
+                if reason is None:
+                    if decision_completed:
+                        db.execute("UPDATE skill_trial SET planner_decisions=? WHERE episode=?",
+                                   (decisions, episode))
+                    continue
+                status = "expired_inconclusive" if attempts else "expired_untested"
+                db.execute("""
+                    UPDATE skill_trial SET status='rejected', expiry=?, planner_decisions=?
+                    WHERE episode=?
+                """, (status, decisions, episode))
+                expired.append({"status": status, "reason": reason, "skill": name,
+                                "revision": revision, "episode": episode, "attempts": attempts,
+                                "planner_decisions": decisions})
+        return expired
 
     def accepted_workspace(self) -> str | None:
         with closing(sqlite3.connect(self._path)) as db:
