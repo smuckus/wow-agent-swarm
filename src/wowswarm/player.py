@@ -678,12 +678,6 @@ class PlayerAPI:
         option = self._gossip_option(option, guid)
         return await self._client.select_gossip(guid, option, code)
 
-    async def select_gossip(
-        self, guid: Reference, option: Reference, code: str | None = None,
-    ) -> dict:
-        """Compatibility alias for callers that use the game protocol name."""
-        return await self.choose_dialog_option(guid, option, code)
-
     async def quest_details(self, guid: Reference, quest: Reference) -> dict:
         guid = self._unit_id(guid)
         quest = self._quest_id(quest)

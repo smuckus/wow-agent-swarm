@@ -165,6 +165,49 @@ def test_resume_rechecks_preconditions():
     asyncio.run(asyncio.wait_for(scenario(), timeout=3))
 
 
+@pytest.mark.parametrize("safe_after_reaction", [False, True])
+def test_failed_reaction_is_reported_separately_and_resume_uses_fresh_state(safe_after_reaction):
+    async def scenario():
+        player = ObservedPlayer()
+        started = asyncio.Event()
+        starts = 0
+
+        async def travel(_context):
+            nonlocal starts
+            starts += 1
+            if starts == 1:
+                started.set()
+                await asyncio.Future()
+            return SkillResult("done", "arrived")
+
+        async def defend(_context):
+            player.can_travel = safe_after_reaction
+            return SkillResult("needs_replan", "defense failed")
+
+        scheduler = ReactionScheduler(player, {})
+        reaction = Reaction("defend", ("attacked",), always, Skill("defend", defend))
+        foreground = Skill(
+            "travel", travel, interruptible=True, restart_on_interrupt=True,
+            can_resume_after_reaction_failure=lambda snapshot: snapshot["can_travel"],
+        )
+        with scheduler.armed(reaction):
+            run = asyncio.create_task(scheduler.run(foreground))
+            await started.wait()
+            player.journal.record("attacked")
+            result = await run
+
+        [outcome] = [row for row in scheduler.trace if row["kind"] == "reaction_finished"]
+        assert (outcome["skill"], outcome["status"], outcome["reason"]) == (
+            "defend", "needs_replan", "defense failed",
+        )
+        if safe_after_reaction:
+            assert starts == 2 and result == SkillResult("done", "arrived")
+        else:
+            assert starts == 1 and result == SkillResult("needs_replan", "reaction_interrupted")
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=3))
+
+
 def test_observation_gap_interrupts_foreground():
     async def scenario():
         player = ObservedPlayer()

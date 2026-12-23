@@ -290,11 +290,17 @@ function renderLlmCall(call) {
     content.append(node("pre", printJSON(output), "agent-llm-code agent-llm-output"));
   }
   if (call.action_result) {
-    const {status, reason, revision} = call.action_result;
+    const {status, reason, revision, reaction} = call.action_result;
     const outcome = node("div", undefined, "agent-llm-result agent-llm-goal");
     outcome.append(node("strong", "Action result"), node("p", [actionStatusLabel(status), reason].filter(Boolean).join(" · ")));
     if (revision) outcome.append(node("small", `Executed revision · ${revision}`, "hint"));
     content.append(outcome);
+    if (reaction) {
+      const result = node("div", undefined, "agent-llm-result agent-llm-goal");
+      result.append(node("strong", `Reaction · ${reaction.skill}`), node("p",
+        [actionStatusLabel(reaction.status), reaction.reason].filter(Boolean).join(" · ")));
+      content.append(result);
+    }
   }
   const goal = promptGoal(input);
   if (goal) {

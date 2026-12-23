@@ -69,6 +69,7 @@ from wowswarm.runtime.navigation_recovery import (
     repeats_blocked_route,
 )
 from wowswarm.runtime.replay_protocol import WAITING_FOR_REWARD
+from wowswarm.runtime.scheduler import REACTION_INTERRUPTED
 from wowswarm.runtime.search_learning import VISION_WAYPOINT_SCHEMA, WAYPOINT_SCHEMA, SearchLearner
 from wowswarm.runtime.search_map import (
     MAP_SEARCH_INSTRUCTIONS,
@@ -949,7 +950,6 @@ def _observed_skill_inputs(
             and unit["name"] in npcs
         ))),
         DIALOG_OPTION_SKILL: ("option", reference_options(options, key="id")),
-        "gossip": ("option", reference_options(options, key="id")),
         "goto": ("target", known),
         "travel": ("destination", _known_destinations(snapshot)),
         "turn_in": (
@@ -1478,9 +1478,7 @@ class QuestBaseline:
             scenario_skills = (
                 (*VENDOR_SKILLS, DIALOG_OPTION_SKILL) if standard_vendor_skills else ()
             )
-        scenario_skills = tuple(dict.fromkeys(
-            DIALOG_OPTION_SKILL if name == "gossip" else name for name in scenario_skills
-        ))
+        scenario_skills = tuple(dict.fromkeys(scenario_skills))
         self.scenario_skills = None
         if scenario_skills:
             self.scenario_skills = ScenarioSkills(
@@ -1601,13 +1599,7 @@ class QuestBaseline:
             )
             for action in self.skill_specs
         }
-        if DIALOG_OPTION_SKILL in self.skill_specs:
-            implementations["gossip"] = self._bind(
-                "gossip", self.scenario_skills.choose_dialog_option,
-            )
-        library = SkillLibrary(
-            self.state_dir / "skills.sqlite", implementations, hidden_names={"gossip"},
-        )
+        library = SkillLibrary(self.state_dir / "skills.sqlite", implementations)
         revisions = {"map_search": MAP_SEARCH_REVISION, "fight": FIGHT_SKILL_REVISION}
         for action, spec in self.skill_specs.items():
             if action == "fight":
@@ -1647,9 +1639,7 @@ class QuestBaseline:
             extra_actions = VENDOR_ACTIONS if standard_vendor_skills else SCENARIO_ACTIONS
             action_names = tuple(dict.fromkeys((*action_names, *extra_actions)))
         if DIALOG_OPTION_SKILL in self.skill_specs:
-            action_names = tuple(dict.fromkeys(
-                (*action_names, DIALOG_OPTION_SKILL, "select_gossip"),
-            ))
+            action_names = tuple(dict.fromkeys((*action_names, DIALOG_OPTION_SKILL)))
         actions = {name: getattr(player, name) for name in action_names}
 
         async def item_cooldowns(item):
@@ -1791,12 +1781,24 @@ class QuestBaseline:
                     )
 
             movable = action in INTERRUPTIBLE_ACTIONS
+
+            def can_resume_movement(snapshot):
+                character = snapshot.get("character") or {}
+                return bool(
+                    character.get("position") and character.get("alive")
+                    and character.get("in_combat") is False
+                )
+
             return Skill(
                 action,
                 execute,
                 precondition=can_start,
                 interruptible=movable,
                 restart_on_interrupt=movable,
+                can_resume_after_reaction_failure=(
+                    can_resume_movement
+                    if action in {"goto", "travel", "scout", "search", "follow_road"} else None
+                ),
             )
 
         return factory
@@ -2259,8 +2261,7 @@ class QuestBaseline:
         self.replies.put_nowait((wakeup, reply))
 
     def _skill_card(self, ref: SkillRef):
-        name = DIALOG_OPTION_SKILL if ref.name == "gossip" else ref.name
-        card = self.library.latest(name) if ref.revision == "latest" else self.library.card(ref)
+        card = self.library.latest(ref.name) if ref.revision == "latest" else self.library.card(ref)
         if card.trial_status and self.library.selection_blocked(card.ref):
             raise ValueError("this skill revision is unavailable outside its trial")
         return card
@@ -2708,37 +2709,6 @@ class QuestBaseline:
                     self._audit("invalid_action", reason=str(exc), response=reply.content)
                     continue
                 action = ref.name
-                if (
-                    action in {"goto", "search"}
-                    and (action == "goto" or card.trial_status != "pending")
-                    and self.search_map is not None and reaction is None
-                ):
-                    target = args["target"]
-                    quest = self.search_map.matching_quest(snapshot, target)
-                    stalled_search = target.casefold() in {
-                        name.casefold()
-                        for name in self.search_map.stalled_targets(snapshot, self.recent)
-                    }
-                    unknown_destination = (
-                        action == "goto" and quest is not None and
-                        not any(
-                            isinstance(name, str) and target.strip().casefold() == name.casefold()
-                            for name in observed_inputs["goto"][1]
-                        )
-                    )
-                    learning = self.search_map.learning
-                    if (
-                        (stalled_search or unknown_destination)
-                        and not (learning and learning.pending)
-                    ):
-                        action = "map_search"
-                        ref = SkillRef(action, MAP_SEARCH_REVISION)
-                        card = self.library.card(ref)
-                        args = {"target": target, **({"quest": quest} if quest is not None else {})}
-                        self._audit(
-                            "search_delegated", quest=quest, target=target,
-                            reason="repeated_search" if stalled_search else "unseen_quest_target",
-                        )
                 if action == "turn_in" and args["quest"] not in turn_in_quests:
                     feedback = "Turn in a quest from the current quest log."
                     self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
@@ -2793,6 +2763,11 @@ class QuestBaseline:
                                 feedback += (
                                     " If quest_road_directions names a road, use follow_road."
                                 )
+                            elif (
+                                "map_search" not in stalled and self.search_map is not None
+                                and self.search_map.matching_quest(snapshot, value) is not None
+                            ):
+                                feedback += " Use map_search to request a waypoint for this target."
                             else:
                                 feedback += " Use search for that target along the known bearing."
                         elif action == "travel":
@@ -2963,17 +2938,21 @@ class QuestBaseline:
                         outcome = next(
                             (
                                 row
-                                for row in records
+                                for row in reversed(records)
                                 if row.get("invocation") == completed["invocation"]
                                 and row["kind"]
-                                in {"skill_completed", "skill_needs_replan", "skill_failed"}
+                                in {"reaction_finished", "skill_needs_replan"}
                             ),
                             None,
+                        )
+                        reaction_status = (
+                            outcome.get("status", "needs_replan") if outcome else "interrupted"
                         )
                         reaction_effect = {
                             "skill": reaction.skill.name,
                             "inputs": dict(reaction.inputs),
-                            "succeeded": bool(outcome and outcome["kind"] == "skill_completed"),
+                            "status": reaction_status,
+                            "succeeded": reaction_status == "done",
                             "reason": outcome.get("reason") if outcome else None,
                         }
                         self._audit(
@@ -2985,12 +2964,19 @@ class QuestBaseline:
                 trial_elapsed = time.monotonic() - trial_started
                 self.tracker.observe(snapshot)
                 skill_result = result.last_result
+                interrupted_by_reaction = (
+                    skill_result is not None and skill_result.reason == REACTION_INTERRUPTED
+                )
                 if skill_result is not None and skill_result.status != "done":
                     feedback = skill_result.reason or "local skill failed"
                 else:
                     feedback = result.reason or result.status
+                status = skill_result.status if skill_result else result.status
+                if interrupted_by_reaction:
+                    status = "interrupted"
+                    feedback = "Reaction interrupted this action. Choose from fresh observations."
                 self.telemetry.record_action_result(
-                    reply.call_id, skill_result.status if skill_result else result.status, feedback
+                    reply.call_id, status, feedback, reaction=reaction_effect,
                 )
                 latest = snapshot["character"]
                 p = latest["position"]
@@ -2999,7 +2985,7 @@ class QuestBaseline:
                     "revision": ref.revision,
                     "args": args,
                     "result": feedback,
-                    "status": skill_result.status if skill_result else result.status,
+                    "status": status,
                     "position": [round(p["x"]), round(p["y"])] if p else None,
                     **({"reaction": reaction_effect} if reaction_effect else {}),
                 }
@@ -3018,7 +3004,7 @@ class QuestBaseline:
                 )
                 starter_failure = False
                 waiting_for_reward = recent["status"] == WAITING_FOR_REWARD
-                if gameplay_changed or waiting_for_reward:
+                if gameplay_changed or waiting_for_reward or interrupted_by_reaction:
                     repeated.clear()
                 else:
                     repeated.append(recent)
@@ -3051,7 +3037,7 @@ class QuestBaseline:
                 # Each installed plan starts with no result. A reconciled step can
                 # complete without executing, and completion resets its attempt counter.
                 executed = skill_result is not None
-                if sample_trial and executed:
+                if sample_trial and executed and not interrupted_by_reaction:
                     events = self.player.events(
                         tuple(EVENT_FIELDS), after=trial_before.get("event_sequence", 0),
                     )
@@ -3116,7 +3102,10 @@ class QuestBaseline:
                 self.episodes.record_attempt(measured_attempt, snapshot)
                 if starter_failure:
                     self.episodes.record_starter_failure(snapshot, measured_attempt)
-                if card.trial_status == "pending" and executed and not waiting_for_reward:
+                if (
+                    card.trial_status == "pending" and executed
+                    and not (waiting_for_reward or interrupted_by_reaction)
+                ):
                     died = (
                         trial_before["character"]["alive"] and not latest["alive"]
                     ) or any(

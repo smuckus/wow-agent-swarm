@@ -512,7 +512,7 @@ def test_discovered_travel_unknown_name_road_and_actual_taxi_scenarios(
                     for option in opened.get("options", [])
                     if "tram" in str(option.get("message") or "").casefold()
                 )
-                selected = await road_player.select_gossip(
+                selected = await road_player.choose_dialog_option(
                     int(guard_object["guid"], 16), int(tram_option["id"])
                 )
                 assert selected["result"] == "opened", selected

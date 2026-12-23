@@ -30,7 +30,7 @@ def test_quoted_ids_reach_the_client_as_integers():
         ("transport_status", ("16",), (16,)),
         ("board_transport", ("16",), (16,)),
         ("enter_portal", ("42",), (42,)),
-        ("select_gossip", ("16", "0"), (16, 0, None)),
+        ("choose_dialog_option", ("16", "0"), (16, 0, None)),
         ("quest_details", ("16", "42"), (16, 42)),
         ("quest_info", ("42",), (42,)),
         ("quest_status", ("16",), (16,)),
@@ -77,7 +77,10 @@ def test_quoted_ids_reach_the_client_as_integers():
 
     async def scenario():
         for name, supplied, expected in cases:
-            wire = "enter_area_trigger" if name == "enter_portal" else name
+            wire = {
+                "enter_portal": "enter_area_trigger",
+                "choose_dialog_option": "select_gossip",
+            }.get(name, name)
             if name in {"recipe", "cooldown"}:
                 def record(*args, **kwargs):
                     return args, kwargs
@@ -119,7 +122,7 @@ def test_observed_names_can_be_fuzzy_but_ambiguous_references_do_not_dispatch():
         await player.talk_to("Trainng Dummy")
         await player.equip_item("Linen Clok", "14")
         await player.accept_quest("Training Dummy", "A Delivry")
-        await player.select_gossip("0x10", "Show me the bnk")
+        await player.choose_dialog_option("0x10", "Show me the bnk")
         await player.fly_to("Flight Master", "Stormwind Harbr")
         await player.cast("Firebal", "Training Dummy")
         assert dispatched == [(16,), (32, 14), (16, 42), (16, 0, None), (17, 11), (133, 16)]

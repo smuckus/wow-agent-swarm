@@ -240,9 +240,19 @@ def _validate_llm_call(value) -> dict | None:
     if "action_result" in value:
         result = value["action_result"]
         if not isinstance(result, dict) or not (
-            {"status", "reason"} <= result.keys() <= {"status", "reason", "revision"}
+            {"status", "reason"} <= result.keys() <= {"status", "reason", "revision", "reaction"}
         ):
             raise ValueError("invalid LLM action result")
+        if "reaction" in result:
+            reaction = result["reaction"]
+            if (
+                not isinstance(reaction, dict) or reaction.keys() != {"skill", "status", "reason"}
+                or any(
+                    not isinstance(reaction[key], str) or len(reaction[key]) > limit
+                    for key, limit in (("skill", 128), ("status", 32), ("reason", 300))
+                )
+            ):
+                raise ValueError("invalid LLM reaction result")
         if any(
             not isinstance(result[key], str) or len(result[key]) > limit
             for key, limit in (("status", 32), ("reason", 300), ("revision", 128))

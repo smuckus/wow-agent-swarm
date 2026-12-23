@@ -331,6 +331,14 @@ def run_browser(base, bridge_requests):
                     ),
                     "action_result": {"status": "done", "reason": "arrived"},
                 }
+                if index == 0:
+                    older["action_result"] = {
+                        "status": "interrupted", "reason": "Reaction interrupted this action.",
+                        "reaction": {
+                            "skill": "gather", "status": "needs_replan",
+                            "reason": "node out of view",
+                        },
+                    }
                 report["llm"]["recent"] = [older]
                 history_request = urllib.request.Request(
                     base + "/api/telemetry",
@@ -635,6 +643,12 @@ def run_browser(base, bridge_requests):
             expect(page.locator("#agent-llm-calls button")).to_have_count(20)
             page.get_by_role("button", name="Load older calls").click()
             expect(page.locator("#agent-llm-calls button")).to_have_count(26)
+            page.locator('#agent-llm-calls button[data-call="100"]').click()
+            expect(feed.locator(".agent-llm-result p")).to_have_text([
+                "interrupted · Reaction interrupted this action.",
+                "needs_replan · node out of view",
+            ])
+            expect(feed.get_by_text("Reaction · gather", exact=True)).to_be_visible()
             page.get_by_role("searchbox", name="Search calls").fill("not_visible")
             expect(page.locator("#agent-llm-calls button")).to_have_count(1)
             page.get_by_role("combobox", name="Outcome", exact=True).select_option("successful")

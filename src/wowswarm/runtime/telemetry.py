@@ -221,6 +221,7 @@ class AgentTelemetry:
 
     def record_action_result(
         self, call_id: int | None, status: str, reason: str = "", *, revision: str | None = None,
+        reaction: dict | None = None,
     ) -> None:
         """Put an executed or rejected decision on its originating planner call."""
         if call_id is None:
@@ -233,6 +234,11 @@ class AgentTelemetry:
                         "status": status[:32],
                         "reason": _short_text(reason, 300),
                         **({"revision": revision} if revision else {}),
+                        **({"reaction": {
+                            "skill": reaction["skill"][:128],
+                            "status": reaction["status"][:32],
+                            "reason": _short_text(reaction.get("reason") or "", 300),
+                        }} if reaction else {}),
                     }
                     return
 

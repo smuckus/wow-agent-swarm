@@ -1028,6 +1028,59 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))
 
 
+def test_unseen_goto_returns_its_own_error_without_starting_map_search(tmp_path):
+    async def scenario():
+        journal = Journal()
+
+        async def sync():
+            pass
+
+        player = PlayerAPI(SimpleNamespace(
+            journal=journal, closed=asyncio.Event(), conn=object(), me=object(), sync=sync,
+        ))
+        player.snapshot = lambda **_: {
+            "character": {"guid": "agent", "alive": True, "map_id": 0, "position": None},
+            "journal_id": journal.id,
+            "event_sequence": journal.sequence,
+            "state_version": journal.state_version,
+            "quest_log": {363: {}},
+            "quests": {363: {
+                "title": "Rude Awakening", "objective_text": "Find Shadow Priest Sarvis",
+            }},
+            "dialog": None,
+            "nearby": [],
+            "spellbook": [],
+            "inventory": [],
+        }
+        replies = iter([
+            {"action": "goto", "target": "Shadow Priest Sarvis"},
+            {"action": "gossip", "option": 1},
+            {"action": "finish"},
+        ])
+
+        class Planner:
+            async def complete(self, messages, **_options):
+                return ModelReply(json.dumps(next(replies)))
+
+        class MapLearner:
+            async def complete(self, messages, **_options):
+                pytest.fail("The planner did not request map search")
+
+        baseline = QuestBaseline(
+            player, Planner(), lambda _: 1, tmp_path, "Find Shadow Priest Sarvis",
+            map_search_backend=MapLearner(), scenario_skills=("choose_dialog_option",),
+        )
+        await baseline.run(max_decisions=3)
+        rows = [json.loads(line) for line in baseline.audit_path.read_text().splitlines()]
+        rejection, alias = [row for row in rows if row["kind"] == "invalid_action"]
+        assert rejection["reason"].startswith("goto cannot use target 'Shadow Priest Sarvis'")
+        assert "Use map_search" in rejection["reason"]
+        assert "unknown skill: gossip" in alias["reason"]
+        assert all(row.get("action") != "map_search" for row in rows)
+
+    asyncio.run(scenario())
+
+
 def test_repeated_approaches_leave_interaction_available(tmp_path):
     async def scenario():
         journal = Journal()

@@ -206,7 +206,7 @@ def test_t2_guard_and_sign(world, settings, tmp_path, travel_graph_setup, eventu
                 "inside Stormwind points toward the town. Once in Goldshire, approach the "
                 "world object named Westfall to observe its direction."
             ),
-            scenario_skills=("gossip", "read_object", "follow_road"),
+            scenario_skills=("choose_dialog_option", "read_object", "follow_road"),
             observe_step=observe,
             completion_check=complete,
             max_decisions=192,
@@ -281,7 +281,7 @@ def test_t3_taxi_round_trip(
                 "flight map to discover Sentinel Hill. Once both nodes are known, use the "
                 "destinations offered by the flight master at each departure."
             ),
-            scenario_skills=("open_flight_map", "fly", "follow_road", "gossip"),
+            scenario_skills=("open_flight_map", "fly", "follow_road", "choose_dialog_option"),
             observe_step=observe,
             completion_check=complete,
             max_decisions=192,
@@ -404,7 +404,7 @@ def test_schedule_transport(route, request, world, settings, tmp_path, eventuall
             }[route],
             scenario_skills=(
                 "observe_transports", "wait_for_transport", "board", "disembark",
-                "enter_portal", "gossip",
+                "enter_portal", "choose_dialog_option",
             ),
             completion_check=complete,
             max_decisions=192,

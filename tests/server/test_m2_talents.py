@@ -165,12 +165,12 @@ def test_warrior_respecs_talents_at_class_trainer(world, eventually, saveall, at
         unlearn = next(
             option for option in dialog["options"] if "unlearn" in option["message"].lower()
         )
-        submenu = await player.select_gossip(trainer_guid, unlearn["id"])
+        submenu = await player.choose_dialog_option(trainer_guid, unlearn["id"])
         assert submenu["result"] == "opened" and submenu["kind"] == "gossip", submenu
         confirm = next(
             option for option in submenu["options"] if "yes" in option["message"].lower()
         )
-        prompt = await player.select_gossip(trainer_guid, confirm["id"])
+        prompt = await player.choose_dialog_option(trainer_guid, confirm["id"])
         assert prompt == {
             "result": "opened",
             "kind": "talent_wipe_confirm",

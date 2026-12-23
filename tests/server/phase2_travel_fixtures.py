@@ -76,7 +76,7 @@ def guard_and_sign(world, eventually, saveall, travel_graph_setup):
         await saved_position(client, eventually, saveall, guard["position"], 5)
         menu = await player.talk_to(guid)
         tram = next(option for option in menu["options"] if "tram" in option["message"].casefold())
-        selected = await player.select_gossip(guid, int(tram["id"]))
+        selected = await player.choose_dialog_option(guid, int(tram["id"]))
         assert selected["result"] == "opened", selected
         clue = player.travel_connection(f"tram:npc:{guid}:service")
         assert {"npc_gossip_option", "npc_gossip_poi"} <= set(clue["sources"])

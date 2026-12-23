@@ -25,6 +25,7 @@ from .replay_protocol import WAITING_FOR_REWARD, SkillRef, SkillResult, Status
 type Action = Callable[..., Awaitable[Any]]
 type Condition = Callable[[ObservationEvent, dict], bool]
 type Precondition = Callable[[dict, ObservationEvent | None], bool]
+REACTION_INTERRUPTED = "reaction_interrupted"
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +39,7 @@ class Skill:
     timeout: float | None = None
     recheck_on: tuple[str, ...] | None = None
     expected_effects: tuple[str, ...] = ()
+    can_resume_after_reaction_failure: Callable[[dict], bool] | None = None
     _library: SkillLibrary | None = field(default=None, repr=False, compare=False)
     _source_digest: str | None = field(default=None, repr=False, compare=False)
 
@@ -584,11 +586,17 @@ class ReactionScheduler:
         if cancelled:
             raise asyncio.CancelledError
 
-    def _resume(self, invocation: _Invocation) -> _Running | None:
-        if invocation.skill.restart_on_interrupt:
-            return self._start(invocation)
-        self._record_skill("skill_needs_replan", invocation, reason="restart_not_enabled")
-        return None
+    def _resume(
+        self, invocation: _Invocation, *, after_reaction_failure: bool = False,
+    ) -> _Running | None:
+        if not invocation.skill.restart_on_interrupt:
+            self._record_skill("skill_needs_replan", invocation, reason="restart_not_enabled")
+            return None
+        if after_reaction_failure:
+            guard = invocation.skill.can_resume_after_reaction_failure
+            if guard is None or not guard(self._player.snapshot()):
+                return None
+        return self._start(invocation)
 
     async def run(self, foreground: Skill | SkillRef, /, **inputs: Any) -> SkillResult:
         """Run one unit of work. A preempted skill may restart from a fresh snapshot."""
@@ -646,21 +654,32 @@ class ReactionScheduler:
                         (active.task, pending_event), return_when=asyncio.FIRST_COMPLETED
                     )
                     if active.task.done():
-                        if active.task.cancelled():
+                        invocation = active.invocation
+                        cancelled = active.task.cancelled()
+                        if cancelled:
                             self._finish_attempt(
-                                active.invocation,
+                                invocation,
                                 "skill_interrupted",
                                 "interrupted",
                                 reason="skill_cancelled",
                             )
-                            return SkillResult("needs_replan", "skill_cancelled")
-                        result = active.task.result()
+                            result = SkillResult("needs_replan", "skill_cancelled")
+                        else:
+                            result = active.task.result()
                         active = None
-                        if not suspended or result.status != "done":
+                        if not suspended:
                             return result
-                        active = self._resume(suspended.pop())
+                        self._record_skill(
+                            "reaction_finished", invocation,
+                            status="interrupted" if cancelled else result.status,
+                            reason=result.reason,
+                        )
+                        previous = suspended.pop()
+                        reaction_failed = result.status != "done"
+                        active = self._resume(previous, after_reaction_failure=reaction_failed)
                         if active is None:
-                            return SkillResult("needs_replan", "cannot_resume")
+                            reason = REACTION_INTERRUPTED if reaction_failed else "cannot_resume"
+                            return SkillResult("needs_replan", reason)
 
                     if pending_event.done():
                         event = pending_event.result()
@@ -687,9 +706,9 @@ class ReactionScheduler:
                         )
                         active = self._start(invocation)
                         if active is None:
-                            active = self._resume(previous.invocation)
+                            active = self._resume(previous.invocation, after_reaction_failure=True)
                             if active is None:
-                                return SkillResult("needs_replan", "cannot_resume")
+                                return SkillResult("needs_replan", REACTION_INTERRUPTED)
                         else:
                             suspended.append(previous.invocation)
                             if reaction.cooldown:
