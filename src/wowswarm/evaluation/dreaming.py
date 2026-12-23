@@ -5,6 +5,7 @@ import base64
 import json
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
@@ -89,6 +90,34 @@ _SESSION_SCHEMA = _object({
                         0, 8),
 })
 Reply = Callable[[list[dict], dict, int], tuple[dict, int]]
+
+
+@dataclass(frozen=True)
+class PlayerMapImage:
+    """Rendered player map and the world bounds of its inner map frame."""
+
+    name: str
+    map_id: int
+    top: float
+    bottom: float
+    left: float
+    right: float
+    png: bytes
+
+    def metadata(self) -> dict:
+        return {
+            "name": self.name, "map_id": self.map_id,
+            "top_x": self.top, "bottom_x": self.bottom,
+            "left_y": self.left, "right_y": self.right,
+        }
+
+    def covers(self, waypoint: dict) -> bool:
+        return (
+            waypoint["map_id"] == self.map_id
+            and self.bottom <= waypoint["x"] <= self.top
+            and self.right <= waypoint["y"] <= self.left
+        )
+
 
 
 def _message(role: str, payload: dict) -> dict:
@@ -183,6 +212,7 @@ def _context_size(messages: list[dict]) -> int:
 def review_hour(
     events: list[dict], reply: Reply, *, turns: int = 24, context_tokens: int = 32768,
     generated_tokens: int = 65536, turn_tokens: int = 8192, map_images: bool = True,
+    player_maps: tuple[PlayerMapImage, ...] = (), map_after_first_read: bool = False,
 ) -> dict:
     """Give the reviewer repeated access to evidence under a session generation budget."""
     if not events or any(not 0 <= event["second"] < 3600 for event in events):
@@ -202,11 +232,31 @@ def review_hour(
             "For a stuck search you may propose a waypoint with map_id and world x and y "
             "from the coverage map. Explain why that candidate is worth checking. "
             "Unvisited cells are unknown, including whether they are walkable."
+            + (
+                " The two attached images are the actual discovery-aware game map: "
+                "full zone first, then local detail. Axes give world coordinates, with "
+                "X increasing north and Y increasing west. Cyan is travel while alive, "
+                "purple is corpse movement, yellow is the last position. A waypoint is "
+                "an untried hypothesis. For a blocked search, inspect the relevant quest clue "
+                "and action receipts, then propose exact map_id, x, and y for a justified "
+                "untried spot in the local frame if there is one. Do not use a point on "
+                "the recorded route or present a guess as the target's true position."
+                if player_maps else ""
+            )
         )},
         _message("user", {
             "hour_index": index, "recorded_history": history.catalog(), "maps": travel.catalog(),
         }),
     ]
+    map_message = None
+    if player_maps:
+        map_message = _message("user", {
+            "player_map_images_in_order": [view.metadata() for view in player_maps],
+            "map_status": "Game art composed with exploration flags recorded at the hour end.",
+        })
+        map_message["images"] = [base64.b64encode(view.png).decode("ascii") for view in player_maps]
+        if not map_after_first_read:
+            initial.append(map_message)
     transcript = []
     recent = []
     outcomes: set[str] = set()
@@ -222,7 +272,12 @@ def review_hour(
             "turn": turn + 1, "turns_remaining": turns - turn,
             "generation_tokens_remaining": remaining, "your_latest_notes": notes,
             "final_turn": turn == turns - 1 or remaining <= turn_tokens,
+            **({"first_turn": "Start with focused text evidence reads. Both game maps will be "
+                              "attached after your first reply."}
+               if map_after_first_read and turn == 0 else {}),
         })
+        if turn == 1 and map_after_first_read and map_message is not None:
+            initial.append(map_message)
         # A conservative byte bound leaves room for the response and chat framing.
         max_bytes = context_tokens - cap - 512
         messages = [*initial, *recent, instruction]
@@ -280,9 +335,18 @@ def review_hour(
             outcomes.update(
                 row["id"] for row in rows if "data" in row and row["kind"] in _OUTCOME_KINDS
             )
+        if player_maps:
+            for entry in pages:
+                page = entry["page"]
+                if "grid" in page:
+                    page.pop("grid")
+                    page.pop("legend", None)
+                    page["map_status"] = (
+                        "The game-map images attached to the session show the recorded route."
+                    )
         transcript.extend(pages)
         results_message = _message("user", {"history_pages": pages})
-        if map_images:
+        if map_images and not player_maps:
             maps = [draw_coverage(entry["page"]) for entry in pages
                     if "top_left_cell_center" in entry["page"]]
             if maps:
@@ -299,20 +363,28 @@ def review_hour(
         valid = _is_proposal(proposal, citations, outcomes)
         if valid and proposal["kind"] == "waypoint":
             point = proposal["waypoint"]
-            valid = any(
-                point["map_id"] == view["map_id"] and all(
-                    -.5 <= (view["top_left_cell_center"][axis] - point[axis]) / view["cell_yards"]
-                    < len(view["grid"]) - .5
-                    for axis in ("x", "y")
+            if player_maps:
+                valid = player_maps[-1].covers(point) and all(
+                    (point["x"] - visited["x"]) ** 2 + (point["y"] - visited["y"]) ** 2 > 25**2
+                    for visited in travel.trails[point["map_id"]]
                 )
-                for view in coverage
-            )
+            else:
+                valid = any(
+                    point["map_id"] == view["map_id"] and all(
+                        -.5 <= (
+                            view["top_left_cell_center"][axis] - point[axis]
+                        ) / view["cell_yards"] < len(view["grid"]) - .5
+                        for axis in ("x", "y")
+                    )
+                    for view in coverage
+                )
         (accepted if valid else rejected).append(proposal)
     return {
         "records": len(events), "status": status, "hour_index": index,
         "history_reads": transcript, "turns": turn + 1,
         "generated_tokens": generated_tokens - remaining,
         "proposals": accepted, "rejected_proposals": rejected,
+        "player_maps": [view.metadata() for view in player_maps],
     }
 
 
