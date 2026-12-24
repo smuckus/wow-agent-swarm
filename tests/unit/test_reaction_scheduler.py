@@ -293,3 +293,53 @@ def test_temporary_reaction_uses_its_inputs_once_during_the_scoped_work():
         assert interrupted["by"] == selected["invocation"]
 
     asyncio.run(scenario())
+
+
+def test_skill_stop_awaits_movement_cleanup_and_allows_a_later_attempt():
+    from wowswarm.runtime.scheduler import SkillStop
+
+    async def scenario():
+        player = ObservedPlayer()
+        moving = asyncio.Event()
+        actions = []
+
+        async def move():
+            actions.append("move")
+            if len(actions) == 1:
+                moving.set()
+                try:
+                    await asyncio.Future()
+                finally:
+                    await asyncio.sleep(0)
+                    actions.append("stopped")
+            return {"result": "arrived"}
+
+        async def search(context):
+            await context.action("move")
+            return SkillResult("done")
+
+        scheduler = ReactionScheduler(
+            player,
+            {"move": move},
+            stops={
+                "search": SkillStop(
+                    ("combat",),
+                    lambda snapshot, event: not snapshot["can_travel"],
+                    "combat",
+                )
+            },
+        )
+        skill = Skill("search", search, restart_on_interrupt=True)
+        run = asyncio.create_task(scheduler.run(skill))
+        await moving.wait()
+        player.can_travel = False
+        player.journal.record("combat")
+        assert await run == SkillResult("needs_replan", "combat")
+        assert actions == ["move", "stopped"]
+        assert await scheduler.run(skill) == SkillResult("needs_replan", "combat")
+        assert actions == ["move", "stopped"]
+        player.can_travel = True
+        assert await scheduler.run(skill) == SkillResult("done")
+        assert actions == ["move", "stopped", "move"]
+
+    asyncio.run(scenario())

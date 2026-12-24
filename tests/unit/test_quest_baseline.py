@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -2066,5 +2067,101 @@ def test_new_call_after_completed_run_executes_again_on_same_connection(tmp_path
             with pytest.raises(RuntimeError, match="planner decision budget exhausted"):
                 await baseline.run(max_decisions=1)
         assert conversations == [10, 10]
+
+    asyncio.run(scenario())
+
+
+def test_local_reclaim_chooses_reachable_ground_away_from_hostiles():
+    async def scenario():
+        skills = ScenarioSkills({}, None, ("recover_corpse",), None)
+        character = {
+            "alive": False,
+            "ghost": True,
+            "map_id": 0,
+            "position": {"x": 0, "y": 0, "z": 0},
+        }
+        corpse = {"result": "found", "map": 0, "x": 0, "y": 0, "z": 0, "distance_yards": 0}
+        snapshot = {
+            "character": character,
+            "corpse": corpse,
+            "nearby": [
+                {
+                    "type": "creature",
+                    "name": "Defias Thug",
+                    "alive": True,
+                    "static_faction_reaction": "hostile",
+                    "position": {"x": 12, "y": 0, "z": 0},
+                },
+            ],
+        }
+        moves = []
+        logs = []
+        reclaims = 0
+
+        async def action(name, *args, **kwargs):
+            nonlocal reclaims
+            if name == "project_walkable":
+                return args
+            if name == "can_route_to":
+                return args[0][1] < -1
+            if name == "move_to":
+                moves.append(args)
+                character["position"] = dict(zip(("x", "y", "z"), args, strict=True))
+                corpse["distance_yards"] = math.dist((0, 0, 0), args)
+                return {"result": "arrived"}
+            assert name == "reclaim_corpse"
+            assert 20 < corpse["distance_yards"] <= 35
+            assert math.dist(tuple(character["position"].values()), (12, 0, 0)) > 30
+            reclaims += 1
+            return (
+                {"result": "delayed", "retry_after": 42}
+                if reclaims == 1
+                else {
+                    "result": "resurrected",
+                }
+            )
+
+        ctx = SimpleNamespace(action=action, snapshot=lambda: snapshot, log=logs.append)
+        assert (await skills.recover_corpse(ctx)).status == "needs_replan"
+        assert (await skills.recover_corpse(ctx)).status == "done"
+        assert len(moves) == 1
+        assert len(logs) == 1
+
+    asyncio.run(scenario())
+
+
+def test_spirit_heal_uses_the_healer_at_the_observed_release_graveyard():
+    async def scenario():
+        from wowswarm.client.objects import UNIT_NPC_FLAG_SPIRITHEALER
+
+        graveyard = {"x": 10, "y": 20, "z": 30}
+        events = [
+            {"kind": "spirit_released", "t": 1},
+            {"kind": "teleported", "t": 2, "map": 0, "position": graveyard},
+        ]
+        skills = ScenarioSkills({}, SimpleNamespace(events=lambda kinds: events), (), None)
+        snapshot = {"character": {"ghost": True, "map_id": 0}, "nearby": []}
+        calls = []
+
+        async def action(name, *args):
+            calls.append((name, args))
+            if name == "move_to":
+                snapshot["nearby"] = [
+                    {
+                        "guid": "0x0504",
+                        "distance": 3,
+                        "position": graveyard,
+                        "npc_flags": UNIT_NPC_FLAG_SPIRITHEALER,
+                        "name": "Spirit Healer",
+                    }
+                ]
+                return {"result": "arrived"}
+            return {"result": "resurrected"}
+
+        context = SimpleNamespace(action=action, snapshot=lambda **kwargs: snapshot)
+        assert (await skills.spirit_heal(context)).status == "done"
+        assert calls == [("move_to", (10, 20, 30)), ("spirit_heal", (0x0504,))]
+        events.append({"kind": "resurrected", "t": 3})
+        assert skills.release_graveyard(snapshot) is None
 
     asyncio.run(scenario())

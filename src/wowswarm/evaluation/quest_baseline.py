@@ -13,6 +13,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -70,7 +71,7 @@ from wowswarm.runtime.navigation_recovery import (
     repeats_blocked_route,
 )
 from wowswarm.runtime.replay_protocol import WAITING_FOR_REWARD
-from wowswarm.runtime.scheduler import REACTION_INTERRUPTED
+from wowswarm.runtime.scheduler import REACTION_INTERRUPTED, SkillStop
 from wowswarm.runtime.search_learning import VISION_WAYPOINT_SCHEMA, WAYPOINT_SCHEMA, SearchLearner
 from wowswarm.runtime.search_map import (
     MAP_SEARCH_INSTRUCTIONS,
@@ -105,12 +106,31 @@ from .quest_skills import (
     self_target,
 )
 from .scenario_skills import (
+    CORPSE_DANGER,
+    RECOVERY_SKILLS,
     SCENARIO_ACTIONS,
     SCENARIO_SKILLS,
     ScenarioSkills,
     active_gossip,
     gossip_options,
 )
+
+SEARCH_COMBAT_STOP = "Search paused by combat. Fight or retreat, then resume searching when safe."
+
+
+def _search_in_danger(snapshot, event=None):
+    character = snapshot.get("character") or {}
+    return bool(
+        character.get("in_combat")
+        or active_attackers(snapshot)
+        or (
+            event is not None
+            and event.kind == "attack_started"
+            and event.data.get("target") == character.get("guid")
+            and event.data.get("attacker") != character.get("guid")
+        )
+    )
+
 
 VISIBLE_CREATURES = "visible_creatures_name_distance_state_lootable_level"
 REWARD_MARKERS = frozenset({"yellow_question_mark", "blue_question_mark"})
@@ -1802,6 +1822,7 @@ class QuestBaseline:
                     "tags": ("movement", "explore"),
                 },
             }
+        self.skill_specs = {**self.skill_specs, **RECOVERY_SKILLS}
         inspection_sources = {
             "skill_library": lambda _: (
                 {"name": card.ref.name, "revision": card.ref.revision, "when": card.description}
@@ -1959,16 +1980,24 @@ class QuestBaseline:
             "When the dialog is waiting_for_reward_selection, pick a reward from "
             "current_dialog.entries and copy its choice."
         )
+        instructions += (
+            "\nWhen resurrection_options is present, become alive before pursuing the goal. "
+            "Prefer a safe corpse reclaim. Consider spirit_heal when reclaiming is too dangerous, "
+            "and plan around the durability loss and any resurrection sickness."
+        )
         if profession_skills:
             instructions += "\n" + GATHER_WATCH_EXAMPLE
         recovery = self.scenario_skills or ScenarioSkills(self.sightings, player, (), None)
+        self.recovery = recovery
         implementations = {
             action: self._bind(
                 action,
                 self.search_map.search
                 if action == "map_search"
                 else getattr(
-                    recovery if action in scenario_skills or action == "engage" else quest_skills,
+                    recovery
+                    if action in scenario_skills or action in RECOVERY_SKILLS or action == "engage"
+                    else quest_skills,
                     action,
                 ),
             )
@@ -2032,11 +2061,15 @@ class QuestBaseline:
         async def item_cooldowns(item):
             return player.item_cooldowns(item)
 
-        self.corpse_recovery = Skill("recover_corpse", recovery.recover_corpse, timeout=180)
+        self.release_for_recovery = Skill("release_spirit", recovery.release_as_ghost, timeout=10)
+        self.corpse_recovery = Skill(
+            "recover_corpse", partial(recovery.recover_corpse, require_clear=True), timeout=180
+        )
         self.geometry_recovery = Skill("recover_geometry", recover_geometry, timeout=45)
         actions.update(
             release_spirit=player.release_spirit,
             reclaim_corpse=player.reclaim_corpse,
+            spirit_heal=player.spirit_heal,
             find_walkable_escape=player.find_walkable_escape,
             can_route_to=player.can_route_to,
             item_cooldowns=item_cooldowns,
@@ -2044,7 +2077,16 @@ class QuestBaseline:
         )
         if interrupt_after_accept:
             actions["accept_quest"] = self._interrupting_accept
-        self.scheduler = ReactionScheduler(player, actions, library=library)
+        self.scheduler = ReactionScheduler(
+            player,
+            actions,
+            library=library,
+            stops={
+                "search": SkillStop(
+                    ("attack_started", "unit_changed"), _search_in_danger, SEARCH_COMBAT_STOP
+                )
+            },
+        )
         self.telemetry.track_lifecycle(self.state_dir, self.scheduler)
         self.runner = WorkPlanRunner(
             self.store,
@@ -2082,6 +2124,7 @@ class QuestBaseline:
                 "same_name_targets",
             ),
             priority_supplement_sections=(
+                "resurrection_options",
                 "combat_situation",
                 "mob_targets",
                 "consumables",
@@ -2532,10 +2575,55 @@ class QuestBaseline:
             ][:12],
         }
 
+    def _resurrection_options(self, snapshot):
+        character = snapshot["character"]
+        healers = self.recovery.spirit_healers(snapshot)
+        graveyard = self.recovery.release_graveyard(snapshot)
+        return {
+            "corpse": snapshot.get("corpse"),
+            "repeated_deaths_near_corpse": self._repeated_deaths_near_corpse(snapshot),
+            "recover_corpse": "Use reachable ground with fewer observed hostiles.",
+            "spirit_heal": {
+                "available": bool(healers or graveyard),
+                "visible_healers": [
+                    {"name": unit.get("name"), "distance_yards": unit["distance"]}
+                    for unit in healers
+                ][:4],
+                "observed_release_graveyard": graveyard,
+                "additional_durability_loss_percent": 25,
+                "affects": "equipped gear and gear in bags with durability",
+                "durability_loss_basis": "percentage of each item's maximum durability",
+                "resurrection_sickness": (
+                    "Weakens combat while active. Normally none through level 10, "
+                    "then 1 minute per level above 10 up to 10 minutes."
+                ),
+                "when_to_use": "Consider this if hostiles make corpse reclaim too dangerous.",
+            },
+            "level": character["level"],
+        }
+
+    def _repeated_deaths_near_corpse(self, snapshot):
+        corpse = snapshot.get("corpse") or {}
+        if corpse.get("result") != "found":
+            return False
+        return (
+            sum(
+                death["map"] == corpse["map"]
+                and math.hypot(death["x"] - corpse["x"], death["y"] - corpse["y"]) <= 50
+                for death in self.tracker.recent_deaths()
+            )
+            >= 2
+        )
+
     def _supplement(self, snapshot):
         mob_targets = self.mob_labels.offer(snapshot)
         tagged = {"mob_targets": mob_targets} if mob_targets else {}
         skill_choices = self._skill_choices(snapshot)
+        recovery = (
+            {"resurrection_options": self._resurrection_options(snapshot)}
+            if snapshot["character"].get("ghost")
+            else {}
+        )
         search_map = getattr(self, "search_map", None)
         search = search_map.available(snapshot) if search_map is not None else []
         search_recovery = search_map.stalled_targets(snapshot, self.recent) if search_map else []
@@ -2633,6 +2721,7 @@ class QuestBaseline:
             return {
                 **tagged,
                 **skill_choices,
+                **recovery,
                 **reflection,
                 **progress_fields,
                 **item_context,
@@ -2756,6 +2845,7 @@ class QuestBaseline:
         return {
             **tagged,
             **skill_choices,
+            **recovery,
             **({"combat_situation": combat} if in_danger else {}),
             **progress_fields,
             **item_context,
@@ -2996,6 +3086,7 @@ class QuestBaseline:
         if self._finish_if_satisfied():
             return
         decision_completed = False
+        recovery_choice = False
         async with self.wakeups:
             for _ in range(max_decisions):
                 if self._finish_if_satisfied():
@@ -3013,25 +3104,43 @@ class QuestBaseline:
                 if self.tracker.data["deaths"] > self.death_budget:
                     raise RuntimeError("character death budget exceeded")
                 character = snapshot["character"]
-                if not character["alive"]:
-                    if time.monotonic() < next_recovery_at:
-                        await asyncio.sleep(min(5, next_recovery_at - time.monotonic()))
-                        continue
-                    recovery = await self.scheduler.run(self.corpse_recovery)
-                    feedback = recovery.reason or recovery.status
-                    self._audit("corpse_recovery", status=recovery.status, result=feedback)
-                    next_recovery_at = time.monotonic() + 30 if recovery.status != "done" else 0.0
-                    snapshot = self.player.snapshot(radius=RADIUS)
-                    self.tracker.observe(snapshot)
-                    character = snapshot["character"]
-                    if not character["alive"]:
-                        continue
+                if character["alive"]:
+                    recovery_choice = False
+                elif not character["ghost"]:
+                    release = await self.scheduler.run(self.release_for_recovery)
+                    self._audit("corpse_recovery", status=release.status, result=release.reason)
+                    if release.status != "done":
+                        await asyncio.sleep(1)
+                    continue
+                else:
+                    if not recovery_choice and self._repeated_deaths_near_corpse(snapshot):
+                        recovery_choice = True
+                        feedback = CORPSE_DANGER
+                    if not recovery_choice:
+                        if time.monotonic() < next_recovery_at:
+                            await asyncio.sleep(min(5, next_recovery_at - time.monotonic()))
+                            continue
+                        recovery = await self.scheduler.run(self.corpse_recovery)
+                        feedback = recovery.reason or recovery.status
+                        self._audit("corpse_recovery", status=recovery.status, result=feedback)
+                        next_recovery_at = (
+                            time.monotonic() + 30 if recovery.status != "done" else 0.0
+                        )
+                        snapshot = self.player.snapshot(radius=RADIUS)
+                        self.tracker.observe(snapshot)
+                        character = snapshot["character"]
+                        if not character["alive"]:
+                            recovery_choice = recovery.reason == CORPSE_DANGER
+                            if not recovery_choice:
+                                continue
+                ghost_choice = not character["alive"] and recovery_choice
                 position = character.get("position")
                 if time.monotonic() >= next_geometry_at:
                     bypassed_routes = []
                 blocked = blocked_routes(position, self.recent) if position else []
                 if (
                     blocked
+                    and not ghost_choice
                     and not snapshot.get("transport")
                     and not snapshot.get("active_cast")
                     and not snapshot.get("channel")
@@ -3113,6 +3222,16 @@ class QuestBaseline:
                         stalled_revisions.pop(name)
                         repeated = [row for row in repeated if row["action"] != name]
                 stalled = self.stalled_skills - ({"turn_in"} if reward_choice_quest else set())
+                if _search_in_danger(snapshot):
+                    stalled |= {"search"}
+                if ghost_choice:
+                    stalled = (
+                        set(self.skill_specs) | {card.ref.name for card in authored}
+                    ) - RECOVERY_SKILLS.keys()
+                    if not self._resurrection_options(snapshot)["spirit_heal"]["available"]:
+                        stalled.add("spirit_heal")
+                else:
+                    stalled |= RECOVERY_SKILLS.keys()
                 fighting_units = active_attackers(snapshot)
                 if fighting_units:
                     stalled = stalled - {"fight"}
@@ -3144,7 +3263,7 @@ class QuestBaseline:
                     | unavailable_actions.keys()
                     | ({"inspect_state"} if not inspection_sections else set())
                     | ({"remember_social"} if inspection_limit else set())
-                    | ({"finish"} if self.requires_evidence else set()),
+                    | ({"finish"} if self.requires_evidence or ghost_choice else set()),
                     schema_inputs,
                     specs={
                         **self.skill_specs,
@@ -3292,6 +3411,11 @@ class QuestBaseline:
                     continue
                 self.described_skill = None
                 if plan.kind == "finish":
+                    if ghost_choice:
+                        feedback = "Choose a resurrection action before finishing."
+                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
+                        self._audit("invalid_action", reason=feedback, response=reply.content)
+                        continue
                     if self.requires_evidence:
                         if self._finish_if_satisfied():
                             self.telemetry.record_action_result(
@@ -3325,6 +3449,13 @@ class QuestBaseline:
                     self._audit("invalid_action", reason=str(exc), response=reply.content)
                     continue
                 action = ref.name
+                if (action in RECOVERY_SKILLS) != ghost_choice or (
+                    action == "spirit_heal" and action in stalled
+                ):
+                    feedback = "Choose a currently available resurrection or gameplay action."
+                    self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
+                    self._audit("invalid_action", reason=feedback, response=reply.content)
+                    continue
                 target = args.get("target")
                 tagged_target = (
                     action in MOB_TAG_ACTIONS and isinstance(target, str) and is_mob_tag(target)
@@ -3666,8 +3797,12 @@ class QuestBaseline:
                 else:
                     feedback = result.reason or result.status
                 status = skill_result.status if skill_result else result.status
-                if interrupted_by_reaction:
+                interrupted = interrupted_by_reaction or (
+                    skill_result is not None and skill_result.reason == SEARCH_COMBAT_STOP
+                )
+                if interrupted:
                     status = "interrupted"
+                if interrupted_by_reaction:
                     feedback = "Reaction interrupted this action. Choose from fresh observations."
                 self.telemetry.record_action_result(
                     reply.call_id,
@@ -3701,7 +3836,7 @@ class QuestBaseline:
                 )
                 starter_failure = False
                 waiting_for_reward = recent["status"] == WAITING_FOR_REWARD
-                if gameplay_changed or waiting_for_reward or interrupted_by_reaction:
+                if gameplay_changed or waiting_for_reward or interrupted:
                     repeated.clear()
                 else:
                     repeated.append(recent)
@@ -3735,7 +3870,7 @@ class QuestBaseline:
                 # Each installed plan starts with no result. A reconciled step can
                 # complete without executing, and completion resets its attempt counter.
                 executed = skill_result is not None
-                if sample_trial and executed and not interrupted_by_reaction:
+                if sample_trial and executed and not interrupted:
                     events = self.player.events(
                         tuple(EVENT_FIELDS),
                         after=trial_before.get("event_sequence", 0),
@@ -3840,7 +3975,7 @@ class QuestBaseline:
                 if (
                     card.trial_status == "pending"
                     and executed
-                    and not (waiting_for_reward or interrupted_by_reaction)
+                    and not (waiting_for_reward or interrupted)
                 ):
                     died = (trial_before["character"]["alive"] and not latest["alive"]) or any(
                         event.get("guid") == self.character

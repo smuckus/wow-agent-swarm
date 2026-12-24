@@ -4,6 +4,7 @@ import asyncio
 import math
 
 from wowswarm.client.mail import MAILBOX
+from wowswarm.client.objects import UNIT_NPC_FLAG_SPIRITHEALER
 from wowswarm.client.transports import TRANSPORT_DOCK_VIEW_YARDS, TRANSPORT_PASSENGER_RANGE
 from wowswarm.reference import load_manual
 from wowswarm.reference.matching import numeric_reference, ranked_name_matches
@@ -29,11 +30,25 @@ from .quest_skills import (
 TARGET = {"type": "string", "required": True, "minLength": 1}
 ID = {"type": "integer", "required": True, "minimum": 1}
 PORTAL_APPROACH_RADIUS = 40.0
-CORPSE_APPROACH_YARDS = 10.0
+# VMaNGOS allows reclaim within 39 yards in 3D. Leave room for movement rounding.
+CORPSE_RECLAIM_SAFE_RANGE = 35.0
+CORPSE_THREAT_RADIUS = 30.0
+CORPSE_DANGER = "Observed hostiles threaten the reclaim position. Choose how to resurrect."
 
 
 def _spec(description, **inputs):
     return {"description": description, "input_schema": inputs}
+
+
+RECOVERY_SKILLS = {
+    "recover_corpse": _spec(
+        "As a ghost, pick a safer spot within reclaim range and reclaim the corpse."
+    ),
+    "spirit_heal": _spec(
+        "As a ghost, use a Spirit Healer if reclaiming is too dangerous. "
+        "It costs 25% durability on equipped and carried gear and can cause resurrection sickness."
+    ),
+}
 
 
 SCENARIO_SKILLS = {
@@ -309,23 +324,134 @@ class ScenarioSkills(ProfessionSkills):
             )
         return action_result(result, "resurrected")
 
-    async def recover_corpse(self, ctx):
+    @staticmethod
+    def spirit_healers(snapshot):
+        return [
+            unit
+            for unit in snapshot["nearby"]
+            if unit.get("position") and unit.get("npc_flags", 0) & UNIT_NPC_FLAG_SPIRITHEALER
+        ]
+
+    def release_graveyard(self, snapshot):
+        # Use the teleport the player actually observed immediately after release.
+        events = self.player.events(("spirit_released", "teleported", "resurrected"))
+        release = None
+        for event in reversed(events):
+            if event["kind"] == "resurrected":
+                break
+            if event["kind"] == "spirit_released":
+                release = event
+                break
+        if release is None:
+            return None
+        return next(
+            (
+                event["position"]
+                for event in events
+                if event["kind"] == "teleported"
+                and 0 <= event["t"] - release["t"] <= 5
+                and event["map"] == snapshot["character"]["map_id"]
+            ),
+            None,
+        )
+
+    async def spirit_heal(self, ctx):
+        snapshot = ctx.snapshot(radius=RADIUS)
+        if not snapshot["character"].get("ghost"):
+            return SkillResult("needs_replan", "Release as a ghost to use a Spirit Healer.")
+        healers = self.spirit_healers(snapshot)
+        if not healers and (graveyard := self.release_graveyard(snapshot)):
+            moved = await ctx.action("move_to", *coordinates(graveyard))
+            if moved["result"] not in {"arrived", "partial"}:
+                return action_result(moved, "arrived")
+            healers = self.spirit_healers(ctx.snapshot(radius=RADIUS))
+        healer = min(healers, key=lambda row: row["distance"], default=None)
+        if healer is None:
+            return SkillResult(
+                "needs_replan", "No Spirit Healer is visible at the observed graveyard."
+            )
+        approached = await self._approach(ctx, healer)
+        if approached.status != "done":
+            return approached
+        return action_result(
+            await ctx.action("spirit_heal", int(healer["guid"], 16)), "resurrected"
+        )
+
+    @staticmethod
+    def _reclaim_threats(snapshot, corpse):
+        origin = coordinates(corpse)
+        return [
+            coordinates(unit["position"])
+            for unit in snapshot.get("nearby", ())
+            if unit.get("type") == "creature"
+            and unit.get("alive")
+            and unit.get("static_faction_reaction") == "hostile"
+            and unit.get("position")
+            and math.dist(origin[:2], coordinates(unit["position"])[:2])
+            <= CORPSE_RECLAIM_SAFE_RANGE + CORPSE_THREAT_RADIUS
+        ]
+
+    async def _safer_reclaim_position(self, ctx, snapshot, corpse):
+        position = snapshot["character"].get("position")
+        if not position:
+            return None
+        origin = coordinates(corpse)
+        current = coordinates(position)
+        threats = self._reclaim_threats(snapshot, corpse)
+        if not threats:
+            return None
+
+        def risk(point):
+            distances = [math.dist(point[:2], threat[:2]) for threat in threats]
+            return sum(distance < CORPSE_THREAT_RADIUS for distance in distances), -min(distances)
+
+        current_risk = risk(current)
+        if current_risk[0] == 0:
+            return None
+        candidates = [
+            (origin[0] + radius * math.cos(angle), origin[1] + radius * math.sin(angle), origin[2])
+            for radius in (22, 32)
+            for angle in (turn * math.pi / 4 for turn in range(8))
+        ]
+        best = None
+        best_risk = current_risk
+        for candidate in sorted(candidates, key=risk)[:8]:
+            ground = await ctx.action("project_walkable", *candidate, search=(3, 3, 6))
+            if ground is None or math.dist(ground, origin) > CORPSE_RECLAIM_SAFE_RANGE:
+                continue
+            ground_risk = risk(ground)
+            # Avoid moving for a negligible difference in clearance.
+            if ground_risk >= best_risk or (
+                ground_risk[0] == current_risk[0] and ground_risk[1] > current_risk[1] - 4
+            ):
+                continue
+            if await ctx.action("can_route_to", ground):
+                best, best_risk = ground, ground_risk
+                if best_risk[0] == 0:
+                    break
+        return best
+
+    async def release_as_ghost(self, ctx):
+        snapshot = ctx.snapshot()
+        if snapshot["character"]["alive"] or snapshot["character"]["ghost"]:
+            return SkillResult("done")
+        released = await self.release(ctx)
+        if released.status != "done":
+            return released
+        for _ in range(20):
+            snapshot = ctx.snapshot()
+            if snapshot["character"]["ghost"] or snapshot["character"]["alive"]:
+                return SkillResult("done")
+            await asyncio.sleep(0.25)
+        return SkillResult("needs_replan", "spirit release was not confirmed")
+
+    async def recover_corpse(self, ctx, *, require_clear=False):
+        release = await self.release_as_ghost(ctx)
+        if release.status != "done":
+            return release
         snapshot = ctx.snapshot()
         if snapshot["character"]["alive"]:
             return SkillResult("done", "character is alive")
-        if not snapshot["character"]["ghost"]:
-            released = await self.release(ctx)
-            if released.status != "done":
-                return released
-            for _ in range(20):
-                snapshot = ctx.snapshot()
-                if snapshot["character"]["ghost"]:
-                    break
-                if snapshot["character"]["alive"]:
-                    return SkillResult("done", "character is alive")
-                await asyncio.sleep(0.25)
-            else:
-                return SkillResult("needs_replan", "spirit release was not confirmed")
 
         for _ in range(20):
             corpse = snapshot.get("corpse")
@@ -339,11 +465,32 @@ class ScenarioSkills(ProfessionSkills):
             return SkillResult("needs_replan", "server did not provide a corpse marker")
         if corpse.get("map") != snapshot["character"]["map_id"]:
             return SkillResult("needs_replan", "corpse marker is on a different map")
-        if corpse.get("distance_yards", math.inf) > CORPSE_APPROACH_YARDS:
+        if corpse.get("distance_yards", math.inf) > CORPSE_RECLAIM_SAFE_RANGE:
             moved = await self.return_to_corpse(ctx)
-            corpse = ctx.snapshot().get("corpse") or {}
-            if corpse.get("distance_yards", math.inf) > CORPSE_APPROACH_YARDS:
+            snapshot = ctx.snapshot()
+            corpse = snapshot.get("corpse") or {}
+            if corpse.get("distance_yards", math.inf) > CORPSE_RECLAIM_SAFE_RANGE:
                 return SkillResult("needs_replan", f"could not reach corpse: {moved.reason}")
+        if point := await self._safer_reclaim_position(ctx, snapshot, corpse):
+            moved = await ctx.action("move_to", *point)
+            snapshot = ctx.snapshot()
+            corpse = snapshot.get("corpse") or {}
+            if (
+                moved["result"] not in {"arrived", "partial"}
+                or corpse.get("map") != snapshot["character"]["map_id"]
+                or corpse.get("distance_yards", math.inf) > CORPSE_RECLAIM_SAFE_RANGE
+            ):
+                return SkillResult("needs_replan", "Could not reach the safer reclaim position.")
+            ctx.log("Moved away from observed hostiles before reclaiming the corpse.")
+        if (
+            require_clear
+            and (position := snapshot["character"].get("position"))
+            and any(
+                math.dist(coordinates(position)[:2], threat[:2]) < CORPSE_THREAT_RADIUS
+                for threat in self._reclaim_threats(snapshot, corpse)
+            )
+        ):
+            return SkillResult("needs_replan", CORPSE_DANGER)
         return await self.reclaim(ctx)
 
     async def say(self, ctx):

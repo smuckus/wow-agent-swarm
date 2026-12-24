@@ -449,19 +449,19 @@ class QuestSkills:
             radians = math.radians(angle)
             elevation = (snapshot["character"].get("position") or {}).get("z", z)
             candidate = (x + radius * math.cos(radians), y + radius * math.sin(radians), elevation)
-            self._search_index += 1
             area_key = key[:2]
             if any(
                 area == area_key and math.dist(previous, candidate) <= 12
                 for area, previous in self._search_history
             ):
+                self._search_index += 1
                 continue
             probes += 1
             try:
                 ground = await ctx.action(
                     "project_walkable", *candidate, search=EXPLORATION_GROUND_SEARCH
                 )
-                if ground is None and heading is not None and self._search_index == 1:
+                if ground is None and heading is not None and self._search_index == 0:
                     for turn in (-45, 45):
                         bearing = math.radians(angle + turn)
                         around_bend = (
@@ -479,6 +479,7 @@ class QuestSkills:
                 self._search_key = None
                 return SkillResult("needs_replan", str(exc))
             if ground is None:
+                self._search_index += 1
                 self._search_history.append((area_key, candidate))
                 self._search_failure = "no navigation mesh near a candidate"
                 continue
@@ -487,9 +488,9 @@ class QuestSkills:
                 self._search_key = None
                 return action_result(moved, "arrived")
             paused = moved.get("stopped") == "step_limit"
-            if paused:
-                self._search_index -= 1
-            else:
+            if not paused:
+                # Leave an unfinished probe pending if the runtime cancels this leg.
+                self._search_index += 1
                 self._search_history.append((area_key, candidate))
                 self._search_attempted += 1
                 if moved["result"] == "arrived":
