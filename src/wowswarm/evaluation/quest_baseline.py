@@ -1785,6 +1785,7 @@ class QuestBaseline:
                 ),
                 journal_path=memory_journal,
                 background_learning=True,
+                movement_revision=BUILTIN_SKILL_REVISION,
             )
             if map_search_backend is not None
             else None
@@ -2111,9 +2112,10 @@ class QuestBaseline:
             actions,
             library=library,
             stops={
-                "search": SkillStop(
+                name: SkillStop(
                     ("attack_started", "unit_changed"), _search_in_danger, SEARCH_COMBAT_STOP
                 )
+                for name in ("search", "map_search")
             },
         )
         self.telemetry.track_lifecycle(self.state_dir, self.scheduler)

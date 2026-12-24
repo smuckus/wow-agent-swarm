@@ -526,6 +526,32 @@ class PlayerAPI:
     def nearby_roads(self, radius: float = DEFAULT_ROAD_VIEW_RADIUS) -> dict:
         return self._client.nearby_roads(radius)
 
+    def observed_road_polylines(self, map_id: int, travel: dict) -> list[tuple]:
+        """Read current geometry only for road segments in this character's memory."""
+        road_map = self._client.road_book.map(map_id)
+        if road_map is None:
+            return []
+        polylines = []
+        for row in travel.get("connections", ()):
+            if row.get("mode") != "road" or "road_visibility" not in row.get("sources", ()):
+                continue
+            start, end = row.get("source") or {}, row.get("destination") or {}
+            if start.get("map_id") != map_id or end.get("map_id") != map_id:
+                continue
+            segment = road_map.segments_by_id.get(start.get("segment"))
+            if segment is None:
+                continue
+            # Ignore stale observations if this ID now belongs to a different road.
+            endpoints = (start.get("position") or {}, end.get("position") or {})
+            if all(
+                saved.get("x") == round(point[0], 2) and saved.get("y") == round(point[1], 2)
+                for saved, point in zip(
+                    endpoints, (segment.points[0], segment.points[-1]), strict=True
+                )
+            ):
+                polylines.append(segment.points)
+        return polylines
+
     async def follow_road(
         self,
         heading: float | None = None,

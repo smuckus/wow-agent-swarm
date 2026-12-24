@@ -64,11 +64,29 @@ def test_vision_gets_full_zone_art_with_only_discovered_layers(tmp_path, monkeyp
             )
 
     character = {"map_id": 1, "location": {"zone_id": 14}, "position": {"x": 0, "y": 0}}
-    inputs = player_map_inputs(character, [20], (0, 0), [{"north": 80, "west": 0, "number": 1}])
+    inputs = player_map_inputs(
+        character,
+        [20],
+        (0, 0),
+        [{"north": 80, "west": 0, "number": 1}],
+        [(80, 700)],
+        roads=(((80, 0), (80, 900)),),
+    )
     assert [bounds["image"] for bounds, _ in inputs] == ["local", "zone", "continent"]
     assert inputs[0][0]["north_top_yards"] == 200
     assert inputs[1][0]["north_top_yards"] == 1000
+
+    def magenta(pixel):
+        red, green, blue = pixel
+        return red > 130 and green < 85 and blue > 100
+
+    with Image.open(io.BytesIO(base64.b64decode(inputs[0][1].split(",", 1)[1]))) as local:
+        assert any(magenta(local.getpixel((x, 144))) for x in range(195, 221))
+
     with Image.open(io.BytesIO(base64.b64decode(inputs[1][1].split(",", 1)[1]))) as zone:
         assert zone.size == (1002, 668)
         assert zone.getpixel((100, 300))[1] > 120 and zone.getpixel((100, 300))[0] < 10
         assert zone.getpixel((900, 300))[0] > 150 and zone.getpixel((900, 300))[2] < 100
+        assert magenta(zone.getpixel((493, 307)))  # Visible near the player.
+        assert magenta(zone.getpixel((267, 307)))  # Recalled on recorded ground.
+        assert not magenta(zone.getpixel((367, 307)))  # Unknown part of the same segment.

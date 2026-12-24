@@ -15,6 +15,7 @@ from test_phase3_quest_experience import saved_result
 
 from wowswarm.evaluation import write_report
 from wowswarm.evaluation.quest_experience import QuestExperienceBaseline
+from wowswarm.evaluation.quest_skills import QuestSkills
 from wowswarm.inference import InferenceSettings, OpenAICompatibleBackend, QwenChatTokens
 from wowswarm.player import PlayerAPI
 from wowswarm.runtime import AgentTelemetry
@@ -270,6 +271,14 @@ def test_vision_checks_reachable_ground_without_a_road_clue(world, tmp_path):
         async def action(name, *args, **kwargs):
             return await getattr(player, name)(*args, **kwargs)
 
+        skills = QuestSkills({})
+
+        async def call(ref, **inputs):
+            skill = getattr(skills, ref.name)
+            return await skill(
+                SimpleNamespace(inputs=inputs, snapshot=player.snapshot, action=action)
+            )
+
         trace = []
         search = SearchMap(
             player,
@@ -286,6 +295,7 @@ def test_vision_checks_reachable_ground_without_a_road_clue(world, tmp_path):
                 inputs={"quest": 363, "target": target},
                 snapshot=player.snapshot,
                 action=action,
+                call=call,
             )
         )
         write_report({"result": result.reason, "trace": trace}, tmp_path / "landmark-search.json")
@@ -294,7 +304,7 @@ def test_vision_checks_reachable_ground_without_a_road_clue(world, tmp_path):
             for row in trace
         ), result.reason
         assert any(
-            row["kind"] == "search_waypoint_checked" and row["status"] == "done" for row in trace
+            row["kind"] == "search_route_leg" and row["status"] == "done" for row in trace
         ), result.reason
 
     world(scenario, timeout=150)

@@ -4,7 +4,7 @@ import base64
 import io
 from zipfile import BadZipFile
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 from wowswarm.config import load_env
 from wowswarm.dashboard.player_map import compose_player_map
@@ -17,6 +17,9 @@ def player_map_inputs(
     origin: tuple,
     waypoints: list[dict] | None = None,
     traversed: list[tuple[int, int]] | None = None,
+    *,
+    roads: tuple = (),
+    road_view_radius: float = 125,
 ) -> list[tuple[dict, str]]:
     data_dir = load_env().get("WOWSWARM_DATA_DIR")
     lookup, art_dir = _lookup(data_dir), _art_dir(data_dir)
@@ -50,8 +53,25 @@ def player_map_inputs(
                 origin,
                 waypoints,
                 traversed or [],
+                roads,
+                road_view_radius,
             )
             images.append((local_bounds, _image_url(local)))
+        if kind == "zone" and (roads or traversed):
+            north_top, north_bottom = frame.top - origin[0], frame.bottom - origin[0]
+            west_left, west_right = frame.left - origin[1], frame.right - origin[1]
+            project = _map_project(image, north_top, north_bottom, west_left, west_right)
+            _draw_travel_history(image, project, origin, traversed or [])
+            _draw_observed_roads(
+                image,
+                project,
+                character["position"],
+                origin,
+                roads,
+                traversed or [],
+                road_view_radius,
+                width=3,
+            )
         if kind == "continent":
             image.thumbnail((640, 430), Image.Resampling.LANCZOS)
         images.append((bounds, _image_url(image)))
@@ -64,7 +84,62 @@ def _image_url(image):
     return "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii")
 
 
-def _marked_zone(image, bounds, position, origin, waypoints, traversed):
+def _map_project(image, north_top, north_bottom, west_left, west_right):
+    def project(north, west):
+        return (
+            (west_left - west) / (west_left - west_right) * image.width,
+            (north_top - north) / (north_top - north_bottom) * image.height,
+        )
+
+    return project
+
+
+def _draw_observed_roads(image, project, position, origin, roads, traversed, radius, *, width):
+    if not roads:
+        return
+    visible = Image.new("L", image.size)
+    coverage = ImageDraw.Draw(visible)
+
+    def box(x, y, half_width):
+        north, west = x - origin[0], y - origin[1]
+        return (
+            *project(north + half_width, west + half_width),
+            *project(north - half_width, west - half_width),
+        )
+
+    # A nearby lookup can return a long segment. Only show the part in view or
+    # within a recorded movement cell, including on the wider zone map.
+    coverage.ellipse(box(position["x"], position["y"], radius), fill=255)
+    for x, y in traversed:
+        coverage.rectangle(box(x, y, 12.5), fill=255)
+
+    stroke = Image.new("L", image.size)
+    draw = ImageDraw.Draw(stroke)
+    for points in roads:
+        draw.line(
+            [project(x - origin[0], y - origin[1]) for x, y in points],
+            fill=255,
+            width=width,
+            joint="curve",
+        )
+    clipped = ImageChops.multiply(stroke, visible)
+    image.paste("#d11eab", (0, 0), clipped)
+
+
+def _draw_travel_history(image, project, origin, traversed):
+    if not traversed:
+        return
+    overlay = Image.new("RGBA", image.size)
+    trail = ImageDraw.Draw(overlay)
+    for x, y in traversed:
+        north, west = x - origin[0], y - origin[1]
+        top_left = project(north + 12.5, west + 12.5)
+        bottom_right = project(north - 12.5, west - 12.5)
+        trail.rectangle((*top_left, *bottom_right), fill=(54, 201, 215, 110))
+    image.alpha_composite(overlay)
+
+
+def _marked_zone(image, bounds, position, origin, waypoints, traversed, roads, road_view_radius):
     north = position["x"] - origin[0]
     west = position["y"] - origin[1]
     top, bottom = bounds["north_top_yards"], bounds["north_bottom_yards"]
@@ -89,21 +164,12 @@ def _marked_zone(image, bounds, position, origin, waypoints, traversed):
         west_right_yards=round(west_right),
     )
 
-    def project(north, west):
-        return (
-            (west_left - west) / (west_left - west_right) * image.width,
-            (north_top - north) / (north_top - north_bottom) * image.height,
-        )
+    project = _map_project(image, north_top, north_bottom, west_left, west_right)
 
-    if traversed:
-        overlay = Image.new("RGBA", image.size)
-        trail = ImageDraw.Draw(overlay)
-        for x, y in traversed:
-            north, west = x - origin[0], y - origin[1]
-            top_left = project(north + 12.5, west + 12.5)
-            bottom_right = project(north - 12.5, west - 12.5)
-            trail.rectangle((*top_left, *bottom_right), fill=(54, 201, 215, 85))
-        image.alpha_composite(overlay)
+    _draw_travel_history(image, project, origin, traversed)
+    _draw_observed_roads(
+        image, project, position, origin, roads, traversed, road_view_radius, width=5
+    )
     draw = ImageDraw.Draw(image)
     for point in [{"north": north, "west": west, "number": "You"}, *waypoints]:
         x, y = project(point["north"], point["west"])
