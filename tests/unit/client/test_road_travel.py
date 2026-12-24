@@ -300,3 +300,23 @@ def test_road_travel_validates_inputs_and_requires_navigation(tmp_path):
         assert (await client.follow_road(heading=math.inf))["reason"] == "invalid_heading"
 
     asyncio.run(scenario())
+
+
+def test_client_reuses_the_road_direction_across_bounded_calls(tmp_path):
+    async def scenario():
+        client = make_client(tmp_path)
+        first = await client.follow_road(0, max_yards=10)
+        assert first["stopped"] == "max_yards"
+        assert client.position.x == 10
+        next_leg = await client.follow_road(0, max_yards=10)
+        assert next_leg["road_distance"] == 10
+        assert client.position.x == 20
+        same_heading = await client.follow_road(0)
+        assert same_heading["stopped"] == "end_of_road"
+        assert same_heading["road_distance"] == 0
+        assert client.position.x == 20
+        reversed_leg = await client.follow_road(math.pi, max_yards=5)
+        assert reversed_leg["road_distance"] == 5
+        assert client.position.x == 15
+
+    asyncio.run(scenario())

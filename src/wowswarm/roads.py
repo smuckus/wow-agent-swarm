@@ -30,6 +30,23 @@ DEFAULT_ROAD_ROUTE_START_SNAP = 220.0
 DEFAULT_ROAD_ROUTE_GOAL_SNAP = 120.0
 DEFAULT_ROAD_JUNCTION_TURN = math.radians(60.0)
 ROAD_JUNCTION_ARRIVAL_RADIUS = 1.0
+ROAD_CONTINUATION_RADIUS = DEFAULT_ON_ROAD_DISTANCE
+ROAD_BRANCH_LOOKAHEAD = 24.0
+
+
+@dataclass(frozen=True, slots=True)
+class RoadContinuation:
+    """Direction and prior segments at the end of a bounded road leg."""
+
+    map_id: int
+    heading: float
+    segment: int
+    toward_end: bool
+    point: tuple[float, float]
+    visited: frozenset[int]
+
+    def near(self, map_id: int, x: float, y: float) -> bool:
+        return self.map_id == map_id and math.dist(self.point, (x, y)) <= ROAD_CONTINUATION_RADIUS
 
 
 def _finite(value: object) -> bool:
@@ -459,28 +476,32 @@ class RoadMap:
         _, _, branch, toward_end, bearing = min(choices)
         return branch, toward_end, bearing
 
-    def trace(
-        self,
-        x: float,
-        y: float,
-        heading: float | None = None,
-        *,
-        max_yards: float = 50.0,
-        stop_at_junction: bool = True,
-        max_snap: float = DEFAULT_ROAD_SNAP,
-        segment: int | None = None,
-    ) -> dict:
-        if not _finite(x) or not _finite(y) or not _finite(max_yards) or max_yards <= 0:
-            return {"found": False, "reason": "invalid_query"}
-        if heading is not None and not _finite(heading):
-            return {"found": False, "reason": "invalid_heading"}
+    def _branch_progress(self, node_id, branch, heading, visited):
+        """Measure forward progress beyond the first bend of a junction branch."""
+        origin = self.nodes[node_id]
+        remaining = ROAD_BRANCH_LOOKAHEAD
+        seen = set()
+        while branch.id not in seen:
+            seen.add(branch.id)
+            points = self._oriented_segment_points(branch, node_id)
+            preview, distance = _trim_polyline(points, remaining)
+            end_x, end_y = preview[-1]
+            remaining -= distance
+            node_id = branch.end if branch.start == node_id else branch.start
+            if remaining <= 1e-5 or self.nodes[node_id].degree != 2:
+                break
+            _, next_id = next(edge for edge in self.node_adjacency[node_id] if edge[1] != branch.id)
+            branch = self.segments_by_id[next_id]
+        return (end_x - origin.x) * math.cos(heading) + (end_y - origin.y) * math.sin(heading)
+
+    def _road_entry(self, x, y, heading, max_snap, segment):
         found = self.nearest_segments(x, y, max_snap)
         if not found:
-            return {"found": False, "reason": "no_nearby_road"}
+            return "no_nearby_road"
         if segment is not None:
             nearest = next((item for item in found if item["segment"].id == segment), None)
             if nearest is None:
-                return {"found": False, "reason": "segment_not_nearby"}
+                return "segment_not_nearby"
         else:
             nearest = found[0]
         current_segment = nearest["segment"]
@@ -508,7 +529,7 @@ class RoadMap:
             if junction is not None:
                 departure = self._junction_departure(junction, heading, segment)
                 if departure is None:
-                    return {"found": False, "reason": "no_road_in_heading"}
+                    return "no_road_in_heading"
                 current_segment, toward_end, current_heading = departure
                 nearest = {
                     "piece": 0 if toward_end else len(current_segment.points) - 2,
@@ -517,9 +538,53 @@ class RoadMap:
                     "distance": math.hypot(junction.x - x, junction.y - y),
                 }
 
+        return nearest, current_segment, toward_end, current_heading
+
+    def trace(
+        self,
+        x: float,
+        y: float,
+        heading: float | None = None,
+        *,
+        max_yards: float = 50.0,
+        stop_at_junction: bool = True,
+        max_snap: float = DEFAULT_ROAD_SNAP,
+        segment: int | None = None,
+        continuation: RoadContinuation | None = None,
+        with_continuation: bool = False,
+    ) -> dict:
+        if not _finite(x) or not _finite(y) or not _finite(max_yards) or max_yards <= 0:
+            return {"found": False, "reason": "invalid_query"}
+        if heading is not None and not _finite(heading):
+            return {"found": False, "reason": "invalid_heading"}
+        resuming = (
+            continuation is not None
+            and heading is not None
+            and segment is None
+            and _angle_difference(heading, continuation.heading) < 1e-4
+            and continuation.near(self.map_id, x, y)
+            and continuation.segment in self.segments_by_id
+        )
+        if resuming:
+            current_segment = self.segments_by_id[continuation.segment]
+            toward_end = continuation.toward_end
+            _, px, py, piece, _, _, _ = _segment_projection(
+                current_segment.points, *continuation.point
+            )
+            nearest = {"x": px, "y": py, "piece": piece, "distance": math.hypot(x - px, y - py)}
+            start, end = current_segment.points[piece : piece + 2]
+            current_heading = _bearing(*(start + end if toward_end else end + start))
+            visited = set(continuation.visited)
+            visited.discard(current_segment.id)
+        else:
+            entry = self._road_entry(x, y, heading, max_snap, segment)
+            if isinstance(entry, str):
+                return {"found": False, "reason": entry}
+            nearest, current_segment, toward_end, current_heading = entry
+            visited = set()
+
         total = 0.0
         used_segments: list[int] = []
-        visited: set[int] = set()
         current_projection = nearest
         points: list[tuple[float, float]] = []
         stopped = "max_yards"
@@ -542,6 +607,7 @@ class RoadMap:
                 total = actual
                 stopped = "max_yards"
                 break
+            departing = resuming and len(used_segments) == 1 and segment_length < 1e-5
             total += segment_length
             node_id = current_segment.end if toward_end else current_segment.start
             node = self.nodes.get(node_id)
@@ -554,11 +620,11 @@ class RoadMap:
                 if other_segment != current_segment.id and other_segment not in visited
             ]
             if not candidates:
-                stopped = "end_of_road"
+                stopped = "loop"
                 break
             if node.degree >= 3:
                 chosen = None
-                if not stop_at_junction and current_heading is not None:
+                if (departing or not stop_at_junction) and current_heading is not None:
                     scored = []
                     for other_node, other_segment_id in candidates:
                         other = self.segments_by_id[other_segment_id]
@@ -569,17 +635,20 @@ class RoadMap:
                             oriented[0][0], oriented[0][1], oriented[1][0], oriented[1][1]
                         )
                         difference = _angle_difference(current_heading, bearing)
-                        scored.append((difference, other_node, other_segment_id, bearing))
-                    scored.sort(key=lambda item: (item[0], item[2]))
-                    if scored and scored[0][0] <= DEFAULT_ROAD_JUNCTION_TURN:
-                        _, chosen_node, chosen_segment_id, _ = scored[0]
+                        progress = (
+                            self._branch_progress(node_id, other, heading, visited)
+                            if heading is not None and difference < math.pi / 2
+                            else 0.0
+                        )
+                        if progress > 1e-5 or difference <= DEFAULT_ROAD_JUNCTION_TURN:
+                            scored.append(
+                                (-max(progress, 0), difference, other_segment_id, other_node)
+                            )
+                    if scored:
+                        _, _, chosen_segment_id, chosen_node = min(scored)
                         chosen = (chosen_node, chosen_segment_id)
                 if chosen is None:
-                    if not stop_at_junction and node.degree >= 3:
-                        # Report the junction even when no straight continuation exists.
-                        stopped = "junction"
-                    else:
-                        stopped = "junction"
+                    stopped = "junction"
                     stop_junction = {
                         "id": node.id,
                         "x": round(node.x, 2),
@@ -622,6 +691,13 @@ class RoadMap:
             >= max_yards - 1e-6
         ):
             stopped = "max_yards"
+        next_leg = (
+            RoadContinuation(
+                self.map_id, heading, current_segment.id, toward_end, points[-1], frozenset(visited)
+            )
+            if with_continuation and heading is not None and points
+            else None
+        )
         return {
             "found": True,
             "entry": [round(nearest["x"], 2), round(nearest["y"], 2)],
@@ -631,6 +707,7 @@ class RoadMap:
             "segments": used_segments,
             "junction": stop_junction,
             "start_distance": round(nearest["distance"], 2),
+            **({"continuation": next_leg} if with_continuation else {}),
         }
 
     def route(

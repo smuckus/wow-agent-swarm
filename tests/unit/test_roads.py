@@ -192,3 +192,46 @@ def test_disconnected_road_route_reports_no_connection():
         "found": False,
         "reason": "no_road_connection",
     }
+
+
+def test_same_heading_continues_around_a_hairpin_and_stays_at_a_dead_end():
+    graph = RoadMap(
+        0,
+        {
+            "version": 1,
+            "map": 0,
+            "nodes": [{"id": 0, "x": 0, "y": 0}, {"id": 1, "x": 2, "y": 20}],
+            "segments": [
+                {
+                    "id": 0,
+                    "start": 0,
+                    "end": 1,
+                    "points": [[0, 0], [8, 0], [8, 8], [2, 8], [2, 20]],
+                    "length": 34,
+                }
+            ],
+            "tiles": {"32_32": [0], "32_31": [0], "31_31": [0]},
+        },
+    )
+    first = graph.trace(0, 0, 0, max_yards=21, with_continuation=True)
+    assert first["points"][-1] == [3, 8]
+    resumed = graph.trace(3, 8, 0, continuation=first["continuation"], with_continuation=True)
+    assert resumed["points"] == [[3, 8], [2, 8], [2, 20]]
+    assert resumed["stopped"] == "end_of_road"
+
+    same_heading = graph.trace(2, 20, 0, continuation=resumed["continuation"])
+    assert same_heading["stopped"] == "end_of_road"
+    assert same_heading["distance"] == 0
+    reverse = graph.trace(2, 20, -math.pi / 2, continuation=resumed["continuation"])
+    assert reverse["points"][-1] == [0, 0]
+
+
+def test_road_fork_prefers_progress_past_the_first_bend():
+    payload = road_payload()
+    payload["nodes"][3].update(x=25, y=7)
+    payload["segments"][1].update(points=[[10, 0], [11, 0], [12, 6], [20, 0]])
+    payload["segments"][2].update(points=[[10, 0], [13, 6], [25, 7]])
+    roads = RoadMap(0, payload)
+    result = roads.trace(0, 0, 0, stop_at_junction=False)
+    assert result["segments"] == [0, 2]
+    assert result["points"][-1] == [25, 7]

@@ -58,7 +58,7 @@ from wowswarm.client.travel_graph import TravelKnowledgeMixin
 from wowswarm.client.world import Packet, WorldConnection
 from wowswarm.config import ServerSettings
 from wowswarm.navigation import NavigationError, Navigator
-from wowswarm.roads import DEFAULT_ROAD_VIEW_RADIUS, RoadBook
+from wowswarm.roads import DEFAULT_ROAD_VIEW_RADIUS, RoadBook, RoadContinuation
 
 RACES = {m.name.lower(): m.value for m in wm.Race}
 CLASSES = {m.name.lower(): m.value for m in wm.Class}
@@ -192,6 +192,7 @@ class HeadlessClient(
         self._init_travel_graph(travel_knowledge_path)
         self.navigator = Navigator(settings.navigation_url) if settings.navigation_url else None
         self.road_book = RoadBook(settings.data_dir)
+        self._road_continuation: RoadContinuation | None = None
         self.objects = ObjectManager()
 
         self.session: LoginSession | None = None
@@ -1383,7 +1384,8 @@ class HeadlessClient(
         orientation and movement packets. If omitted, the character's current
         facing is used. Following stops at the next junction by default; passing
         stop_at_junction=False continues along the straightest branch. A local
-        segment ID selects a particular branch at a junction.
+        segment ID selects a particular branch at a junction. Repeating a
+        heading from the previous leg's endpoint continues in the same direction.
         """
         async with self._moving:
             if self.conn is None or self.position is None or self.map_id is None:
@@ -1434,6 +1436,8 @@ class HeadlessClient(
                 max_yards=float(max_yards),
                 stop_at_junction=stop_at_junction,
                 segment=segment,
+                continuation=self._road_continuation if heading is not None else None,
+                with_continuation=True,
             )
             if not trace.get("found"):
                 reason = trace.get("reason", "no_nearby_road")
@@ -1465,6 +1469,16 @@ class HeadlessClient(
             )
             start_position = self.position.rounded()
             result = await self._follow(planned, goal_position)
+            next_leg = trace["continuation"]
+            if (
+                result["result"] == "arrived"
+                and self.position is not None
+                and next_leg is not None
+                and next_leg.near(self.map_id, self.position.x, self.position.y)
+            ):
+                self._road_continuation = next_leg
+            else:
+                self._road_continuation = None
             if result["result"] == "arrived":
                 if trace["stopped"] == "max_yards" or info.get("partial"):
                     result["result"] = "partial"
