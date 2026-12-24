@@ -34,6 +34,7 @@ from wowswarm.player import PlayerAPI
 from wowswarm.reference.matching import numeric_reference, ranked_name_matches
 from wowswarm.runtime import (
     AgentTelemetry,
+    PlannerBudget,
     PlannerContext,
     PlannerWakeup,
     PlannerWakeups,
@@ -932,6 +933,25 @@ def _quest_road_directions(snapshot: dict) -> list[dict]:
     return clues[:4]
 
 
+def _visible_quest_markers(snapshot):
+    marked = (
+        unit
+        for unit in snapshot["nearby"]
+        if unit.get("name") and unit.get("alive") and unit.get("quest_marker") not in (None, "none")
+    )
+    return [
+        {key: unit[key] for key in ("name", "distance", "quest_status", "quest_marker")}
+        for unit in sorted(
+            marked,
+            key=lambda row: (
+                row.get("quest_status") != "available"
+                and row["quest_marker"] not in REWARD_MARKERS,
+                row["distance"],
+            ),
+        )
+    ]
+
+
 def _visible_reward_npcs(snapshot: dict) -> list[str]:
     names = Counter(
         unit["name"].casefold()
@@ -1662,6 +1682,9 @@ class AuditedBackend:
         return self._finished(started, reply)
 
 
+DEFAULT_QUEST_PLANNER_BUDGET = PlannerBudget(input_tokens=6000, output_tokens=512)
+
+
 class QuestBaseline:
     """A model-selected sequence of durable, one-skill work steps."""
 
@@ -1692,6 +1715,7 @@ class QuestBaseline:
         player_view_search: bool = False,
         planner_reply_timeout: float = 60.0,
         inference_admission: InferenceAdmission | None = None,
+        planner_budget: PlannerBudget = DEFAULT_QUEST_PLANNER_BUDGET,
     ) -> None:
         if required_rewards is not None and required_rewards < 1:
             raise ValueError("required_rewards must be positive")
@@ -1838,6 +1862,7 @@ class QuestBaseline:
             "combat": lambda state: [self._combat_context(state)],
             "quests": self._inspect_quests,
             "quest_log": lambda state: self._inspect_quests(state, active_only=True),
+            "quest_markers": _visible_quest_markers,
             "progress_evidence": self._progress_evidence,
         }
         if self.professions:
@@ -2110,6 +2135,7 @@ class QuestBaseline:
             player,
             self.store,
             tokenizer,
+            budget=planner_budget,
             instructions=instructions,
             observation_radius=RADIUS,
             supplement=self._supplement,
@@ -2119,6 +2145,7 @@ class QuestBaseline:
                 "equipment_options",
                 "consumables",
                 VISIBLE_CREATURES,
+                "visible_quest_markers",
                 "mob_targets",
                 "skill_shortlist",
                 "quest_road_directions",
@@ -2130,11 +2157,12 @@ class QuestBaseline:
             priority_supplement_sections=(
                 "resurrection_options",
                 "combat_situation",
+                "current_dialog",
+                "visible_quest_markers",
                 "home_travel",
                 "mob_targets",
                 "consumables",
                 "interaction_feedback",
-                "current_dialog",
                 "equipment_options",
                 "upcoming_sleep",
                 "dream_proposals",
@@ -2634,17 +2662,8 @@ class QuestBaseline:
         search_recovery = search_map.stalled_targets(snapshot, self.recent) if search_map else []
         search_learning = search_map.learning_status(snapshot) if search_map else None
         seen, gameobjects, names = [], [], set()
-        quest_markers = [
-            {key: unit[key] for key in ("name", "distance", "quest_status", "quest_marker")}
-            for unit in snapshot["nearby"]
-            if unit.get("name")
-            and unit.get("alive")
-            and unit.get("quest_marker")
-            not in (
-                None,
-                "none",
-            )
-        ][:8]
+        quest_markers = _visible_quest_markers(snapshot)[:8]
+        marker_context = {"visible_quest_markers": quest_markers} if quest_markers else {}
         map_id = snapshot["character"]["map_id"]
         task_text = f"{self.goal} {self.goal_hint or ''}".casefold()
         spellbook = sorted(
@@ -2737,6 +2756,7 @@ class QuestBaseline:
                 **item_context,
                 **({"active_attackers": attackers} if attackers else {}),
                 **self.professions.observations(snapshot),
+                **marker_context,
                 **({"goal_hint": self.goal_hint} if self.goal_hint else {}),
                 **({"confirmed_item_uses": confirmed_item_uses} if confirmed_item_uses else {}),
                 **({"described_skill": self.described_skill} if self.described_skill else {}),
@@ -2873,7 +2893,7 @@ class QuestBaseline:
             **reflection,
             **({"reward_confirmations": reward_confirmations} if reward_confirmations else {}),
             **({"recent_deaths": recent_deaths} if recent_deaths else {}),
-            **({"visible_quest_markers": quest_markers} if quest_markers else {}),
+            **marker_context,
             **({"visible_reward_npcs": reward_npcs} if reward_npcs else {}),
             **({"recent_turn_ins": recent_turn_ins} if recent_turn_ins else {}),
             **({"active_attackers": attackers} if attackers else {}),

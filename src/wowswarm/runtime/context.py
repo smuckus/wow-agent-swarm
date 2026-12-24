@@ -663,6 +663,31 @@ class PlannerContext:
                         break
                     row["text"] = row["text"][: len(row["text"]) // 2]
 
+        # Deliver the requested page before bulk observations can fill the prompt.
+        if query is not None and query.section != "quest_text":
+            result = {
+                "section": query.section,
+                "match": query.match,
+                "offset": query.offset,
+                "matches": matches,
+                "rows": [],
+            }
+            context["inspection_result"] = result
+            if keep():
+                for row in inspected:
+                    depth = 6 if query.section in MEMORY_SECTIONS else 4
+                    result["rows"].append(_brief(row, text=200, depth=depth))
+                    if not keep():
+                        result["rows"].pop()
+                        break
+                next_offset = query.offset + len(result["rows"])
+                if query.offset < next_offset < matches:
+                    result["next_offset"] = next_offset
+                    if not keep():
+                        del result["next_offset"]
+            else:
+                del context["inspection_result"]
+
         for key in self._priority_supplement_sections:
             if key in extra:
                 save_supplement(key, extra[key])
@@ -699,30 +724,6 @@ class PlannerContext:
                     break
             if not observations["learned_directions"]:
                 del observations["learned_directions"]
-
-        if query is not None and query.section != "quest_text":
-            result = {
-                "section": query.section,
-                "match": query.match,
-                "offset": query.offset,
-                "matches": matches,
-                "rows": [],
-            }
-            context["inspection_result"] = result
-            if keep():
-                for row in inspected:
-                    depth = 6 if query.section in MEMORY_SECTIONS else 4
-                    result["rows"].append(_brief(row, text=200, depth=depth))
-                    if not keep():
-                        result["rows"].pop()
-                        break
-                next_offset = query.offset + len(result["rows"])
-                if query.offset < next_offset < matches:
-                    result["next_offset"] = next_offset
-                    if not keep():
-                        del result["next_offset"]
-            else:
-                del context["inspection_result"]
 
         if history:
             transcript = context["inspection_dialogue"] = []

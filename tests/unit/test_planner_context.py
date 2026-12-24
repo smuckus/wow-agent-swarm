@@ -133,6 +133,7 @@ def test_requested_observations_take_priority_and_paginate_within_budget(tmp_pat
         budget=PlannerBudget(input_tokens=20),
         inspection=lambda: query,
         supplement=lambda _: {"other_task_info": True},
+        priority_supplement_sections=("other_task_info",),
     )
     prompt = asyncio.run(context(PlannerWakeup(1, 1, (WakeupCause("step_ready"),))))
     body = json.loads(prompt.messages[1]["content"])
