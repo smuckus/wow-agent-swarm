@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from wowswarm.evaluation.mob_labels import MobLabels
 from wowswarm.evaluation.planner_targets import RejectedTargets
 from wowswarm.evaluation.quest_baseline import (
     SKILL_SPECS,
@@ -106,6 +107,7 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     baseline.rewards = {}
     baseline.required_rewards = None
     baseline.skill_specs = SKILL_SPECS
+    baseline.mob_labels = MobLabels(tmp_path / "mob-label-sequence")
     baseline.rejected_targets = RejectedTargets()
     baseline.response_schema = _planner_response_schema()
     baseline.library = SimpleNamespace(authored_cards=lambda: [])

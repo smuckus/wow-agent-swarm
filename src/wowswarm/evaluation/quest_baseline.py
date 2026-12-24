@@ -79,6 +79,7 @@ from wowswarm.runtime.search_map import (
     SearchMap,
 )
 
+from .mob_labels import MOB_TAG_ACTIONS, MobLabels, is_mob_tag
 from .planner_targets import (
     ENTITY_ACTIONS,
     OPTIONAL_ENTITY_ACTIONS,
@@ -1574,10 +1575,13 @@ class TrialTracker:
 class AuditedBackend:
     """Record each real model call so metrics survive a forced process restart."""
 
-    def __init__(self, backend: ModelBackend, audit, *, capture_inputs: bool = False) -> None:
+    def __init__(
+        self, backend: ModelBackend, audit, *, capture_inputs: bool = False, observe_prompt=None
+    ) -> None:
         self.backend = backend
         self.audit = audit
         self.capture_inputs = capture_inputs
+        self.observe_prompt = observe_prompt
         self.settings = getattr(backend, "settings", None)
 
     def _finished(self, started: float, reply: ModelReply) -> ModelReply:
@@ -1598,6 +1602,8 @@ class AuditedBackend:
         )
 
     async def complete(self, messages: list[dict], *, max_tokens: int | None = None) -> ModelReply:
+        if self.observe_prompt is not None:
+            self.observe_prompt(messages)
         if self.capture_inputs:
             self.audit("planner_input", messages=messages, max_tokens=max_tokens)
         started = time.monotonic()
@@ -1615,6 +1621,8 @@ class AuditedBackend:
         *,
         max_tokens: int | None = None,
     ) -> ModelReply:
+        if self.observe_prompt is not None:
+            self.observe_prompt(messages)
         if self.capture_inputs:
             self.audit("planner_input", messages=messages, max_tokens=max_tokens)
         started = time.monotonic()
@@ -1684,6 +1692,7 @@ class QuestBaseline:
         self.telemetry = telemetry or AgentTelemetry()
         self.state_dir = Path(state_dir).resolve()
         self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.mob_labels = MobLabels(self.state_dir / "mob-label-sequence")
         self.dream_candidates = dream_proposals(self.state_dir) if dreaming and dream_advice else []
         self.audit_path = self.state_dir / "decisions.jsonl"
         self.episodes = LearningEpisodes(player, self.state_dir / "episodes", goal)
@@ -1855,9 +1864,13 @@ class QuestBaseline:
             else INSTRUCTIONS
         )
         instructions += (
+            "\nFor a fight or engage action, choose a creature by its exact tag from "
+            "mob_targets, such as M7. Use the tag for the intended creature, even when "
+            "names match. A stale tag requires choosing from fresh observations."
+            "\n"
             "\nConsider skill_shortlist for actions that fit the current state. "
             "For other skills, use inspect_state section skill_library, then describe_skill "
-            "for the full card. Use a visible GUID when creatures share a name. "
+            "for the full card. Use a visible GUID for other actions when names match. "
             "Skip rejected_targets until the target evidence changes. When the needed target "
             "is unavailable, choose a skill that helps find it. Do not substitute an unrelated "
             "target to make the same action valid."
@@ -2041,7 +2054,10 @@ class QuestBaseline:
         )
         self.replies: asyncio.Queue[tuple[PlannerWakeup, ModelReply]] = asyncio.Queue(maxsize=1)
         self.backend = AuditedBackend(
-            backend, self._audit, capture_inputs=os.getenv("WOWSWARM_PHASE2_AUDIT") == "1"
+            backend,
+            self._audit,
+            capture_inputs=os.getenv("WOWSWARM_PHASE2_AUDIT") == "1",
+            observe_prompt=self.mob_labels.retain_prompt_tags,
         )
         self.planner_admitted = asyncio.Event() if inference_admission is not None else None
         self.planner_context = PlannerContext(
@@ -2057,6 +2073,7 @@ class QuestBaseline:
                 "equipment_options",
                 "consumables",
                 VISIBLE_CREATURES,
+                "mob_targets",
                 "skill_shortlist",
                 "quest_road_directions",
                 "known_travel_destinations",
@@ -2066,6 +2083,7 @@ class QuestBaseline:
             ),
             priority_supplement_sections=(
                 "combat_situation",
+                "mob_targets",
                 "consumables",
                 "interaction_feedback",
                 "current_dialog",
@@ -2515,6 +2533,8 @@ class QuestBaseline:
         }
 
     def _supplement(self, snapshot):
+        mob_targets = self.mob_labels.offer(snapshot)
+        tagged = {"mob_targets": mob_targets} if mob_targets else {}
         skill_choices = self._skill_choices(snapshot)
         search_map = getattr(self, "search_map", None)
         search = search_map.available(snapshot) if search_map is not None else []
@@ -2611,6 +2631,7 @@ class QuestBaseline:
 
         if self.professions:
             return {
+                **tagged,
                 **skill_choices,
                 **reflection,
                 **progress_fields,
@@ -2733,6 +2754,7 @@ class QuestBaseline:
         interaction = self._interaction_feedback(snapshot)
         in_danger = combat["in_combat"] or combat["active_attackers"]
         return {
+            **tagged,
             **skill_choices,
             **({"combat_situation": combat} if in_danger else {}),
             **progress_fields,
@@ -3303,6 +3325,20 @@ class QuestBaseline:
                     self._audit("invalid_action", reason=str(exc), response=reply.content)
                     continue
                 action = ref.name
+                target = args.get("target")
+                tagged_target = (
+                    action in MOB_TAG_ACTIONS and isinstance(target, str) and is_mob_tag(target)
+                )
+                if tagged_target:
+                    fresh = self.player.snapshot(radius=RADIUS)
+                    guid = self.mob_labels.resolve(target, fresh)
+                    self._audit("mob_tag_resolution", action=action, tag=target, guid=guid)
+                    if guid is None:
+                        feedback = f"Mob tag {target!r} is stale or unknown. Choose a current tag."
+                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
+                        self._audit("invalid_action", reason=feedback, response=reply.content)
+                        continue
+                    args["target"] = guid
                 if action == "turn_in" and args["quest"] not in turn_in_quests:
                     feedback = "Turn in a quest from the current quest log."
                     self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
@@ -3343,7 +3379,7 @@ class QuestBaseline:
                         self._audit("invalid_action", reason=feedback, response=reply.content)
                         continue
                     args["target"] = match.target
-                if action in observed_inputs or action in ENTITY_ACTIONS:
+                if not tagged_target and (action in observed_inputs or action in ENTITY_ACTIONS):
                     key, allowed = observed_inputs.get(action, ("target", ()))
                     value = args.get(key)
                     input_type = card.inputs.get(key, {}).get("type")
@@ -3382,9 +3418,14 @@ class QuestBaseline:
                             f"{action} cannot use {key} {value!r} in the current observations."
                         )
                         if target_match and target_match.identities:
+                            choices = target_match.identities[:4]
+                            if action in MOB_TAG_ACTIONS:
+                                choices = tuple(
+                                    self.mob_labels.tag_for(guid) or guid for guid in choices
+                                )
                             feedback = (
                                 f"{action} target {value!r} is ambiguous. Use an exact observed "
-                                f"choice: {', '.join(target_match.identities[:4])}."
+                                f"choice: {', '.join(choices)}."
                             )
                         elif action == "goto":
                             if isinstance(value, str) and any(
