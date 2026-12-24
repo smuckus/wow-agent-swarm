@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Literal
 
 from wowswarm.client.client import ClientError, HeadlessClient
+from wowswarm.client.factions import combat_target_blocker
 from wowswarm.client.objects import UNIT_NPC_FLAG_QUESTGIVER
 from wowswarm.client.quests import observed_quest_level
 from wowswarm.config import ServerSettings
@@ -85,6 +86,7 @@ from .planner_targets import (
     ENTITY_ACTIONS,
     OPTIONAL_ENTITY_ACTIONS,
     RejectedTargets,
+    TargetMatch,
     resolve_target,
     target_options,
     target_schema_options,
@@ -1887,7 +1889,8 @@ class QuestBaseline:
         instructions += (
             "\nFor a fight or engage action, choose a creature by its exact tag from "
             "mob_targets, such as M7. Use the tag for the intended creature, even when "
-            "names match. A stale tag requires choosing from fresh observations."
+            "names match. Quest givers and NPC services belong in conversation. "
+            "A stale tag requires choosing from fresh observations."
             "\n"
             "\nConsider skill_shortlist for actions that fit the current state. "
             "For other skills, use inspect_state section skill_library, then describe_skill "
@@ -3605,6 +3608,21 @@ class QuestBaseline:
                             self._reject_target(
                                 action, key, value, snapshot, target_match, feedback
                             )
+                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
+                        self._audit("invalid_action", reason=feedback, response=reply.content)
+                        continue
+                if action in MOB_TAG_ACTIONS and not tagged_target:
+                    unit = combat_target(snapshot, args["target"])
+                    if unit is not None and (blocker := combat_target_blocker(unit)):
+                        feedback = f"{unit.get('name') or unit['guid']} is {blocker}."
+                        self._reject_target(
+                            action,
+                            "target",
+                            target,
+                            snapshot,
+                            TargetMatch((unit["guid"],)),
+                            feedback,
+                        )
                         self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                         self._audit("invalid_action", reason=feedback, response=reply.content)
                         continue

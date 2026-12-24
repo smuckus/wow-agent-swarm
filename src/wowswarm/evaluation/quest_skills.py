@@ -4,6 +4,7 @@ import asyncio
 import math
 from collections import Counter, deque
 
+from wowswarm.client.factions import combat_target_blocker
 from wowswarm.client.item_context import HEARTHSTONE_ITEM
 from wowswarm.client.items import EQUIPMENT_SLOT_NAMES
 from wowswarm.navigation import NavigationError
@@ -625,6 +626,10 @@ class QuestSkills:
             if attackers:
                 reason += "; active attackers: " + ", ".join(dict.fromkeys(attackers[:6]))
             return SkillResult("needs_replan", reason)
+        if blocker := combat_target_blocker(target):
+            return SkillResult(
+                "needs_replan", f"{target.get('name') or target['guid']} is {blocker}."
+            )
         target_guid = target["guid"]
         guid = int(target_guid, 16)
         spellbook = snapshot["spellbook"]
@@ -683,6 +688,12 @@ class QuestSkills:
                         return SkillResult("needs_replan", "fight target left observation range")
                     if not unit.get("alive"):
                         return SkillResult("done", f"defeated {target.get('name') or target_guid}")
+                    if blocker := combat_target_blocker(unit):
+                        if melee_started:
+                            await ctx.action("stop_attack")
+                        return SkillResult(
+                            "needs_replan", f"{unit.get('name') or target_guid} is {blocker}."
+                        )
 
                     maximum = character.get("max_health") or 0
                     health = character.get("health") or 0

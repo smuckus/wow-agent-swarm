@@ -5,6 +5,42 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from wowswarm.client.objects import (
+    UNIT_NPC_FLAG_AUCTIONEER,
+    UNIT_NPC_FLAG_FLIGHTMASTER,
+    UNIT_NPC_FLAG_INNKEEPER,
+    UNIT_NPC_FLAG_QUESTGIVER,
+    UNIT_NPC_FLAG_REPAIR,
+    UNIT_NPC_FLAG_SPIRITHEALER,
+    UNIT_NPC_FLAG_TRAINER,
+    UNIT_NPC_FLAG_VENDOR,
+)
+
+_SERVICE_FLAGS = (
+    UNIT_NPC_FLAG_AUCTIONEER
+    | UNIT_NPC_FLAG_FLIGHTMASTER
+    | UNIT_NPC_FLAG_INNKEEPER
+    | UNIT_NPC_FLAG_QUESTGIVER
+    | UNIT_NPC_FLAG_REPAIR
+    | UNIT_NPC_FLAG_SPIRITHEALER
+    | UNIT_NPC_FLAG_TRAINER
+    | UNIT_NPC_FLAG_VENDOR
+)
+
+
+def combat_target_blocker(unit: dict) -> str | None:
+    """Use observed faction and NPC roles without assuming neutral wildlife is friendly."""
+    reaction = unit.get("static_faction_reaction")
+    if reaction == "friendly":
+        return "friendly"
+    if (
+        reaction != "hostile"
+        and unit.get("type") == "creature"
+        and (unit.get("npc_flags") or 0) & _SERVICE_FLAGS
+    ):
+        return "a non-hostile service or quest NPC"
+    return None
+
 
 @dataclass(frozen=True, slots=True)
 class FactionTemplate:

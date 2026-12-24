@@ -4,6 +4,8 @@ import json
 import re
 from pathlib import Path
 
+from wowswarm.client.factions import combat_target_blocker
+
 from .quest_skills import active_attackers
 
 MOB_TAG_ACTIONS = frozenset({"fight", "engage"})
@@ -32,7 +34,10 @@ class MobLabels:
             (
                 unit
                 for unit in snapshot["nearby"]
-                if _living_creature(unit) and unit.get("name") and unit.get("position")
+                if _living_creature(unit)
+                and unit.get("name")
+                and unit.get("position")
+                and not combat_target_blocker(unit)
             ),
             key=lambda unit: (unit["guid"] not in attackers, unit["distance"]),
         )[:12]
@@ -71,7 +76,8 @@ class MobLabels:
     def resolve(self, tag: str, snapshot: dict) -> str | None:
         guid = self._offered.get(tag.strip().upper())
         if guid and any(
-            unit.get("guid") == guid and _living_creature(unit) for unit in snapshot["nearby"]
+            unit.get("guid") == guid and _living_creature(unit) and not combat_target_blocker(unit)
+            for unit in snapshot["nearby"]
         ):
             return guid
         return None

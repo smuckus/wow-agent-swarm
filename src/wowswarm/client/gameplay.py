@@ -15,6 +15,7 @@ from dataclasses import asdict
 import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
+from wowswarm.client.factions import combat_target_blocker
 from wowswarm.client.objects import PLAYER_FLAGS_GHOST, UNIT_FLAG_IN_COMBAT, F, Position
 
 
@@ -279,6 +280,9 @@ class GameplayMixin:
             target = guid_text(guid)
             if obj.fields.get(F.UNIT_HEALTH) == 0:
                 return self._failure("attack", "target_dead", target=target)
+            unit = self.observe(guid) or {}
+            if blocker := combat_target_blocker(unit):
+                return self._failure("attack", "non_combat_target", target=target, detail=blocker)
             if self.attacking == guid:
                 return {"result": "started"}
             p = await self._game_request(

@@ -3,6 +3,7 @@
 import asyncio
 import math
 
+from wowswarm.client.factions import combat_target_blocker
 from wowswarm.client.mail import MAILBOX
 from wowswarm.client.objects import UNIT_NPC_FLAG_SPIRITHEALER
 from wowswarm.client.transports import TRANSPORT_DOCK_VIEW_YARDS, TRANSPORT_PASSENGER_RANGE
@@ -505,6 +506,10 @@ class ScenarioSkills(ProfessionSkills):
         target = combat_target(snapshot, ctx.inputs["target"])
         if target is None:
             return SkillResult("needs_replan", "living engage target is not visible")
+        if blocker := combat_target_blocker(target):
+            return SkillResult(
+                "needs_replan", f"{target.get('name') or target['guid']} is {blocker}."
+            )
         moved = await self._approach(ctx, target, distance=3)
         if moved.status != "done":
             return moved

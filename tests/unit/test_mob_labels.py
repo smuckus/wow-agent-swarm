@@ -42,3 +42,33 @@ def test_tags_bind_exactly_and_never_follow_a_duplicate_name(tmp_path):
     }
     assert restarted.resolve(first_tag, snapshot) is None
     assert restarted.resolve(second_tag, snapshot) is None
+
+
+def test_noncombat_npcs_are_neither_offered_nor_resolved(tmp_path):
+    from wowswarm.client.objects import UNIT_NPC_FLAG_QUESTGIVER
+
+    labels = MobLabels(tmp_path / "sequence")
+    creature = {
+        "guid": "0xA",
+        "type": "creature",
+        "name": "Forest creature",
+        "alive": True,
+        "distance": 6,
+        "position": {"x": 1},
+        "static_faction_reaction": "neutral",
+    }
+    questgiver = {
+        **creature,
+        "guid": "0xB",
+        "npc_flags": UNIT_NPC_FLAG_QUESTGIVER,
+        "static_faction_reaction": None,
+    }
+    friendly = {**creature, "guid": "0xC", "static_faction_reaction": "friendly"}
+    hostile = {**questgiver, "guid": "0xD", "static_faction_reaction": "hostile"}
+    snapshot = {"character": {}, "nearby": [questgiver, friendly, creature, hostile]}
+    rows = labels.offer(snapshot)
+    assert [row["reaction"] for row in rows] == ["neutral", "hostile"]
+    original = rows[0]["tag"]
+    assert labels.resolve(original, snapshot) == creature["guid"]
+    creature["static_faction_reaction"] = "friendly"
+    assert labels.resolve(original, snapshot) is None
