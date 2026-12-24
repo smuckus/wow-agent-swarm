@@ -706,6 +706,85 @@ Locally visible segments enter the client's travel graph as bidirectional
 outcome promotes the traversed start-to-end points to a verified
 `road_following` connection with its actual length.
 
+To audit repeated road stops, pass one or more trace directories or
+`client.jsonl` files to the road audit. Use private storage for the report and
+the terrain overlays.
+
+```sh
+uv run --with mpyq --with numpy --with scipy --with scikit-image \
+  python scripts/audit-roads.py "$TRACE_DIR" --data-dir "$WOWSWARM_DATA_DIR" \
+  --output "$PRIVATE_AUDIT_DIR" --min-stops 1 --graph-candidates
+```
+
+The report counts stops by endpoint and agent. Each overlay shows the original
+road paint and the baked graph. The report records navmesh paths for the
+trapped branch and nearby endpoints. `--compare-roads` replays approaches on a
+staged bake. A graph-wide scan optionally lists short
+spurs and facing endpoints. An endpoint pair needs a continuous road corridor
+and a local mesh crossing before it is suitable for a reviewed connection.
+
+Use `--rank-spurs 12` to score short spurs across both maps and check the top
+12 per map on the navmesh. The shortlist puts recorded stops first, then ranks
+the candidates by paint coverage, distance to the painted edge, and support for
+the through road. It saves a contact sheet per map for quick inspection. The
+score prioritizes review. A walkable surface can still be the wrong branch,
+and a genuine short lane can look like a spur in the texture.
+
+The private rating page shows a close-up road overlay, unmarked road paint,
+and the full in-game zone map for each shortlisted spur. Prepare it from the ranked audit and the matching road bake.
+
+```sh
+uv run --with mpyq --with numpy --with scipy --with scikit-image \
+  python scripts/review-roads.py prepare "$PRIVATE_AUDIT_DIR/audit.json" \
+  "$PRIVATE_REVIEW_DIR" --data-dir "$WOWSWARM_DATA_DIR" --road-dir "$STAGED_ROADS"
+python scripts/review-roads.py serve "$PRIVATE_REVIEW_DIR" \
+  --host "$LAN_IP" --allow-network "$LAN_CIDR"
+```
+
+The review directory contains the per-case images and SQLite ratings. The queue
+can export them as JSON for the next repair review.
+
+To map every short dead-end branch by length, run
+`scripts/spur-atlas.py --data-dir "$WOWSWARM_DATA_DIR" --output "$PRIVATE_REVIEW_DIR/atlas"`.
+The atlas measures each branch from tip to first junction. Its default cutoff
+is 12 yards. Open `/atlas/` on the private review server for the continent
+overview and full-size zone maps.
+
+Store reviewed edits in a private `road-repairs.json`, keyed by string map ID.
+A `remove` entry has the baked segment's `points` in world coordinates. A
+`connect` entry has the two `endpoints` of a verified gap up to 24 yards.
+Include the evidence for each edit in its `reason`. Stage the edits against
+the existing bake before publishing.
+
+```sh
+roads="$WOWSWARM_DATA_DIR/mangosd/extracted-data/roads"
+uv run --with mpyq --with numpy --with scipy --with scikit-image \
+  python scripts/bake-roads.py "$WOWSWARM_DATA_DIR/mangosd/client-data/Data" \
+  "$PRIVATE_AUDIT_DIR/corrected" --repair-existing "$roads" \
+  --repairs "$PRIVATE_AUDIT_DIR/road-repairs.json"
+```
+
+Rebakes apply `road-repairs.json` placed beside the private road files.
+Edits require exact matches to the baked geometry. A stale entry fails the
+bake for that map so it can be reviewed against the new geometry.
+
+A full bake applies the reviewed edits, then removes terminal branches under
+12 yards in one pass. It measures the complete chain from the end back to its
+first junction. The cutoff can be changed with `--prune-terminal-branches-under`.
+For already baked data, use the flag with `--repair-existing` and the unpruned
+source. A map records its cutoff so the same bake cannot be trimmed again.
+
+A private `road-connectors.json` beside the baked maps applies after pruning.
+Each entry identifies the old segment polylines and the original endpoints,
+with an optional replacement path. Connector edits must preserve connectivity
+between the old endpoints. Use `--connectors` with `--repair-existing` to stage
+the same edits on a matching bake.
+
+A private `road-junctions.json` applies after connector repairs. It can split
+an edge at an exact, reviewed anchor to add a mesh-tested link or remove the
+redundant span of a same-surface overlap. The baker rejects an edit if it
+would split an existing road component.
+
 The live baseline launches five disposable, race-matched characters from ten
 distinct innkeepers. Each character follows one of five road routes across an
 adjacent-zone boundary: Elwynn Forest to Westfall, Tirisfal Glades to Silverpine

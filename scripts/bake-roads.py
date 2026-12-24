@@ -19,11 +19,13 @@ geometry and a tile index; they never contain town names or travel connections.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gzip
 import json
 import math
 import os
 import struct
+import tempfile
 from collections import defaultdict
 from dataclasses import dataclass
 from itertools import pairwise
@@ -35,7 +37,7 @@ from scipy import ndimage
 from skimage.morphology import skeletonize
 
 from wowswarm.dashboard.areas import GRID_SIZE, AreaLookup
-from wowswarm.roads import ROAD_DATA_VERSION
+from wowswarm.roads import ROAD_DATA_VERSION, RoadMap, _segment_projection
 
 FULL = 1024
 HALF = 512
@@ -853,44 +855,417 @@ def merge_map_graphs(
     return compact_nodes, compact_edges
 
 
+def apply_repairs(
+    nodes: list[tuple[float, float]], edges: list[RawEdge], repairs: dict
+) -> list[RawEdge]:
+    """Apply private, reviewed edits using baked coordinates as a stale-data guard."""
+    by_point = defaultdict(list)
+    for index, (x, y) in enumerate(nodes):
+        by_point[round(x, 2), round(y, 2)].append(index)
+
+    def resolve(point):
+        matches = by_point.get(tuple(point), [])
+        if len(matches) != 1:
+            raise ValueError(f"reviewed road point is missing or ambiguous: {point}")
+        return matches[0]
+
+    by_path = defaultdict(list)
+    for index, edge in enumerate(edges):
+        points = tuple((round(x, 2), round(y, 2)) for x, y in edge.points)
+        by_path[min(points, points[::-1])].append(index)
+    removed = set()
+    for repair in repairs.get("remove", []):
+        path = tuple(tuple(point) for point in repair["points"])
+        matches = by_path.get(min(path, path[::-1]), [])
+        if len(matches) != 1 or matches[0] in removed:
+            raise ValueError("reviewed road segment is missing, ambiguous or duplicated")
+        removed.add(matches[0])
+
+    patched = [edge for index, edge in enumerate(edges) if index not in removed]
+    degree: dict[int, int] = defaultdict(int)
+    adjacent = set()
+    for edge in patched:
+        degree[edge.start] += 1
+        degree[edge.end] += 1
+        adjacent.add(frozenset((edge.start, edge.end)))
+    for repair in repairs.get("connect", []):
+        first, second = (resolve(point) for point in repair["endpoints"])
+        if (
+            degree[first] != 1
+            or degree[second] != 1
+            or frozenset((first, second)) in adjacent
+            or not 0.1 < distance(nodes[first], nodes[second]) <= 24
+        ):
+            raise ValueError("reviewed gap no longer joins two distinct nearby endpoints")
+        patched.append(RawEdge(first, second, [nodes[first], nodes[second]]))
+        degree[first] += 1
+        degree[second] += 1
+    return patched
+
+
+def road_tile_keys(points):
+    xs, ys = zip(*points, strict=True)
+    gy_low = max(0, math.floor(32 - max(ys) / GRID_SIZE))
+    gy_high = min(63, math.floor(32 - min(ys) / GRID_SIZE))
+    gx_low = max(0, math.floor(32 - max(xs) / GRID_SIZE))
+    gx_high = min(63, math.floor(32 - min(xs) / GRID_SIZE))
+    for gy in range(gy_low, gy_high + 1):
+        for gx in range(gx_low, gx_high + 1):
+            yield f"{gy:02d}_{gx:02d}"
+
+
+def path_key(points):
+    points = tuple(map(tuple, points))
+    return min(points, points[::-1])
+
+
+def apply_connector_edits(payload: dict, edits: list[dict]) -> None:
+    """Replace exact chains and require every removed connection to survive."""
+    graph = RoadMap(payload["map"], payload)
+    by_path = defaultdict(list)
+    for segment in graph.segments:
+        by_path[path_key(segment.points)].append(segment)
+    removed = set()
+    endpoints = []
+    added = []
+    nodes = payload["nodes"]
+    next_node = max(node["id"] for node in nodes) + 1
+    next_edge = max(segment.id for segment in graph.segments) + 1
+    for edit in edits:
+        chain = []
+        for path in edit["old_paths"]:
+            match = by_path[path_key(path)]
+            if len(match) != 1 or match[0].id in removed:
+                raise ValueError("reviewed connector geometry is missing, ambiguous or duplicated")
+            chain.append(match[0])
+            removed.add(match[0].id)
+        degree: dict[int, int] = defaultdict(int)
+        for edge in chain:
+            degree[edge.start] += 1
+            degree[edge.end] += 1
+        boundary = {
+            (graph.nodes[node].x, graph.nodes[node].y): node
+            for node, count in degree.items()
+            if count == 1
+        }
+        first, last = map(tuple, edit["endpoints"])
+        if (
+            set(boundary) != {first, last}
+            or any(count == 2 and graph.nodes[node].degree != 2 for node, count in degree.items())
+            or any(count > 2 for count in degree.values())
+        ):
+            raise ValueError("reviewed connector no longer joins the same two road endpoints")
+        start, end = boundary[first], boundary[last]
+        chain_ids = {edge.id for edge in chain}
+        current, walked = start, set()
+        while current != end:
+            options = [
+                (other, sid)
+                for other, sid in graph.node_adjacency[current]
+                if sid in chain_ids and sid not in walked
+            ]
+            if len(options) != 1:
+                raise ValueError("reviewed connector is not one contiguous chain")
+            current, sid = options[0]
+            walked.add(sid)
+        if walked != chain_ids:
+            raise ValueError("reviewed connector contains geometry outside its chain")
+        endpoints.append((start, end))
+        if "path" not in edit:
+            continue
+        points = list(map(tuple, edit["path"]))
+        if len(points) < 2 or points[0] != first or points[-1] != last:
+            raise ValueError("replacement route must reach both original endpoints")
+        if any(not math.isfinite(value) for point in points for value in point):
+            raise ValueError("replacement route contains an invalid point")
+        pieces = split_polyline(points, 25)
+        previous = start
+        previous_point = first
+        for index, piece in enumerate(pieces):
+            route = [(round(x, 2), round(y, 2)) for x, y in piece]
+            route[0] = previous_point
+            if index == len(pieces) - 1:
+                node_id, point = end, last
+            else:
+                node_id, point = next_node, route[-1]
+                next_node += 1
+                nodes.append({"id": node_id, "x": point[0], "y": point[1]})
+            route[-1] = point
+            added.append(
+                {
+                    "id": next_edge,
+                    "start": previous,
+                    "end": node_id,
+                    "length": round(polyline_length(route), 2),
+                    "points": route,
+                }
+            )
+            previous, previous_point = node_id, point
+            next_edge += 1
+    kept = [segment for segment in payload["segments"] if segment["id"] not in removed] + added
+    neighbors = defaultdict(list)
+    tiles = defaultdict(list)
+    for segment in kept:
+        first, last = segment["start"], segment["end"]
+        neighbors[first].append(last)
+        neighbors[last].append(first)
+        for key in road_tile_keys(segment["points"]):
+            tiles[key].append(segment["id"])
+
+    components = {}
+    for node in neighbors:
+        if node in components:
+            continue
+        pending = [node]
+        components[node] = node
+        while pending:
+            current = pending.pop()
+            for other in neighbors[current]:
+                if other not in components:
+                    components[other] = node
+                    pending.append(other)
+    if any(
+        first not in components or components[first] != components.get(last)
+        for first, last in endpoints
+    ):
+        raise ValueError("connector edits would disconnect previously connected road endpoints")
+    payload["segments"] = kept
+    payload["nodes"] = [node for node in nodes if node["id"] in neighbors]
+    payload["tiles"] = dict(sorted(tiles.items()))
+
+
+def road_components(segments):
+    adjacency = defaultdict(list)
+    for segment in segments:
+        a, b = segment["start"], segment["end"]
+        adjacency[a].append(b)
+        adjacency[b].append(a)
+    components = {}
+    for node in adjacency:
+        if node in components:
+            continue
+        components[node] = node
+        pending = [node]
+        while pending:
+            current = pending.pop()
+            for other in adjacency[current]:
+                if other not in components:
+                    components[other] = node
+                    pending.append(other)
+    return components
+
+
+def apply_junction_edits(payload: dict, edits: dict) -> None:
+    """Split at reviewed anchors, add mesh-tested links and trim duplicate spans."""
+    graph = RoadMap(payload["map"], payload)
+    by_path = defaultdict(list)
+    for edge in graph.segments:
+        by_path[path_key(edge.points)].append(edge)
+    split_at = defaultdict(dict)
+    cuts = {}
+    nodes = payload["nodes"]
+    next_node = max(node["id"] for node in nodes) + 1
+    next_edge = max(edge.id for edge in graph.segments) + 1
+
+    def add_node(point):
+        nonlocal next_node
+        node = next_node
+        next_node += 1
+        nodes.append({"id": node, "x": point[0], "y": point[1]})
+        return node
+
+    def anchor(path, point):
+        point = tuple(point)
+        found = by_path[path_key(path)]
+        if len(found) != 1:
+            raise ValueError("junction anchor road geometry is missing or ambiguous")
+        edge = found[0]
+        distance, _, _, _, _, along, _ = _segment_projection(edge.points, *point)
+        if distance > 0.016:
+            raise ValueError("reviewed anchor no longer lies on the road edge")
+        if math.dist(point, edge.points[0]) <= 0.016:
+            node, point, along = edge.start, edge.points[0], 0
+        elif math.dist(point, edge.points[-1]) <= 0.016:
+            node, point, along = edge.end, edge.points[-1], polyline_length(edge.points)
+        else:
+            existing = split_at[edge.id].get(point)
+            node = existing[1] if existing else add_node(point)
+            split_at[edge.id][point] = along, node, point
+        return edge.id, along, node, point
+
+    links = []
+    for edit in edits.get("links", []):
+        first, last = (anchor(item["edge"], item["point"]) for item in edit["attachments"])
+        path = list(map(tuple, edit["path"]))
+        if (
+            len(path) < 2
+            or math.dist(path[0], first[3]) > 0.016
+            or math.dist(path[-1], last[3]) > 0.016
+            or any(not math.isfinite(value) for point in path for value in point)
+            or first[2] == last[2]
+        ):
+            raise ValueError(f"junction link {edit.get('id')} must connect two distinct anchors")
+        path[0], path[-1] = first[3], last[3]
+        links.append((first[2], last[2], path))
+
+    for edit in edits.get("cuts", []):
+        sid, lo, a, _ = anchor(edit["edge"], edit["first"])
+        _, hi, b, _ = anchor(edit["edge"], edit["last"])
+        if sid in cuts or a == b:
+            raise ValueError("duplicate or empty overlap cut")
+        cuts[sid] = min(lo, hi), max(lo, hi)
+
+    changed = split_at.keys() | cuts.keys()
+    kept = [s for s in payload["segments"] if s["id"] not in changed]
+
+    def add_segment(start, end, points):
+        nonlocal next_edge
+        points = list(points)
+        kept.append(
+            {
+                "id": next_edge,
+                "start": start,
+                "end": end,
+                "length": round(polyline_length(points), 2),
+                "points": points,
+            }
+        )
+        next_edge += 1
+
+    for sid in sorted(changed):
+        edge = graph.segments_by_id[sid]
+        chain = [(0.0, edge.points[0])]
+        for a, b in pairwise(edge.points):
+            chain.append((chain[-1][0] + math.dist(a, b), b))
+        anchors = [(0, edge.start, edge.points[0])]
+        anchors.extend(sorted(split_at[sid].values()))
+        anchors.append((chain[-1][0], edge.end, edge.points[-1]))
+        lo, hi = cuts.get(sid, (-1, -1))
+        for (a, start, first), (b, end, last) in pairwise(anchors):
+            if a >= lo and b <= hi:
+                continue
+            interior = [point for along, point in chain if a + 0.016 < along < b - 0.016]
+            add_segment(start, end, [first, *interior, last])
+
+    for start, end, path in links:
+        pieces = split_polyline(path, 25)
+        for i, piece in enumerate(pieces):
+            points = [(round(x, 2), round(y, 2)) for x, y in piece]
+            target = end if i == len(pieces) - 1 else add_node(points[-1])
+            add_segment(start, target, points)
+            start = target
+
+    old = road_components(payload["segments"])
+    new = road_components(kept)
+    destinations = {}
+    for node, component in old.items():
+        if node not in new or destinations.setdefault(component, new[node]) != new[node]:
+            raise ValueError("junction edits would disconnect the existing road network")
+
+    tiles = defaultdict(list)
+    for segment in kept:
+        for key in road_tile_keys(segment["points"]):
+            tiles[key].append(segment["id"])
+    payload["segments"] = kept
+    payload["nodes"] = [node for node in nodes if node["id"] in new]
+    payload["tiles"] = dict(sorted(tiles.items()))
+
+
+def repair_baked_maps(
+    source: Path,
+    out_dir: Path,
+    repairs: dict,
+    prune_cutoff: float,
+    connectors: dict,
+    junctions: dict,
+) -> None:
+    """Reindex reviewed edits without rebaking or altering the source graph."""
+    graphs = {}
+    patched = {}
+    map_ids = {int(name) for name in repairs.keys() | connectors.keys() | junctions.keys()}
+    if prune_cutoff:
+        map_ids.update(int(path.name.split(".", 1)[0]) for path in source.glob("*.roads.json.gz"))
+    if not map_ids:
+        raise ValueError("no source road maps to update")
+    for map_id in sorted(map_ids):
+        with gzip.open(source / f"{map_id:03d}.roads.json.gz", "rt", encoding="utf-8") as stream:
+            data = json.load(stream)
+        key = str(map_id)
+        if not prune_cutoff and key not in repairs:
+            if key in connectors:
+                apply_connector_edits(data, connectors[key])
+            if key in junctions:
+                apply_junction_edits(data, junctions[key])
+            patched[map_id] = data
+            continue
+        previous_cutoff = data.get("terminal_prune_cutoff", 0)
+        if prune_cutoff and previous_cutoff:
+            raise ValueError("use the unpruned source graph to avoid a second pruning pass")
+        ordered = data["nodes"]
+        nodes = [(node["x"], node["y"]) for node in ordered]
+        id_to_index = {node["id"]: index for index, node in enumerate(ordered)}
+        edges = [
+            RawEdge(id_to_index[s["start"]], id_to_index[s["end"]], list(map(tuple, s["points"])))
+            for s in data["segments"]
+        ]
+        graphs[map_id] = (
+            nodes,
+            apply_repairs(nodes, edges, repairs.get(str(map_id), {})),
+            previous_cutoff,
+        )
+    for map_id, data in patched.items():
+        write_road_payload(data, out_dir / f"{map_id:03d}.roads.json.gz")
+    for map_id, (nodes, edges, previous_cutoff) in graphs.items():
+        write_map_road(
+            map_id,
+            nodes,
+            edges,
+            out_dir,
+            prune_cutoff=prune_cutoff,
+            previous_cutoff=previous_cutoff,
+            connectors=connectors.get(str(map_id)),
+            junctions=junctions.get(str(map_id)),
+        )
+
+
 def write_map_road(
     map_id: int,
     nodes: list[tuple[float, float]],
     edges: list[RawEdge],
     out_dir: Path,
+    *,
+    prune_cutoff: float = 0,
+    previous_cutoff: float = 0,
+    connectors: list[dict] | None = None,
+    junctions: dict | None = None,
 ) -> tuple[int, int]:
-    rounded_nodes = [(round(x, 2), round(y, 2)) for x, y in nodes]
+    used = sorted({node for edge in edges for node in (edge.start, edge.end)})
+    remap = {old: new for new, old in enumerate(used)}
+    rounded_nodes = [(round(nodes[index][0], 2), round(nodes[index][1], 2)) for index in used]
     segments = []
     tiles: dict[str, list[int]] = defaultdict(list)
     for segment_id, edge in enumerate(edges):
         points = [(round(x, 2), round(y, 2)) for x, y in edge.points]
-        points[0] = rounded_nodes[edge.start]
-        points[-1] = rounded_nodes[edge.end]
+        start, end = remap[edge.start], remap[edge.end]
+        points[0] = rounded_nodes[start]
+        points[-1] = rounded_nodes[end]
         cleaned = [points[0]]
-        for point in points[1:]:
-            if distance(cleaned[-1], point) > 0.01:
+        for point in points[1:-1]:
+            if distance(cleaned[-1], point) > 0.01 and distance(point, points[-1]) > 0.01:
                 cleaned.append(point)
-        if len(cleaned) < 2:
-            cleaned = [points[0], points[-1]]
+        cleaned.append(points[-1])
         length = polyline_length(cleaned)
         segments.append(
             {
                 "id": segment_id,
-                "start": edge.start,
-                "end": edge.end,
+                "start": start,
+                "end": end,
                 "length": round(length, 2),
                 "points": [[x, y] for x, y in cleaned],
             }
         )
-        xs = [point[0] for point in cleaned]
-        ys = [point[1] for point in cleaned]
-        gy_low = max(0, math.floor(32.0 - max(ys) / GRID_SIZE))
-        gy_high = min(63, math.floor(32.0 - min(ys) / GRID_SIZE))
-        gx_low = max(0, math.floor(32.0 - max(xs) / GRID_SIZE))
-        gx_high = min(63, math.floor(32.0 - min(xs) / GRID_SIZE))
-        for gy in range(gy_low, gy_high + 1):
-            for gx in range(gx_low, gx_high + 1):
-                tiles[f"{gy:02d}_{gx:02d}"].append(segment_id)
+        for key in road_tile_keys(cleaned):
+            tiles[key].append(segment_id)
 
     payload = {
         "version": ROAD_DATA_VERSION,
@@ -899,11 +1274,41 @@ def write_map_road(
         "segments": segments,
         "tiles": {key: sorted(set(values)) for key, values in sorted(tiles.items())},
     }
-    target = out_dir / f"{map_id:03d}.roads.json.gz"
+    if prune_cutoff:
+        graph = RoadMap(map_id, payload)
+        branches = list(graph.short_terminal_branches(prune_cutoff))
+        removed = {sid for _, _, chain, _ in branches for sid in chain}
+        kept = [segment for segment in segments if segment["id"] not in removed]
+        retained_nodes = {node_id for s in kept for node_id in (s["start"], s["end"])}
+        payload["nodes"] = [node for node in payload["nodes"] if node["id"] in retained_nodes]
+        payload["segments"] = kept
+        payload["tiles"] = {
+            key: filtered
+            for key, ids in payload["tiles"].items()
+            if (filtered := [sid for sid in ids if sid not in removed])
+        }
+        print(f"  pruned {len(branches)} branches under {prune_cutoff:g} yd ({len(removed)} edges)")
+    if prune_cutoff or previous_cutoff:
+        payload["terminal_prune_cutoff"] = prune_cutoff or previous_cutoff
+    if connectors:
+        apply_connector_edits(payload, connectors)
+    if junctions:
+        apply_junction_edits(payload, junctions)
+    write_road_payload(payload, out_dir / f"{map_id:03d}.roads.json.gz")
+    return len(payload["nodes"]), len(payload["segments"])
+
+
+def write_road_payload(payload: dict, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
-    with gzip.open(target, "wt", encoding="utf-8", compresslevel=9) as file:
-        json.dump(payload, file, separators=(",", ":"))
-    return len(rounded_nodes), len(segments)
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as temp:
+        staging = Path(temp.name)
+    try:
+        with gzip.open(staging, "wt", encoding="utf-8", compresslevel=9) as file:
+            json.dump(payload, file, separators=(",", ":"))
+        staging.replace(target)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            staging.unlink()
 
 
 def parse_args() -> argparse.Namespace:
@@ -933,16 +1338,66 @@ def parse_args() -> argparse.Namespace:
         help="bake only the named zone (name or map-area), repeatable; comma separated accepted",
     )
     parser.add_argument("--max-segment-yards", type=float, default=25.0)
-    return parser.parse_args()
+    parser.add_argument("--repairs", type=Path, help="private reviewed road edits")
+    parser.add_argument("--connectors", type=Path, help="private walkable connector edits")
+    parser.add_argument(
+        "--junctions", type=Path, help="private reviewed junction and overlap edits"
+    )
+    parser.add_argument(
+        "--repair-existing",
+        type=Path,
+        metavar="SOURCE_ROADS",
+        help="stage reviewed edits to existing road files instead of baking",
+    )
+    parser.add_argument(
+        "--prune-terminal-branches-under",
+        type=float,
+        metavar="YARDS",
+        help="remove short tip-to-junction chains in one pass",
+    )
+    args = parser.parse_args()
+    if args.prune_terminal_branches_under is not None and (
+        not math.isfinite(args.prune_terminal_branches_under)
+        or args.prune_terminal_branches_under < 0
+    ):
+        parser.error("the terminal branch cutoff must be finite and nonnegative")
+    return args
 
 
 def main() -> None:
     args = parse_args()
+    if args.repair_existing:
+        prune_cutoff = args.prune_terminal_branches_under or 0
+        if not args.out_dir or not (
+            args.repairs or prune_cutoff or args.connectors or args.junctions
+        ):
+            raise SystemExit("--repair-existing requires OUT_DIR and an edit or pruning cutoff")
+        if Path(args.out_dir).resolve() == args.repair_existing.resolve():
+            raise SystemExit("choose a staging directory different from the source")
+        repair_baked_maps(
+            args.repair_existing,
+            Path(args.out_dir),
+            json.loads(args.repairs.read_text()) if args.repairs else {},
+            prune_cutoff,
+            json.loads(args.connectors.read_text()) if args.connectors else {},
+            json.loads(args.junctions.read_text()) if args.junctions else {},
+        )
+        return
     if not args.data_dir or not args.extracted_dir:
         raise SystemExit("pass DATA_DIR and --extracted-dir, or set WOWSWARM_DATA_DIR")
     data_dir = Path(args.data_dir)
     extracted_dir = Path(args.extracted_dir)
     out_dir = Path(args.out_dir) if args.out_dir else extracted_dir / "roads"
+    repair_file = args.repairs or out_dir / "road-repairs.json"
+    repairs = json.loads(repair_file.read_text()) if repair_file.exists() or args.repairs else {}
+    connector_file = args.connectors or out_dir / "road-connectors.json"
+    connectors = (
+        json.loads(connector_file.read_text()) if connector_file.exists() or args.connectors else {}
+    )
+    junction_file = args.junctions or out_dir / "road-junctions.json"
+    junctions = (
+        json.loads(junction_file.read_text()) if junction_file.exists() or args.junctions else {}
+    )
     only: set[str] = set()
     for item in args.only:
         for part in item.split(","):
@@ -975,6 +1430,9 @@ def main() -> None:
         )
         by_map[spec.map_id].append((spec, zone_nodes, zone_edges))
 
+    prune_cutoff = args.prune_terminal_branches_under
+    if prune_cutoff is None:
+        prune_cutoff = 0 if only else 12
     for map_id, zone_graphs in sorted(by_map.items()):
         nodes, edges = merge_map_graphs(
             map_id,
@@ -982,7 +1440,17 @@ def main() -> None:
             liquid,
             max_segment_yards=args.max_segment_yards,
         )
-        node_count, segment_count = write_map_road(map_id, nodes, edges, out_dir)
+        if str(map_id) in repairs:
+            edges = apply_repairs(nodes, edges, repairs[str(map_id)])
+        node_count, segment_count = write_map_road(
+            map_id,
+            nodes,
+            edges,
+            out_dir,
+            prune_cutoff=prune_cutoff,
+            connectors=connectors.get(str(map_id)),
+            junctions=junctions.get(str(map_id)),
+        )
         target = out_dir / f"{map_id:03d}.roads.json.gz"
         print(f"wrote {target}: {node_count} nodes, {segment_count} segments")
 

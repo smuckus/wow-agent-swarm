@@ -50,6 +50,38 @@ def test_nearby_returns_segments_junctions_and_bearings(tmp_path):
     assert {point["id"] for point in result["endpoints"]} == {0, 2, 3}
 
 
+def test_terminal_chain_counts_every_segment_back_to_the_junction():
+    payload = road_payload()
+    payload["nodes"].append({"id": 4, "x": 10, "y": 13})
+    payload["segments"].append(
+        {"id": 3, "start": 3, "end": 4, "points": [[10, 10], [10, 13]], "length": 3}
+    )
+    graph = RoadMap(0, payload)
+
+    junction, chain = graph.terminal_chain(4)
+
+    assert junction.id == 1
+    assert chain == [3, 2]
+    assert sum(graph.segments_by_id[segment].length for segment in chain) == 13
+
+
+def test_short_terminal_branches_use_a_strict_cutoff_and_the_whole_chain():
+    payload = road_payload()
+    payload["nodes"][0]["x"] = -2
+    payload["segments"][0]["points"][0][0] = -2
+    payload["nodes"].append({"id": 4, "x": 10, "y": 13})
+    payload["segments"].append(
+        {"id": 3, "start": 3, "end": 4, "points": [[10, 10], [10, 13]], "length": 3}
+    )
+    graph = RoadMap(0, payload)
+
+    branches = graph.short_terminal_branches(12)
+
+    assert [(tip.id, junction.id, chain, length) for tip, junction, chain, length in branches] == [
+        (2, 1, [1], 10.0)
+    ]
+
+
 def test_road_trace_stops_at_junctions_and_continues_straight_when_asked(tmp_path):
     write_road(tmp_path)
     roads = RoadBook(tmp_path).map(0)

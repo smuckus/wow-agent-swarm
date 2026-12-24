@@ -220,6 +220,37 @@ class RoadMap:
             ids.update(self.tiles.get(key, ()))
         return ids
 
+    def terminal_chain(self, node_id: int) -> tuple[RoadNode, list[int]]:
+        """Walk from a dead-end node to its first junction or opposite dead end."""
+        node = self.nodes[node_id]
+        previous = None
+        segments = []
+        while node.degree <= 2:
+            segment_id = next((sid for sid in node.segments if sid != previous), None)
+            if segment_id is None or segment_id in segments:
+                break
+            segments.append(segment_id)
+            segment = self.segments_by_id[segment_id]
+            node = self.nodes[segment.end if segment.start == node.id else segment.start]
+            previous = segment_id
+        return node, segments
+
+    def short_terminal_branches(self, cutoff: float):
+        """Find branches below the cutoff against this unchanged graph."""
+        for node in self.nodes.values():
+            if node.degree != 1:
+                continue
+            junction, chain = self.terminal_chain(node.id)
+            if junction.degree < 3:
+                continue
+            length = math.fsum(
+                math.dist(a, b)
+                for sid in chain
+                for a, b in pairwise(self.segments_by_id[sid].points)
+            )
+            if length < cutoff:
+                yield node, junction, chain, length
+
     def nearest_segments(self, x: float, y: float, radius: float) -> list[dict]:
         found = []
         for segment_id in self._candidate_segments(x, y, radius):
