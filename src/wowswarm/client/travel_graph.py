@@ -1109,6 +1109,23 @@ class TravelKnowledgeMixin:
         )
         if current is None:
             return
+        # The server does not award exploration while a character is a ghost.
+        # Keep the labeled position actually crossed, without claiming discovery XP
+        # or an NPC sighting.
+        place_id = f"area:{current['map_id']}:{current['area_id']}"
+        if self.ghost and place_id not in self.travel_knowledge.places:
+            self._travel_record_place(
+                place_id,
+                kind="area",
+                name=current["area_name"],
+                map_id=current["map_id"],
+                position=current["position"],
+                source="ghost_traversal",
+                event="area_crossed_as_ghost",
+                area_id=current["area_id"],
+                details={"zone_id": current["zone_id"], "zone_name": current["zone_name"]},
+                verified=False,
+            )
         anchor = self._travel_area_anchor
         if anchor is None:
             self._travel_area_anchor = current

@@ -979,3 +979,37 @@ def test_transport_route_is_planned_only_after_connection_is_learned(
         mode,
         "overland",
     ]
+
+
+def test_ghost_crossing_remembers_a_travel_destination_without_exploration(tmp_path):
+    from wowswarm.client.objects import PLAYER_FLAGS_GHOST
+
+    save = tmp_path / "travel.json"
+    client = make_client(tmp_path, travel_path=save)
+    town = Area(87, 0, 12, 87, "Goldshire")
+    zone = Area(12, 0, 0, 12, "Elwynn Forest")
+    client.area_lookup = SimpleNamespace(
+        by_flag={(0, 87): town, (0, 12): zone},
+        flag=lambda _map, x, _y: 87 if -9480 < x < -9440 else 12,
+        zone_of=lambda _area: zone,
+    )
+    client.objects.objects[client.guid] = WorldObject(
+        client.guid, "player", {F.PLAYER_FLAGS: PLAYER_FLAGS_GHOST, F.UNIT_HEALTH: 1}
+    )
+
+    client.position = Position(-9450, 40, 59)
+    client._travel_track_position()
+    client.position = Position(-9460, 45, 58)
+    client._travel_track_position()
+    client.position = Position(-9520, -240, 58)
+    client._travel_track_position()
+    client.objects.objects[client.guid].fields[F.PLAYER_FLAGS] = 0
+
+    places = TravelKnowledge.load(save).places
+    town = places["area:0:87"]
+    assert town["name"] == "Goldshire"
+    assert town["position"] == {"x": -9450.0, "y": 40.0, "z": 59.0}
+    assert town["sources"] == ["ghost_traversal"]
+    assert town["verified"] is False
+    assert client.plan_travel("Goldshire")["result"] == "routes"
+    assert client.plan_travel("Innkeeper Farley")["result"] == "unknown_destination"
