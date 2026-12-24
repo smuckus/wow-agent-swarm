@@ -104,7 +104,7 @@ def test_progress_inspection_distinguishes_craft_and_travel_inputs_from_outcomes
 
 def test_planner_gets_observed_quest_state_and_dialog_without_objective_selection(tmp_path):
     baseline = QuestBaseline.__new__(QuestBaseline)
-    baseline.rewards = {}
+    baseline.rewards = {15: {"quest": 15, "xp": 250, "title": "Investigate Echo Ridge"}}
     baseline.required_rewards = None
     baseline.skill_specs = SKILL_SPECS
     baseline.mob_labels = MobLabels(tmp_path / "mob-label-sequence")
@@ -121,7 +121,7 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     baseline.recent = []
     item_use = {"item_name": "Minor Healing Potion", "entry": 118, "result": "started"}
     baseline.player = SimpleNamespace(events=lambda _: [item_use])
-    baseline._observe_rewards = lambda: None
+    baseline._observe_rewards = lambda _quests: None
     baseline.memory_path = tmp_path / "sightings.json"
     baseline.tracker = TrialTracker(tmp_path)
     snapshot = {
@@ -173,6 +173,9 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
         },
     }
     context = baseline._supplement(snapshot)
+    assert context["reward_confirmations"] == [
+        {"quest": "Investigate Echo Ridge", "xp": 250, "title": "Investigate Echo Ridge"}
+    ]
     accepted, offered = context["quests_and_directions"]
     assert accepted["accepted"] is True and accepted["state"]["counts"] == [1]
     assert accepted["quest_level"] == 5
@@ -249,7 +252,8 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     snapshot["quests"][806] = {"title": "An already rewarded quest", "quest_level": 4}
     review = baseline._supplement(snapshot)
     assert review["reward_confirmations"] == [
-        {"quest": 806, "xp": 225, "title": "An already rewarded quest"},
+        {"quest": "Investigate Echo Ridge", "xp": 250, "title": "Investigate Echo Ridge"},
+        {"quest": "An already rewarded quest", "xp": 225, "title": "An already rewarded quest"},
     ]
     assert [(row["map"], row["x"], row["y"]) for row in review["recent_deaths"]] == [
         (0, 5, 0),

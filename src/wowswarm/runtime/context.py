@@ -540,6 +540,10 @@ class PlannerContext:
             "wakeup": triggers,
         }
         labels = quest_labels(snapshot) if self._named_quests else {}
+        if self._named_quests:
+            observations["active_quest_log"] = [
+                labels[quest] for quest in snapshot.get("quest_log", {})
+            ]
 
         def render() -> tuple[list[dict], int]:
             # Preserve the JSON data while keeping game text from becoming chat delimiters.

@@ -264,6 +264,7 @@ def test_quest_reward_completion_clears_the_cached_reward_dialog():
         item_rewards: list = None
 
     client = HeadlessClient(ServerSettings(), "test", "test")
+    client.quests[21] = {"title": "Skirmish at Echo Ridge"}
     client.dialog = {
         "kind": "offer_reward",
         "guid": 123,
@@ -272,6 +273,7 @@ def test_quest_reward_completion_clears_the_cached_reward_dialog():
     }
     client._on_SMSG_QUESTGIVER_QUEST_COMPLETE(QuestComplete(quest_id=21, item_rewards=[]))
     assert client.dialog is None
+    assert client.journal.query(("quest_rewarded",))[-1]["title"] == "Skirmish at Echo Ridge"
 
 
 def test_complete_quest_handles_a_completed_item_handoff_but_stops_if_incomplete():

@@ -1318,6 +1318,37 @@ def test_trial_metrics_survive_a_process_restart(tmp_path):
     assert final.data["started_at"] == first.data["started_at"]
 
 
+def test_reward_titles_are_backfilled_from_observations_and_survive_reconnect(tmp_path):
+    journal = tmp_path / "client.jsonl"
+    journal.write_text(
+        "\n".join(
+            map(
+                json.dumps,
+                (
+                    {"kind": "quest_info", "quest_id": 15, "title": "Investigate Echo Ridge"},
+                    {
+                        "kind": "dialog",
+                        "dialog": {"quest_id": 21, "title": "Skirmish at Echo Ridge"},
+                    },
+                    {"kind": "quest_rewarded", "quest_id": 7, "title": "Kobold Camp Cleanup"},
+                ),
+            )
+        )
+    )
+    first = TrialTracker(tmp_path)
+    first.record_rewards({15: {"quest": 15, "xp": 250}, 7: {"quest": 7, "xp": 170}})
+    restored = TrialTracker(tmp_path)
+    restored.restore_reward_titles(journal)
+    journal.unlink()
+
+    after_reconnect = TrialTracker(tmp_path)
+    after_reconnect.restore_reward_titles(journal)
+    assert after_reconnect.rewards == {
+        15: {"quest": 15, "xp": 250, "title": "Investigate Echo Ridge"},
+        7: {"quest": 7, "xp": 170, "title": "Kobold Camp Cleanup"},
+    }
+
+
 def test_turn_in_reuses_an_open_reward_offer_and_honors_reward_choice():
     async def scenario():
         actions = []

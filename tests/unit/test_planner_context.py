@@ -57,12 +57,36 @@ def test_named_quests_use_one_label_in_the_plan_dialog_and_inspection(tmp_path):
     body = json.loads(prompt.messages[1]["content"])
     assert body["plan"]["step"]["inputs"]["quest"] == "Rest and Relaxation"
     assert body["observations"]["dialog"]["quest"] == "Rest and Relaxation"
+    assert body["observations"]["active_quest_log"] == ["Rest and Relaxation"]
     assert body["observations"]["quests"][0]["quest"] == "Rest and Relaxation"
     assert body["inspection_result"]["rows"] == [
         {"quest": "Rest and Relaxation", "complete": False},
     ]
     assert body["task_observations"]["recent_actions"][0]["args"]["quest"] == "Rest and Relaxation"
     assert "quest_id" not in json.dumps(body)
+
+
+def test_active_quest_log_is_explicitly_empty_with_an_open_offer(tmp_path):
+    player = PlayerAPI(SimpleNamespace(journal=Journal()))
+    player.snapshot = lambda: {
+        "journal_id": "live",
+        "event_sequence": 1,
+        "state_version": 1,
+        "character": {"guid": GUID},
+        "quest_log": {},
+        "dialog": {"kind": "quest_details", "quest_id": 21, "title": "Skirmish at Echo Ridge"},
+    }
+    context = PlannerContext(
+        player,
+        WorkPlanStore(tmp_path / "plan.sqlite"),
+        lambda _: 10,
+        budget=PlannerBudget(input_tokens=10),
+        named_quests=True,
+    )
+    prompt = asyncio.run(context(PlannerWakeup(1, 1, (WakeupCause("step_ready"),))))
+    observations = json.loads(prompt.messages[1]["content"])["observations"]
+    assert observations["active_quest_log"] == []
+    assert observations["dialog"]["quest"] == "Skirmish at Echo Ridge"
 
 
 def test_quest_text_offsets_cover_the_exact_unread_text(tmp_path):

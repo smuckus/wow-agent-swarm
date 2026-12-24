@@ -146,8 +146,13 @@ INSPECTION_SECONDS = 35
 INSTRUCTIONS = """Play one WoW character toward the supplied goal using only
 the current observations. The goal describes desired results, not events that have
 already happened. Compare it with the accepted quests, inventory, and confirmed
-rewards before each choice. Use the quest text and observed outcomes to decide
-which work advances the goal. Reconsider the current plan when new evidence arrives.
+rewards before each choice. observations.active_quest_log is the current list of
+accepted quests. An empty list means you have no active quests. Quest offers and
+remembered quest text do not make a quest active. If you want to work on a quest
+you have not accepted, find its offer and accept it before pursuing objectives.
+A confirmed reward means the quest is finished. Use the quest text and observed
+outcomes to decide which work advances the goal. Reconsider the current plan
+when new evidence arrives.
 
 For a quest you decide to advance, use quest_progress.remaining_objectives and
 their exact target names and counts. When quest_text_next_offset is present and
@@ -1600,6 +1605,38 @@ class TrialTracker:
         self.data["rewards"] = {str(key): value for key, value in rewards.items()}
         self._save()
 
+    def restore_reward_titles(self, journal: Path) -> None:
+        """Recover names for old reward receipts from this character's observations."""
+        rewards = self.rewards
+        missing = {quest for quest, reward in rewards.items() if not reward.get("title")}
+        if not missing:
+            return
+        restored = {}
+        with suppress(OSError), journal.open("rb") as stream:
+            for line in stream:
+                if b'"title"' not in line or not any(
+                    kind in line for kind in (b'"quest_info"', b'"quest_rewarded"', b'"dialog"')
+                ):
+                    continue
+                try:
+                    row = json.loads(line)
+                except (ValueError, UnicodeError):
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                if row.get("kind") == "dialog":
+                    row = row.get("dialog") or {}
+                elif row.get("kind") not in {"quest_info", "quest_rewarded"}:
+                    continue
+                for observed in (row, *(row.get("quests") or ())):
+                    quest, title = observed.get("quest_id"), observed.get("title")
+                    if quest in missing and isinstance(title, str) and title.strip():
+                        restored[quest] = {**rewards[quest], "title": title}
+                if restored.keys() == missing:
+                    break
+        if restored:
+            self.record_rewards({**rewards, **restored})
+
     def finish(self, reason: str) -> None:
         self.data["completed"] = True
         self.data["finish_reason"] = reason
@@ -1765,6 +1802,7 @@ class QuestBaseline:
         self.memory.import_sightings(self.sightings)
         self.results: dict[str, SkillResult] = {}
         self._active_step_id: str | None = None
+        self.tracker.restore_reward_titles(memory_journal or self.state_dir / "client.jsonl")
         self.rewards = self.tracker.rewards
         self.recent = self._recent_actions()
         self.described_skill: dict | None = None
@@ -2144,6 +2182,7 @@ class QuestBaseline:
             supplement_row_sections=(
                 "progress_evidence",
                 "quest_progress",
+                "reward_confirmations",
                 "equipment_options",
                 "consumables",
                 VISIBLE_CREATURES,
@@ -2170,6 +2209,7 @@ class QuestBaseline:
                 "dream_proposals",
                 "goal_hint",
                 "progress_evidence",
+                "reward_confirmations",
                 "map_search_learning",
                 "storage_capacity",
                 "quest_progress",
@@ -2406,13 +2446,20 @@ class QuestBaseline:
             return StepCheck("satisfied", "client received a quest reward")
         return StepCheck("ready", "ready for the selected action")
 
-    def _observe_rewards(self) -> None:
+    def _observe_rewards(self, quests: Mapping[int, dict] | None = None) -> None:
         before = dict(self.rewards)
         for event in self.player.events(("quest_rewarded",)):
-            self.rewards[event["quest_id"]] = {
-                "quest": event["quest_id"],
+            quest = event["quest_id"]
+            title = event.get("title") or self.rewards.get(quest, {}).get("title")
+            self.rewards[quest] = {
+                "quest": quest,
                 "xp": event.get("experience_reward"),
+                **({"title": title} if title else {}),
             }
+        if quests:
+            for quest, reward in self.rewards.items():
+                if not reward.get("title") and (title := quests.get(quest, {}).get("title")):
+                    self.rewards[quest] = {**reward, "title": title}
         if self.rewards != before:
             self.tracker.record_rewards(self.rewards)
 
@@ -2858,13 +2905,25 @@ class QuestBaseline:
                     "requirements": observed.get("objectives"),
                 }
             )
-        self._observe_rewards()
+        observed_quests = snapshot["quests"]
+        self._observe_rewards(observed_quests)
+        recent_rewards = list(self.rewards.values())[-6:]
+        reward_quests = dict(observed_quests)
+        for reward in recent_rewards:
+            quest = reward["quest"]
+            observed = observed_quests.get(quest, {})
+            if not observed.get("title") and (title := reward.get("title")):
+                reward_quests[quest] = {**observed, "title": title}
+            else:
+                reward_quests.setdefault(quest, observed)
+        reward_labels = quest_labels({**snapshot, "quests": reward_quests})
         reward_confirmations = [
             {
                 **reward,
-                "title": snapshot["quests"].get(reward["quest"], {}).get("title"),
+                "quest": reward_labels[reward["quest"]],
+                "title": reward_quests[reward["quest"]].get("title"),
             }
-            for reward in list(self.rewards.values())[-6:]
+            for reward in recent_rewards
         ]
         recent_turn_ins = [row for row in self.recent[-12:] if row["action"] == "turn_in"][-3:]
         recent_deaths = self.tracker.recent_deaths()[-6:]

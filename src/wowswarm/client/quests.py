@@ -745,7 +745,10 @@ class QuestMixin:
 
     def _on_SMSG_QUESTGIVER_QUEST_COMPLETE(self, m):
         self.dialog = None
-        self.journal.record("quest_rewarded", **observation(m))
+        reward = observation(m)
+        if title := self.quests.get(m.quest_id, {}).get("title"):
+            reward["title"] = title
+        self.journal.record("quest_rewarded", **reward)
 
     def _on_SMSG_LOG_XPGAIN(self, m):
         self.journal.record("xp_gained", **observation(m))
