@@ -4,6 +4,7 @@ import asyncio
 import math
 from collections import Counter, deque
 
+from wowswarm.client.item_context import HEARTHSTONE_ITEM
 from wowswarm.client.items import EQUIPMENT_SLOT_NAMES
 from wowswarm.navigation import NavigationError
 from wowswarm.reference.matching import numeric_reference, ranked_name_matches
@@ -941,6 +942,9 @@ class QuestSkills:
             "use_item", int(item["guid"], 16), int(target["guid"], 16) if target else None
         )
         if result["result"] in {"started", "launched"}:
+            if item.get("entry") == HEARTHSTONE_ITEM:
+                outcome = await ctx.action("wait_for_hearthstone", snapshot["event_sequence"])
+                return action_result(outcome, "arrived")
             return SkillResult("done", result["result"])
         if target and result.get("reason") == "out_of_range":
             return SkillResult(

@@ -2070,6 +2070,7 @@ class QuestBaseline:
             release_spirit=player.release_spirit,
             reclaim_corpse=player.reclaim_corpse,
             spirit_heal=player.spirit_heal,
+            wait_for_hearthstone=player.wait_for_hearthstone,
             find_walkable_escape=player.find_walkable_escape,
             can_route_to=player.can_route_to,
             item_cooldowns=item_cooldowns,
@@ -2126,6 +2127,7 @@ class QuestBaseline:
             priority_supplement_sections=(
                 "resurrection_options",
                 "combat_situation",
+                "home_travel",
                 "mob_targets",
                 "consumables",
                 "interaction_feedback",
@@ -2717,6 +2719,10 @@ class QuestBaseline:
             if snapshot.get(key)
         }
 
+        home_travel = (
+            {"home_travel": snapshot["home_travel"]} if snapshot.get("home_travel") else {}
+        )
+
         if self.professions:
             return {
                 **tagged,
@@ -2724,6 +2730,7 @@ class QuestBaseline:
                 **recovery,
                 **reflection,
                 **progress_fields,
+                **home_travel,
                 **item_context,
                 **({"active_attackers": attackers} if attackers else {}),
                 **self.professions.observations(snapshot),
@@ -2848,6 +2855,7 @@ class QuestBaseline:
             **recovery,
             **({"combat_situation": combat} if in_danger else {}),
             **progress_fields,
+            **home_travel,
             **item_context,
             **({"interaction_feedback": interaction} if interaction else {}),
             **(

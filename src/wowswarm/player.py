@@ -16,7 +16,13 @@ from wowswarm.client.events import (
     invoke_callback,
     player_visible,
 )
-from wowswarm.client.item_context import consumable_options, equipment_options
+from wowswarm.client.item_context import (
+    HEARTHSTONE_ITEM,
+    HEARTHSTONE_SPELL,
+    consumable_options,
+    equipment_options,
+    home_travel_option,
+)
 from wowswarm.client.items import EQUIPMENT_SLOT_NAMES
 from wowswarm.client.objects import F
 from wowswarm.client.spells import describe_spells, load_spell_catalog
@@ -226,6 +232,7 @@ class PlayerAPI:
                 client.cooldown,
             ),
             "buyback": client.buyback,
+            "home_travel": self._home_travel(inventory, character),
             "home": deepcopy(client.home),
             "corpse": client.corpse_summary(),
             "talent_points": client.talent_points(),
@@ -236,6 +243,60 @@ class PlayerAPI:
             "state_version": client.journal.state_version,
             "event_sequence": client.journal.sequence,
         }
+
+    def _home_travel(self, inventory, character):
+        client = self._client
+        stone = next((row for row in inventory if row.get("entry") == HEARTHSTONE_ITEM), None)
+        if stone is None:
+            return None
+        home = client.home or {}
+        position = home.get("position")
+        lookup = client.area_lookup
+        location = (
+            lookup.locate(home["map_id"], position)
+            if lookup is not None and position and home.get("map_id") is not None
+            else None
+        )
+        effects = stone.get("item_spells") or ()
+        category = next((effect[4] for effect in effects if effect[0] == HEARTHSTONE_SPELL), None)
+        return home_travel_option(
+            inventory,
+            character,
+            home,
+            location,
+            client.cooldown(HEARTHSTONE_SPELL, category=category),
+        )
+
+    async def wait_for_hearthstone(self, after: int) -> dict:
+        """Wait for the observed home teleport or an interrupted cast."""
+        client = self._client
+        home = deepcopy(client.home) or {}
+        position = home.get("position")
+        if not position or home.get("map_id") is None:
+            return {"result": "failed", "reason": "No confirmed bind point to verify."}
+        destination = tuple(position[axis] for axis in ("x", "y", "z"))
+        result = {}
+
+        def finished():
+            for row in client.journal.query(("teleported", "action_failed"), after=after):
+                if row["kind"] == "teleported" and row.get("map") == home["map_id"]:
+                    end = tuple(row["position"][axis] for axis in ("x", "y", "z"))
+                    if math.dist(destination, end) <= 5:
+                        result.update(result="arrived", reason="Hearthstone teleport confirmed")
+                        return True
+                if row["kind"] == "action_failed" and row.get("spell") == HEARTHSTONE_SPELL:
+                    result.update(
+                        result="failed", reason=row.get("reason") or "Hearthstone interrupted"
+                    )
+                    return True
+            if client.dead:
+                result.update(result="failed", reason="Died before the Hearthstone teleport.")
+                return True
+            return False
+
+        if await client.wait_until(finished, timeout=16):
+            return result
+        return {"result": "failed", "reason": "Server did not confirm the Hearthstone teleport."}
 
     def _observed_quests(self, quest_log: dict, inventory: list[dict]) -> dict:
         """Attach observed names and progress to the server's objective records."""

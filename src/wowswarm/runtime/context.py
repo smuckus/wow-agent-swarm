@@ -33,6 +33,7 @@ INSPECTABLE_SECTIONS = (
     "equipment",
     "equipment_options",
     "consumables",
+    "home_travel",
     "game_manual",
     "spellbook",
     "active_cast",

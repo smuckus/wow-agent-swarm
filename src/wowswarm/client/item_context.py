@@ -174,6 +174,42 @@ def equipment_options(inventory, equipment, storage, character, skills, spells):
     return sorted(result, key=lambda row: order[row["eligibility"]])
 
 
+HEARTHSTONE_ITEM = 6948
+HEARTHSTONE_SPELL = 8690
+
+
+def home_travel_option(inventory, character, home, location, cooldown):
+    """Describe the carried home-return item, which is classified as Miscellaneous."""
+    if not any(
+        item.get("entry") == HEARTHSTONE_ITEM and item.get("count", 0) for item in inventory
+    ):
+        return None
+    position = (home or {}).get("position")
+    result = {
+        "item": "Hearthstone",
+        "effect": "Teleport to your bound home",
+        "cooldown_ms": cooldown["remaining_ms"],
+        "cast_seconds": 10,
+        "guidance": "Get away from attackers and stay still until the teleport is confirmed.",
+    }
+    if position and home.get("map_id") is not None:
+        result["destination"] = {
+            "name": (location or {}).get("subzone")
+            or (home.get("area") or "bound home").replace("_", " ").title(),
+            "map_id": home["map_id"],
+            "position": position,
+        }
+    else:
+        result["blocker"] = "Home bind point has not been observed."
+    if character and character.get("alive") is False:
+        result["blocker"] = "Character is dead."
+    if cooldown["remaining_ms"]:
+        result["blocker"] = "Hearthstone is on cooldown."
+    if "blocker" not in result:
+        result["call"] = {"action": "use", "item": "Hearthstone", "target": "self"}
+    return result
+
+
 def consumable_options(inventory, character, skills, spells, catalog, cooldown):
     result = []
     for item in inventory:
