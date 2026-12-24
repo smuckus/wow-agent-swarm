@@ -156,9 +156,6 @@ main { display: flex; min-height: 0; flex: 1; position: relative; }
 .agent-stream > .row { margin-bottom: 12px; }
 .agent-stream h3 { margin: 0; }
 #agent-lifecycle { grid-column: 1 / -1; overflow-wrap: anywhere; }
-.agent-loop-layout {
-  display: grid; grid-template-columns: 205px minmax(0, 1fr); gap: 16px; align-items: center;
-}
 .agent-loop-graph { position: relative; width: 205px; height: 169px; margin-inline: auto; }
 .agent-loop-orbit {
   position: absolute; inset: 13% 16%; border: 1px dashed #516c57; border-radius: 50%;
@@ -190,14 +187,9 @@ main { display: flex; min-height: 0; flex: 1; position: relative; }
   transition: background-color 180ms, border-color 180ms, color 180ms;
 }
 .agent-phase-list [data-phase="Plan"] { --x: 50%; --y: 4%; }
-.agent-phase-list [data-phase="Act"] { --x: 88%; --y: 34%; }
-.agent-phase-list [data-phase="Observe"] { --x: 74%; --y: 83%; }
-.agent-phase-list [data-phase="Learn"] { --x: 26%; --y: 83%; }
-.agent-phase-list [data-phase="Trial"] { --x: 12%; --y: 34%; }
+.agent-phase-list [data-phase="Act"] { --x: 85%; --y: 71%; }
+.agent-phase-list [data-phase="Observe"] { --x: 15%; --y: 71%; }
 .agent-phase-list .active { color: #e4f3dd; border-color: #8ab582; background: #2c4732; }
-@container (max-width: 630px) {
-  .agent-loop-layout { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-}
 @media (prefers-reduced-motion: reduce) {
   #agent-loop-pointer, .agent-phase-list li { transition: none; }
 }
@@ -392,3 +384,101 @@ a { color: #bbd3bc; text-underline-offset: 2px; }
 #agent-dreaming { grid-column: 1 / -1; }
 #agent-dream-review { max-height: 360px; overflow: auto; }
 .dream-views { gap: 15px; margin: 7px 0; }
+
+/* The roster and character workspace own the default screen. */
+.header-actions { display: flex; align-items: center; gap: 14px; }
+.workspace-button {
+  flex: 0 0 auto; padding: 6px 11px; border: 1px solid #43594b;
+  border-radius: 6px; background: #202e25; color: #e0eee2; font-size: 12px;
+}
+.workspace-button:hover, .workspace-button[aria-pressed="true"] { background: #304638; }
+#workspace-empty {
+  flex: 1; min-width: 0; padding: clamp(24px, 6vw, 80px); background: #121e17;
+}
+#workspace-empty h2 { font-size: 25px; margin-bottom: 8px; }
+#inspector { padding-top: 22px; }
+.character-overview { min-height: 92px; }
+.character-overview .section-heading { padding: 0; }
+.character-overview .subtitle { margin: 8px 0 17px; }
+.workspace-navigation {
+  position: sticky; top: 0; z-index: 4; margin: 0 -26px 22px;
+  background: #121e17f7; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+}
+.inspector-tabs {
+  position: static; margin: 0; padding: 10px 26px 0; gap: 18px;
+  background: transparent; backdrop-filter: none; border: 0; overflow: visible;
+}
+.workspace-section {
+  border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent;
+  padding: 7px 1px 9px; font-weight: 700; color: var(--muted);
+}
+.workspace-section:hover, .workspace-section[aria-pressed="true"] { color: #eff8ef; }
+.workspace-section[aria-pressed="true"] { border-color: var(--accent); }
+.workspace-tabs {
+  display: flex; gap: 5px; overflow-x: auto; padding: 8px 26px;
+  border-top: 1px solid #28392e; scrollbar-width: thin;
+}
+.workspace-tabs .inspector-tab { font-size: 12px; padding: 7px 11px; }
+.workspace-tabs .inspector-tab[aria-selected="true"] { box-shadow: none; }
+.workspace-empty { margin: 0; padding: 12px 2px; }
+.inspector-tab-panels { max-width: 1560px; margin: auto; }
+#tab-planner { container-type: inline-size; }
+#tab-planner, #tab-learner, #tab-overview, #tab-travel, #tab-lessons { grid-template-columns: minmax(0, 1fr); }
+#agent-lifecycle, #agent-dreaming { grid-column: auto; }
+#tab-skills > .agent-stream { margin-top: 0; }
+#tab-character, #tab-quests, #tab-bags, #tab-location, #tab-stats { max-width: 1100px; }
+.workspace-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin: 0 0 14px; }
+.workspace-filters label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); min-width: 0; }
+.workspace-filters label:first-child { flex: 1 1 230px; }
+.workspace-filters input, .workspace-filters select {
+  min-width: 0; padding: 7px 10px; border: 1px solid #405248; border-radius: 6px;
+  background: #1c2a23; color: #dce9de; font: inherit; font-size: 13px;
+}
+.workspace-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); gap: 9px; margin: 14px 0; }
+.lesson-card { border-top: 1px solid var(--line); padding: 10px 0; overflow-wrap: anywhere; }
+.lesson-card h4 { margin: 0 0 5px; font-size: 14px; }
+.lesson-card p { margin: 4px 0 0; }
+#inventory-panel.filtering { display: none; }
+.inventory-result { display: flex; align-items: center; gap: 11px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.inventory-result .item-slot { flex: 0 0 39px; }
+.inventory-result p { margin: 3px 0 0; }
+#travel-map { width: 100%; display: block; height: min(48vh, 460px); border: 1px solid var(--line); border-radius: 6px; }
+#travel-evidence { margin-bottom: 0; }
+.visit-list { margin: 0; padding: 0; list-style: none; }
+.visit-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--line); }
+@media (max-width: 800px) {
+  .header-actions { margin-left: auto; gap: 9px; }
+  .header-actions .workspace-button { font-size: 11px; padding: 5px 7px; }
+  .header-actions .connection { max-width: 105px; white-space: normal; line-height: 1.2; }
+  #inspector { padding-top: 15px; }
+  .workspace-navigation { margin: 0 -16px 16px; }
+  .inspector-tabs, .workspace-tabs { padding-left: 16px; padding-right: 16px; }
+  .workspace-tabs .inspector-tab { padding-left: 8px; padding-right: 8px; }
+}
+
+.agent-lifecycle-diagram {
+  display: grid; grid-template-columns: minmax(205px, 1fr) minmax(125px, .65fr) minmax(205px, 1fr);
+  align-items: center; gap: 10px; margin: 0 0 14px;
+}
+.diagram-gameplay, .diagram-learning {
+  min-width: 0; align-self: stretch; padding: 10px 11px; border-radius: 6px; background: #111d16;
+}
+.agent-lifecycle-diagram h4 { margin: 0; font-size: 13px; }
+.diagram-links { display: grid; gap: 20px; }
+.diagram-link { color: var(--muted); text-align: center; font-size: 11px; }
+.diagram-arrow { position: relative; display: block; margin: 5px 5px 0; border-top: 1px solid var(--accent); }
+.diagram-arrow::after {
+  content: ""; position: absolute; right: 0; top: -4px; width: 6px; height: 6px;
+  border-top: 1px solid var(--accent); border-right: 1px solid var(--accent); transform: rotate(45deg);
+}
+.return .diagram-arrow::after { left: 0; right: auto; transform: rotate(225deg); }
+.learning-flow { display: grid; gap: 8px; list-style: none; padding: 0; margin: 12px 0 0; }
+.learning-flow li { padding: 6px 8px; border-left: 2px solid #628464; background: #1a2b20; font-size: 12px; }
+.learning-flow strong { display: block; margin-top: 2px; color: var(--accent); font-size: 11px; overflow-wrap: anywhere; }
+@container (max-width: 660px) {
+  .agent-lifecycle-diagram { grid-template-columns: minmax(0, 1fr); }
+  .diagram-links { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .diagram-arrow { width: 0; height: 14px; margin: 3px auto; border-top: 0; border-left: 1px solid var(--accent); }
+  .diagram-arrow::after { top: auto; bottom: 0; right: -4px; transform: rotate(135deg); }
+  .return .diagram-arrow::after { bottom: auto; top: 0; left: -4px; transform: rotate(-45deg); }
+}

@@ -205,7 +205,7 @@ def _active_skills(trace):
 def _learning(directory):
     activity = _read_json(directory / "learning-activity.json")
     episodes = []
-    for path in sorted((directory / "episodes").glob("*.json"), reverse=True)[:5]:
+    for path in sorted((directory / "episodes").glob("*.json"), reverse=True)[:20]:
         entry = _read_json(path)
         if not isinstance(entry, dict) or not entry.get("kind"):
             continue

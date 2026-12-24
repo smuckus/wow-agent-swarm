@@ -279,7 +279,15 @@ async def publish_lifecycle(url: str, guid: str, lifecycle: dict) -> None:
     endpoint = urlsplit(url)
     if endpoint.scheme != "http" or not endpoint.hostname or endpoint.username:
         raise ValueError("telemetry URL must be an http:// host without credentials")
-    body = _encode({"guid": guid, "lifecycle": lifecycle})
+    outgoing = dict(lifecycle)
+    body = _encode({"guid": guid, "lifecycle": outgoing})
+    # Keep the active plan and counters when optional histories approach the cap.
+    for key, limit in (("episodes", 10), ("world_facts", 16), ("episodes", 5), ("world_facts", 4)):
+        if len(body) <= 32768:
+            break
+        if isinstance(outgoing.get(key), list):
+            outgoing[key] = outgoing[key][:limit]
+            body = _encode({"guid": guid, "lifecycle": outgoing})
     if len(body) > 32768:
         raise ValueError("lifecycle report exceeds 32 KiB")
     await _post(endpoint, "/api/agent-lifecycle", body)

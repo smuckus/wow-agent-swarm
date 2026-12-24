@@ -21,19 +21,13 @@ reporting character also offers a **Watch in WoW** button. The dashboard forward
 `POST /api/viewer/attach` to the viewer bridge and shows its current attach state;
 the dashboard container itself never opens a game session.
 
-The default view is a large, draggable/zoomable map of Azeroth with compact
-character pins. Nearby pins form count badges; select a badge to search its
-members, or select a single pin to inspect a character. Group lists and search
-results render at most 40 entries at a time; refine the search to reach any
-character in a large group. **Ctrl+F** (or **Cmd+F**) focuses the search, which
-matches name, class, race, GUID, zone, and subzone. Details stay closed until a
-character is selected. Instance maps or missing positions remain searchable and
-are counted as off-map; no outdoor location is invented for them.
-
-A simple scrollable character list stays on the left. It shows every reporting
-character's name, level, zone and reporting state; selecting a row opens that
-character just like selecting a map pin. The list collapses below 900 px, where
-the header search remains available.
+The dashboard opens the first reporting character. Use the desktop roster or
+**Ctrl+F** (**Cmd+F** on macOS) to switch by name, class, race, GUID, zone, or
+subzone. The roster shows each character's level, zone, and reporting state.
+On narrow screens, use the header search. **World map** opens the draggable
+fleet map. Select a pin to inspect an agent, or a count badge to search the
+characters near that pin. Instance characters and characters without positions
+are still searchable.
 
 ## Map art from your client
 
@@ -66,36 +60,40 @@ approximate city control points. In both modes, there are no external map
 requests, Node/npm packages, frontend build steps, or browser rendering inside
 the container. JavaScript runs in the viewer's browser.
 
-Select a character to open the full-width inspector. Every tab shares the
-minimap in the top-right corner. Open it for the larger **Location** map.
-The **Agent** page shows an animated lifecycle diagram, the current step,
-the latest planner rationale, and expandable activity and learning history.
-The LLM feed lists recent calls and
-shows the selected call's action, arguments, reason and goal. Choose an older
-call or use **Pause feed** to hold the view while the agent continues running.
-**Resume live** follows the newest call again. Expand **Prompt** or
-**Response JSON** to inspect the original bounded telemetry.
-Other tabs retain the character
-observation tools: **Character** shows health, resources, experience, active
-quest count and a paper-doll gear pane around a class-colored figure; **Bags**
-shows the backpack and equipped bag grids; **Location** shows the zone map with
-the character's cursor; and **Quests** shows the 20-slot quest log.
-Tabs support click and keyboard navigation (arrow keys, Home and End). For
-active quests, the client requests the quest template with the normal
-`CMSG_QUEST_QUERY` packet. **Quests** renders the received objective text and
-per-target `current / required` rows like the in-game journal, hiding unused
-packed counter slots. Quest IDs, kill progress counters, completion/failure flags
-and raw expiry values come from update fields already received by the client.
-When the server leaves an item objective's counter at zero, the client derives
-that row's progress from observed bag stacks and marks the quest complete once
-all kill and item requirements are satisfied. The dashboard never requests quest
-data from the server. Zero active quests is shown as an empty log.
+The character workspace has two sections. Both share the minimap, which opens
+the larger **Location** page.
+
+| Agent page | What it shows |
+|---|---|
+| Lifecycle | The Plan → Act → Observe loop, current work and recent activity, with separate learning and candidate-trial states |
+| Planner | Live and historical calls, action results, arguments, prompts and response JSON, with search and outcome filters |
+| Learner | Recent episodes with trigger, status, observed evidence, strategy, and candidate revision, plus map-search evidence when available |
+| Lessons & memory | Reflected strategies with journal references, learning-trial evidence, and searchable world facts |
+| Skills | A paginated catalog with starter and authored revisions, inputs, trial comparisons, outcomes, and fallback information |
+
+| Character page | What it shows |
+|---|---|
+| Sheet | Health, resources, XP, and equipped gear |
+| Inventory | Backpack and equipped bags, with item search and tooltips |
+| Quests | Searchable quest objectives, progress, and completion status |
+| Location | Current position, heading, and zone map |
+| Travel | Recent sampled route and areas crossed. The route breaks at teleports and relogs |
+| Stats | Observed deaths, spirit releases, resurrections, quest rewards, XP events, and exploration flags |
+
+Use the arrow keys, Home, or End within a tab row. Pause the live Planner feed
+to hold a call open while the agent runs. **History** searches the retained
+calls. The quest log uses client-received objectives and observed inventory to
+show progress. Travel and activity counters come from the character journal
+when the runtime reports it. The dashboard displays unavailable values when
+it has no history. Deaths count recorded transitions to zero health for the
+character. They are separate from spirit releases and may miss deaths outside
+the recorded journal.
 
 ## Inventory and item icons
 
-The Character tab arranges the 19 observed equipment slots around the character
+The Sheet page arranges the 19 observed equipment slots around the character
 figure, separating armor slots on either side from the three weapon slots below.
-The Bags tab shows the 16-slot backpack and each equipped bag observed in slots
+The Inventory page shows the 16-slot backpack and each equipped bag observed in slots
 19–22. Occupancy comes from the client's player and container update fields;
 stack counts come from each item's observed stack field. The client resolves an
 observed item's name, quality, item
@@ -151,7 +149,7 @@ most 320 columns, ~55 KB for The Barrens).
   and the active/recent LLM feed; those are compacted before optional inventory
   details are removed.
 - Reporting uses asynchronous I/O and a 0.5s total timeout. Failures are dropped;
-  there is no retry backlog, worker thread, or gameplay dependency on the service.
+  there is no retry backlog or gameplay dependency on the service. Journal replay for\n  character history runs in bounded batches off the game loop.
 - Visible browser tabs poll the cached roster and selected character once per
   second, without overlapping poll cycles. Hidden tabs stop fetching. Independent
   reporting/poll phases mean changes typically appear in about 1–2 seconds, plus

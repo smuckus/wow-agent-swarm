@@ -23,6 +23,7 @@ from wowswarm.client.telemetry import (
 from wowswarm.inference import ModelBackend
 from wowswarm.inference.stream import InferenceStreamBackend
 
+from .character_history import CharacterHistory
 from .lifecycle import agent_lifecycle
 
 JOURNAL_LIMIT = 50
@@ -359,6 +360,7 @@ class AgentTelemetry:
         if not math.isfinite(interval) or interval <= 0:
             raise ValueError("telemetry interval must be positive")
         catalog = None
+        history = None
         last_catalog_check = last_catalog_post = last_lifecycle = -math.inf
         while not client.closed.is_set():
             started = time.monotonic()
@@ -375,6 +377,12 @@ class AgentTelemetry:
                 directory, scheduler = self._lifecycle
                 with contextlib.suppress(Exception):
                     report = await asyncio.to_thread(agent_lifecycle, directory, scheduler.trace)
+                    if history is None:
+                        history = CharacterHistory(client.guid)
+                    lookup = getattr(client, "area_lookup", None)
+                    report["character_history"] = await asyncio.to_thread(
+                        history.update, client.journal, lookup.locate if lookup else None
+                    )
                     await publish_lifecycle(url, str(client.guid), report)
             delay = max(0.0, interval - (time.monotonic() - started))
             close = getattr(client.closed, "wait", None)

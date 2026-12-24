@@ -419,6 +419,65 @@ def validate_skill_catalog(report: object) -> tuple[str, int, list[dict]]:
     return str(int(report["guid"])), report["total"], cards
 
 
+def validate_character_history(value) -> dict:
+    if not isinstance(value, dict) or value.get("scope") not in {
+        "journal",
+        "retained",
+        "catching_up",
+    }:
+        return {}
+
+    def number(value, limit, *, signed=False):
+        return type(value) in (int, float) and (-limit if signed else 0) <= value <= limit
+
+    counts = value.get("counts")
+    counts = counts if isinstance(counts, dict) else {}
+    route = value.get("route")
+    visits = value.get("visits")
+    return {
+        "scope": value["scope"],
+        "counts": {
+            key: counts[key]
+            for key in (
+                "deaths",
+                "quest_rewards",
+                "resurrections",
+                "corpse_releases",
+                "xp_events",
+                "area_discoveries",
+            )
+            if type(counts.get(key)) is int and 0 <= counts[key] <= 10**9
+        },
+        "distance_yards": value["distance_yards"]
+        if number(value.get("distance_yards"), 10**10)
+        else None,
+        "route": [
+            row
+            for row in (route[-160:] if isinstance(route, list) else [])
+            if isinstance(row, list)
+            and len(row) == 5
+            and type(row[0]) is int
+            and number(row[0], 100000)
+            and all(number(axis, 50000, signed=True) for axis in row[1:3])
+            and number(row[3], 10**12)
+            and type(row[4]) is int
+            and number(row[4], 10**9)
+        ],
+        "visits": [
+            {
+                "time": row["time"],
+                "zone": row["zone"][:100],
+                "subzone": (row.get("subzone") or "")[:100],
+            }
+            for row in (visits[-30:] if isinstance(visits, list) else [])
+            if isinstance(row, dict)
+            and number(row.get("time"), 10**12)
+            and isinstance(row.get("zone"), str)
+            and (row.get("subzone") is None or isinstance(row["subzone"], str))
+        ],
+    }
+
+
 def validate_lifecycle(value) -> dict:
     if not isinstance(value, dict):
         raise ValueError("expected a lifecycle object")
@@ -514,12 +573,12 @@ def validate_lifecycle(value) -> dict:
         plan["outcome_unknown"] = value["plan"]["outcome_unknown"]
     episodes = rows(
         "episodes",
-        5,
+        20,
         "id kind status observation strategy action place skill revision error",
         ("time",),
     )
     if episodes:
-        source = [row for row in value["episodes"][:5] if isinstance(row, dict)]
+        source = [row for row in value["episodes"][:20] if isinstance(row, dict)]
         for row, detail in zip(episodes, source, strict=True):
             evidence = detail.get("evidence")
             if isinstance(evidence, list):
@@ -538,6 +597,7 @@ def validate_lifecycle(value) -> dict:
             ("time", "sequence"),
         ),
         "search_map": search_report(value.get("search_map")),
+        "character_history": validate_character_history(value.get("character_history")),
     }
 
 

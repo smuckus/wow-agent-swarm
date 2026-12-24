@@ -456,7 +456,7 @@ def run_browser(base, bridge_requests, dream_dir):
         with urllib.request.urlopen(request, timeout=2) as response:
             assert response.status == 204
 
-    def send_lifecycle():
+    def send_lifecycle(*, trial_running=False):
         payload = {
             "guid": "99",
             "lifecycle": {
@@ -504,9 +504,24 @@ def run_browser(base, bridge_requests, dream_dir):
                         "skill": "safe_search",
                         "revision": "authored-example",
                         "evidence": [41, 45],
-                    }
+                    },
+                    {"id": "episode-new", "kind": "action_cycle", "status": "reflecting"},
+                    {
+                        "id": "episode-trial",
+                        "kind": "death",
+                        "status": "pending",
+                        "skill": "safe_search",
+                        "revision": "new-candidate",
+                    },
                 ],
                 "memory": {"world": 14, "episode": 2, "social": 3},
+                "character_history": {
+                    "scope": "journal",
+                    "counts": {"deaths": 3, "quest_rewards": 7, "resurrections": 2},
+                    "distance_yards": 460,
+                    "route": [[0, -40, -60, 95, 1], [0, -20, -30, 101, 1]],
+                    "visits": [{"time": 101, "zone": "Test Zone", "subzone": "Test Village"}],
+                },
                 "world_facts": [
                     {
                         "kind": "loot_source",
@@ -550,6 +565,10 @@ def run_browser(base, bridge_requests, dream_dir):
                 },
             },
         }
+        if trial_running:
+            payload["lifecycle"]["active_skills"].append(
+                {"id": 3, "skill": "safe_search", "revision": "new-candidate"}
+            )
         request = urllib.request.Request(
             base + "/api/agent-lifecycle",
             data=json.dumps(payload).encode(),
@@ -571,13 +590,10 @@ def run_browser(base, bridge_requests, dream_dir):
         )
         try:
             page.goto(base)
-            expect(page.locator("#map-empty")).to_be_visible()
+            expect(page.locator("#workspace-empty")).to_be_visible()
+            expect(page.locator("#viewport")).to_be_hidden()
             expect(page.locator("#inspector")).to_be_hidden()
-            expect(page.locator("#stage img")).to_have_count(2)
-            assert page.evaluate(
-                "() => [...document.images].every(i => i.complete && i.naturalWidth > 0)"
-            )
-            assert not details, "details should only be fetched after selection"
+            assert not details, "no character reports exist yet"
             # Run spatial boundary and density checks against the shipped module.
             result = page.evaluate("""async () => {
                 const {cluster, project} = await import('/map.js');
@@ -601,9 +617,12 @@ def run_browser(base, bridge_requests, dream_dir):
             send(101, map_id=33)
             send_skills()
             send_lifecycle()
+            expect(page.locator("#inspector")).to_be_visible()
+            expect(page.locator("#viewport")).to_be_hidden()
+            page.locator("#toggle-world").click()
+            expect(page.locator("#stage img")).to_have_count(2)
             expect(page.locator(".pin.stack")).to_have_text("100")
             expect(page.locator("#inspector")).to_be_hidden()
-            assert not details
             page.locator(".pin.stack").click()
             expect(page.locator("#group-roster button")).to_have_count(40)
             page.locator("#group-search").fill("Synthetic099")
@@ -614,11 +633,9 @@ def run_browser(base, bridge_requests, dream_dir):
             page.locator('#character-list .character-list-item[data-guid="99"]').click()
             expect(page.locator("#detail h2")).to_have_text("Synthetic099")
             expect(page.locator("#inspector-tabs")).to_be_visible()
-            expect(page.locator("#tab-button-agent")).to_have_attribute("aria-selected", "true")
+            expect(page.locator("#tab-button-agent")).to_have_attribute("aria-pressed", "true")
             expect(page.locator("#tab-agent")).to_be_visible()
-            expect(page.locator("#tab-button-character")).to_have_attribute(
-                "aria-selected", "false"
-            )
+            expect(page.locator("#tab-button-character")).to_have_attribute("aria-pressed", "false")
             expect(page.locator("#tab-character")).to_be_hidden()
             expect(page.locator("#agent-journal .agent-event")).to_have_count(2)
             expect(page.locator("#agent-journal")).to_contain_text("quest accepted")
@@ -649,12 +666,30 @@ def run_browser(base, bridge_requests, dream_dir):
                     "heading=S · avoid_combat=true",
                 ]
             )
-            lifecycle.get_by_text("Search map", exact=True).click()
-            expect(lifecycle.locator("#agent-search-zone-canvas")).to_be_visible()
-            expect(lifecycle.locator("#agent-search-zone-note")).to_contain_text(
+            expect(lifecycle.locator("#agent-phase-list li")).to_have_text(
+                ["Plan", "Act", "Observe"]
+            )
+            expect(page.locator("#agent-learning-phase")).to_have_text("reflecting")
+            expect(page.locator("#agent-trial-phase")).to_contain_text(
+                "Waiting for a matching action"
+            )
+            send_lifecycle(trial_running=True)
+            expect(page.locator("#agent-trial-phase")).to_contain_text("Running candidate")
+            expect(lifecycle.locator("#agent-lifecycle-state")).to_have_text("Plan · Act")
+            send_lifecycle()
+            expect(page.locator("#agent-trial-phase")).to_contain_text(
+                "Waiting for a matching action"
+            )
+            lifecycle.get_by_text("Recent activity", exact=True).click()
+            expect(lifecycle.get_by_text("Out of combat", exact=False)).to_be_visible()
+            page.locator("#tab-button-learner").click()
+            learner = page.locator("#tab-learner")
+            learner.get_by_text("Search map", exact=True).click()
+            expect(learner.locator("#agent-search-zone-canvas")).to_be_visible()
+            expect(learner.locator("#agent-search-zone-note")).to_contain_text(
                 "In-game map with the character’s discovered areas"
             )
-            lifecycle.locator("#agent-search-zone-toggle").click()
+            learner.locator("#agent-search-zone-toggle").click()
             page.wait_for_function("""() => {
               const canvas = document.querySelector('#agent-search-zone-canvas');
               const pixels = canvas.getContext('2d').getImageData(
@@ -669,15 +704,21 @@ def run_browser(base, bridge_requests, dream_dir):
               }
               return revealed > 100 && base > 100;
             }""")
-            lifecycle.get_by_text("Coverage grids", exact=True).click()
-            expect(lifecycle.locator(".search-map-cell.guess")).to_be_visible()
-            expect(lifecycle.locator(".search-map-guesses")).to_contain_text("50 yd west")
-            lifecycle.get_by_text("Recent activity", exact=True).click()
-            expect(lifecycle.get_by_text("Out of combat", exact=False)).to_be_visible()
-            lifecycle.locator("#agent-lifecycle-learning-label").click()
-            expect(lifecycle).to_contain_text("14 world facts")
-            facts = lifecycle.locator("#agent-world-facts")
-            facts.locator("summary").click()
+            learner.get_by_text("Coverage grids", exact=True).click()
+            expect(learner.locator(".search-map-cell.guess")).to_be_visible()
+            expect(learner.locator(".search-map-guesses")).to_contain_text("50 yd west")
+            learner.locator("#episode-search").fill("unmatched episode")
+            expect(learner.get_by_text("No matching episodes.")).to_be_visible()
+            learner.locator("#episode-search").clear()
+            learner.locator("#episode-status").select_option("accepted")
+            learner.locator("[data-episode=episode-test] summary").click()
+            expect(
+                learner.get_by_text("Scout a route around the pack.", exact=False)
+            ).to_be_visible()
+            page.locator("#tab-button-lessons").click()
+            expect(page.locator("#agent-lessons")).to_contain_text("14 world facts")
+            expect(page.locator("#agent-lessons")).to_contain_text("Journal evidence #41, #45")
+            facts = page.locator("#agent-world-facts")
             expect(facts.get_by_text("Red Burlap Bandana", exact=True)).to_be_visible()
             expect(facts).to_contain_text("SMSG_LOOT_RESPONSE #47")
             facts.get_by_role("searchbox", name="Search world facts").fill("Defias Thug")
@@ -686,20 +727,16 @@ def run_browser(base, bridge_requests, dream_dir):
             facts.get_by_role("combobox", name="Fact type").select_option("quest")
             expect(facts.get_by_text("Brotherhood of Thieves", exact=True)).to_be_visible()
             expect(facts.get_by_text("Red Burlap Bandana", exact=True)).to_have_count(0)
-            lifecycle.locator(".agent-episode summary").click()
-            strategy = lifecycle.get_by_text("Scout a route around the pack.", exact=False)
-            expect(strategy).to_be_visible()
             learning = page.locator("#agent-learning")
             expect(learning).to_contain_text("Experienced · Lost Necklace")
             expect(learning).to_contain_text("Read the objective before choosing a destination.")
             learning.get_by_text("Evidence from A Threat Within").click()
             expect(learning.get_by_text("Step 2 · turn_in · rewarded")).to_be_visible()
+            assert not any("/skills?" in url for url in details)
+            page.locator("#tab-button-skills").click()
             skills = page.locator("#agent-skills")
             expect(skills.locator("summary").first).to_contain_text("Skill library")
             expect(page.locator("#agent-skills-count")).to_have_text("86")
-            expect(page.locator("#agent-skills-search")).to_be_hidden()
-            assert not any("/skills?" in url for url in details)
-            skills.locator("summary").first.click()
             expect(page.locator("#agent-skills-list .agent-skill")).to_have_count(12)
             page.locator("#agent-skills-next").click()
             expect(page.locator("#agent-skills-status")).to_have_text("13–24 of 86")
@@ -735,6 +772,7 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(page.locator("#tab-location")).to_be_visible()
             expect(page.locator("#viewport")).to_be_hidden()
             page.locator("#tab-button-agent").click()
+            page.locator("#tab-button-planner").click()
             expect(page.locator("#agent-llm .agent-llm-call")).to_have_count(2)
             feed = page.locator("#agent-llm-detail")
             expect(feed).to_contain_text("Thinking about the next step")
@@ -812,7 +850,8 @@ def run_browser(base, bridge_requests, dream_dir):
             assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
             page.set_viewport_size({"width": 1440, "height": 1000})
             page.locator("#tab-button-character").click()
-            expect(page.locator("#tab-button-character")).to_have_attribute("aria-selected", "true")
+            page.locator("#tab-button-sheet").click()
+            expect(page.locator("#tab-button-character")).to_have_attribute("aria-pressed", "true")
             expect(page.locator("#tab-character")).to_be_visible()
             expect(page.locator("#viewport")).to_be_hidden()
             expect(page.locator("#minimap-canvas")).to_be_visible()
@@ -854,7 +893,7 @@ def run_browser(base, bridge_requests, dream_dir):
             page.mouse.move(4, 4)
             expect(tooltip).to_be_hidden()
 
-            page.locator("#tab-button-character").focus()
+            page.locator("#tab-button-sheet").focus()
             page.keyboard.press("ArrowRight")
             expect(page.locator("#tab-button-bags")).to_be_focused()
             expect(page.locator("#tab-button-bags")).to_have_attribute("aria-selected", "true")
@@ -870,6 +909,10 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(
                 inventory.locator(".bag-grid").nth(1).locator(".item-slot.occupied")
             ).to_have_count(1)
+            page.locator("#inventory-search").fill("jerky")
+            expect(page.locator("#inventory-results")).to_contain_text("Tough Jerky")
+            expect(page.locator("#inventory-results .inventory-result")).to_have_count(2)
+            page.locator("#inventory-search").clear()
             real_icon = inventory.locator(".bag-grid img.item-icon").first
             expect(real_icon).to_be_visible()
             assert real_icon.evaluate("img => img.complete && img.naturalWidth > 0")
@@ -925,7 +968,19 @@ def run_browser(base, bridge_requests, dream_dir):
             )
             expect(page.locator("#quests .quest-progress")).to_have_text("3 / 10")
 
-            page.locator("#tab-button-character").click()
+            page.locator("#quest-search").fill("unknown objective")
+            expect(page.locator("#quests")).to_contain_text("No matching quests.")
+            page.locator("#quest-search").clear()
+            page.locator("#tab-button-travel").click()
+            expect(page.locator("#travel-map")).to_be_visible()
+            expect(page.locator("#travel-evidence")).to_contain_text("2 recent samples")
+            expect(page.locator("#travel-visits")).to_contain_text("Test Zone · Test Village")
+            page.locator("#tab-button-stats").click()
+            expect(
+                page.locator("#character-stats .metric").filter(has_text="Observed deaths")
+            ).to_contain_text("3")
+            expect(page.locator("#character-stats")).to_contain_text("available character journal")
+            page.locator("#tab-button-sheet").click()
             expect(page.locator("#tab-character")).to_be_visible()
             assert details
             page.screenshot(path="/tmp/wowswarm-map-selected.png", full_page=True)
@@ -941,6 +996,7 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(page.locator("#zone-map")).to_be_hidden()
             expect(page.locator("#minimap-status")).to_contain_text("No zone map here")
             page.get_by_role("button", name="Close character details").click()
+            page.locator("#toggle-world").click()
             page.get_by_role("button", name="Reset", exact=True).click()
             before = page.locator("#stage").get_attribute("style")
             page.get_by_role("button", name="Zoom in", exact=True).click()

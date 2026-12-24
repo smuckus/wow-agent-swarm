@@ -16,7 +16,7 @@
       <kbd>Ctrl F</kbd>
       <nav id="roster" aria-label="Search results" hidden></nav>
     </div>
-    <div class="connection"><span id="connection" role="status">Connecting…</span><small id="count">0 reporting</small></div>
+    <div class="header-actions"><button id="toggle-world" class="workspace-button" type="button" aria-pressed="false">World map</button><div class="connection"><span id="connection" role="status">Connecting…</span><small id="count">0 reporting</small></div></div>
   </header>
   <main id="dashboard-layout">
     <aside id="characters-panel" aria-label="Reporting characters">
@@ -30,7 +30,12 @@
       </details>
       <nav id="character-list" class="character-list" aria-label="Characters"></nav>
     </aside>
-    <section id="viewport" aria-label="Azeroth map" tabindex="0">
+    <section id="workspace-empty" aria-labelledby="workspace-empty-title">
+      <h2 id="workspace-empty-title">Waiting for characters</h2>
+      <p id="workspace-empty-copy" class="hint">Agent reports will appear here when they connect.</p>
+      <button id="find-character" class="workspace-button" type="button">Find a character</button>
+    </section>
+    <section id="viewport" aria-label="Azeroth map" tabindex="0" hidden>
       <div id="stage" aria-hidden="true"></div>
       <div id="pins" aria-label="Character pins"></div>
       <div class="map-caption"><strong>Azeroth</strong><span>Drag to pan · Scroll to zoom · Select a pin to inspect</span></div>
@@ -48,7 +53,7 @@
       </div>
       <div class="map-note"><span id="map-source">Fan map · Pin placement is approximate</span> <span id="unmapped"></span></div>
     </section>
-    <aside id="inspector" aria-label="Selected character" hidden>
+    <section id="inspector" aria-label="Selected character" hidden>
       <button id="close-detail" class="close" aria-label="Close character details">×</button>
       <div class="character-overview">
         <section id="detail" aria-label="Character observation"></section>
@@ -60,16 +65,31 @@
           <p id="minimap-status" class="hint" hidden></p>
         </figure>
       </div>
-      <nav id="inspector-tabs" class="inspector-tabs" role="tablist" aria-label="Character sections">
-        <button id="tab-button-agent" class="inspector-tab" type="button" role="tab" aria-selected="true" aria-controls="tab-agent" data-tab="agent">Agent</button>
-        <button id="tab-button-character" class="inspector-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-character" data-tab="character">Character</button>
-        <button id="tab-button-bags" class="inspector-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-bags" data-tab="bags">Bags</button>
-        <button id="tab-button-location" class="inspector-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-location" data-tab="location">Location</button>
-        <button id="tab-button-quests" class="inspector-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-quests" data-tab="quests">Quests</button>
-      </nav>
+      <div class="workspace-navigation">
+        <nav id="inspector-tabs" class="inspector-tabs" aria-label="Character workspace">
+          <button id="tab-button-agent" class="workspace-section" type="button" aria-pressed="true" aria-controls="tab-agent" data-section="agent">Agent</button>
+          <button id="tab-button-character" class="workspace-section" type="button" aria-pressed="false" aria-controls="character-pages" data-section="character">Character</button>
+        </nav>
+        <div id="agent-tabs" class="workspace-tabs" role="tablist" aria-label="Agent pages">
+          <button id="tab-button-overview" class="inspector-tab" type="button" role="tab" aria-controls="tab-overview" data-tab="overview">Lifecycle</button>
+          <button id="tab-button-planner" class="inspector-tab" type="button" role="tab" aria-controls="tab-planner" data-tab="planner">Planner</button>
+          <button id="tab-button-learner" class="inspector-tab" type="button" role="tab" aria-controls="tab-learner" data-tab="learner">Learner</button>
+          <button id="tab-button-lessons" class="inspector-tab" type="button" role="tab" aria-controls="tab-lessons" data-tab="lessons">Lessons &amp; memory</button>
+          <button id="tab-button-skills" class="inspector-tab" type="button" role="tab" aria-controls="tab-skills" data-tab="skills">Skills</button>
+        </div>
+        <div id="character-tabs" class="workspace-tabs" role="tablist" aria-label="Character pages" hidden>
+          <button id="tab-button-sheet" class="inspector-tab" type="button" role="tab" aria-controls="tab-character" data-tab="sheet">Sheet</button>
+          <button id="tab-button-bags" class="inspector-tab" type="button" role="tab" aria-controls="tab-bags" data-tab="bags">Inventory</button>
+          <button id="tab-button-quests" class="inspector-tab" type="button" role="tab" aria-controls="tab-quests" data-tab="quests">Quests</button>
+          <button id="tab-button-location" class="inspector-tab" type="button" role="tab" aria-controls="tab-location" data-tab="location">Location</button>
+          <button id="tab-button-travel" class="inspector-tab" type="button" role="tab" aria-controls="tab-travel" data-tab="travel">Travel</button>
+          <button id="tab-button-stats" class="inspector-tab" type="button" role="tab" aria-controls="tab-stats" data-tab="stats">Stats</button>
+        </div>
+      </div>
       <div class="inspector-tab-panels">
-        <section id="tab-agent" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-agent">
-          <div class="agent-page">
+        <section id="tab-agent" aria-label="Agent">
+          <section id="tab-overview" class="tab-panel agent-page" role="tabpanel" aria-labelledby="tab-button-overview">
+            <p id="agent-lifecycle-empty" class="workspace-empty hint">No lifecycle data reported yet.</p>
             <section id="agent-dreaming" class="agent-stream" aria-labelledby="agent-dream-title" hidden>
               <div class="row">
                 <h3 id="agent-dream-title">Dreaming</h3>
@@ -86,24 +106,59 @@
                 <h3 id="agent-lifecycle-heading">Agent lifecycle</h3>
                 <span id="agent-lifecycle-state" class="badge"></span>
               </div>
-              <div class="agent-loop-layout">
+              <figure class="agent-lifecycle-diagram" aria-label="Gameplay and learning loops">
+                <section class="diagram-gameplay" aria-labelledby="agent-gameplay-title">
+                  <h4 id="agent-gameplay-title">Gameplay loop</h4>
                 <div id="agent-loop-graph" class="agent-loop-graph">
                   <div class="agent-loop-orbit" aria-hidden="true">
                     <span id="agent-loop-pointer"></span>
                     <span class="loop-direction">›</span>
                   </div>
                   <span id="agent-loop-center" class="agent-loop-center" aria-hidden="true"></span>
-                  <ol id="agent-phase-list" class="agent-phase-list" aria-label="Lifecycle stages">
+                  <ol id="agent-phase-list" class="agent-phase-list" aria-label="Gameplay stages">
                     <li data-phase="Plan">Plan</li>
                     <li data-phase="Act">Act</li>
                     <li data-phase="Observe">Observe</li>
-                    <li data-phase="Learn">Learn</li>
-                    <li data-phase="Trial">Trial</li>
                   </ol>
                 </div>
-                <div id="agent-lifecycle-main"></div>
+                </section>
+                <div class="diagram-links" aria-label="Evidence and skills move between the loops">
+                  <div class="diagram-link">
+                    <span>Observed outcomes</span><span class="diagram-arrow" aria-hidden="true"></span>
+                  </div>
+                  <div class="diagram-link return">
+                    <span>Lessons &amp; candidate skills</span><span class="diagram-arrow" aria-hidden="true"></span>
+                  </div>
+                </div>
+                <section class="diagram-learning" aria-labelledby="agent-learning-loop-heading">
+                  <div class="row">
+                    <h4 id="agent-learning-loop-heading">Learning loop</h4>
+                    <button id="open-learner" class="workspace-button" type="button">Open learner</button>
+                  </div>
+                  <ol class="learning-flow" aria-label="Capture, reflect and author, then trial">
+                    <li>Capture episode</li>
+                    <li>Reflect &amp; author <strong id="agent-learning-phase"></strong></li>
+                    <li>Trial in gameplay <strong id="agent-trial-phase"></strong></li>
+                  </ol>
+                </section>
+              </figure>
+              <div id="agent-lifecycle-main"></div>
+              <details class="agent-lifecycle-fold">
+                <summary>Recent activity</summary>
+                <div id="agent-lifecycle-events"></div>
+              </details>
+            </section>
+          </section>
+          <section id="tab-learner" class="tab-panel agent-page" role="tabpanel" aria-labelledby="tab-button-learner" hidden>
+            <section class="agent-stream" aria-labelledby="agent-lifecycle-learning-label">
+              <div class="row"><h3 id="agent-lifecycle-learning-label">Learning episodes</h3></div>
+              <div class="workspace-filters">
+                <label>Search episodes<input id="episode-search" type="search" maxlength="160" placeholder="Trigger, action, or result"></label>
+                <label>Status<select id="episode-status"><option value="">All statuses</option></select></label>
               </div>
-              <details id="agent-search-map" class="agent-lifecycle-fold" hidden>
+              <div id="agent-lifecycle-learning"></div>
+            </section>
+              <details id="agent-search-map" class="agent-stream agent-lifecycle-fold" hidden>
                 <summary>Search map</summary>
                 <div id="agent-search-art" hidden>
                   <div class="row">
@@ -116,12 +171,15 @@
                 </div>
                 <div id="agent-search-map-content"></div>
               </details>
-              <details class="agent-lifecycle-fold">
-                <summary>Recent activity</summary>
-                <div id="agent-lifecycle-events"></div>
-              </details>
-              <details class="agent-lifecycle-fold">
-                <summary id="agent-lifecycle-learning-label">Learning and memory</summary>
+
+          </section>
+          <section id="tab-lessons" class="tab-panel agent-page" role="tabpanel" aria-labelledby="tab-button-lessons" hidden>
+            <section class="agent-stream">
+              <h3>Lessons</h3>
+              <div id="agent-lessons"></div>
+            </section>
+            <section class="agent-stream">
+              <h3>World memory</h3>
                 <details id="agent-world-facts" class="agent-lifecycle-fold">
                   <summary>World facts <span id="agent-world-facts-count" class="badge"></span></summary>
                   <div class="agent-skills-controls">
@@ -133,8 +191,6 @@
                   <p id="agent-world-facts-status" class="hint" aria-live="polite"></p>
                   <ul id="agent-world-facts-list" class="agent-world-facts-list"></ul>
                 </details>
-                <div id="agent-lifecycle-learning"></div>
-              </details>
             </section>
             <section id="agent-learning" class="agent-stream" aria-labelledby="agent-learning-heading" hidden>
               <div class="row">
@@ -143,6 +199,9 @@
               </div>
               <div id="agent-learning-detail"></div>
             </section>
+          </section>
+          <section id="tab-skills" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-skills" hidden>
+            <p id="agent-skills-empty" class="workspace-empty hint">No skill catalog reported yet.</p>
             <details id="agent-skills" class="agent-stream agent-skills" hidden>
               <summary><strong>Skill library</strong> <span id="agent-skills-count" class="badge"></span></summary>
               <div class="agent-skills-controls">
@@ -162,9 +221,11 @@
                 <button id="agent-skills-next" type="button" disabled>Next</button>
               </div>
             </details>
+          </section>
+          <section id="tab-planner" class="tab-panel agent-page" role="tabpanel" aria-labelledby="tab-button-planner" hidden>
             <section class="agent-stream" aria-labelledby="agent-llm-heading">
               <div class="row agent-toolbar">
-                <div class="row"><h3 id="agent-llm-heading">LLM feed</h3><span id="agent-llm-state" class="badge">idle</span></div>
+                <div class="row"><h3 id="agent-llm-heading">Planner calls</h3><span id="agent-llm-state" class="badge">idle</span></div>
                 <div class="agent-controls">
                   <button id="agent-llm-pause" type="button" disabled>Pause feed</button>
                   <button id="agent-llm-history" type="button" aria-pressed="false">History</button>
@@ -195,10 +256,15 @@
               </div>
               <div id="agent-journal" class="agent-feed" role="log" aria-label="Agent journal"></div>
             </section>
-          </div>
+          </section>
         </section>
-        <section id="tab-character" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-character" hidden></section>
+        <section id="character-pages" aria-label="Character" hidden>
+        <section id="tab-character" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-sheet" hidden></section>
         <section id="tab-bags" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-bags" hidden>
+          <div class="workspace-filters">
+            <label>Find an item<input id="inventory-search" type="search" maxlength="120" placeholder="Item name or category"></label>
+          </div>
+          <div id="inventory-results" hidden></div>
           <article id="inventory-panel" aria-label="Bags" hidden></article>
         </section>
         <section id="tab-location" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-location" hidden>
@@ -207,14 +273,34 @@
             <canvas id="zone-map" role="img"></canvas>
             <p id="zone-status" class="hint" hidden></p>
             <p id="zone-caption" class="map"></p>
+            <p id="location-coordinates" class="hint"></p>
             <p id="zone-note" class="hint"></p>
           </article>
         </section>
         <section id="tab-quests" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-quests" hidden>
+          <div class="workspace-filters">
+            <label>Search quests<input id="quest-search" type="search" maxlength="120" placeholder="Title or objective"></label>
+            <label>Status<select id="quest-status"><option value="">All statuses</option><option value="active">In progress</option><option value="complete">Complete</option><option value="failed">Failed</option></select></label>
+          </div>
           <section id="quests" aria-label="Quest log"></section>
         </section>
+        <section id="tab-travel" class="tab-panel agent-page" role="tabpanel" aria-labelledby="tab-button-travel" hidden>
+          <section class="agent-stream">
+            <div class="row"><h3>Recorded route</h3><button id="travel-toggle" class="workspace-button" type="button" aria-pressed="false">Whole zone</button></div>
+            <p id="travel-status" class="hint" hidden></p>
+            <canvas id="travel-map" role="img"></canvas>
+            <p id="travel-caption" class="hint"></p>
+            <p id="travel-note" class="hint"></p>
+            <p id="travel-evidence" class="hint"></p>
+          </section>
+          <section id="travel-visits" class="agent-stream"></section>
+        </section>
+        <section id="tab-stats" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-stats" hidden>
+          <section id="character-stats" class="agent-stream"></section>
+        </section>
+        </section>
       </div>
-    </aside>
+    </section>
   </main>
   <div id="item-tooltip" class="item-tooltip" role="tooltip" hidden></div>
   <footer>
