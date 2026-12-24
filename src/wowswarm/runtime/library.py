@@ -992,9 +992,9 @@ class SkillLibrary:
         """Read the latest revision of every skill for the dashboard catalog."""
         return self._cards(include_rejected=True)
 
-    def list_skills(self, *, limit: int = 50) -> list[SkillCard]:
+    def list_skills(self, *, limit: int | None = 50) -> list[SkillCard]:
         """List the newest revision of each saved skill."""
-        if type(limit) is not int or not 1 <= limit <= 100:
+        if limit is not None and (type(limit) is not int or not 1 <= limit <= 100):
             raise ValueError("skill list limit must be between 1 and 100")
         return self._cards(limit=limit)
 

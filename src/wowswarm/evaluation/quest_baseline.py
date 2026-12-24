@@ -79,6 +79,14 @@ from wowswarm.runtime.search_map import (
     SearchMap,
 )
 
+from .planner_targets import (
+    ENTITY_ACTIONS,
+    OPTIONAL_ENTITY_ACTIONS,
+    RejectedTargets,
+    resolve_target,
+    target_options,
+    target_schema_options,
+)
 from .profession_skills import PROFESSION_ACTIONS, PROFESSION_SKILLS, ProfessionSkills
 from .quest_skills import (
     EXPLORATION_HEADINGS,
@@ -93,6 +101,7 @@ from .quest_skills import (
     reference_names,
     reference_options,
     search_target,
+    self_target,
 )
 from .scenario_skills import (
     SCENARIO_ACTIONS,
@@ -1707,6 +1716,7 @@ class QuestBaseline:
         self.state_inspection: StateInspection | None = None
         self.inspection_answers: list[InspectionAnswer] = []
         self.stalled_skills: frozenset[str] = frozenset()
+        self.rejected_targets = RejectedTargets(self.state_dir / "rejected-targets.json")
         self.search_map = (
             SearchMap(
                 player,
@@ -1784,6 +1794,10 @@ class QuestBaseline:
                 },
             }
         inspection_sources = {
+            "skill_library": lambda _: (
+                {"name": card.ref.name, "revision": card.ref.revision, "when": card.description}
+                for card in self.library.list_skills(limit=None)
+            ),
             "sightings": lambda _: (
                 {"name": name, **sighting} for name, sighting in self.sightings.items()
             ),
@@ -1839,6 +1853,14 @@ class QuestBaseline:
             PROFESSION_INSTRUCTIONS + "\nSkill signatures: " + _skill_signatures(self.skill_specs)
             if profession_skills
             else INSTRUCTIONS
+        )
+        instructions += (
+            "\nConsider skill_shortlist for actions that fit the current state. "
+            "For other skills, use inspect_state section skill_library, then describe_skill "
+            "for the full card. Use a visible GUID when creatures share a name. "
+            "Skip rejected_targets until the target evidence changes. When the needed target "
+            "is unavailable, choose a skill that helps find it. Do not substitute an unrelated "
+            "target to make the same action valid."
         )
         instructions += (
             "\n"
@@ -2035,6 +2057,12 @@ class QuestBaseline:
                 "equipment_options",
                 "consumables",
                 VISIBLE_CREATURES,
+                "skill_shortlist",
+                "quest_road_directions",
+                "known_travel_destinations",
+                "recent_actions",
+                "rejected_targets",
+                "same_name_targets",
             ),
             priority_supplement_sections=(
                 "combat_situation",
@@ -2049,6 +2077,12 @@ class QuestBaseline:
                 "map_search_learning",
                 "storage_capacity",
                 "quest_progress",
+                "rejected_targets",
+                "skill_shortlist",
+                "quest_road_directions",
+                "known_travel_destinations",
+                "recent_actions",
+                "same_name_targets",
             ),
             skills=library,
             skill_limit=min(100, (len(self.skill_specs)) + len(library.authored_cards())),
@@ -2392,7 +2426,96 @@ class QuestBaseline:
         rows.sort(key=lambda row: row["subject"].casefold() not in task)
         return rows
 
+    def _observed_selectors(self, snapshot):
+        inputs = _observed_skill_inputs(
+            snapshot, self.sightings, dialog_choices_enabled=DIALOG_OPTION_SKILL in self.skill_specs
+        )
+        if self.professions:
+            inputs.update(self.professions.observed_inputs(snapshot))
+            exhausted = self.professions.exhausted_local_trainer_targets(
+                snapshot
+            ) | self.professions.checked_vendor_targets(snapshot)
+            for action in ("goto", "travel"):
+                key, names = inputs[action]
+                inputs[action] = (key, [name for name in names if name.casefold() not in exhausted])
+        if self.scenario_skills:
+            inputs.update(self.scenario_skills.observed_inputs(snapshot))
+        return inputs
+
+    def _reject_target(self, action, field, value, snapshot, match, feedback):
+        repeated = self.rejected_targets.remember(
+            action, field, value, snapshot["character"]["map_id"], match, feedback
+        )
+        self._audit(
+            "target_rejected", action=action, selector=value, repeated=repeated, reason=feedback
+        )
+
+    def _skill_choices(self, snapshot):
+        inputs = self._observed_selectors(snapshot)
+        rejected = self.rejected_targets.active(snapshot, inputs)
+        available = {
+            option["properties"]["action"]["const"] for option in self.response_schema["anyOf"]
+        }
+        ready = [
+            action
+            for action, check in (
+                ("fight", active_attackers(snapshot)),
+                ("retreat", snapshot["character"].get("in_combat")),
+                (DIALOG_OPTION_SKILL, inputs.get(DIALOG_OPTION_SKILL, ("option", ()))[1]),
+                ("loot", inputs["loot"][1]),
+                ("turn_in", inputs["turn_in"][1]),
+                ("follow_road", inputs["follow_road"][1]),
+                ("travel", inputs["travel"][1]),
+                ("search", any(row.action == "goto" for row in rejected)),
+                ("scout", any(row.action in {"goto", "travel"} for row in rejected)),
+                ("talk", inputs["talk"][1]),
+            )
+            if check
+        ]
+        descriptions = {
+            "read": "Fetch missing quest text. It cannot perform or turn in an objective.",
+            "goto": "Approach a visible or remembered target, or a learned map pin.",
+            "follow_road": "Follow a nearby road along the bearing named in directions.",
+            "search": "Look for an unseen named target along a clue or bearing.",
+            "scout": "Check new ground along a bearing, including beyond the end of a road.",
+            "travel": "Go to a destination already learned by name.",
+        }
+        authored = {card.ref.name: card.description for card in self.library.authored_cards()}
+        names = dict.fromkeys(
+            [*ready, "goto", "search", "scout", "fight", "rest", *self.skill_specs, *authored]
+        )
+        shortlist = [
+            {
+                "skill": name,
+                "when": authored.get(name)
+                or descriptions.get(name)
+                or self.skill_specs[name]["description"],
+            }
+            for name in names
+            if name in available and (name in self.skill_specs or authored.get(name))
+        ][:7]
+        counts = Counter(unit["name"].casefold() for unit in snapshot["nearby"] if unit.get("name"))
+        return {
+            "skill_shortlist": shortlist,
+            "rejected_targets": [
+                {"skill": row.action, row.field: row.selector, "why": row.feedback}
+                for row in reversed(rejected[-4:])
+            ],
+            "same_name_targets": [
+                {
+                    "name": unit["name"],
+                    "guid": unit["guid"],
+                    "yards": unit["distance"],
+                    "alive": unit.get("alive"),
+                    "lootable": unit.get("lootable"),
+                }
+                for unit in snapshot["nearby"]
+                if unit.get("name") and counts[unit["name"].casefold()] > 1
+            ][:12],
+        }
+
     def _supplement(self, snapshot):
+        skill_choices = self._skill_choices(snapshot)
         search_map = getattr(self, "search_map", None)
         search = search_map.available(snapshot) if search_map is not None else []
         search_recovery = search_map.stalled_targets(snapshot, self.recent) if search_map else []
@@ -2488,6 +2611,7 @@ class QuestBaseline:
 
         if self.professions:
             return {
+                **skill_choices,
                 **reflection,
                 **progress_fields,
                 **item_context,
@@ -2609,6 +2733,7 @@ class QuestBaseline:
         interaction = self._interaction_feedback(snapshot)
         in_danger = combat["in_combat"] or combat["active_attackers"]
         return {
+            **skill_choices,
             **({"combat_situation": combat} if in_danger else {}),
             **progress_fields,
             **item_context,
@@ -2939,11 +3064,21 @@ class QuestBaseline:
                     if not snapshot["character"]["alive"]:
                         continue
                 dialog_choices_enabled = DIALOG_OPTION_SKILL in self.skill_specs
-                observed_inputs = _observed_skill_inputs(
-                    snapshot,
-                    self.sightings,
-                    dialog_choices_enabled=dialog_choices_enabled,
-                )
+                observed_inputs = self._observed_selectors(snapshot)
+                rejected = self.rejected_targets.active(snapshot, observed_inputs)
+                schema_inputs = dict(observed_inputs)
+                constrained_pairs = {
+                    row.action
+                    for row in rejected
+                    if row.identities
+                    and row.field == observed_inputs.get(row.action, ("target", ()))[0]
+                }
+                for name in ENTITY_ACTIONS | constrained_pairs:
+                    key, choices = observed_inputs.get(name, ("target", ()))
+                    schema_inputs[name] = (
+                        key,
+                        target_schema_options(target_options(name, snapshot, choices)),
+                    )
                 turn_in_quests = sorted(snapshot["quest_log"])
                 quest_names = quest_labels(snapshot)
                 reward_offer = _reward_choice_offer(snapshot)
@@ -2965,26 +3100,13 @@ class QuestBaseline:
                     and self.search_map.learning.published is not None
                 ):
                     stalled = stalled - {"map_search"}
-                if self.professions:
-                    observed_inputs.update(self.professions.observed_inputs(snapshot))
-                    exhausted = self.professions.exhausted_local_trainer_targets(
-                        snapshot
-                    ) | self.professions.checked_vendor_targets(snapshot)
-                    if exhausted:
-                        for skill in ("goto", "travel"):
-                            key, names = observed_inputs[skill]
-                            observed_inputs[skill] = (
-                                key,
-                                [name for name in names if name.casefold() not in exhausted],
-                            )
                 unavailable_actions = {}
                 if self.dreaming and not any(
                     row.get("waypoint_id") for row in self.dream_candidates
                 ):
                     unavailable_actions["scout_waypoint"] = "No suggested waypoint is active."
                 if self.scenario_skills:
-                    observed_inputs.update(self.scenario_skills.observed_inputs(snapshot))
-                    unavailable_actions = self.scenario_skills.unavailable_actions(snapshot)
+                    unavailable_actions.update(self.scenario_skills.unavailable_actions(snapshot))
                 inspection_limit = (
                     inspection_blocked
                     or inspection_rounds >= INSPECTION_ROUNDS
@@ -3001,13 +3123,13 @@ class QuestBaseline:
                     | ({"inspect_state"} if not inspection_sections else set())
                     | ({"remember_social"} if inspection_limit else set())
                     | ({"finish"} if self.requires_evidence else set()),
-                    observed_inputs,
+                    schema_inputs,
                     specs={
                         **self.skill_specs,
                         **{card.ref.name: {"input_schema": card.inputs} for card in authored},
                     },
                     inspection_sections=inspection_sections,
-                    constrained_targets=constrained_targets,
+                    constrained_targets=constrained_targets | constrained_pairs,
                     turn_in_quests=turn_in_quests,
                     reward_choice_quest=reward_choice_quest,
                     quest_names=quest_names,
@@ -3203,11 +3325,29 @@ class QuestBaseline:
                         self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                         self._audit("invalid_action", reason=feedback, response=reply.content)
                         continue
-                if action in observed_inputs:
-                    key, allowed = observed_inputs[action]
+                if action in OPTIONAL_ENTITY_ACTIONS and not self_target(
+                    snapshot, args.get("target")
+                ):
+                    value = args["target"]
+                    options = target_options(action, snapshot, ())
+                    match = resolve_target(value, options)
+                    if match.target is None:
+                        feedback = f"{action} needs an observed target. {value!r} is not visible."
+                        if match.identities:
+                            feedback = (
+                                f"{action} target {value!r} is ambiguous. Use an exact observed "
+                                f"GUID: {', '.join(match.identities[:4])}."
+                            )
+                        self._reject_target(action, "target", value, snapshot, match, feedback)
+                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
+                        self._audit("invalid_action", reason=feedback, response=reply.content)
+                        continue
+                    args["target"] = match.target
+                if action in observed_inputs or action in ENTITY_ACTIONS:
+                    key, allowed = observed_inputs.get(action, ("target", ()))
                     value = args.get(key)
                     input_type = card.inputs.get(key, {}).get("type")
-                    # Canonicalize observed name/ID selectors, never movement or NPC targets.
+                    # Canonicalize observed name/ID selectors before validation.
                     if (
                         key != "target"
                         and isinstance(value, str)
@@ -3218,21 +3358,35 @@ class QuestBaseline:
                         candidates = ranked_name_matches(value, ((name,) for name in names))
                         if len(candidates) == 1:
                             args[key] = value = names[candidates[0]]
-                    matches_observation = (
-                        any(
-                            isinstance(name, str) and value.strip().casefold() == name.casefold()
-                            for name in allowed
+                    target_match = None
+                    if key in {"target", "destination"} and isinstance(value, str):
+                        options = target_options(action, snapshot, allowed)
+                        target_match = resolve_target(value, options)
+                        matches_observation = target_match.target is not None
+                        if matches_observation:
+                            args[key] = target_match.target
+                    else:
+                        matches_observation = (
+                            any(
+                                isinstance(name, str)
+                                and value.strip().casefold() == name.casefold()
+                                for name in allowed
+                            )
+                            if isinstance(value, str)
+                            else value in allowed
                         )
-                        if isinstance(value, str)
-                        else value in allowed
-                    )
                     if not matches_observation:
-                        if action != "turn_in":
+                        if action != "turn_in" and target_match is None:
                             constrained_targets = constrained_targets | {action}
                         feedback = (
                             f"{action} cannot use {key} {value!r} in the current observations."
                         )
-                        if action == "goto":
+                        if target_match and target_match.identities:
+                            feedback = (
+                                f"{action} target {value!r} is ambiguous. Use an exact observed "
+                                f"choice: {', '.join(target_match.identities[:4])}."
+                            )
+                        elif action == "goto":
                             if isinstance(value, str) and any(
                                 value.strip().casefold() == name.casefold()
                                 for name in observed_inputs["travel"][1]
@@ -3267,6 +3421,10 @@ class QuestBaseline:
                             feedback += f" Try an observed {key} such as {examples}."
                         else:
                             feedback += " Choose another skill until a valid target is observed."
+                        if target_match is not None:
+                            self._reject_target(
+                                action, key, value, snapshot, target_match, feedback
+                            )
                         self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                         self._audit("invalid_action", reason=feedback, response=reply.content)
                         continue
