@@ -202,14 +202,16 @@ def action_result(result: dict, expected: str) -> SkillResult:
 
 
 def combat_target(snapshot: dict, name: str) -> dict | None:
+    selector = name.strip().casefold()
+    living = (
+        unit
+        for unit in snapshot["nearby"]
+        if unit.get("type") in {"creature", "player"} and unit.get("alive")
+    )
+    if selector.startswith("0x"):
+        return next((unit for unit in living if unit["guid"].casefold() == selector), None)
     return min(
-        (
-            unit
-            for unit in snapshot["nearby"]
-            if unit.get("type") in {"creature", "player"}
-            and unit.get("alive")
-            and name.casefold() in ((unit.get("name") or "").casefold(), unit["guid"].casefold())
-        ),
+        (unit for unit in living if (unit.get("name") or "").casefold() == selector),
         key=lambda unit: unit["distance"],
         default=None,
     )

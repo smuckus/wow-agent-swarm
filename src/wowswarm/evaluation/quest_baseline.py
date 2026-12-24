@@ -79,6 +79,7 @@ from wowswarm.runtime.search_map import (
     SearchMap,
 )
 
+from .mob_labels import MOB_TAG_ACTIONS, MobLabels, is_mob_tag
 from .profession_skills import PROFESSION_ACTIONS, PROFESSION_SKILLS, ProfessionSkills
 from .quest_skills import (
     EXPLORATION_HEADINGS,
@@ -93,6 +94,7 @@ from .quest_skills import (
     reference_names,
     reference_options,
     search_target,
+    service_matches,
 )
 from .scenario_skills import (
     SCENARIO_ACTIONS,
@@ -1565,10 +1567,13 @@ class TrialTracker:
 class AuditedBackend:
     """Record each real model call so metrics survive a forced process restart."""
 
-    def __init__(self, backend: ModelBackend, audit, *, capture_inputs: bool = False) -> None:
+    def __init__(
+        self, backend: ModelBackend, audit, *, capture_inputs: bool = False, observe_prompt=None
+    ) -> None:
         self.backend = backend
         self.audit = audit
         self.capture_inputs = capture_inputs
+        self.observe_prompt = observe_prompt
         self.settings = getattr(backend, "settings", None)
 
     def _finished(self, started: float, reply: ModelReply) -> ModelReply:
@@ -1589,6 +1594,8 @@ class AuditedBackend:
         )
 
     async def complete(self, messages: list[dict], *, max_tokens: int | None = None) -> ModelReply:
+        if self.observe_prompt is not None:
+            self.observe_prompt(messages)
         if self.capture_inputs:
             self.audit("planner_input", messages=messages, max_tokens=max_tokens)
         started = time.monotonic()
@@ -1606,6 +1613,8 @@ class AuditedBackend:
         *,
         max_tokens: int | None = None,
     ) -> ModelReply:
+        if self.observe_prompt is not None:
+            self.observe_prompt(messages)
         if self.capture_inputs:
             self.audit("planner_input", messages=messages, max_tokens=max_tokens)
         started = time.monotonic()
@@ -1675,6 +1684,7 @@ class QuestBaseline:
         self.telemetry = telemetry or AgentTelemetry()
         self.state_dir = Path(state_dir).resolve()
         self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.mob_labels = MobLabels(self.state_dir / "mob-label-sequence")
         self.dream_candidates = dream_proposals(self.state_dir) if dreaming and dream_advice else []
         self.audit_path = self.state_dir / "decisions.jsonl"
         self.episodes = LearningEpisodes(player, self.state_dir / "episodes", goal)
@@ -1839,6 +1849,11 @@ class QuestBaseline:
             PROFESSION_INSTRUCTIONS + "\nSkill signatures: " + _skill_signatures(self.skill_specs)
             if profession_skills
             else INSTRUCTIONS
+        )
+        instructions += (
+            "\nFor a fight or engage action, choose a creature by its exact tag from "
+            "mob_targets, such as M7. Use the tag for the intended creature, even when "
+            "names match. A stale tag requires choosing from fresh observations."
         )
         instructions += (
             "\n"
@@ -2019,7 +2034,10 @@ class QuestBaseline:
         )
         self.replies: asyncio.Queue[tuple[PlannerWakeup, ModelReply]] = asyncio.Queue(maxsize=1)
         self.backend = AuditedBackend(
-            backend, self._audit, capture_inputs=os.getenv("WOWSWARM_PHASE2_AUDIT") == "1"
+            backend,
+            self._audit,
+            capture_inputs=os.getenv("WOWSWARM_PHASE2_AUDIT") == "1",
+            observe_prompt=self.mob_labels.retain_prompt_tags,
         )
         self.planner_admitted = asyncio.Event() if inference_admission is not None else None
         self.planner_context = PlannerContext(
@@ -2035,9 +2053,11 @@ class QuestBaseline:
                 "equipment_options",
                 "consumables",
                 VISIBLE_CREATURES,
+                "mob_targets",
             ),
             priority_supplement_sections=(
                 "combat_situation",
+                "mob_targets",
                 "consumables",
                 "interaction_feedback",
                 "current_dialog",
@@ -2393,6 +2413,8 @@ class QuestBaseline:
         return rows
 
     def _supplement(self, snapshot):
+        mob_targets = self.mob_labels.offer(snapshot)
+        tagged = {"mob_targets": mob_targets} if mob_targets else {}
         search_map = getattr(self, "search_map", None)
         search = search_map.available(snapshot) if search_map is not None else []
         search_recovery = search_map.stalled_targets(snapshot, self.recent) if search_map else []
@@ -2488,6 +2510,7 @@ class QuestBaseline:
 
         if self.professions:
             return {
+                **tagged,
                 **reflection,
                 **progress_fields,
                 **item_context,
@@ -2609,6 +2632,7 @@ class QuestBaseline:
         interaction = self._interaction_feedback(snapshot)
         in_danger = combat["in_combat"] or combat["active_attackers"]
         return {
+            **tagged,
             **({"combat_situation": combat} if in_danger else {}),
             **progress_fields,
             **item_context,
@@ -3181,6 +3205,41 @@ class QuestBaseline:
                     self._audit("invalid_action", reason=str(exc), response=reply.content)
                     continue
                 action = ref.name
+                if action in MOB_TAG_ACTIONS and isinstance(target := args.get("target"), str):
+                    fresh = self.player.snapshot(radius=RADIUS)
+                    feedback = None
+                    if is_mob_tag(target):
+                        guid = self.mob_labels.resolve(target, fresh)
+                        self._audit("mob_tag_resolution", action=action, tag=target, guid=guid)
+                        if guid is None:
+                            feedback = (
+                                f"Mob tag {target!r} is stale or unknown. Choose a current tag."
+                            )
+                        else:
+                            args["target"] = guid
+                    else:
+                        matches = service_matches(
+                            (
+                                unit
+                                for unit in fresh["nearby"]
+                                if unit.get("type") in {"creature", "player"} and unit.get("alive")
+                            ),
+                            target,
+                        )
+                        if len(matches) > 1:
+                            tags = [
+                                self.mob_labels.tag_for(unit["guid"]) or unit["guid"]
+                                for unit in matches[:6]
+                            ]
+                            feedback = (
+                                f"Target {target!r} is ambiguous. Choose one of {', '.join(tags)}."
+                            )
+                        elif matches:
+                            args["target"] = matches[0]["guid"]
+                    if feedback:
+                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
+                        self._audit("invalid_action", reason=feedback, response=reply.content)
+                        continue
                 if action == "turn_in" and args["quest"] not in turn_in_quests:
                     feedback = "Turn in a quest from the current quest log."
                     self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
