@@ -491,6 +491,8 @@ class RoadMap:
             if remaining <= 1e-5 or self.nodes[node_id].degree != 2:
                 break
             _, next_id = next(edge for edge in self.node_adjacency[node_id] if edge[1] != branch.id)
+            if next_id in visited:
+                break
             branch = self.segments_by_id[next_id]
         return (end_x - origin.x) * math.cos(heading) + (end_y - origin.y) * math.sin(heading)
 
@@ -563,6 +565,7 @@ class RoadMap:
             and segment is None
             and _angle_difference(heading, continuation.heading) < 1e-4
             and continuation.near(self.map_id, x, y)
+            and math.dist(continuation.point, (x, y)) <= max_snap
             and continuation.segment in self.segments_by_id
         )
         if resuming:
