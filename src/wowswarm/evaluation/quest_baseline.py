@@ -151,10 +151,12 @@ accepted quests. An empty list means you have no active quests. Quest offers and
 remembered quest text do not make a quest active. If you want to work on a quest
 you have not accepted, find its offer and accept it before pursuing objectives.
 A reward with status already_claimed is historical: its XP was already paid.
-When seeking a quest and the log is empty, check visible quest markers or
-remembered_quest_offers. A remembered offer needs fresh confirmation from its
-giver. Use quest text and observed outcomes to decide which work advances the
-goal. Reconsider the current plan when new evidence arrives.
+When your goal includes finding new quests and your log is empty, follow up on
+visible quest markers or remembered_quest_offers before repeating kills for a
+claimed quest. Use goto with the remembered giver's name if the giver is out of
+sight. Confirm the current offer in dialogue before accepting. Use quest text and
+observed outcomes to decide which work advances the goal. Reconsider the current
+plan when new evidence arrives.
 
 For a quest you decide to advance, use quest_progress.remaining_objectives and
 their exact target names and counts. When quest_text_next_offset is present and

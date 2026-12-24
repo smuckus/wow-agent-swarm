@@ -544,6 +544,28 @@ class PlannerContext:
             observations["active_quest_log"] = [
                 labels[quest] for quest in snapshot.get("quest_log", {})
             ]
+            quests = snapshot.get("quests", {})
+            active_titles = {
+                title.casefold()
+                for quest in snapshot.get("quest_log", {})
+                if (title := quests.get(quest, {}).get("title"))
+            }
+            claimed_titles = {
+                row["title"].casefold()
+                for row in extra.get("reward_confirmations", ())
+                if row.get("title")
+            } - active_titles
+            if claimed_titles:
+                # Old episode summaries can describe a past quest as if it were still active.
+                authored_updates = [
+                    card
+                    for card in authored_updates
+                    if not any(
+                        title in (card.guidance or {}).get(key, "").casefold()
+                        for title in claimed_titles
+                        for key in ("episode_observation", "when_to_use")
+                    )
+                ]
 
         def render() -> tuple[list[dict], int]:
             # Preserve the JSON data while keeping game text from becoming chat delimiters.

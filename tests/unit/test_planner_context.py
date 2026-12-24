@@ -660,6 +660,30 @@ def test_recent_authored_skill_carries_episode_guidance_under_budget(tmp_path, c
     assert "long_game_text" not in payload.get("task_observations", {})
     assert prompt.input_tokens <= 1150
 
+    old_quest_revision = library.publish_authored(
+        {
+            **program,
+            "guidance": {
+                **guidance,
+                "episode_observation": "The character is working on Investigate Echo Ridge.",
+            },
+        }
+    )
+    quest_planner = PlannerContext(
+        player,
+        WorkPlanStore(tmp_path / "quest-plan.sqlite"),
+        count,
+        skills=reopened,
+        named_quests=True,
+        supplement=lambda _: {"reward_confirmations": [{"title": "Investigate Echo Ridge"}]},
+    )
+    payload = json.loads(asyncio.run(quest_planner(wakeup)).messages[1]["content"])
+    assert not payload.get("authored_skill_updates")
+    assert any(
+        row["name"] == old_quest_revision.name and row["revision"] == old_quest_revision.revision
+        for row in payload["available_skills"]
+    )
+
 
 def test_inspection_dialogue_keeps_prior_answers_and_marks_the_snapshot(tmp_path):
     async def scenario():
