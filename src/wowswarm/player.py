@@ -5,6 +5,7 @@ import math
 from collections import Counter
 from collections.abc import Callable, Iterable
 from copy import deepcopy
+from itertools import pairwise
 
 from wowswarm.client.client import ClientError, HeadlessClient
 from wowswarm.client.events import (
@@ -27,7 +28,7 @@ from wowswarm.client.items import EQUIPMENT_SLOT_NAMES
 from wowswarm.client.objects import F
 from wowswarm.client.spells import describe_spells, load_spell_catalog
 from wowswarm.reference.matching import numeric_reference, resolve_id
-from wowswarm.roads import DEFAULT_ROAD_VIEW_RADIUS
+from wowswarm.roads import DEFAULT_ROAD_SNAP, DEFAULT_ROAD_VIEW_RADIUS
 
 Reference = int | str
 
@@ -459,7 +460,9 @@ class PlayerAPI:
             return {"result": "teleported", "position": self.snapshot()["character"]["position"]}
         return {"result": "failed", "reason": "Server did not confirm an Unstuck relocation"}
 
-    async def can_route_to(self, destination: tuple[float, float, float]) -> bool:
+    async def can_route_to(
+        self, destination: tuple[float, float, float], *, max_yards: float | None = None
+    ) -> bool:
         client = self._client
         position = client.position
         if client.navigator is None or client.map_id is None or position is None:
@@ -469,7 +472,9 @@ class PlayerAPI:
             (position.x, position.y, position.z),
             destination,
         )
-        return path.status == "complete"
+        return path.status == "complete" and (
+            max_yards is None or sum(math.dist(a, b) for a, b in pairwise(path.points)) <= max_yards
+        )
 
     async def find_walkable_escape(
         self,
@@ -551,6 +556,45 @@ class PlayerAPI:
             ):
                 polylines.append(segment.points)
         return polylines
+
+    async def preview_search_road(
+        self, heading: float, yards: int, destination: tuple[float, float, float], tolerance: float
+    ) -> bool:
+        """Check that a local road leg starts here and ends near the search waypoint."""
+        client = self._client
+        position, map_id = client.position, client.map_id
+        if client.navigator is None or position is None or map_id is None:
+            return False
+        nearby = self.nearby_roads()
+        distance = nearby.get("distance")
+        if distance is None or distance > DEFAULT_ROAD_SNAP:
+            return False
+        trace = client.road_book.trace(
+            map_id,
+            position.x,
+            position.y,
+            heading,
+            max_yards=yards,
+            continuation=client._road_continuation,
+        )
+        segments = {segment["id"] for segment in nearby.get("segments", ())}
+        if (
+            not trace.get("found")
+            or not trace["points"]
+            or trace["distance"] < 10
+            or not set(trace["segments"]).issubset(segments)
+            or math.dist(trace["points"][-1], destination[:2]) > tolerance
+        ):
+            return False
+        planned, info = await client._plan_road_movement(trace["points"])
+        return bool(
+            planned
+            and not info.get("partial")
+            and client.map_id == map_id
+            and client.position is not None
+            and client.position.distance_to(position) <= 1
+            and math.dist(planned[-1], destination) <= tolerance
+        )
 
     async def follow_road(
         self,

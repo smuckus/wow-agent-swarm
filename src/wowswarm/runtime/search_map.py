@@ -14,6 +14,7 @@ from pathlib import Path
 from wowswarm.inference import InferenceError
 from wowswarm.navigation import NavigationError
 from wowswarm.perception.player_map import player_map_inputs
+from wowswarm.roads import DEFAULT_ROAD_SNAP
 from wowswarm.runtime.replay_protocol import SkillRef, SkillResult
 from wowswarm.runtime.search_learning import ROUTE_HEADINGS, SearchLearner, WaypointLearning
 
@@ -32,9 +33,9 @@ _COMPASS = {
 _DIRECTIONS = re.compile(r"\b(" + "|".join(_COMPASS) + r")\b", re.IGNORECASE)
 _ROAD = re.compile(r"\b(?:road|path|trail|highway)\b", re.IGNORECASE)
 _EVENTS = ("move_sample", "move_finished", "entered_world", "teleported", "quest_accepted")
-MAP_SEARCH_REVISION = "46"
-_ROUTE_START_TOLERANCE = 15
-_ROUTE_ARRIVAL_TOLERANCE = 20
+MAP_SEARCH_REVISION = "47"
+_ROUTE_MAX_YARDS = 170
+_ROUTE_ARRIVAL_TOLERANCE = 12
 
 MAP_SEARCH_SPEC = {
     "description": "Request a route to search for an unseen target or run the ready route.",
@@ -75,15 +76,6 @@ def road_clue(quest):
 
 def _xy(position):
     return position["x"], position["y"]
-
-
-def _scout_route(north, west):
-    distance = round(math.hypot(north, west))
-    if not 10 <= distance <= 140:
-        return []
-    heading = ROUTE_HEADINGS[round(math.atan2(-west, north) / (math.pi / 4)) % 8]
-    distances = [distance] if distance <= 70 else [distance // 2, distance - distance // 2]
-    return [{"action": "scout", "heading": heading, "yards": yards} for yards in distances]
 
 
 def _tile(point, size=_CELL):
@@ -479,21 +471,6 @@ class SearchMap:
             return None
         if publication.error:
             return {"status": "failed", "target": publication.target, "reason": publication.error}
-        if (
-            publication.point
-            and publication.point.get("route")
-            and not self._route_is_current(snapshot, publication.start)
-        ):
-            return {
-                "status": "stale",
-                "target": publication.target,
-                "reason": "Player moved away from the route start. Request a fresh route.",
-                **(
-                    {"quest": snapshot["quests"].get(quest, {}).get("title") or quest}
-                    if quest is not None
-                    else {}
-                ),
-            }
         return {
             "status": "ready",
             "target": publication.target,
@@ -525,10 +502,7 @@ class SearchMap:
                 if published.expires > time.monotonic():
                     if published.error:
                         return SkillResult("needs_replan", published.error)
-                    if published.point is not None and (
-                        not published.point.get("route")
-                        or self._route_is_current(snapshot, published.start)
-                    ):
+                    if published.point is not None:
                         return await self._check_waypoint(
                             ctx,
                             key,
@@ -537,7 +511,6 @@ class SearchMap:
                             published.point,
                             None,
                             published.image_count,
-                            start=published.start,
                         )
         anchor = self.anchors.get(quest)
         if anchor and anchor[0] == map_id:
@@ -621,14 +594,14 @@ class SearchMap:
                 here = _xy(character["position"])
                 choices = []
                 for option in waypoints:
-                    point = (origin[0] + option["north"], origin[1] + option["west"])
-                    offset = self._offset(point, here)
+                    ground = grounds[(option["north"], option["west"])]
+                    offset = self._offset(ground[:2], here)
+                    scout = {"action": "scout_to", "destination": ground}
+                    routes = {"scout": [scout]}
+                    if road := await self._road_leg(here, ground, road_view):
+                        routes["road"] = [road]
                     choices.append(
-                        {
-                            **option,
-                            "relative_to_player_north_west": offset,
-                            "suggested_scout_route": _scout_route(*offset),
-                        }
+                        {**option, "relative_to_player_north_west": offset, "routes": routes}
                     )
                 evidence["waypoints"] = choices
                 evidence["known_landmarks"] = coverage["world_map"]["landmarks"]
@@ -650,7 +623,6 @@ class SearchMap:
                 point,
                 grounds.get((point["north"], point["west"])),
                 len(images),
-                start=_xy(character["position"]),
             )
             snapshot = ctx.snapshot(radius=None)
             if self._seen(target.casefold(), snapshot):
@@ -659,24 +631,13 @@ class SearchMap:
                 return outcome
         return SkillResult("needs_replan", "The target is still out of sight. Reassess the area.")
 
-    @staticmethod
-    def _route_is_current(snapshot, start):
-        position = snapshot["character"].get("position")
-        return (
-            position is not None
-            and start is not None
-            and math.dist(_xy(position), start) <= _ROUTE_START_TOLERANCE
-        )
-
-    async def _check_waypoint(
-        self, ctx, key, target, origin, point, ground, image_count, *, start=None
-    ):
+    async def _check_waypoint(self, ctx, key, target, origin, point, ground, image_count):
         guess = {**point, "target": target, "status": "checking"}
         self.guesses[key] = [*self.guesses[key][-7:], guess]
         self.observations(ctx.snapshot(), key[1])
         try:
             if point.get("route"):
-                outcome = await self._follow_search_route(ctx, point, key, origin, start)
+                outcome = await self._follow_search_route(ctx, point, key, origin, guess)
             else:
                 outcome = await self._search(ctx, point, key, origin, ground)
         except BaseException:
@@ -684,10 +645,25 @@ class SearchMap:
             raise
         else:
             guess.update(status=outcome.status, result=outcome.reason)
-            self.learner.record("search_waypoint_checked", **guess, player_map_images=image_count)
             return outcome
         finally:
-            self.observations(ctx.snapshot(), key[1])
+            snapshot = ctx.snapshot(radius=None)
+            character = snapshot["character"]
+            position = character.get("position")
+            destination = guess.get("validated_destination") or ground
+            if destination is None:
+                destination = (origin[0] + point["north"], origin[1] + point["west"])
+            guess.update(
+                waypoint_reached=bool(
+                    character["map_id"] == key[0]
+                    and position
+                    and math.dist((*_xy(position), position["z"])[: len(destination)], destination)
+                    <= _ROUTE_ARRIVAL_TOLERANCE
+                ),
+                target_seen=(character["map_id"] == key[0] and self._seen(key[2], snapshot)),
+            )
+            self.learner.record("search_waypoint_checked", **guess, player_map_images=image_count)
+            self.observations(snapshot, key[1])
 
     @staticmethod
     def _seen(name, snapshot):
@@ -734,7 +710,7 @@ class SearchMap:
         if (
             ground is not None
             and math.dist(ground[:2], point) <= 8
-            and await ctx.action("can_route_to", ground)
+            and await ctx.action("can_route_to", ground, max_yards=_ROUTE_MAX_YARDS)
         ):
             return ground
         return None
@@ -760,62 +736,101 @@ class SearchMap:
                 break
         return options, grounds
 
-    async def _follow_search_route(self, ctx, point, key, origin, start):
+    async def _road_leg(self, here, ground, road_view):
+        distance = road_view.get("distance")
+        if distance is None or distance > DEFAULT_ROAD_SNAP:
+            return None
+        north, west = self._offset(ground[:2], here)
+        angle = math.atan2(-west, north)
+        index = round(angle / (math.pi / 4)) % len(ROUTE_HEADINGS)
+        yards = round(math.hypot(north, west))
+        if await self.player.preview_search_road(
+            -index * math.pi / 4, yards, ground, _ROUTE_ARRIVAL_TOLERANCE
+        ):
+            return {"action": "follow_road", "heading": ROUTE_HEADINGS[index], "yards": yards}
+        return None
+
+    async def _follow_search_route(self, ctx, point, key, origin, guess):
         snapshot = ctx.snapshot(radius=None)
-        if not self._route_is_current(snapshot, start):
-            return SkillResult("needs_replan", "Player moved away from the route start.")
-        destination = (origin[0] + point["north"], origin[1] + point["west"])
+        character = snapshot["character"]
         map_id, quest, name = key
+        if (
+            character["map_id"] != map_id
+            or not character.get("position")
+            or not character.get("alive")
+            or character.get("in_combat")
+            or snapshot.get("transport")
+            or (quest is not None and quest not in snapshot["quest_log"])
+        ):
+            return SkillResult("needs_replan", "Fresh observations interrupted the search route.")
+        if self._seen(name, snapshot):
+            return SkillResult("done", "Search target is now observed. Approach it by name.")
+        destination = (origin[0] + point["north"], origin[1] + point["west"])
+        here = _xy(character["position"])
+        if not 10 <= math.dist(here, destination) <= _ROUTE_MAX_YARDS:
+            return SkillResult("needs_replan", "The selected waypoint is no longer nearby.")
         self.observe(snapshot)
         if _tile(destination) in self.checked[key] | self.failed[key] | self.traversed[map_id]:
             return SkillResult("needs_replan", "Waypoint already checked or blocked.")
+        try:
+            ground = await self._project_waypoint(ctx, character, destination)
+            road = (
+                await self._road_leg(here, ground, self.player.nearby_roads(_ROAD_VIEW_YARDS))
+                if ground and point["route_id"] == "road"
+                else None
+            )
+        except NavigationError as error:
+            return SkillResult("needs_replan", str(error))
+        if ground is None:
+            self.failed[key].add(_tile(destination))
+            return SkillResult("needs_replan", "No complete route to the selected waypoint.")
+        if not road and point["route_id"] == "road":
+            self.learner.record(
+                "search_route_rebuilt",
+                target=name,
+                route_id="scout",
+                reason="Road no longer reaches the waypoint from the current position.",
+            )
+        step = road or {"action": "scout_to", "destination": ground}
+        guess.update(executed_route=[step], validated_destination=ground)
         self.checking = True
         try:
-            for step in point["route"]:
-                snapshot = ctx.snapshot(radius=None)
-                if self._seen(name, snapshot):
-                    return SkillResult(
-                        "done", "Search target is now observed. Approach it by name."
-                    )
-                character = snapshot["character"]
-                if (
-                    character["map_id"] != map_id
-                    or not character.get("alive")
-                    or character.get("in_combat")
-                    or snapshot.get("transport")
-                    or (quest is not None and quest not in snapshot["quest_log"])
-                ):
-                    return SkillResult(
-                        "needs_replan", "Fresh observations interrupted the search route."
-                    )
-                skill = SkillRef(step["action"], self.movement_revision)
-                inputs = {"heading": step["heading"], "yards": step["yards"]}
-                outcome = await ctx.call(skill, **inputs)
-                self.learner.record(
-                    "search_route_leg",
-                    target=name,
-                    action=skill.name,
-                    **inputs,
-                    status=outcome.status,
-                    result=outcome.reason,
+            if road:
+                outcome = await ctx.call(
+                    SkillRef("follow_road", self.movement_revision),
+                    heading=road["heading"],
+                    yards=road["yards"],
                 )
-                self.observe(ctx.snapshot(radius=None))
-                if outcome.status != "done" or outcome.reason == "partial":
-                    return SkillResult(
-                        "needs_replan", outcome.reason or "Search route leg did not finish."
-                    )
+                reason = outcome.reason
+            else:
+                receipt = await ctx.action("move_to", *ground, max_yards=_ROUTE_MAX_YARDS)
+                reason = receipt.get("reason") or receipt["result"]
             snapshot = ctx.snapshot(radius=None)
-            if self._seen(name, snapshot):
+            self.observe(snapshot)
+            current = snapshot["character"]
+            position = current.get("position")
+            same_map = current["map_id"] == map_id
+            reached = bool(
+                same_map
+                and position
+                and math.dist((*_xy(position), position["z"]), ground) <= _ROUTE_ARRIVAL_TOLERANCE
+            )
+            self.learner.record(
+                "search_route_leg",
+                target=name,
+                **step,
+                status="done" if reached else "needs_replan",
+                result=reason,
+            )
+            if same_map and self._seen(name, snapshot):
                 return SkillResult("done", "Search target is now observed. Approach it by name.")
-            position = snapshot["character"].get("position")
-            if (
-                snapshot["character"]["map_id"] != map_id
-                or not position
-                or math.dist(_xy(position), destination) > _ROUTE_ARRIVAL_TOLERANCE
-            ):
-                return SkillResult("needs_replan", "Route ended short of the proposed waypoint.")
+            if reached:
+                self.checked[key].add(_tile(destination))
+                return SkillResult(
+                    "done", "Checked the proposed waypoint. The target remains out of sight."
+                )
             return SkillResult(
-                "done", "Checked the proposed waypoint. The target remains out of sight."
+                "needs_replan", f"Route ended short of the proposed waypoint: {reason}."
             )
         finally:
             self.checking = False

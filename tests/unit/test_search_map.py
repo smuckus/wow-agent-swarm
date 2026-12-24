@@ -8,7 +8,6 @@ import pytest
 
 from wowswarm.inference.admission import InferenceAdmission
 from wowswarm.inference.backend import ModelReply
-from wowswarm.runtime.replay_protocol import SkillResult
 from wowswarm.runtime.search_learning import SearchLearner
 from wowswarm.runtime.search_map import SearchMap, road_clue
 
@@ -41,13 +40,7 @@ def test_search_learner_gets_coverage_and_the_previous_attempt():
 
 
 def test_vision_search_learner_sends_a_native_map_as_image_input():
-    model = Mock(
-        complete=AsyncMock(
-            return_value=ModelReply(
-                '{"waypoint":2,"route":[{"action":"scout","heading":"W","yards":70}]}'
-            )
-        )
-    )
+    model = Mock(complete=AsyncMock(return_value=ModelReply('{"waypoint":2,"route":"scout"}')))
     learner = SearchLearner(model, Mock(), player_view=True)
     images = [
         ({"image": name}, f"data:image/jpeg;base64,{name}")
@@ -57,13 +50,19 @@ def test_vision_search_learner_sends_a_native_map_as_image_input():
         "origin": "Guide",
         "waypoints": [
             {"number": 1, "north": 0, "west": 80},
-            {"number": 2, "north": 25, "west": 75},
+            {
+                "number": 2,
+                "north": 25,
+                "west": 75,
+                "routes": {"scout": [{"action": "scout_to", "destination": (25, 75, 20)}]},
+            },
         ],
     }
     assert asyncio.run(learner.propose("Recipient", coverage, images)) == {
         "north": 25,
         "west": 75,
-        "route": [{"action": "scout", "heading": "W", "yards": 70}],
+        "route_id": "scout",
+        "route": [{"action": "scout_to", "destination": (25, 75, 20)}],
     }
     messages = model.complete.await_args.args[0]
     parts = messages[-1]["content"][1:]
@@ -72,26 +71,23 @@ def test_vision_search_learner_sends_a_native_map_as_image_input():
 
 
 def test_vision_retries_an_invalid_route_with_the_exact_error():
-    invalid = {"waypoint": 1, "route": [{"action": "scout", "heading": "W", "yards": 90}]}
-    valid = {
-        "waypoint": 1,
-        "route": [
-            {"action": "follow_road", "heading": "W", "yards": 60},
-            {"action": "scout", "heading": "S", "yards": 20},
-        ],
-    }
+    invalid = {"waypoint": 1, "route": "road"}
+    valid = {"waypoint": 1, "route": "scout"}
+    route = [{"action": "scout_to", "destination": (-20, 60, 20)}]
     model = Mock(
         complete=AsyncMock(
             side_effect=[ModelReply(json.dumps(invalid)), ModelReply(json.dumps(valid))]
         )
     )
     record = Mock()
-    coverage = {"waypoints": [{"number": 1, "north": -20, "west": 60}]}
+    coverage = {"waypoints": [{"number": 1, "north": -20, "west": 60, "routes": {"scout": route}}]}
     point = asyncio.run(
         SearchLearner(model, record, player_view=True).propose("Recipient", coverage)
     )
-    assert point["route"] == valid["route"]
-    assert "distance outside the skill's range" in model.complete.await_args.args[0][0]["content"]
+    assert point["route"] == route
+    assert (
+        "Waypoint 1 offers these routes: scout." in model.complete.await_args.args[0][0]["content"]
+    )
     assert record.call_args_list[0].args == ("search_route_rejected",)
 
 
@@ -224,14 +220,9 @@ def test_coverage_search_offers_new_ground_and_supplies_relevant_text(monkeypatc
                 "objective_text": "Kill 12 Vile Familiars.",
                 "details": details,
             }
-        model = Mock(
-            complete=AsyncMock(
-                return_value=ModelReply(
-                    '{"waypoint":1,"route":[{"action":"scout","heading":"W","yards":60}]}'
-                )
-            )
-        )
-        search = SearchMap(player, learner=SearchLearner(model, Mock(), player_view=True))
+        model = Mock(complete=AsyncMock(return_value=ModelReply('{"waypoint":1,"route":"scout"}')))
+        record = Mock()
+        search = SearchMap(player, learner=SearchLearner(model, record, player_view=True))
         search.traversed[0].add((4, 11))
         image = Mock(return_value=[({"image": "zone"}, "data:image/jpeg;base64,example")])
         monkeypatch.setattr("wowswarm.runtime.search_map.player_map_inputs", image)
@@ -253,21 +244,20 @@ def test_coverage_search_offers_new_ground_and_supplies_relevant_text(monkeypatc
             snapshot["nearby"].append({"name": target})
             return {"result": "arrived"}
 
-        async def call(ref, **inputs):
-            assert ref.name == "scout" and inputs == {"heading": "W", "yards": 60}
-            moved.append((100, 260, 20))
-            snapshot["nearby"].append({"name": target})
-            return SkillResult("done", "arrived")
-
         result = await search.search(
             SimpleNamespace(
                 inputs={"target": target},
                 snapshot=lambda **_: snapshot,
                 action=action,
-                call=call,
             )
         )
         assert result.status == "done" and moved and unreachable not in moved
+        checked = next(
+            call.kwargs
+            for call in record.call_args_list
+            if call.args == ("search_waypoint_checked",)
+        )
+        assert checked["target_seen"] and not checked["waypoint_reached"]
         input_text = json.loads(model.complete.await_args.args[0][-1]["content"][0]["text"])
         assert input_text["clue"] == ""
         assert "local_map" not in input_text and "legend" not in input_text
@@ -307,10 +297,7 @@ def test_map_learning_releases_foreground_and_consumes_a_fresh_waypoint(monkeypa
         async def complete(*_args, **_kwargs):
             started.set()
             await release.wait()
-            return ModelReply(
-                '{"waypoint":1,"route":[{"action":"follow_road","heading":"W","yards":30},'
-                '{"action":"scout","heading":"W","yards":30}]}'
-            )
+            return ModelReply('{"waypoint":1,"route":"scout"}')
 
         async def action(name, *args, **_options):
             actions.append(name)
@@ -319,21 +306,14 @@ def test_map_learning_releases_foreground_and_consumes_a_fresh_waypoint(monkeypa
             if name == "can_route_to":
                 return True
             assert name == "move_to"
-            snapshot["nearby"] = [{"name": "Merchant"}]
+            character["position"].update(zip(("x", "y", "z"), args, strict=True))
             return {"result": "arrived"}
 
-        async def call(ref, **inputs):
-            actions.append(ref.name)
-            assert inputs["heading"] == "W"
-            snapshot["character"]["position"]["y"] += inputs["yards"]
-            if ref.name == "scout":
-                snapshot["nearby"] = [{"name": "Merchant"}]
-            return SkillResult("done", "arrived")
-
         admission = InferenceAdmission(slots=1)
+        record = Mock()
         learner = SearchLearner(
             Mock(complete=AsyncMock(side_effect=complete)),
-            Mock(),
+            record,
             player_view=True,
             admission=admission,
             agent="agent",
@@ -348,7 +328,6 @@ def test_map_learning_releases_foreground_and_consumes_a_fresh_waypoint(monkeypa
             inputs={"target": "Merchant"},
             snapshot=lambda **_: snapshot,
             action=action,
-            call=call,
         )
         async with search.learning.run():
             async with admission.lease("other", planner=True):
@@ -365,9 +344,16 @@ def test_map_learning_releases_foreground_and_consumes_a_fresh_waypoint(monkeypa
             assert search.learning_status(snapshot)["status"] == "ready"
             notify.assert_called_once()
             actions.clear()
+            character["position"]["y"] += 25
             result = await search.search(ctx)
             assert result.status == "done"
-            assert actions == ["follow_road", "scout"]
+            assert actions == ["project_walkable", "can_route_to", "move_to"]
+            checked = next(
+                call.kwargs
+                for call in record.call_args_list
+                if call.args == ("search_waypoint_checked",)
+            )
+            assert checked["waypoint_reached"] and not checked["target_seen"]
             assert search.learning_status(snapshot) is None
 
     asyncio.run(scenario())
