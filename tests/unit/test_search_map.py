@@ -49,7 +49,15 @@ def test_vision_search_learner_sends_a_native_map_as_image_input():
     coverage = {
         "origin": "Guide",
         "waypoints": [
-            {"number": 1, "north": 0, "west": 80},
+            {
+                "number": 1,
+                "north": 0,
+                "west": 80,
+                "routes": {
+                    "scout": [{"action": "scout_to", "destination": (0, 80, 20)}],
+                    "road": [{"action": "follow_road", "heading": "W", "yards": 80}],
+                },
+            },
             {
                 "number": 2,
                 "north": 25,
@@ -64,6 +72,17 @@ def test_vision_search_learner_sends_a_native_map_as_image_input():
         "route_id": "scout",
         "route": [{"action": "scout_to", "destination": (25, 75, 20)}],
     }
+    options = model.complete.await_args.kwargs["response_schema"]["anyOf"]
+    assert [option["properties"] for option in options] == [
+        {
+            "waypoint": {"type": "integer", "const": 1},
+            "route": {"type": "string", "enum": ["scout", "road"]},
+        },
+        {
+            "waypoint": {"type": "integer", "const": 2},
+            "route": {"type": "string", "enum": ["scout"]},
+        },
+    ]
     messages = model.complete.await_args.args[0]
     parts = messages[-1]["content"][1:]
     assert [json.loads(part["text"]) for part in parts[::2]] == [bounds for bounds, _ in images]

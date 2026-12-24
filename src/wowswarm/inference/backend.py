@@ -101,7 +101,12 @@ class OpenAICompatibleBackend:
         return headers
 
     def _request_body(
-        self, messages: list[dict], *, stream: bool, max_tokens: int | None = None
+        self,
+        messages: list[dict],
+        *,
+        stream: bool,
+        max_tokens: int | None = None,
+        response_schema: dict | None = None,
     ) -> dict:
         if max_tokens is not None and max_tokens < 1:
             raise ValueError("max_tokens must be positive")
@@ -117,11 +122,13 @@ class OpenAICompatibleBackend:
         if self.settings.reasoning_effort:
             body["reasoning_effort"] = self.settings.reasoning_effort
         if self.settings.json_mode:
-            schema = (
-                self._response_schema()
-                if callable(self._response_schema)
-                else self._response_schema
-            )
+            schema = response_schema
+            if schema is None:
+                schema = (
+                    self._response_schema()
+                    if callable(self._response_schema)
+                    else self._response_schema
+                )
             body["response_format"] = (
                 {"type": "json_object"}
                 if schema is None
@@ -207,8 +214,15 @@ class OpenAICompatibleBackend:
             raise InferenceError("the inference stream ended without content")
         return ModelReply("".join(parts), model=model, usage=usage, finish_reason=finish_reason)
 
-    async def _request(self, messages, *, stream, max_tokens, on_delta=None) -> ModelReply:
-        body = self._request_body(messages, stream=stream, max_tokens=max_tokens)
+    async def _request(
+        self, messages, *, stream, max_tokens, on_delta=None, response_schema=None
+    ) -> ModelReply:
+        body = self._request_body(
+            messages,
+            stream=stream,
+            max_tokens=max_tokens,
+            response_schema=response_schema,
+        )
         try:
             async with (
                 asyncio.timeout(self.settings.timeout),
@@ -236,8 +250,19 @@ class OpenAICompatibleBackend:
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise InferenceError(f"the inference server returned invalid JSON: {exc}") from exc
 
-    async def complete(self, messages: list[dict], *, max_tokens: int | None = None) -> ModelReply:
-        return await self._request(messages, stream=False, max_tokens=max_tokens)
+    async def complete(
+        self,
+        messages: list[dict],
+        *,
+        max_tokens: int | None = None,
+        response_schema: dict | None = None,
+    ) -> ModelReply:
+        return await self._request(
+            messages,
+            stream=False,
+            max_tokens=max_tokens,
+            response_schema=response_schema,
+        )
 
     async def complete_stream(
         self,

@@ -36,7 +36,7 @@ class CapturedVisionBackend(OpenAICompatibleBackend):
         self.state = state
         self.captured = False
 
-    async def complete(self, messages, *, max_tokens=None):
+    async def complete(self, messages, *, max_tokens=None, response_schema=None):
         if not self.captured:
             content = messages[-1]["content"]
             text_parts = [part["text"] for part in content if part["type"] == "text"]
@@ -48,7 +48,9 @@ class CapturedVisionBackend(OpenAICompatibleBackend):
                         base64.b64decode(url.split(",", 1)[1]),
                     )
             self.captured = True
-        return await super().complete(messages, max_tokens=max_tokens)
+        return await super().complete(
+            messages, max_tokens=max_tokens, response_schema=response_schema
+        )
 
 
 def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, monkeypatch):
@@ -304,7 +306,7 @@ def test_vision_checks_reachable_ground_without_a_road_clue(world, tmp_path):
             for row in trace
         ), result.reason
         assert any(
-            row["kind"] == "search_route_leg" and row["status"] == "done" for row in trace
+            row["kind"] == "search_waypoint_checked" and row["waypoint_reached"] for row in trace
         ), result.reason
 
     world(scenario, timeout=150)

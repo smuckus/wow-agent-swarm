@@ -31,12 +31,30 @@ VISION_WAYPOINT_SCHEMA = {
 }
 
 
+def _offered_routes_schema(waypoints):
+    return {
+        "anyOf": [
+            {
+                **VISION_WAYPOINT_SCHEMA,
+                "properties": {
+                    "waypoint": {"type": "integer", "const": option["number"]},
+                    "route": {"type": "string", "enum": list(option["routes"])},
+                },
+            }
+            for option in waypoints
+        ],
+    }
+
+
 def _route_to_waypoint(reply, coverage):
     options = coverage["waypoints"]
     number = reply.get("waypoint") if isinstance(reply, dict) else None
-    if type(number) is not int or not 1 <= number <= len(options):
+    option = next(
+        (option for option in options if type(number) is int and option["number"] == number),
+        None,
+    )
+    if option is None:
         raise ValueError("Search learner did not pick a waypoint shown on the map.")
-    option = options[number - 1]
     route_id = reply.get("route")
     if not isinstance(route_id, str) or route_id not in option["routes"]:
         raise ValueError(f"Waypoint {number} offers these routes: {', '.join(option['routes'])}.")
@@ -112,9 +130,13 @@ class SearchLearner:
 
         async def infer():
             async with asyncio.timeout(90 if self.player_view else 40):
-                return await self.backend.complete(
-                    messages, max_tokens=256 if self.player_view else 100
-                )
+                if self.player_view:
+                    return await self.backend.complete(
+                        messages,
+                        max_tokens=96,
+                        response_schema=_offered_routes_schema(coverage["waypoints"]),
+                    )
+                return await self.backend.complete(messages, max_tokens=100)
 
         try:
             for attempt in range(2 if self.player_view else 1):
