@@ -174,7 +174,12 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     }
     context = baseline._supplement(snapshot)
     assert context["reward_confirmations"] == [
-        {"quest": "Investigate Echo Ridge", "xp": 250, "title": "Investigate Echo Ridge"}
+        {
+            "quest": "Investigate Echo Ridge",
+            "xp": 250,
+            "title": "Investigate Echo Ridge",
+            "status": "already_claimed",
+        }
     ]
     accepted, offered = context["quests_and_directions"]
     assert accepted["accepted"] is True and accepted["state"]["counts"] == [1]
@@ -252,8 +257,18 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     snapshot["quests"][806] = {"title": "An already rewarded quest", "quest_level": 4}
     review = baseline._supplement(snapshot)
     assert review["reward_confirmations"] == [
-        {"quest": "Investigate Echo Ridge", "xp": 250, "title": "Investigate Echo Ridge"},
-        {"quest": "An already rewarded quest", "xp": 225, "title": "An already rewarded quest"},
+        {
+            "quest": "Investigate Echo Ridge",
+            "xp": 250,
+            "title": "Investigate Echo Ridge",
+            "status": "already_claimed",
+        },
+        {
+            "quest": "An already rewarded quest",
+            "xp": 225,
+            "title": "An already rewarded quest",
+            "status": "already_claimed",
+        },
     ]
     assert [(row["map"], row["x"], row["y"]) for row in review["recent_deaths"]] == [
         (0, 5, 0),

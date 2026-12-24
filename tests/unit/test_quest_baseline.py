@@ -1327,8 +1327,20 @@ def test_reward_titles_are_backfilled_from_observations_and_survive_reconnect(tm
                 (
                     {"kind": "quest_info", "quest_id": 15, "title": "Investigate Echo Ridge"},
                     {
+                        "kind": "quest_accepted",
+                        "guid": 123,
+                        "giver_name": "Marshal McBride",
+                        "map_id": 0,
+                        "quest_id": 15,
+                    },
+                    {
                         "kind": "dialog",
-                        "dialog": {"quest_id": 21, "title": "Skirmish at Echo Ridge"},
+                        "dialog": {
+                            "kind": "quest_details",
+                            "guid": 123,
+                            "quest_id": 21,
+                            "title": "Skirmish at Echo Ridge",
+                        },
                     },
                     {"kind": "quest_rewarded", "quest_id": 7, "title": "Kobold Camp Cleanup"},
                 ),
@@ -1338,11 +1350,13 @@ def test_reward_titles_are_backfilled_from_observations_and_survive_reconnect(tm
     first = TrialTracker(tmp_path)
     first.record_rewards({15: {"quest": 15, "xp": 250}, 7: {"quest": 7, "xp": 170}})
     restored = TrialTracker(tmp_path)
-    restored.restore_reward_titles(journal)
+    assert restored.restore_quest_history(journal) == {
+        21: {"quest": "Skirmish at Echo Ridge", "giver": "Marshal McBride", "map_id": 0}
+    }
     journal.unlink()
 
     after_reconnect = TrialTracker(tmp_path)
-    after_reconnect.restore_reward_titles(journal)
+    after_reconnect.restore_quest_history(journal)
     assert after_reconnect.rewards == {
         15: {"quest": 15, "xp": 250, "title": "Investigate Echo Ridge"},
         7: {"quest": 7, "xp": 170, "title": "Kobold Camp Cleanup"},

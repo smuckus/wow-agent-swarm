@@ -661,7 +661,16 @@ class QuestMixin:
             cached.update(data)
         for q in data.get("quests", data.get("quest_items", [])):
             self.quests.setdefault(q["quest_id"], {}).update(q)
-        self.journal.record("dialog", dialog=copy.deepcopy(self.dialog))
+        source = self.objects.get(data["guid"]) if kind == "quest_details" else None
+        self.journal.record(
+            "dialog",
+            dialog=copy.deepcopy(self.dialog),
+            **(
+                {"source": {"name": source.name, "map_id": self.map_id}}
+                if source and source.name and self.map_id is not None
+                else {}
+            ),
+        )
         self._travel_on_dialog(copy.deepcopy(self.dialog))
 
     def _on_SMSG_GOSSIP_MESSAGE(self, m):
