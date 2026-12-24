@@ -46,7 +46,8 @@ SCENARIO_SKILLS = {
     ),
     "buy_back": _spec(
         "Buy back an observed stack by item name or GUID.",
-        target=TARGET, guid={**NAME_OR_ID, "required": True},
+        target=TARGET,
+        guid={**NAME_OR_ID, "required": True},
     ),
     "unequip": _spec(
         "Put an equipped item by name or ID into a bag.", item={**NAME_OR_ID, "required": True}
@@ -104,9 +105,7 @@ SCENARIO_SKILLS = {
     "observe_transports": _spec(
         "Refresh transport names, stops, and times in observed_transports."
     ),
-    "enter_portal": _spec(
-        "Walk through a trigger listed under nearby_portals.", trigger=ID
-    ),
+    "enter_portal": _spec("Walk through a trigger listed under nearby_portals.", trigger=ID),
     "open_mail": _spec("Open the inbox using a name from visible_mailboxes.", target=TARGET),
     "send_letter": _spec(
         "Send a text-only letter from the open mailbox. Check confirmed_mail for earlier sends.",
@@ -203,8 +202,7 @@ class ScenarioSkills(ProfessionSkills):
 
     async def _near(self, ctx, flag=None):
         units = (
-            unit for unit in ctx.snapshot(radius=RADIUS)["nearby"]
-            if not flag or unit.get(flag)
+            unit for unit in ctx.snapshot(radius=RADIUS)["nearby"] if not flag or unit.get(flag)
         )
         targets = service_matches(units, ctx.inputs["target"])
         if not targets:
@@ -421,7 +419,9 @@ class ScenarioSkills(ProfessionSkills):
     async def fly(self, ctx):
         flight = self._active_flight(ctx.snapshot(radius=RADIUS))
         destination = observed_reference(
-            (flight or {}).get("destinations", ()), ctx.inputs["node"], key="node",
+            (flight or {}).get("destinations", ()),
+            ctx.inputs["node"],
+            key="node",
         )
         if not destination:
             return SkillResult("needs_replan", "destination is not on the current flight map")
@@ -432,12 +432,15 @@ class ScenarioSkills(ProfessionSkills):
         target = ctx.inputs["target"].strip().casefold()
         transports = await ctx.action("transports")
         ident = numeric_reference(target)
-        exact = next((
-            row for row in transports
-            if row["transport"].casefold() == target or (
-                ident is not None and int(row["transport"], 16) == ident
-            )
-        ), None)
+        exact = next(
+            (
+                row
+                for row in transports
+                if row["transport"].casefold() == target
+                or (ident is not None and int(row["transport"], 16) == ident)
+            ),
+            None,
+        )
         if exact:
             return exact
         choices = ranked_name_matches(target, ((row["name"],) for row in transports))
@@ -452,7 +455,8 @@ class ScenarioSkills(ProfessionSkills):
         row = await self._observe_transport(ctx)
         if not row:
             return SkillResult(
-                "needs_replan", "transport is missing or ambiguous; use an observed GUID",
+                "needs_replan",
+                "transport is missing or ambiguous; use an observed GUID",
             )
         stop = row.get("next_local_stop")
         position = ctx.snapshot()["character"].get("position")
@@ -466,9 +470,7 @@ class ScenarioSkills(ProfessionSkills):
                     dx, dy = position["x"] - x, position["y"] - y
                     offset = 8.0 / max(8.0, math.hypot(dx, dy))
                     x, y, z = x + offset * dx, y + offset * dy, position["z"]
-                point = await ctx.action(
-                    "project_walkable", x, y, z, search=(20.0, 20.0, 15.0)
-                )
+                point = await ctx.action("project_walkable", x, y, z, search=(20.0, 20.0, 15.0))
                 if point is None or math.dist(point, dock) > TRANSPORT_PASSENGER_RANGE:
                     return SkillResult("needs_replan", "no walkable point near the observed dock")
                 moved = await ctx.action("move_to", *point, max_yards=350.0)
@@ -730,9 +732,7 @@ class ScenarioSkills(ProfessionSkills):
 
     @staticmethod
     def _visible_service(snapshot, flag):
-        return [
-            unit for unit in snapshot.get("nearby", ()) if unit.get(flag) and unit.get("name")
-        ]
+        return [unit for unit in snapshot.get("nearby", ()) if unit.get(flag) and unit.get("name")]
 
     def _active_flight(self, snapshot):
         flight = snapshot.get("flight")
@@ -765,12 +765,14 @@ class ScenarioSkills(ProfessionSkills):
             yards = math.dist(coordinates(position), coordinates(stop["position"]))
             if yards > TRANSPORT_DOCK_VIEW_YARDS:
                 continue
-            local.append({
-                "transport": row["transport"],
-                "name": row["name"],
-                "dock_distance_yards": round(yards, 1),
-                "local_stop": stop,
-            })
+            local.append(
+                {
+                    "transport": row["transport"],
+                    "name": row["name"],
+                    "dock_distance_yards": round(yards, 1),
+                    "local_stop": stop,
+                }
+            )
         return sorted(local, key=lambda row: row["dock_distance_yards"])
 
     def observed_inputs(self, snapshot):
@@ -784,7 +786,8 @@ class ScenarioSkills(ProfessionSkills):
         if "buy_back" in self.skills:
             stacks = [{**row, "id": int(row["guid"], 16)} for row in snapshot["buyback"]]
             inputs["buy_back"] = (
-                "guid", [*(row["guid"] for row in stacks), *reference_options(stacks, key="id")],
+                "guid",
+                [*(row["guid"] for row in stacks), *reference_options(stacks, key="id")],
             )
         if self.skills & {"open_flight_map", "fly"}:
             flight = self._active_flight(snapshot) or {}
@@ -810,7 +813,8 @@ class ScenarioSkills(ProfessionSkills):
             )
         if "buyout" in self.skills:
             inputs["buyout"] = (
-                "auction", [row["auction_id"] for row in self.auctions if row.get("buyout")]
+                "auction",
+                [row["auction_id"] for row in self.auctions if row.get("buyout")],
             )
         if "board" in self.skills:
             transports = () if snapshot.get("transport") else snapshot.get("transports", ())
@@ -833,7 +837,8 @@ class ScenarioSkills(ProfessionSkills):
             inputs[skill] = ("mail", [row["id"] for row in self.inbox])
         if "collect_attachment" in self.skills:
             inputs["collect_attachment"] = (
-                "mail", [row["id"] for row in self.inbox if row.get("item")]
+                "mail",
+                [row["id"] for row in self.inbox if row.get("item")],
             )
         if "enter_portal" in self.skills:
             portals = self.player.nearby_portals(PORTAL_APPROACH_RADIUS)
@@ -846,17 +851,21 @@ class ScenarioSkills(ProfessionSkills):
             innkeepers = self._visible_service(snapshot, "is_innkeeper")
             if innkeepers:
                 facts["visible_innkeepers"] = [
-                    {"name": unit["name"], "distance": unit["distance"]}
-                    for unit in innkeepers[:6]
+                    {"name": unit["name"], "distance": unit["distance"]} for unit in innkeepers[:6]
                 ]
         if "open_vendor" in self.skills:
             vendors = self._visible_service(snapshot, "is_vendor")
             facts["visible_vendors"] = [
-                {"name": unit["name"], "distance": unit["distance"]}
-                for unit in vendors
+                {"name": unit["name"], "distance": unit["distance"]} for unit in vendors
             ][:8]
             fields = (
-                "kind", "vendor", "entry", "item_name", "count", "money_received", "money_spent"
+                "kind",
+                "vendor",
+                "entry",
+                "item_name",
+                "count",
+                "money_received",
+                "money_spent",
             )
             events = ("item_bought", "item_sold", "item_bought_back")
             facts["confirmed_vendor_activity"] = [
@@ -886,12 +895,15 @@ class ScenarioSkills(ProfessionSkills):
             changes = {}
             for row in self.player.events(("item_unequipped", "item_equipped")):
                 guid = row["item"]
-                change = changes.setdefault(guid, {
-                    "item": guid,
-                    "name": names.get(guid),
-                    "entry": row["entry"],
-                    "unequipped_during_run": False,
-                })
+                change = changes.setdefault(
+                    guid,
+                    {
+                        "item": guid,
+                        "name": names.get(guid),
+                        "entry": row["entry"],
+                        "unequipped_during_run": False,
+                    },
+                )
                 change["unequipped_during_run"] |= row["kind"] == "item_unequipped"
                 change["last_change"] = row["kind"]
                 change["slot_name"] = row["slot_name"]
@@ -960,15 +972,24 @@ class ScenarioSkills(ProfessionSkills):
             facts["transport_ride"] = snapshot["transport"]
             facts["transport_passenger_state"] = "aboard" if snapshot["transport"] else "ashore"
             events = (
-                "transport_boarded", "transport_map_changed", "transport_stopped", "transport_left",
+                "transport_boarded",
+                "transport_map_changed",
+                "transport_stopped",
+                "transport_left",
             )
             fields = (
-                "kind", "name", "entry", "map_id", "from_map", "to_map", "node_index", "location"
+                "kind",
+                "name",
+                "entry",
+                "map_id",
+                "from_map",
+                "to_map",
+                "node_index",
+                "location",
             )
             observed_activity = self.player.events(events)
             facts["transport_activity"] = [
-                {key: row[key] for key in fields if key in row}
-                for row in observed_activity[-6:]
+                {key: row[key] for key in fields if key in row} for row in observed_activity[-6:]
             ]
             for row in reversed(observed_activity):
                 if row["kind"] == "transport_left":

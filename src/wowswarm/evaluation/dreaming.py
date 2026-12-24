@@ -35,10 +35,18 @@ _TEXT = {"type": "string"}
 _INT = {"type": "integer", "minimum": 0}
 _VIEWS = ("client", "planner_view", "actions", "coverage")
 _PAGE_CHARS = 3200
-_OUTCOME_KINDS = frozenset({
-    "step", "invalid_action", "quest_rewarded", "item_equipped", "item_received",
-    "spell_learned", "resurrected", "action_failed",
-})
+_OUTCOME_KINDS = frozenset(
+    {
+        "step",
+        "invalid_action",
+        "quest_rewarded",
+        "item_equipped",
+        "item_received",
+        "spell_learned",
+        "resurrected",
+        "action_failed",
+    }
+)
 
 
 def _object(fields: dict, required: tuple[str, ...] | None = None) -> dict:
@@ -76,19 +84,24 @@ _PROPOSAL_FIELDS = {
     "change": {"type": "string", "minLength": 1, "maxLength": 320},
     "verify": {"type": "string", "minLength": 1, "maxLength": 240},
     "evidence": _array(_TEXT, 2, 5),
-    "waypoint": _object({
-        "map_id": _INT,
-        "x": {"type": "number"},
-        "y": {"type": "number"},
-    }),
+    "waypoint": _object(
+        {
+            "map_id": _INT,
+            "x": {"type": "number"},
+            "y": {"type": "number"},
+        }
+    ),
 }
-_SESSION_SCHEMA = _object({
-    "status": {"type": "string", "enum": ["investigate", "complete"]},
-    "notes": {"type": "string", "maxLength": 2400},
-    "reads": _array(_object(_READ_FIELDS, ("view",)), 0, 4),
-    "proposals": _array(_object(_PROPOSAL_FIELDS, ("kind", "when", "change", "verify", "evidence")),
-                        0, 8),
-})
+_SESSION_SCHEMA = _object(
+    {
+        "status": {"type": "string", "enum": ["investigate", "complete"]},
+        "notes": {"type": "string", "maxLength": 2400},
+        "reads": _array(_object(_READ_FIELDS, ("view",)), 0, 4),
+        "proposals": _array(
+            _object(_PROPOSAL_FIELDS, ("kind", "when", "change", "verify", "evidence")), 0, 8
+        ),
+    }
+)
 Reply = Callable[[list[dict], dict, int], tuple[dict, int]]
 
 
@@ -106,9 +119,12 @@ class PlayerMapImage:
 
     def metadata(self) -> dict:
         return {
-            "name": self.name, "map_id": self.map_id,
-            "top_x": self.top, "bottom_x": self.bottom,
-            "left_y": self.left, "right_y": self.right,
+            "name": self.name,
+            "map_id": self.map_id,
+            "top_x": self.top,
+            "bottom_x": self.bottom,
+            "left_y": self.left,
+            "right_y": self.right,
         }
 
     def covers(self, waypoint: dict) -> bool:
@@ -117,7 +133,6 @@ class PlayerMapImage:
             and self.bottom <= waypoint["x"] <= self.top
             and self.right <= waypoint["y"] <= self.left
         )
-
 
 
 def _message(role: str, payload: dict) -> dict:
@@ -141,8 +156,14 @@ def _index(events: list[dict]) -> tuple[dict, set[str]]:
     milestones = [
         {"id": row["id"], "s": row["second"], "kind": row["raw"]["kind"]}
         for row in events
-        if row["source"] == "client.jsonl" and row["raw"]["kind"] in {
-            "died", "quest_rewarded", "item_equipped", "level_up", "spell_learned",
+        if row["source"] == "client.jsonl"
+        and row["raw"]["kind"]
+        in {
+            "died",
+            "quest_rewarded",
+            "item_equipped",
+            "level_up",
+            "spell_learned",
         }
     ][-12:]
     citations.update(row["id"] for row in milestones)
@@ -160,7 +181,10 @@ def _read(history: RecordedClientHistory, travel: DreamMap, request: dict) -> di
             return {"error": "Use only map_id, x, y, and cells to inspect travel coverage."}
         try:
             return travel.read(
-                request["map_id"], request.get("x"), request.get("y"), request.get("cells", 19),
+                request["map_id"],
+                request.get("x"),
+                request.get("y"),
+                request.get("cells", 19),
             )
         except (KeyError, ValueError, TypeError, OverflowError):
             return {"error": "Invalid map id or coordinate window."}
@@ -178,7 +202,8 @@ def _is_proposal(value: object, citations: set[str], outcomes: set[str]) -> bool
         fields.add("waypoint")
         point = value.get("waypoint")
         if (
-            not isinstance(point, dict) or point.keys() != {"map_id", "x", "y"}
+            not isinstance(point, dict)
+            or point.keys() != {"map_id", "x", "y"}
             or type(point["map_id"]) is not int
             or any(
                 type(point[key]) not in (float, int) or not -1e5 <= point[key] <= 1e5
@@ -195,7 +220,8 @@ def _is_proposal(value: object, citations: set[str], outcomes: set[str]) -> bool
             return False
     evidence = value["evidence"]
     return (
-        isinstance(evidence, list) and 2 <= len(evidence) <= 5
+        isinstance(evidence, list)
+        and 2 <= len(evidence) <= 5
         and all(isinstance(ref, str) and ref in citations for ref in evidence)
         and len(set(evidence)) >= 2
         and any(ref in outcomes for ref in evidence)
@@ -210,9 +236,16 @@ def _context_size(messages: list[dict]) -> int:
 
 
 def review_hour(
-    events: list[dict], reply: Reply, *, turns: int = 24, context_tokens: int = 32768,
-    generated_tokens: int = 65536, turn_tokens: int = 8192, map_images: bool = True,
-    player_maps: tuple[PlayerMapImage, ...] = (), map_after_first_read: bool = False,
+    events: list[dict],
+    reply: Reply,
+    *,
+    turns: int = 24,
+    context_tokens: int = 32768,
+    generated_tokens: int = 65536,
+    turn_tokens: int = 8192,
+    map_images: bool = True,
+    player_maps: tuple[PlayerMapImage, ...] = (),
+    map_after_first_read: bool = False,
 ) -> dict:
     """Give the reviewer repeated access to evidence under a session generation budget."""
     if not events or any(not 0 <= event["second"] < 3600 for event in events):
@@ -223,37 +256,50 @@ def review_hour(
     history, travel = RecordedClientHistory(events), DreamMap(events)
     index, citations = _index(events)
     initial = [
-        {"role": "system", "content": _SYSTEM + (
-            " Choose investigate with up to four reads, or complete with proposals. "
-            "Keep notes with working hypotheses and evidence identifiers. Read client "
-            "quest_info for full quest text and actions for step receipts. Use exact ids "
-            "without extra filters and preserve both pagination cursor fields. Request "
-            "coverage with map_id and optionally x, y, and cells to examine travel. "
-            "For a stuck search you may propose a waypoint with map_id and world x and y "
-            "from the coverage map. Explain why that candidate is worth checking. "
-            "Unvisited cells are unknown, including whether they are walkable."
+        {
+            "role": "system",
+            "content": _SYSTEM
             + (
-                " The two attached images are the actual discovery-aware game map: "
-                "full zone first, then local detail. Axes give world coordinates, with "
-                "X increasing north and Y increasing west. Cyan is travel while alive, "
-                "purple is corpse movement, yellow is the last position. A waypoint is "
-                "an untried hypothesis. For a blocked search, inspect the relevant quest clue "
-                "and action receipts, then propose exact map_id, x, and y for a justified "
-                "untried spot in the local frame if there is one. Do not use a point on "
-                "the recorded route or present a guess as the target's true position."
-                if player_maps else ""
-            )
-        )},
-        _message("user", {
-            "hour_index": index, "recorded_history": history.catalog(), "maps": travel.catalog(),
-        }),
+                " Choose investigate with up to four reads, or complete with proposals. "
+                "Keep notes with working hypotheses and evidence identifiers. Read client "
+                "quest_info for full quest text and actions for step receipts. Use exact ids "
+                "without extra filters and preserve both pagination cursor fields. Request "
+                "coverage with map_id and optionally x, y, and cells to examine travel. "
+                "For a stuck search you may propose a waypoint with map_id and world x and y "
+                "from the coverage map. Explain why that candidate is worth checking. "
+                "Unvisited cells are unknown, including whether they are walkable."
+                + (
+                    " The two attached images are the actual discovery-aware game map: "
+                    "full zone first, then local detail. Axes give world coordinates, with "
+                    "X increasing north and Y increasing west. Cyan is travel while alive, "
+                    "purple is corpse movement, yellow is the last position. A waypoint is "
+                    "an untried hypothesis. For a blocked search, inspect the relevant quest clue "
+                    "and action receipts, then propose exact map_id, x, and y for a justified "
+                    "untried spot in the local frame if there is one. Do not use a point on "
+                    "the recorded route or present a guess as the target's true position."
+                    if player_maps
+                    else ""
+                )
+            ),
+        },
+        _message(
+            "user",
+            {
+                "hour_index": index,
+                "recorded_history": history.catalog(),
+                "maps": travel.catalog(),
+            },
+        ),
     ]
     map_message = None
     if player_maps:
-        map_message = _message("user", {
-            "player_map_images_in_order": [view.metadata() for view in player_maps],
-            "map_status": "Game art composed with exploration flags recorded at the hour end.",
-        })
+        map_message = _message(
+            "user",
+            {
+                "player_map_images_in_order": [view.metadata() for view in player_maps],
+                "map_status": "Game art composed with exploration flags recorded at the hour end.",
+            },
+        )
         map_message["images"] = [base64.b64encode(view.png).decode("ascii") for view in player_maps]
         if not map_after_first_read:
             initial.append(map_message)
@@ -268,14 +314,26 @@ def review_hour(
         cap = min(remaining, turn_tokens)
         if cap <= 0:
             break
-        instruction = _message("user", {
-            "turn": turn + 1, "turns_remaining": turns - turn,
-            "generation_tokens_remaining": remaining, "your_latest_notes": notes,
-            "final_turn": turn == turns - 1 or remaining <= turn_tokens,
-            **({"first_turn": "Start with focused text evidence reads. Both game maps will be "
-                              "attached after your first reply."}
-               if map_after_first_read and turn == 0 else {}),
-        })
+        instruction = _message(
+            "user",
+            {
+                "turn": turn + 1,
+                "turns_remaining": turns - turn,
+                "generation_tokens_remaining": remaining,
+                "your_latest_notes": notes,
+                "final_turn": turn == turns - 1 or remaining <= turn_tokens,
+                **(
+                    {
+                        "first_turn": (
+                            "Start with focused text evidence reads. Both game maps will be "
+                            "attached after your first reply."
+                        )
+                    }
+                    if map_after_first_read and turn == 0
+                    else {}
+                ),
+            },
+        )
         if turn == 1 and map_after_first_read and map_message is not None:
             initial.append(map_message)
         # A conservative byte bound leaves room for the response and chat framing.
@@ -296,28 +354,43 @@ def review_hour(
         if not isinstance(proposed, list) or not isinstance(requests, list):
             raise ValueError("Invalid dream session response.")
         if answer.get("status") == "complete" and not requests:
-            ungrounded = [candidate for candidate in proposed[:8]
-                          if not _is_proposal(candidate, citations, outcomes)]
+            ungrounded = [
+                candidate
+                for candidate in proposed[:8]
+                if not _is_proposal(candidate, citations, outcomes)
+            ]
             if ungrounded and turn + 1 < turns and remaining > 0:
-                refs = list(dict.fromkeys(
-                    ref for candidate in ungrounded
-                    if isinstance(candidate, dict) and isinstance(candidate.get("evidence"), list)
-                    for ref in candidate["evidence"] if isinstance(ref, str)
-                ))
-                recent.extend((
-                    _message("assistant", answer),
-                    _message("user", {
-                        "review_feedback": (
-                            "Some proposals did not cite an inspected action result or server "
-                            "outcome. Fetch the relevant receipt and any missing context, then "
-                            "reassess whether the action truly advances the objective. Use "
-                            "separate exact-ID reads: P IDs in actions, J IDs in client. "
-                            "For quest details, read the specific quest_info record by itself. "
-                            "Use next to continue a partial result. Omit unsupported proposals."
+                refs = list(
+                    dict.fromkeys(
+                        ref
+                        for candidate in ungrounded
+                        if isinstance(candidate, dict)
+                        and isinstance(candidate.get("evidence"), list)
+                        for ref in candidate["evidence"]
+                        if isinstance(ref, str)
+                    )
+                )
+                recent.extend(
+                    (
+                        _message("assistant", answer),
+                        _message(
+                            "user",
+                            {
+                                "review_feedback": (
+                                    "Some proposals did not cite an inspected action result "
+                                    "or server outcome. Fetch the relevant receipt and any "
+                                    "missing context, then "
+                                    "reassess whether the action truly advances the objective. Use "
+                                    "separate exact-ID reads: P IDs in actions, J IDs in client. "
+                                    "For quest details, read the specific quest_info record "
+                                    "by itself. Use next to continue a partial result. "
+                                    "Omit unsupported proposals."
+                                ),
+                                "cited_ids_to_check": refs[:16],
+                            },
                         ),
-                        "cited_ids_to_check": refs[:16],
-                    }),
-                ))
+                    )
+                )
                 proposed = []
                 continue
             status = "complete"
@@ -325,8 +398,9 @@ def review_hour(
         if answer.get("status") != "investigate" or not 1 <= len(requests) <= 4 or proposed:
             raise ValueError("Choose to investigate with reads or complete with proposals.")
         proposals_reply = _message("assistant", answer)
-        pages = [{"request": request, "page": _read(history, travel, request)}
-                 for request in requests]
+        pages = [
+            {"request": request, "page": _read(history, travel, request)} for request in requests
+        ]
         for entry in pages:
             page = entry["page"]
             rows = page.get("rows", ())
@@ -347,17 +421,18 @@ def review_hour(
         transcript.extend(pages)
         results_message = _message("user", {"history_pages": pages})
         if map_images and not player_maps:
-            maps = [draw_coverage(entry["page"]) for entry in pages
-                    if "top_left_cell_center" in entry["page"]]
+            maps = [
+                draw_coverage(entry["page"])
+                for entry in pages
+                if "top_left_cell_center" in entry["page"]
+            ]
             if maps:
                 results_message["images"] = [
                     base64.b64encode(image).decode("ascii") for image in maps
                 ]
         recent.extend((proposals_reply, results_message))
 
-    coverage = [
-        entry["page"] for entry in transcript if "top_left_cell_center" in entry["page"]
-    ]
+    coverage = [entry["page"] for entry in transcript if "top_left_cell_center" in entry["page"]]
     accepted, rejected = [], []
     for proposal in proposed[:8]:
         valid = _is_proposal(proposal, citations, outcomes)
@@ -370,20 +445,25 @@ def review_hour(
                 )
             else:
                 valid = any(
-                    point["map_id"] == view["map_id"] and all(
-                        -.5 <= (
-                            view["top_left_cell_center"][axis] - point[axis]
-                        ) / view["cell_yards"] < len(view["grid"]) - .5
+                    point["map_id"] == view["map_id"]
+                    and all(
+                        -0.5
+                        <= (view["top_left_cell_center"][axis] - point[axis]) / view["cell_yards"]
+                        < len(view["grid"]) - 0.5
                         for axis in ("x", "y")
                     )
                     for view in coverage
                 )
         (accepted if valid else rejected).append(proposal)
     return {
-        "records": len(events), "status": status, "hour_index": index,
-        "history_reads": transcript, "turns": turn + 1,
+        "records": len(events),
+        "status": status,
+        "hour_index": index,
+        "history_reads": transcript,
+        "turns": turn + 1,
         "generated_tokens": generated_tokens - remaining,
-        "proposals": accepted, "rejected_proposals": rejected,
+        "proposals": accepted,
+        "rejected_proposals": rejected,
         "player_maps": [view.metadata() for view in player_maps],
     }
 
@@ -410,17 +490,23 @@ def capture_hour(directory: Path, start: float) -> list[dict]:
                     elif row.get("position") and journal in maps:
                         row.setdefault("map", maps[journal])
                 if isinstance(timestamp, (int, float)) and start <= timestamp < start + 3600:
-                    events.append({
-                        "id": f"{prefix}{number}", "second": timestamp - start,
-                        "source": source, "raw": row,
-                    })
+                    events.append(
+                        {
+                            "id": f"{prefix}{number}",
+                            "second": timestamp - start,
+                            "source": source,
+                            "raw": row,
+                        }
+                    )
     return events
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "segment", type=Path, help="Frozen evidence JSONL, or agent state directory with --start",
+        "segment",
+        type=Path,
+        help="Frozen evidence JSONL, or agent state directory with --start",
     )
     parser.add_argument("report", type=Path)
     parser.add_argument("--start", type=float, help="Unix timestamp of the hour to capture")
@@ -447,37 +533,63 @@ def main() -> None:
     usage = []
     deadline = time.monotonic() + args.deadline
     with httpx.Client(timeout=args.timeout) as client:
+
         def complete(messages: list[dict], schema: dict, tokens: int) -> tuple[dict, int]:
             remaining_time = deadline - time.monotonic()
             if remaining_time <= 0:
                 raise TimeoutError("Dream session exceeded its wall-clock budget.")
-            response = client.post(f"{args.ollama.rstrip('/')}/api/chat", json={
-                "model": args.model, "messages": messages, "format": schema,
-                "stream": False, "think": args.think,
-                "options": {
-                    "num_ctx": args.context_tokens, "num_predict": tokens,
-                    "temperature": 0,
+            response = client.post(
+                f"{args.ollama.rstrip('/')}/api/chat",
+                json={
+                    "model": args.model,
+                    "messages": messages,
+                    "format": schema,
+                    "stream": False,
+                    "think": args.think,
+                    "options": {
+                        "num_ctx": args.context_tokens,
+                        "num_predict": tokens,
+                        "temperature": 0,
+                    },
                 },
-            }, timeout=min(args.timeout, remaining_time))
+                timeout=min(args.timeout, remaining_time),
+            )
             response.raise_for_status()
             result = response.json()
-            usage.append({key: result.get(key) for key in (
-                "prompt_eval_count", "eval_count", "total_duration", "done_reason",
-            )})
+            usage.append(
+                {
+                    key: result.get(key)
+                    for key in (
+                        "prompt_eval_count",
+                        "eval_count",
+                        "total_duration",
+                        "done_reason",
+                    )
+                }
+            )
             answer = json.loads(result["message"]["content"])
             if not isinstance(answer, dict):
                 raise ValueError("The reviewer returned a non-object response.")
             return answer, result.get("eval_count", tokens)
 
         review = review_hour(
-            events, complete, turns=args.turns, context_tokens=args.context_tokens,
-            generated_tokens=args.generated_tokens, turn_tokens=args.turn_tokens,
+            events,
+            complete,
+            turns=args.turns,
+            context_tokens=args.context_tokens,
+            generated_tokens=args.generated_tokens,
+            turn_tokens=args.turn_tokens,
             map_images=args.map_images,
         )
     temporary = args.report.with_suffix(".tmp")
-    temporary.write_text(json.dumps(
-        {"model": args.model, "inference": usage, **review}, ensure_ascii=False, indent=2,
-    ) + "\n")
+    temporary.write_text(
+        json.dumps(
+            {"model": args.model, "inference": usage, **review},
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n"
+    )
     temporary.replace(args.report)
 
 

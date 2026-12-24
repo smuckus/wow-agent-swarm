@@ -22,13 +22,26 @@ _NAME_PATTERN = "[a-z][a-z0-9_]{0,63}"
 _NAME = re.compile(_NAME_PATTERN)
 _ROOTS = {"snapshot", "event", "inputs", "item", "result"}
 _BINARY = {
-    "eq": operator.eq, "ne": operator.ne, "lt": operator.lt, "le": operator.le,
-    "gt": operator.gt, "ge": operator.ge, "add": operator.add, "sub": operator.sub,
+    "eq": operator.eq,
+    "ne": operator.ne,
+    "lt": operator.lt,
+    "le": operator.le,
+    "gt": operator.gt,
+    "ge": operator.ge,
+    "add": operator.add,
+    "sub": operator.sub,
 }
 _SPECIAL = {"count", "get", "all", "any", "not"}
 _CONTROL_NAMES = {"finish", "describe_skill", "inspect_state", "remember_social"}
 _REPLY_FIELDS = {
-    "action", "args", "inputs", "reason", "reaction", "revision", "reward_index", "skill",
+    "action",
+    "args",
+    "inputs",
+    "reason",
+    "reaction",
+    "revision",
+    "reward_index",
+    "skill",
 }
 
 _GUIDANCE_FIELDS = ("episode_observation", "when_to_use", "how_to_use")
@@ -43,7 +56,9 @@ _INPUT_FIELDS = {
 }
 _DRAFT_LIMIT = 16_384
 _BODY_SCHEMA = {
-    "type": "array", "minItems": 1, "maxItems": 16,
+    "type": "array",
+    "minItems": 1,
+    "maxItems": 16,
     "items": {"$ref": "#/$defs/instruction"},
 }
 _EXPRESSION_SCHEMA = {"type": ["string", "number", "boolean", "null", "object"]}
@@ -51,37 +66,72 @@ _EXPRESSION_SCHEMA = {"type": ["string", "number", "boolean", "null", "object"]}
 
 def _closed_object(properties: dict, *required: str) -> dict:
     return {
-        "type": "object", "properties": properties, "required": list(required),
+        "type": "object",
+        "properties": properties,
+        "required": list(required),
         "additionalProperties": False,
     }
 
 
 _INSTRUCTION_DEFS = {
-    "instruction": {"oneOf": [
-        _closed_object({
-            "call": _closed_object({
-                "skill": {"type": "string"},
-                "inputs": {"type": "object", "additionalProperties": _EXPRESSION_SCHEMA},
-                "revision": {"type": "string"},
-            }, "skill", "inputs"),
-            "watch": _closed_object({
-                "events": {
-                    "type": "array", "minItems": 1, "maxItems": 16,
-                    "items": {"type": "string"},
+    "instruction": {
+        "oneOf": [
+            _closed_object(
+                {
+                    "call": _closed_object(
+                        {
+                            "skill": {"type": "string"},
+                            "inputs": {
+                                "type": "object",
+                                "additionalProperties": _EXPRESSION_SCHEMA,
+                            },
+                            "revision": {"type": "string"},
+                        },
+                        "skill",
+                        "inputs",
+                    ),
+                    "watch": _closed_object(
+                        {
+                            "events": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 16,
+                                "items": {"type": "string"},
+                            },
+                            "when": _EXPRESSION_SCHEMA,
+                            "then": _BODY_SCHEMA,
+                        },
+                        "when",
+                        "then",
+                    ),
+                    "on_failure": _BODY_SCHEMA,
                 },
-                "when": _EXPRESSION_SCHEMA,
-                "then": _BODY_SCHEMA,
-            }, "when", "then"),
-            "on_failure": _BODY_SCHEMA,
-        }, "call"),
-        _closed_object({
-            "if": _EXPRESSION_SCHEMA, "then": _BODY_SCHEMA, "else": _BODY_SCHEMA,
-        }, "if", "then"),
-        _closed_object({"return": _closed_object({
-            "status": {"enum": ["done", "progress", "needs_replan"]},
-            "reason": {"type": "string", "maxLength": 500},
-        }, "status", "reason")}, "return"),
-    ]},
+                "call",
+            ),
+            _closed_object(
+                {
+                    "if": _EXPRESSION_SCHEMA,
+                    "then": _BODY_SCHEMA,
+                    "else": _BODY_SCHEMA,
+                },
+                "if",
+                "then",
+            ),
+            _closed_object(
+                {
+                    "return": _closed_object(
+                        {
+                            "status": {"enum": ["done", "progress", "needs_replan"]},
+                            "reason": {"type": "string", "maxLength": 500},
+                        },
+                        "status",
+                        "reason",
+                    )
+                },
+                "return",
+            ),
+        ]
+    },
 }
 
 AUTHOR_SCHEMA = {
@@ -104,21 +154,47 @@ AUTHOR_SCHEMA = {
             },
         },
         "body": _BODY_SCHEMA,
-        "hypothesis": _closed_object({
-            "claim": {"type": "string", "minLength": 1, "maxLength": 240},
-            "evidence": {"oneOf": [
-                _closed_object({
-                    "kind": {"const": "target_nearby"}, "input": {"type": "string"},
-                    "within_yards": {"type": "number", "exclusiveMinimum": 0, "maximum": 130},
-                }, "kind", "input", "within_yards"),
-                _closed_object({
-                    "kind": {"const": "event"}, "input": {"type": "string"},
-                    "event": {"enum": list(EVENT_FIELDS)}, "field": {"type": "string"},
-                }, "kind", "input", "event", "field"),
-            ]},
-            "metric": {"enum": list(METRICS)},
-            "minimum_improvement": {"type": "number", "exclusiveMinimum": 0, "maximum": 10000},
-        }, "claim", "evidence", "metric", "minimum_improvement"),
+        "hypothesis": _closed_object(
+            {
+                "claim": {"type": "string", "minLength": 1, "maxLength": 240},
+                "evidence": {
+                    "oneOf": [
+                        _closed_object(
+                            {
+                                "kind": {"const": "target_nearby"},
+                                "input": {"type": "string"},
+                                "within_yards": {
+                                    "type": "number",
+                                    "exclusiveMinimum": 0,
+                                    "maximum": 130,
+                                },
+                            },
+                            "kind",
+                            "input",
+                            "within_yards",
+                        ),
+                        _closed_object(
+                            {
+                                "kind": {"const": "event"},
+                                "input": {"type": "string"},
+                                "event": {"enum": list(EVENT_FIELDS)},
+                                "field": {"type": "string"},
+                            },
+                            "kind",
+                            "input",
+                            "event",
+                            "field",
+                        ),
+                    ]
+                },
+                "metric": {"enum": list(METRICS)},
+                "minimum_improvement": {"type": "number", "exclusiveMinimum": 0, "maximum": 10000},
+            },
+            "claim",
+            "evidence",
+            "metric",
+            "minimum_improvement",
+        ),
         "guidance": {
             "type": "object",
             "properties": {
@@ -138,7 +214,9 @@ WORKSPACE_SCHEMA = {
     "properties": {
         "entry_skill": {"type": "string"},
         "edits": {
-            "type": "array", "minItems": 1, "maxItems": 4,
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
             "items": {key: value for key, value in AUTHOR_SCHEMA.items() if key != "$defs"},
         },
     },
@@ -213,7 +291,11 @@ async def author_skill(backend: ModelBackend, *, goal: str, evidence: dict, skil
 
 
 async def author_workspace(
-    backend: ModelBackend, *, goal: str, evidence: dict, skills: list[dict],
+    backend: ModelBackend,
+    *,
+    goal: str,
+    evidence: dict,
+    skills: list[dict],
     reserved_names: frozenset[str] = frozenset(),
     existing_entries: frozenset[str] = frozenset(),
     starter_inputs: dict[str, dict] | None = None,
@@ -222,15 +304,31 @@ async def author_workspace(
 ) -> dict:
     """Ask for a group of related file edits and an entry skill for their trial."""
     return await _propose(
-        backend, goal, evidence, skills, workspace=True, reserved_names=reserved_names,
-        existing_entries=existing_entries, starter_inputs=starter_inputs,
-        rejected_drafts=rejected_drafts, check_workspace=check_workspace,
+        backend,
+        goal,
+        evidence,
+        skills,
+        workspace=True,
+        reserved_names=reserved_names,
+        existing_entries=existing_entries,
+        starter_inputs=starter_inputs,
+        rejected_drafts=rejected_drafts,
+        check_workspace=check_workspace,
     )
 
 
 async def _propose(
-    backend, goal, evidence, skills, *, workspace, reserved_names=frozenset(),
-    existing_entries=frozenset(), starter_inputs=None, rejected_drafts=None, check_workspace=None,
+    backend,
+    goal,
+    evidence,
+    skills,
+    *,
+    workspace,
+    reserved_names=frozenset(),
+    existing_entries=frozenset(),
+    starter_inputs=None,
+    rejected_drafts=None,
+    check_workspace=None,
 ):
     instructions = (
         "Author reusable World of Warcraft skills. Use the goal and recorded observations "
@@ -261,18 +359,35 @@ async def _propose(
         )
     messages = [
         {"role": "system", "content": instructions},
-        {"role": "user", "content": json.dumps({
-            "goal": goal, "evidence": evidence, "available_children": skills,
-            **({"reserved_built_in_names": sorted(reserved_names)} if reserved_names else {}),
-            **({"existing_authored_entries": sorted(existing_entries)[:64]} if workspace else {}),
-            **({"starter_input_contracts": starter_inputs} if starter_inputs else {}),
-            **({"hypothesis_event_fields": EVENT_FIELDS} if workspace else {}),
-        }, ensure_ascii=False)},
+        {
+            "role": "user",
+            "content": json.dumps(
+                {
+                    "goal": goal,
+                    "evidence": evidence,
+                    "available_children": skills,
+                    **(
+                        {"reserved_built_in_names": sorted(reserved_names)}
+                        if reserved_names
+                        else {}
+                    ),
+                    **(
+                        {"existing_authored_entries": sorted(existing_entries)[:64]}
+                        if workspace
+                        else {}
+                    ),
+                    **({"starter_input_contracts": starter_inputs} if starter_inputs else {}),
+                    **({"hypothesis_event_fields": EVENT_FIELDS} if workspace else {}),
+                },
+                ensure_ascii=False,
+            ),
+        },
     ]
     for attempt in range(3):
         reply = (
             await backend.complete(messages, max_tokens=WORKSPACE_DRAFT_TOKENS)
-            if workspace else await backend.complete(messages)
+            if workspace
+            else await backend.complete(messages)
         )
         try:
             if reply.finish_reason == "length":
@@ -280,7 +395,8 @@ async def _propose(
             proposal = json.loads(reply.content)
             if workspace:
                 if (
-                    not isinstance(proposal, dict) or proposal.keys() != {"entry_skill", "edits"}
+                    not isinstance(proposal, dict)
+                    or proposal.keys() != {"entry_skill", "edits"}
                     or not isinstance(proposal["entry_skill"], str)
                     or not _NAME.fullmatch(proposal["entry_skill"])
                     or not isinstance(proposal["edits"], list)
@@ -289,9 +405,11 @@ async def _propose(
                     raise ValueError("a workspace proposal needs an entry and up to four edits")
                 edits = [
                     validate_definition(
-                        edit, path=f"edits[{index}].",
+                        edit,
+                        path=f"edits[{index}].",
                         inherited_inputs=starter_inputs.get(edit.get("name"))
-                        if isinstance(edit, dict) and isinstance(edit.get("name"), str) else None,
+                        if isinstance(edit, dict) and isinstance(edit.get("name"), str)
+                        else None,
                     )
                     for index, edit in enumerate(proposal["edits"])
                 ]
@@ -324,19 +442,24 @@ async def _propose(
             return edits[0]
         except ValueError as exc:
             if rejected_drafts is not None:
-                rejected_drafts.append({
-                    "attempt": attempt + 1,
-                    "error": str(exc)[:1024],
-                    "content": reply.content[:_DRAFT_LIMIT],
-                    "truncated": len(reply.content) > _DRAFT_LIMIT,
-                })
+                rejected_drafts.append(
+                    {
+                        "attempt": attempt + 1,
+                        "error": str(exc)[:1024],
+                        "content": reply.content[:_DRAFT_LIMIT],
+                        "truncated": len(reply.content) > _DRAFT_LIMIT,
+                    }
+                )
             if attempt == 2:
                 raise
             if reply.finish_reason != "length":
                 messages.append({"role": "assistant", "content": reply.content})
-            messages.append({
-                "role": "user", "content": f"Revise the definition. Validation failed: {exc}",
-            })
+            messages.append(
+                {
+                    "role": "user",
+                    "content": f"Revise the definition. Validation failed: {exc}",
+                }
+            )
 
 
 def _check_proposed_bindings(edit: dict, path: str) -> None:
@@ -388,8 +511,10 @@ def _check_expression(value, depth=0):
         raise ValueError(f"invalid expression: {op}")
     if op == "get":
         if (
-            len(arguments) < 2 or len(arguments) > 16
-            or not isinstance(arguments[0], str) or arguments[0] not in _ROOTS
+            len(arguments) < 2
+            or len(arguments) > 16
+            or not isinstance(arguments[0], str)
+            or arguments[0] not in _ROOTS
             or any(type(key) not in (str, int) for key in arguments[1:])
         ):
             raise ValueError("get must name a supported root and a data path")
@@ -427,7 +552,10 @@ def _validate_input_schema(schema, path: str) -> None:
 
 
 def validate_definition(
-    definition: dict, *, path: str = "", inherited_inputs: dict | None = None,
+    definition: dict,
+    *,
+    path: str = "",
+    inherited_inputs: dict | None = None,
 ) -> dict:
     """Reject unsupported programs before their definitions can enter the library."""
     required = {"name", "description", "body"}
@@ -452,7 +580,8 @@ def validate_definition(
     if "guidance" in definition:
         guidance = definition["guidance"]
         if (
-            not isinstance(guidance, dict) or guidance.keys() != set(_GUIDANCE_FIELDS)
+            not isinstance(guidance, dict)
+            or guidance.keys() != set(_GUIDANCE_FIELDS)
             or any(
                 not isinstance(value, str) or not value.strip() or len(value) > 160
                 for value in guidance.values()
@@ -480,7 +609,8 @@ def _validate_body(body, depth=0, *, path):
                 if (
                     not isinstance(child, dict)
                     or child.keys() not in ({"skill", "inputs"}, {"skill", "inputs", "revision"})
-                    or not isinstance(child["skill"], str) or not _NAME.fullmatch(child["skill"])
+                    or not isinstance(child["skill"], str)
+                    or not _NAME.fullmatch(child["skill"])
                     or not isinstance(child["inputs"], dict)
                     or ("revision" in child and not isinstance(child["revision"], str))
                 ):
@@ -491,16 +621,18 @@ def _validate_body(body, depth=0, *, path):
                     _validate_body(options["on_failure"], depth + 1, path=f"{location}.on_failure")
                 if "watch" in options:
                     watch = options["watch"]
-                    if (
-                        not isinstance(watch, dict)
-                        or watch.keys() not in ({"when", "then"}, {"events", "when", "then"})
+                    if not isinstance(watch, dict) or watch.keys() not in (
+                        {"when", "then"},
+                        {"events", "when", "then"},
                     ):
                         raise ValueError(f"{location}.watch must include when and then")
                     kinds = watch.get("events")
                     if "events" in watch and (
-                        not isinstance(kinds, list) or not 1 <= len(kinds) <= 16
-                        or any(not isinstance(kind, str) or not _NAME.fullmatch(kind)
-                               for kind in kinds)
+                        not isinstance(kinds, list)
+                        or not 1 <= len(kinds) <= 16
+                        or any(
+                            not isinstance(kind, str) or not _NAME.fullmatch(kind) for kind in kinds
+                        )
                     ):
                         raise ValueError(f"{location}.watch.events requires a nonempty event list")
                     _check_expression(watch["when"])
@@ -511,8 +643,10 @@ def _validate_body(body, depth=0, *, path):
                 if "else" in options:
                     _validate_body(options["else"], depth + 1, path=f"{location}.else")
             case {"return": {"status": status, "reason": reason}} if (
-                len(instruction) == 1 and len(instruction["return"]) == 2
-                and isinstance(reason, str) and len(reason) <= 500
+                len(instruction) == 1
+                and len(instruction["return"]) == 2
+                and isinstance(reason, str)
+                and len(reason) <= 500
             ):
                 SkillResult(status, reason)
             case _:
@@ -552,7 +686,8 @@ def evaluate(expression, scope):
                 if isinstance(result, Mapping):
                     result = result.get(key)
                 elif (
-                    isinstance(result, (list, tuple)) and type(key) is int
+                    isinstance(result, (list, tuple))
+                    and type(key) is int
                     and 0 <= key < len(result)
                 ):
                     result = result[key]
@@ -561,9 +696,11 @@ def evaluate(expression, scope):
             return result
         if op == "count":
             rows = run(args[0], values)
-            return sum(run(args[1], {**values, "item": row}) is True for row in rows) if (
-                isinstance(rows, (list, tuple))
-            ) else 0
+            return (
+                sum(run(args[1], {**values, "item": row}) is True for row in rows)
+                if (isinstance(rows, (list, tuple)))
+                else 0
+            )
         if op == "not":
             return run(args, values) is False
         if op == "all":
@@ -589,9 +726,16 @@ def _event_view(event):
     if event is None:
         return None
     return {
-        key: getattr(event, key) for key in (
-            "kind", "sequence", "state_version", "source", "t", "schema_version",
-            "journal_id", "data",
+        key: getattr(event, key)
+        for key in (
+            "kind",
+            "sequence",
+            "state_version",
+            "source",
+            "t",
+            "schema_version",
+            "journal_id",
+            "data",
         )
     }
 
@@ -611,13 +755,16 @@ def bind_authored(definition: dict) -> Skill:
                     "event": _event_view(event),
                     "result": (
                         {"status": failed_child.status, "reason": failed_child.reason}
-                        if failed_child is not None else None
+                        if failed_child is not None
+                        else None
                     ),
                 }
                 if "if" in instruction:
                     branch = "then" if evaluate(instruction["if"], scope) is True else "else"
                     last_result, stopped = await execute(
-                        instruction.get(branch, ()), event, failed_child,
+                        instruction.get(branch, ()),
+                        event,
+                        failed_child,
                     )
                     if stopped or last_result.status != "done":
                         return last_result, stopped
@@ -626,12 +773,16 @@ def bind_authored(definition: dict) -> Skill:
                 ref = SkillRef(child["skill"], child["revision"])
                 args = {key: evaluate(expr, scope) for key, expr in child["inputs"].items()}
                 if watch := instruction.get("watch"):
+
                     def matches(snapshot, observed, original=scope, condition=watch["when"]):
                         live = {**original, "snapshot": snapshot, "event": _event_view(observed)}
                         return evaluate(condition, live) is True
 
                     result, triggered, observed = await context.watch_call(
-                        ref, matches, watch.get("events"), args,
+                        ref,
+                        matches,
+                        watch.get("events"),
+                        args,
                     )
                     if triggered:
                         fallback, _ = await execute(watch["then"], observed)

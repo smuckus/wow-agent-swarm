@@ -29,8 +29,13 @@ VISION_WAYPOINT_SCHEMA = {
 
 class SearchLearner:
     def __init__(
-        self, backend: ModelBackend, record: Callable, *, player_view: bool = False,
-        admission: InferenceAdmission | None = None, agent: str = "",
+        self,
+        backend: ModelBackend,
+        record: Callable,
+        *,
+        player_view: bool = False,
+        admission: InferenceAdmission | None = None,
+        agent: str = "",
     ):
         self.backend = backend
         self.record = record
@@ -60,10 +65,12 @@ class SearchLearner:
             )
             content = [{"type": "text", "text": content}]
             for bounds, url in images:
-                content.extend([
-                    {"type": "text", "text": json.dumps(bounds)},
-                    {"type": "image_url", "image_url": {"url": url}},
-                ])
+                content.extend(
+                    [
+                        {"type": "text", "text": json.dumps(bounds)},
+                        {"type": "image_url", "image_url": {"url": url}},
+                    ]
+                )
         else:
             instructions += (
                 "Use the quest text, masked coverage maps, and previous unsuccessful guesses. "
@@ -89,11 +96,15 @@ class SearchLearner:
                 reply = await infer()
             else:
                 async with self.admission.lease(
-                    self.agent, planner=False, lane="map_search",
+                    self.agent,
+                    planner=False,
+                    lane="map_search",
                 ) as slot:
                     queue_seconds = slot.queue_seconds
                     self.record(
-                        "inference_admitted", role="map_search", queue_seconds=queue_seconds,
+                        "inference_admitted",
+                        role="map_search",
+                        queue_seconds=queue_seconds,
                     )
                     reply = await slot.run(infer)
             guess = json.loads(reply.content)
@@ -104,18 +115,30 @@ class SearchLearner:
                     raise ValueError("Search learner did not pick a waypoint shown on the map.")
                 option = options[number - 1]
                 guess = {"north": option["north"], "west": option["west"]}
-            if not isinstance(guess, dict) or guess.keys() != {"north", "west"} or any(
-                type(value) is not int or not -1000 <= value <= 1000 for value in guess.values()
+            if (
+                not isinstance(guess, dict)
+                or guess.keys() != {"north", "west"}
+                or any(
+                    type(value) is not int or not -1000 <= value <= 1000 for value in guess.values()
+                )
             ):
                 raise ValueError("Search learner did not return two valid waypoint offsets")
-            self.record("search_waypoint_proposed", target=target, model=reply.model,
-                        player_map_images=len(images), **guess)
+            self.record(
+                "search_waypoint_proposed",
+                target=target,
+                model=reply.model,
+                player_map_images=len(images),
+                **guess,
+            )
             return guess
         finally:
-            self.record("search_learner_call", target=target,
-                        player_map_images=len(images),
-                        queue_seconds=round(queue_seconds, 3),
-                        duration_seconds=round(time.monotonic() - started, 3))
+            self.record(
+                "search_learner_call",
+                target=target,
+                player_map_images=len(images),
+                queue_seconds=round(queue_seconds, 3),
+                duration_seconds=round(time.monotonic() - started, 3),
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,13 +174,19 @@ class WaypointLearning:
             self.published = None
 
     def submit(
-        self, key, target, origin, evidence, render: Callable[[], Awaitable[list]],
+        self,
+        key,
+        target,
+        origin,
+        evidence,
+        render: Callable[[], Awaitable[list]],
     ) -> None:
         self.pending = target
         self.published = None
         self.learner.record("search_learning_queued", target=target)
         self.task = asyncio.create_task(
-            self._learn(key, target, origin, evidence, render), name="learn-search-waypoint",
+            self._learn(key, target, origin, evidence, render),
+            name="learn-search-waypoint",
         )
 
     async def _learn(self, key, target, origin, evidence, render) -> None:
@@ -179,12 +208,20 @@ class WaypointLearning:
         finally:
             self.pending = None
         publication = WaypointPublication(
-            key, target, origin, point, len(images), time.monotonic() + 180, error,
+            key,
+            target,
+            origin,
+            point,
+            len(images),
+            time.monotonic() + 180,
+            error,
         )
         self.published = publication
         self.learner.record(
             "search_waypoint_published" if point is not None else "search_learning_failed",
-            target=target, player_map_images=len(images), **(point or {"reason": error}),
+            target=target,
+            player_map_images=len(images),
+            **(point or {"reason": error}),
         )
         if self.notify is not None:
             self.notify(publication)

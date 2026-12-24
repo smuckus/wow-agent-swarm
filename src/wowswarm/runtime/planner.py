@@ -198,7 +198,8 @@ class PlannerWakeups:
             wakeup = None
             admission = (
                 self._admission.lease(self._agent, planner=True)
-                if self._admission else nullcontext()
+                if self._admission
+                else nullcontext()
             )
             try:
                 async with admission as slot:
@@ -218,11 +219,15 @@ class PlannerWakeups:
                     else:
                         reply = await self._complete(wakeup, prompt)
             except (InferenceUnavailable, TimeoutError) as exc:
-                self._trace.append({
-                    "kind": "planner_deadline" if isinstance(exc, InferenceDeadline)
-                    else "planner_unavailable",
-                    "wakeup": self._next_id, "reason": str(exc),
-                })
+                self._trace.append(
+                    {
+                        "kind": "planner_deadline"
+                        if isinstance(exc, InferenceDeadline)
+                        else "planner_unavailable",
+                        "wakeup": self._next_id,
+                        "reason": str(exc),
+                    }
+                )
                 if wakeup is not None:
                     newer = tuple(self._causes.values())
                     self._causes.clear()

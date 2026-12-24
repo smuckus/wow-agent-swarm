@@ -18,14 +18,18 @@ def blocked_routes(position: dict, recent: list[dict]) -> list[dict]:
         if point is None or math.dist(point, (position["x"], position["y"])) > 12:
             break
         local.append(step)
-    hard = [step for step in local if any(
-        error in step.get("result", "").lower() for error in _ROUTE_ERRORS
-    )]
+    hard = [
+        step
+        for step in local
+        if any(error in step.get("result", "").lower() for error in _ROUTE_ERRORS)
+    ]
     if not hard:
         return []
     stalled = [
-        step for step in local
-        if step in hard or (
+        step
+        for step in local
+        if step in hard
+        or (
             step["action"] in {"search", "scout"}
             and ("Reached 0 of " in step.get("result", "") or step.get("result") == "partial")
         )
@@ -43,7 +47,8 @@ def repeats_blocked_route(action: str, args: dict, blocked: list[dict]) -> bool:
         if (
             action in {"goto", "travel", "fight", "engage", row["action"]}
             and action != "search"
-            and isinstance(target, str) and isinstance(previous, str)
+            and isinstance(target, str)
+            and isinstance(previous, str)
             and target.strip().casefold() == previous.strip().casefold()
         ):
             return True
@@ -59,8 +64,10 @@ async def recover_geometry(ctx) -> SkillResult:
     snapshot = ctx.snapshot()
     char = snapshot["character"]
     if (
-        snapshot.get("transport") or not char.get("position")
-        or snapshot.get("active_cast") or snapshot.get("channel")
+        snapshot.get("transport")
+        or not char.get("position")
+        or snapshot.get("active_cast")
+        or snapshot.get("channel")
     ):
         return SkillResult("needs_replan", "Movement recovery is temporarily unavailable.")
     map_id, start = _point(snapshot)
@@ -76,7 +83,8 @@ async def recover_geometry(ctx) -> SkillResult:
 
     try:
         escape = await ctx.action(
-            "find_walkable_escape", *((destination,) if destination is not None else ()),
+            "find_walkable_escape",
+            *((destination,) if destination is not None else ()),
         )
     except NavigationError as exc:
         return SkillResult("needs_replan", str(exc))
@@ -112,7 +120,8 @@ async def recover_geometry(ctx) -> SkillResult:
                     if end_map != map_id or math.dist(start[:2], end[:2]) >= _ESCAPE_YARDS:
                         if await connected(end_map):
                             return SkillResult(
-                                "done", "Escaped the blocked area with the Hearthstone.",
+                                "done",
+                                "Escaped the blocked area with the Hearthstone.",
                             )
                         break
 
@@ -123,7 +132,8 @@ async def recover_geometry(ctx) -> SkillResult:
         if await connected(end_map):
             return SkillResult("done", "Escaped the blocked area with the realm's Unstuck action.")
         return SkillResult(
-            "needs_replan", "Unstuck relocated the player, but the route remains blocked.",
+            "needs_replan",
+            "Unstuck relocated the player, but the route remains blocked.",
         )
     reason = unstuck.get("reason") or "Unstuck did not clear the blocked position."
     return SkillResult("needs_replan", reason)

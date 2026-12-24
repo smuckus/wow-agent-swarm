@@ -40,16 +40,34 @@ def test_saved_dream_waypoint_is_selectable_and_logs_out_safely(world, eventuall
         assert target is not None
         directory = tmp_path / "dream"
         directory.mkdir()
-        (directory / "dream-report.json").write_text(json.dumps({
-            "status": "complete", "proposals": [{
-                "kind": "waypoint", "when": "Explore nearby",
-                "change": "Try this point", "verify": "Arrive", "evidence": ["J1", "P1"],
-                "waypoint": {"map_id": before["map_id"], "x": target[0], "y": target[1]},
-            }],
-        }))
+        (directory / "dream-report.json").write_text(
+            json.dumps(
+                {
+                    "status": "complete",
+                    "proposals": [
+                        {
+                            "kind": "waypoint",
+                            "when": "Explore nearby",
+                            "change": "Try this point",
+                            "verify": "Arrive",
+                            "evidence": ["J1", "P1"],
+                            "waypoint": {
+                                "map_id": before["map_id"],
+                                "x": target[0],
+                                "y": target[1],
+                            },
+                        }
+                    ],
+                }
+            )
+        )
         baseline = QuestBaseline(
-            player, NoModel(), QwenChatTokens(tokenizer), directory,
-            "Explore the area", dreaming=True,
+            player,
+            NoModel(),
+            QwenChatTokens(tokenizer),
+            directory,
+            "Explore the area",
+            dreaming=True,
         )
         assert baseline.learning is None and baseline.search_map is None
         sleep_notice(directory, time.time() + 300)
@@ -67,8 +85,11 @@ def test_saved_dream_waypoint_is_selectable_and_logs_out_safely(world, eventuall
         assert changed["alive"] and not changed["in_combat"]
         assert await client.logout(), "server did not acknowledge the normal logout"
         await asyncio.to_thread(
-            eventually, "characters", "SELECT online FROM characters WHERE guid=%s",
-            client.guid, check=lambda rows: bool(rows) and rows[0]["online"] == 0,
+            eventually,
+            "characters",
+            "SELECT online FROM characters WHERE guid=%s",
+            client.guid,
+            check=lambda rows: bool(rows) and rows[0]["online"] == 0,
         )
 
     world(scenario, timeout=150)

@@ -547,41 +547,63 @@ def test_authored_watch_sees_full_state_and_events_and_pins_children(tmp_path):
             "retreat": lambda _: Skill("retreat", retreat),
         }
         library = SkillLibrary(tmp_path / "authored.sqlite", implementations)
-        library.save(SkillRef("travel", "1"), "travel_v1", input_schema={
-            "heading": {"type": "string", "required": True},
-        })
+        library.save(
+            SkillRef("travel", "1"),
+            "travel_v1",
+            input_schema={
+                "heading": {"type": "string", "required": True},
+            },
+        )
         library.save(SkillRef("retreat", "1"), "retreat", input_schema={})
         definition = {
             "name": "watch_while_moving",
             "description": "Move with a check on observations.",
             "input_schema": {"heading": {"type": "string", "required": True}},
-            "body": [{
-                "call": {
-                    "skill": "travel", "inputs": {"heading": {"get": ["inputs", "heading"]}},
-                },
-                "watch": {
-                    "when": {"all": [
-                        {"eq": [
-                            {"get": ["event", "data", "target"]},
-                            {"get": ["snapshot", "character", "guid"]},
-                        ]},
-                        {"ge": [{"count": [
-                            {"get": ["snapshot", "nearby"]},
-                            {"eq": [{"get": ["item", "level"]}, 5]},
-                        ]}, 2]},
-                    ]},
-                    "then": [
-                        {"call": {"skill": "retreat", "inputs": {}}},
-                        {"return": {"status": "needs_replan", "reason": "route unsafe"}},
-                    ],
-                },
-            }],
+            "body": [
+                {
+                    "call": {
+                        "skill": "travel",
+                        "inputs": {"heading": {"get": ["inputs", "heading"]}},
+                    },
+                    "watch": {
+                        "when": {
+                            "all": [
+                                {
+                                    "eq": [
+                                        {"get": ["event", "data", "target"]},
+                                        {"get": ["snapshot", "character", "guid"]},
+                                    ]
+                                },
+                                {
+                                    "ge": [
+                                        {
+                                            "count": [
+                                                {"get": ["snapshot", "nearby"]},
+                                                {"eq": [{"get": ["item", "level"]}, 5]},
+                                            ]
+                                        },
+                                        2,
+                                    ]
+                                },
+                            ]
+                        },
+                        "then": [
+                            {"call": {"skill": "retreat", "inputs": {}}},
+                            {"return": {"status": "needs_replan", "reason": "route unsafe"}},
+                        ],
+                    },
+                }
+            ],
         }
         ref = library.publish_authored(definition)
         assert library.publish_authored(definition) == ref
-        library.save(SkillRef("travel", "2"), "travel_v2", input_schema={
-            "heading": {"type": "string", "required": True},
-        })
+        library.save(
+            SkillRef("travel", "2"),
+            "travel_v2",
+            input_schema={
+                "heading": {"type": "string", "required": True},
+            },
+        )
         reopened = SkillLibrary(tmp_path / "authored.sqlite", implementations)
         assert [card.ref for card in reopened.authored_cards()] == [ref]
         scheduler = ReactionScheduler(player, {}, library=reopened)
@@ -629,24 +651,38 @@ def test_authored_skill_can_handle_failed_child_using_its_result(tmp_path):
         async def blocked(_):
             return SkillResult("needs_replan", "route blocked")
 
-        library = SkillLibrary(tmp_path / "authored.sqlite", {
-            "blocked": lambda _: Skill("blocked", blocked),
-        })
+        library = SkillLibrary(
+            tmp_path / "authored.sqlite",
+            {
+                "blocked": lambda _: Skill("blocked", blocked),
+            },
+        )
         library.save(SkillRef("blocked", "1"), "blocked", input_schema={})
-        ref = library.publish_authored({
-            "name": "handle_blocked_route",
-            "description": "Handle a blocked child.",
-            "input_schema": {},
-            "body": [{
-                "call": {"skill": "blocked", "inputs": {}},
-                "on_failure": [{
-                    "if": {"eq": [{"get": ["result", "reason"]}, "route blocked"]},
-                    "then": [{
-                        "return": {"status": "needs_replan", "reason": "choose another route"},
-                    }],
-                }],
-            }],
-        })
+        ref = library.publish_authored(
+            {
+                "name": "handle_blocked_route",
+                "description": "Handle a blocked child.",
+                "input_schema": {},
+                "body": [
+                    {
+                        "call": {"skill": "blocked", "inputs": {}},
+                        "on_failure": [
+                            {
+                                "if": {"eq": [{"get": ["result", "reason"]}, "route blocked"]},
+                                "then": [
+                                    {
+                                        "return": {
+                                            "status": "needs_replan",
+                                            "reason": "choose another route",
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
         scheduler = ReactionScheduler(player, {}, library=library)
         assert await scheduler.run(ref) == SkillResult("needs_replan", "choose another route")
 
@@ -675,6 +711,7 @@ def test_author_retries_when_episode_guidance_is_missing():
             assert "guidance" in messages[-1]["content"]
             return ModelReply(json.dumps({**program, "guidance": guidance}))
 
-    definition = asyncio.run(author_skill(Backend(), goal="Travel safely", evidence=evidence,
-                                          skills=[]))
+    definition = asyncio.run(
+        author_skill(Backend(), goal="Travel safely", evidence=evidence, skills=[])
+    )
     assert definition["guidance"] == guidance

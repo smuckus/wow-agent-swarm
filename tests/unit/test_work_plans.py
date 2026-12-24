@@ -54,9 +54,10 @@ def test_waiting_reward_selection_survives_checkpoint_without_retry(tmp_path):
 
         path = tmp_path / "plan.sqlite"
         store = WorkPlanStore(path)
-        store.install(CHARACTER, WorkPlan("Claim reward", (
-            WorkStep("offer", CLAIM, "offer", max_attempts=1),
-        )))
+        store.install(
+            CHARACTER,
+            WorkPlan("Claim reward", (WorkStep("offer", CLAIM, "offer", max_attempts=1),)),
+        )
         scheduler = RewardScheduler("before")
         state = await WorkPlanRunner(store, scheduler, {"offer": ready}).advance()
         assert state.status == "waiting_for_reward_selection"

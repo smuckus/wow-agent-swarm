@@ -47,15 +47,25 @@ class AdmissionLease:
 
 class InferenceAdmission:
     def __init__(
-        self, *, slots: int = 2, agents: int = 10, background_wait: float = 120,
-        planner_slots: int | None = None, planner_timeout: float = 20,
-        background_timeout: float = 60, observe: Callable[..., None] | None = None,
+        self,
+        *,
+        slots: int = 2,
+        agents: int = 10,
+        background_wait: float = 120,
+        planner_slots: int | None = None,
+        planner_timeout: float = 20,
+        background_timeout: float = 60,
+        observe: Callable[..., None] | None = None,
     ) -> None:
         if planner_slots is None:
             planner_slots = slots
         timings = (background_wait, planner_timeout, background_timeout)
-        if (slots < 1 or agents < 1 or not 1 <= planner_slots <= slots
-                or any(not math.isfinite(value) or value <= 0 for value in timings)):
+        if (
+            slots < 1
+            or agents < 1
+            or not 1 <= planner_slots <= slots
+            or any(not math.isfinite(value) or value <= 0 for value in timings)
+        ):
             raise ValueError("admission limits must be positive and finite")
         self.slots = slots
         self.agents = agents
@@ -84,14 +94,16 @@ class InferenceAdmission:
             eligible = [key for key in self._pending if key not in self._active]
             planner = (
                 next((key for key in eligible if key[1]), None)
-                if sum(role for _, role, _ in self._active) < self.planner_slots else None
+                if sum(role for _, role, _ in self._active) < self.planner_slots
+                else None
             )
             background = None
             if not any(not planner for _, planner, _ in self._active):
                 background = next((key for key in eligible if not key[1]), None)
             now = asyncio.get_running_loop().time()
-            if background and (planner is None or now - self._pending[background][0]
-                               >= self.background_wait):
+            if background and (
+                planner is None or now - self._pending[background][0] >= self.background_wait
+            ):
                 key = background
             else:
                 key = planner
@@ -101,9 +113,13 @@ class InferenceAdmission:
             if not future.cancelled():
                 self._active.add(key)
                 timeout = self.planner_timeout if key[1] else self.background_timeout
-                future.set_result(AdmissionLease(
-                    now - queued, now + timeout, lambda: self._notify("deadline"),
-                ))
+                future.set_result(
+                    AdmissionLease(
+                        now - queued,
+                        now + timeout,
+                        lambda: self._notify("deadline"),
+                    )
+                )
                 self._notify("admitted")
 
     def _release(self, key) -> None:
@@ -113,7 +129,11 @@ class InferenceAdmission:
 
     @asynccontextmanager
     async def lease(
-        self, agent: str, *, planner: bool, lane: BackgroundLane = "learning",
+        self,
+        agent: str,
+        *,
+        planner: bool,
+        lane: BackgroundLane = "learning",
     ):
         if lane not in ("learning", "map_search"):
             raise ValueError("unknown background inference lane")
@@ -149,7 +169,11 @@ class BackgroundBackend:
     """Admit each reflection or authoring attempt separately, including retries."""
 
     def __init__(
-        self, backend: ModelBackend, admission: InferenceAdmission, agent: str, role: str,
+        self,
+        backend: ModelBackend,
+        admission: InferenceAdmission,
+        agent: str,
+        role: str,
         record: Callable[..., None],
     ) -> None:
         self.backend = backend

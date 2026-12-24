@@ -20,7 +20,9 @@ def test_player_can_select_an_observed_reward_by_name_id_or_slot():
         client = HeadlessClient(ServerSettings(), "test", "test")
         client.objects.objects[10] = WorldObject(10, "creature")
         client.dialog = {
-            "kind": "offer_reward", "guid": 10, "quest_id": 2158,
+            "kind": "offer_reward",
+            "guid": 10,
+            "quest_id": 2158,
             "choice_item_rewards": [{"item": 4656}, {"item": 159}],
         }
         client._item_info[4656] = {"name": "Small Pumpkin"}
@@ -38,7 +40,8 @@ def test_player_can_select_an_observed_reward_by_name_id_or_slot():
         player = PlayerAPI(client)
         choices = player.snapshot()["dialog"]["choice_item_rewards"]
         assert [(row["name"], row["choice_index"]) for row in choices] == [
-            ("Small Pumpkin", 0), ("Refreshing Spring Water", 1),
+            ("Small Pumpkin", 0),
+            ("Refreshing Spring Water", 1),
         ]
         for choice in (" refreshing spring WATER ", "Refreshng Spring Watr", 159, "159", 1, "1"):
             assert (await player.choose_reward(10, 2158, choice))["result"] == "rewarded"
@@ -49,7 +52,9 @@ def test_player_can_select_an_observed_reward_by_name_id_or_slot():
             [packets.quest_reward(10, 2158, 1)] * 6 + [packets.quest_reward(10, 2158, 0)]
         )
         for choice in (
-            "0 (Refreshing Spring Water)", "1 (Refreshng Spring Watr)", "2 (Small Pumpkin)",
+            "0 (Refreshing Spring Water)",
+            "1 (Refreshng Spring Watr)",
+            "2 (Small Pumpkin)",
         ):
             assert (await player.choose_reward(10, 2158, choice))["reason"] == "no_such_choice"
         assert (await player.choose_reward(10, 2158, "Water"))["reason"] == "no_such_choice"
@@ -173,9 +178,13 @@ def test_questgiver_markers_refresh_when_quest_state_changes():
 
     client.conn = Connection()
     player = WorldObject(1, "player", {wm.UpdateMaskValue.UNIT_LEVEL: 1})
-    questgiver = WorldObject(2, "creature", {
-        wm.UpdateMaskValue.UNIT_NPC_FLAGS: UNIT_NPC_FLAG_QUESTGIVER,
-    })
+    questgiver = WorldObject(
+        2,
+        "creature",
+        {
+            wm.UpdateMaskValue.UNIT_NPC_FLAGS: UNIT_NPC_FLAG_QUESTGIVER,
+        },
+    )
     other = WorldObject(3, "creature")
     client.objects.objects.update({obj.guid: obj for obj in (player, questgiver, other)})
     request = (packets.CMSG_QUESTGIVER_STATUS_QUERY, packets.guid_body(2))

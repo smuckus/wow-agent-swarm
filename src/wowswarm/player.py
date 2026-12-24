@@ -59,23 +59,38 @@ class PlayerAPI:
                 raise ValueError("self is unavailable before character login")
             return self._client.guid
         return _row_id(
-            reference, field, lambda: self._client.nearby(130), "guid", hexadecimal=True,
+            reference,
+            field,
+            lambda: self._client.nearby(130),
+            "guid",
+            hexadecimal=True,
         )
 
     def _item_id(self, reference: Reference, *, source: str = "carried_inventory") -> int:
         return _row_id(
-            reference, "item", lambda: getattr(self._client, source), "guid", hexadecimal=True,
+            reference,
+            "item",
+            lambda: getattr(self._client, source),
+            "guid",
+            hexadecimal=True,
         )
 
     def _owned_item_id(self, reference: Reference) -> int:
         return _row_id(
-            reference, "item", lambda: (*self._client.carried_inventory, *self._client.equipment),
-            "guid", hexadecimal=True,
+            reference,
+            "item",
+            lambda: (*self._client.carried_inventory, *self._client.equipment),
+            "guid",
+            hexadecimal=True,
         )
 
     def _transport_id(self, reference: Reference) -> int:
         return _row_id(
-            reference, "transport", self._client.cached_transports, "transport", hexadecimal=True,
+            reference,
+            "transport",
+            self._client.cached_transports,
+            "transport",
+            hexadecimal=True,
         )
 
     def _loot_items(self):
@@ -99,9 +114,10 @@ class PlayerAPI:
 
     def _talent_id(self, reference: Reference) -> int:
         return _row_id(
-            reference, "talent", lambda: (
-                row for tab in self.talents()["tabs"] for row in tab["talents"]
-            ), "id",
+            reference,
+            "talent",
+            lambda: (row for tab in self.talents()["tabs"] for row in tab["talents"]),
+            "id",
         )
 
     def _flight_destination(self, reference: Reference, flightmaster: int) -> int:
@@ -121,7 +137,8 @@ class PlayerAPI:
     @staticmethod
     def _equipment_slot(reference: Reference) -> int:
         return resolve_id(
-            reference, field="equipment slot",
+            reference,
+            field="equipment slot",
             choices=lambda: ((slot, (name,)) for slot, name in enumerate(EQUIPMENT_SLOT_NAMES)),
         )
 
@@ -193,11 +210,20 @@ class PlayerAPI:
             "storage_capacity": storage,
             "equipment": equipment,
             "equipment_options": equipment_options(
-                inventory, equipment, storage, character or {}, skills, client.spells,
+                inventory,
+                equipment,
+                storage,
+                character or {},
+                skills,
+                client.spells,
             ),
             "consumables": consumable_options(
-                inventory, character or {}, skills, client.spells,
-                load_spell_catalog(client.settings.data_dir), client.cooldown,
+                inventory,
+                character or {},
+                skills,
+                client.spells,
+                load_spell_catalog(client.settings.data_dir),
+                client.cooldown,
             ),
             "buyback": client.buyback,
             "home": deepcopy(client.home),
@@ -366,7 +392,8 @@ class PlayerAPI:
         # The separate .unstuck command has a level requirement and other effects.
         await client.say(".start")
         if await client.wait_until(
-            lambda: bool(self.events(("teleported",), after=after)), timeout=15,
+            lambda: bool(self.events(("teleported",), after=after)),
+            timeout=15,
         ):
             return {"result": "teleported", "position": self.snapshot()["character"]["position"]}
         return {"result": "failed", "reason": "Server did not confirm an Unstuck relocation"}
@@ -377,12 +404,15 @@ class PlayerAPI:
         if client.navigator is None or client.map_id is None or position is None:
             return False
         path = await client.navigator.apath(
-            client.map_id, (position.x, position.y, position.z), destination,
+            client.map_id,
+            (position.x, position.y, position.z),
+            destination,
         )
         return path.status == "complete"
 
     async def find_walkable_escape(
-        self, destination: tuple[float, float, float] | None = None,
+        self,
+        destination: tuple[float, float, float] | None = None,
     ) -> tuple[float, float, float] | None:
         """Find a bounded, complete mesh route out of the current local area."""
         client = self._client
@@ -398,8 +428,11 @@ class PlayerAPI:
             bearing = position.orientation + math.pi
 
         async def candidate(angle, radius):
-            wanted = (start[0] + radius * math.cos(angle),
-                      start[1] + radius * math.sin(angle), start[2])
+            wanted = (
+                start[0] + radius * math.cos(angle),
+                start[1] + radius * math.sin(angle),
+                start[2],
+            )
             ground = await navigator.anearest(map_id, wanted, search=(3, 3, 7))
             if ground is None or math.dist(start[:2], ground[:2]) < 12:
                 return None
@@ -414,10 +447,12 @@ class PlayerAPI:
 
         for radius in (18, 30):
             for offset in (0, 4):
-                points = await asyncio.gather(*(
-                    candidate(bearing + turn * math.pi / 4, radius)
-                    for turn in range(offset, offset + 4)
-                ))
+                points = await asyncio.gather(
+                    *(
+                        candidate(bearing + turn * math.pi / 4, radius)
+                        for turn in range(offset, offset + 4)
+                    )
+                )
                 if client.map_id != map_id or client.position is None:
                     return None
                 current = (client.position.x, client.position.y, client.position.z)
@@ -481,7 +516,9 @@ class PlayerAPI:
 
     async def cancel_aura(self, spell: Reference) -> dict:
         spell = _row_id(
-            spell, "cancelable aura", lambda: (row for row in self.auras() if row["cancelable"]),
+            spell,
+            "cancelable aura",
+            lambda: (row for row in self.auras() if row["cancelable"]),
             "spell",
         )
         return await self._client.cancel_aura(spell)
@@ -501,8 +538,11 @@ class PlayerAPI:
         window = self._client.loot_window
         if window and any(not row.get("name") for row in self._loot_items()):
             await self._client.wait_until(
-                lambda: self._client.loot_window is not window
-                or all(row.get("name") for row in self._loot_items()), timeout=2,
+                lambda: (
+                    self._client.loot_window is not window
+                    or all(row.get("name") for row in self._loot_items())
+                ),
+                timeout=2,
             )
             if self._client.loot_window is not window:
                 raise ValueError("loot window changed while resolving the name")
@@ -662,7 +702,10 @@ class PlayerAPI:
         return self._client.travel_connection(connection_id)
 
     def travel_places(
-        self, *, map_id: Reference | None = None, name: str | None = None,
+        self,
+        *,
+        map_id: Reference | None = None,
+        name: str | None = None,
     ) -> list[dict]:
         map_id = _optional_id(map_id, "map")
         places = self._client.travel_graph()["places"]
@@ -682,7 +725,10 @@ class PlayerAPI:
         return self._client.load_travel_knowledge(source)
 
     async def choose_dialog_option(
-        self, guid: Reference, option: Reference, code: str | None = None,
+        self,
+        guid: Reference,
+        option: Reference,
+        code: str | None = None,
     ) -> dict:
         """Choose a visible NPC conversation option by its label or ID."""
         guid = self._unit_id(guid)
@@ -816,7 +862,10 @@ class PlayerAPI:
         return await self._client.destroy_item(item, count)
 
     async def use_item(
-        self, item: Reference, target: Reference | None = None, spell_index: Reference = 0,
+        self,
+        item: Reference,
+        target: Reference | None = None,
+        spell_index: Reference = 0,
     ) -> dict:
         item = self._owned_item_id(item)
         spell_index = _id(spell_index, "item spell slot")

@@ -32,15 +32,24 @@ class SkillWorkspace:
         if not self.path.exists():
             subprocess.run(
                 ["git", "init", "--bare", "--object-format=sha1", str(self.path)],
-                capture_output=True, text=True, check=True, timeout=10,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=10,
             )
         completed = subprocess.run(
             ["git", f"--git-dir={self.path}", *args],
-            input=data, capture_output=True, text=True, check=True, timeout=10,
+            input=data,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
             env={
                 **os.environ,
-                "GIT_AUTHOR_NAME": "WowSwarm", "GIT_AUTHOR_EMAIL": "skills@localhost",
-                "GIT_COMMITTER_NAME": "WowSwarm", "GIT_COMMITTER_EMAIL": "skills@localhost",
+                "GIT_AUTHOR_NAME": "WowSwarm",
+                "GIT_AUTHOR_EMAIL": "skills@localhost",
+                "GIT_COMMITTER_NAME": "WowSwarm",
+                "GIT_COMMITTER_EMAIL": "skills@localhost",
             },
         )
         return completed.stdout.rstrip("\n")
@@ -62,7 +71,8 @@ class SkillWorkspace:
             files = self._git("ls-tree", "--name-only", parent).splitlines()
             programs = {
                 name.removesuffix(".json"): json.loads(self._git("show", f"{parent}:{name}"))
-                for name in files if not name.startswith(".")
+                for name in files
+                if not name.startswith(".")
             }
         else:
             programs = {}
@@ -83,9 +93,12 @@ class SkillWorkspace:
         for edit in edits:
             name = edit.get("name") if isinstance(edit, dict) else None
             starter = starters.get(name) if isinstance(name, str) else None
-            normalized.append(validate_definition(
-                edit, inherited_inputs=starter.inputs if starter else None,
-            ))
+            normalized.append(
+                validate_definition(
+                    edit,
+                    inherited_inputs=starter.inputs if starter else None,
+                )
+            )
         edits = normalized
         reserved = self.library.built_in_names() - starters.keys()
         reserved = {edit["name"] for edit in edits} & reserved
@@ -112,8 +125,11 @@ class SkillWorkspace:
                     call.pop("revision", None)
                     edges.add(child_name)
                 else:
-                    ref = (starters[child_name] if child_name in starters
-                           else self.library.latest(child_name)).ref
+                    ref = (
+                        starters[child_name]
+                        if child_name in starters
+                        else self.library.latest(child_name)
+                    ).ref
                     if ref.revision.startswith("authored-"):
                         raise ValueError("a workspace child is missing from the proposed commit")
                     builtins[child_name] = ref.revision
@@ -135,14 +151,16 @@ class SkillWorkspace:
             if source:
                 entry = programs[entry_name]
                 existing = entry.get("guidance", {})
-                required = [name for name, spec in entry["input_schema"].items()
-                            if spec.get("required")]
+                required = [
+                    name for name, spec in entry["input_schema"].items() if spec.get("required")
+                ]
                 inputs = ", ".join(required) if required else "no required inputs"
                 trial_guidance = {
                     "episode_observation": source["episode_observation"],
                     "when_to_use": source["when_to_use"],
-                    "how_to_use": (existing.get("how_to_use")
-                                   or f"Call {entry_name} with {inputs}."[:160]),
+                    "how_to_use": (
+                        existing.get("how_to_use") or f"Call {entry_name} with {inputs}."[:160]
+                    ),
                 }
                 files[".trial.json"] = {"entry": entry_name, "guidance": trial_guidance}
         entries = []
@@ -163,8 +181,9 @@ class SkillWorkspace:
             for call in child_calls(program["body"]):
                 child_name = call["skill"]
                 call["revision"] = (
-                    builtins[child_name] if call.get("revision") == "starter"
-                    or child_name not in programs else revision
+                    builtins[child_name]
+                    if call.get("revision") == "starter" or child_name not in programs
+                    else revision
                 )
             workspace[SkillRef(name, revision)] = program
         prepared = {

@@ -113,8 +113,7 @@ def test_fresh_level_one_earns_first_quest_reward(
             [reward] = client.journal.query(("quest_rewarded",))
             quest = reward["quest_id"]
             acceptance = next(
-                row for row in client.journal.query(("quest_accepted",))
-                if row["quest_id"] == quest
+                row for row in client.journal.query(("quest_accepted",)) if row["quest_id"] == quest
             )
             assert acceptance["sequence"] < reward["sequence"]
             assert any(

@@ -29,10 +29,15 @@ def test_geometry_recovery_verifies_position_after_walkable_detour():
         x = 0
 
         def snapshot(self):
-            return {"character": {
-                "map_id": 0, "alive": True, "in_combat": True,
-                "position": {"x": self.x, "y": 0, "z": 0},
-            }, "inventory": []}
+            return {
+                "character": {
+                    "map_id": 0,
+                    "alive": True,
+                    "in_combat": True,
+                    "position": {"x": self.x, "y": 0, "z": 0},
+                },
+                "inventory": [],
+            }
 
         async def action(self, name, *args, **kwargs):
             if name == "find_walkable_escape":
@@ -60,8 +65,11 @@ def test_geometry_recovery_uses_unstuck_during_hearthstone_cooldown():
 
         def snapshot(self):
             return {
-                "character": {"map_id": 0, "alive": True,
-                              "position": {"x": self.x, "y": 0, "z": 0}},
+                "character": {
+                    "map_id": 0,
+                    "alive": True,
+                    "position": {"x": self.x, "y": 0, "z": 0},
+                },
                 "inventory": [{"entry": 6948, "guid": "stone"}],
             }
 
@@ -83,9 +91,18 @@ def test_geometry_recovery_checks_that_relocation_reconnects_the_goal():
         x = 0
 
         def snapshot(self):
-            return {"character": {"map_id": 0, "alive": True, "position": {
-                "x": self.x, "y": 0, "z": 0,
-            }}, "inventory": []}
+            return {
+                "character": {
+                    "map_id": 0,
+                    "alive": True,
+                    "position": {
+                        "x": self.x,
+                        "y": 0,
+                        "z": 0,
+                    },
+                },
+                "inventory": [],
+            }
 
         async def action(self, name, *args):
             if name == "find_walkable_escape":

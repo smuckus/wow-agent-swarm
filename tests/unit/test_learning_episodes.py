@@ -41,7 +41,10 @@ def test_action_cycle_ignores_forward_progress_and_resets_after_proof(tmp_path):
         record(action)
     [path] = tmp_path.glob("*action_cycle.json")
     assert [step["action"] for step in json.loads(path.read_text())["cycle"]] == [
-        "buy", "craft", "buy", "craft",
+        "buy",
+        "craft",
+        "buy",
+        "craft",
     ]
 
     episodes.verified_progress({"item": 118, "count": 1})

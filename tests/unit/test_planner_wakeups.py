@@ -20,8 +20,13 @@ def test_waiting_for_admission_keeps_coalescing_and_builds_from_fresh_state():
             delivered.put_nowait(wakeup)
 
         planner = PlannerWakeups(
-            Backend(), lambda _: [{"content": str(observed["sequence"])}], on_reply,
-            coalesce_for=0, min_interval=0, admission=pool, agent="agent",
+            Backend(),
+            lambda _: [{"content": str(observed["sequence"])}],
+            on_reply,
+            coalesce_for=0,
+            min_interval=0,
+            admission=pool,
+            agent="agent",
         )
         async with planner:
             async with pool.lease("first", planner=True):
@@ -179,8 +184,14 @@ def test_deadline_retries_planner_while_learning_has_its_slot():
             replies.put_nowait((wakeup, reply))
 
         planner = PlannerWakeups(
-            Backend(), lambda _: [], on_reply, coalesce_for=0, min_interval=0,
-            retry_after=0.01, admission=pool, agent="same-agent",
+            Backend(),
+            lambda _: [],
+            on_reply,
+            coalesce_for=0,
+            min_interval=0,
+            retry_after=0.01,
+            admission=pool,
+            agent="same-agent",
         )
         async with pool.lease("same-agent", planner=False), planner:
             planner.request(WakeupCause("step_ready"))

@@ -206,13 +206,17 @@ def test_action_results_stay_with_their_planner_call():
         second = await backend.complete(messages)
         reaction = {"skill": "defend", "status": "needs_replan", "reason": "out of range"}
         telemetry.record_action_result(
-            first.call_id, "interrupted", "Reaction interrupted this action.", reaction=reaction,
+            first.call_id,
+            "interrupted",
+            "Reaction interrupted this action.",
+            reaction=reaction,
         )
         telemetry.record_action_result(second.call_id, "done", "Learned directions")
         await backend.complete(messages)
         first_call, second_call, latest_call = telemetry.llm()["recent"]
         assert first_call["action_result"] == {
-            "status": "interrupted", "reason": "Reaction interrupted this action.",
+            "status": "interrupted",
+            "reason": "Reaction interrupted this action.",
             "reaction": reaction,
         }
         assert second_call["action_result"] == {"status": "done", "reason": "Learned directions"}
@@ -223,40 +227,80 @@ def test_action_results_stay_with_their_planner_call():
 
 def test_lifecycle_exposes_checkpoint_public_reason_and_learning_evidence(tmp_path):
     store = WorkPlanStore(tmp_path / "work.sqlite")
-    store.install("42", WorkPlan(
-        "Find the recipient", (WorkStep(
-            "initial", SkillRef("follow_road", "43"), "observe",
-            inputs={"heading": "N", "yards": 0, "avoid_combat": False, "_internal": True},
-        ),),
-    ))
+    store.install(
+        "42",
+        WorkPlan(
+            "Find the recipient",
+            (
+                WorkStep(
+                    "initial",
+                    SkillRef("follow_road", "43"),
+                    "observe",
+                    inputs={"heading": "N", "yards": 0, "avoid_combat": False, "_internal": True},
+                ),
+            ),
+        ),
+    )
     events = [
-        {"kind": "planner", "t": 10, "response": json.dumps({
-            "action": "follow_road", "reason": "The sign pointed north.",
-            "reasoning": "debug scratchpad",
-            "args": {"heading": "N", "choice": "1", "target": "long " * 150},
-        })},
+        {
+            "kind": "planner",
+            "t": 10,
+            "response": json.dumps(
+                {
+                    "action": "follow_road",
+                    "reason": "The sign pointed north.",
+                    "reasoning": "debug scratchpad",
+                    "args": {"heading": "N", "choice": "1", "target": "long " * 150},
+                }
+            ),
+        },
         {"kind": "step", "t": 11, "action": "follow_road", "result": "Reached the junction."},
     ]
     (tmp_path / "decisions.jsonl").write_text("".join(json.dumps(row) + chr(10) for row in events))
     (tmp_path / "episodes").mkdir()
     (tmp_path / "learning").mkdir()
     episode = "12-episode-death.json"
-    (tmp_path / "episodes" / episode).write_text(json.dumps({
-        "kind": "death", "recorded_at": 12, "active_attempt": {"action": "search"},
-    }))
-    (tmp_path / "learning" / episode).write_text(json.dumps({
-        "status": "reflected", "reflection": {
-            "observation": "A pack blocked the route.", "strategy": "Check the other fork.",
-            "event_sequences": [15],
-        },
-    }))
-    payload = agent_lifecycle(tmp_path, [
-        {"kind": "skill_started", "invocation": 1, "skill": "follow_road", "revision": "43",
-         "inputs": {"heading": "N", "avoid_combat": False}},
-        {"kind": "skill_started", "invocation": 2, "parent_invocation": 1,
-         "skill": "scout", "revision": "43"},
-        {"kind": "skill_completed", "invocation": 2},
-    ])
+    (tmp_path / "episodes" / episode).write_text(
+        json.dumps(
+            {
+                "kind": "death",
+                "recorded_at": 12,
+                "active_attempt": {"action": "search"},
+            }
+        )
+    )
+    (tmp_path / "learning" / episode).write_text(
+        json.dumps(
+            {
+                "status": "reflected",
+                "reflection": {
+                    "observation": "A pack blocked the route.",
+                    "strategy": "Check the other fork.",
+                    "event_sequences": [15],
+                },
+            }
+        )
+    )
+    payload = agent_lifecycle(
+        tmp_path,
+        [
+            {
+                "kind": "skill_started",
+                "invocation": 1,
+                "skill": "follow_road",
+                "revision": "43",
+                "inputs": {"heading": "N", "avoid_combat": False},
+            },
+            {
+                "kind": "skill_started",
+                "invocation": 2,
+                "parent_invocation": 1,
+                "skill": "scout",
+                "revision": "43",
+            },
+            {"kind": "skill_completed", "invocation": 2},
+        ],
+    )
     assert payload["plan"]["skill"] == "follow_road"
     assert payload["plan"]["arguments"] == "heading=N · yards=0 · avoid_combat=false"
     assert payload["decision"]["reason"] == "The sign pointed north."

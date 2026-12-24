@@ -20,7 +20,14 @@ FIREBALL = 133
 
 
 def test_planner_equips_usable_gear_and_uses_healing_potion(
-    world, settings, gm, db, eventually, saveall, tmp_path, monkeypatch,
+    world,
+    settings,
+    gm,
+    db,
+    eventually,
+    saveall,
+    tmp_path,
+    monkeypatch,
 ):
     tokenizer = os.environ.get("WOWSWARM_BENCHMARK_TOKENIZER")
     if not tokenizer:
@@ -30,14 +37,21 @@ def test_planner_equips_usable_gear_and_uses_healing_potion(
     def prepare(name):
         [row] = eventually("characters", "SELECT guid FROM characters WHERE name=%s", name)
         prepare_kit(
-            guid=row["guid"], name=name, gm=gm, db=db, eventually=eventually,
-            gear=((23, CLOAK), (24, MAIL_LEGS), (25, POTION)), spells=(FIREBALL,),
-            skills=(415,), skill_rank=1,
+            guid=row["guid"],
+            name=name,
+            gm=gm,
+            db=db,
+            eventually=eventually,
+            gear=((23, CLOAK), (24, MAIL_LEGS), (25, POTION)),
+            spells=(FIREBALL,),
+            skills=(415,),
+            skill_rank=1,
         )
 
     async def inspect(player, baseline, section, match):
         answer = await baseline.planner_context.answer_inspection(
-            player.snapshot(), StateInspection(section, match),
+            player.snapshot(),
+            StateInspection(section, match),
         )
         assert answer.matches == 1, answer
         return answer.rows[0]
@@ -46,7 +60,8 @@ def test_planner_equips_usable_gear_and_uses_healing_potion(
         client = await new_client(class_="mage", before_login=prepare)
         player = PlayerAPI(client)
         assert await client.wait_until(
-            lambda: len(player.snapshot()["equipment_options"]) == 2, timeout=10,
+            lambda: len(player.snapshot()["equipment_options"]) == 2,
+            timeout=10,
         )
 
         def protection_ready():
@@ -54,9 +69,11 @@ def test_planner_equips_usable_gear_and_uses_healing_potion(
                 return "The character has equipped the carried cloak."
 
         preparation = progress_planner(
-            player, tmp_path / "equipment",
+            player,
+            tmp_path / "equipment",
             "Prepare for the next fight. Improve your protection with suitable gear you carry.",
-            protection_ready, tokenizer,
+            protection_ready,
+            tokenizer,
         )
         cloak = await inspect(player, preparation, "equipment_options", "Draped Cloak")
         mail = await inspect(player, preparation, "equipment_options", "Battleworn Chain Leggings")
@@ -67,16 +84,14 @@ def test_planner_equips_usable_gear_and_uses_healing_potion(
 
         await preparation.run(max_decisions=6)
         assert protection_ready()
-        rows = [
-            json.loads(line) for line in preparation.audit_path.read_text().splitlines()
-        ]
-        actions = [
-            json.loads(row["response"]) for row in rows if row["kind"] == "planner"
-        ]
+        rows = [json.loads(line) for line in preparation.audit_path.read_text().splitlines()]
+        actions = [json.loads(row["response"]) for row in rows if row["kind"] == "planner"]
         assert not any(
             decision.get("action") == "equip"
-            and str(decision.get("item")).casefold() in {
-                "battleworn chain leggings", str(MAIL_LEGS),
+            and str(decision.get("item")).casefold()
+            in {
+                "battleworn chain leggings",
+                str(MAIL_LEGS),
             }
             for decision in actions
         )
@@ -97,7 +112,8 @@ def test_planner_equips_usable_gear_and_uses_healing_potion(
         client = await reconnect_disposable_character(new_client, client, eventually, stage_fight)
         player = PlayerAPI(client)
         assert await client.wait_until(
-            lambda: bool(player.snapshot()["consumables"]), timeout=10,
+            lambda: bool(player.snapshot()["consumables"]),
+            timeout=10,
         )
         assert any(item and item["entry"] == CLOAK for item in player.snapshot()["equipment"])
         character = player.snapshot()["character"]
@@ -106,10 +122,17 @@ def test_planner_equips_usable_gear_and_uses_healing_potion(
 
         def nearby_target():
             return min(
-                (unit for unit in player.snapshot(radius=70)["nearby"]
-                 if unit.get("entry") == 38 and unit["alive"] and unit["distance"] > 9
-                 and not unit["in_combat"] and unit["health"] == unit["max_health"]),
-                key=lambda unit: unit["distance"], default=None,
+                (
+                    unit
+                    for unit in player.snapshot(radius=70)["nearby"]
+                    if unit.get("entry") == 38
+                    and unit["alive"]
+                    and unit["distance"] > 9
+                    and not unit["in_combat"]
+                    and unit["health"] == unit["max_health"]
+                ),
+                key=lambda unit: unit["distance"],
+                default=None,
             )
 
         def in_danger():
@@ -125,7 +148,10 @@ def test_planner_equips_usable_gear_and_uses_healing_potion(
             if target["distance"] > 29:
                 point = target["position"]
                 await player.move_to(
-                    point["x"], point["y"], point["z"], max_yards=target["distance"] - 24,
+                    point["x"],
+                    point["y"],
+                    point["z"],
+                    max_yards=target["distance"] - 24,
                 )
             guid = int(target["guid"], 16)
             await player.face(guid)
@@ -144,16 +170,21 @@ def test_planner_equips_usable_gear_and_uses_healing_potion(
             if item_use is None or any(row["entry"] == POTION for row in client.carried_inventory):
                 return None
             if any(
-                event["caster"] == self_guid and event["target"] == self_guid
-                and event["spell"] == item_use["spell"] and event["amount"] > 0
+                event["caster"] == self_guid
+                and event["target"] == self_guid
+                and event["spell"] == item_use["spell"]
+                and event["amount"] > 0
                 and event.get("in_combat") is True
                 for event in player.events(("spell_heal",), after=combat_cursor)
             ):
                 return "A consumed potion produced a server-confirmed self-heal."
 
         combat = progress_planner(
-            player, tmp_path / "combat", "Survive the current fight and recover health "
-            "while still in combat.", potion_verified, tokenizer,
+            player,
+            tmp_path / "combat",
+            "Survive the current fight and recover health while still in combat.",
+            potion_verified,
+            tokenizer,
         )
         row = await inspect(player, combat, "consumables", "Minor Healing Potion")
         assert row["usable_in_combat"] and row["cooldown_ms"] == 0
@@ -166,7 +197,9 @@ def test_planner_equips_usable_gear_and_uses_healing_potion(
             if record["kind"] != "step" or record.get("action") != "use":
                 continue
             if str(record["args"].get("item")).casefold() not in {
-                "minor healing potion", str(POTION), item_use["item"].casefold(),
+                "minor healing potion",
+                str(POTION),
+                item_use["item"].casefold(),
             }:
                 continue
             before = next(
@@ -180,10 +213,16 @@ def test_planner_equips_usable_gear_and_uses_healing_potion(
         else:
             pytest.fail("The planner did not independently choose the potion.")
         await asyncio.to_thread(
-            eventually, "characters", "SELECT slot,item_id FROM character_inventory "
-            "WHERE guid=%s AND item_id IN (5405,4917,118)", client.guid,
-            check=lambda items: sorted((item["slot"], item["item_id"]) for item in items)
-            == [(14, CLOAK), (24, MAIL_LEGS)], before=saveall,
+            eventually,
+            "characters",
+            "SELECT slot,item_id FROM character_inventory "
+            "WHERE guid=%s AND item_id IN (5405,4917,118)",
+            client.guid,
+            check=lambda items: (
+                sorted((item["slot"], item["item_id"]) for item in items)
+                == [(14, CLOAK), (24, MAIL_LEGS)]
+            ),
+            before=saveall,
         )
 
     world(scenario, timeout=235)

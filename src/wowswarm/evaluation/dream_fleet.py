@@ -41,21 +41,36 @@ async def run_cycle(config: dict, hour_start: int) -> dict[str, str]:
 
     async def wake():
         await _command(
-            config["wake_command"], timeout=120, env={**os.environ, "WOWSWARM_DREAMING": "1"},
+            config["wake_command"],
+            timeout=120,
+            env={**os.environ, "WOWSWARM_DREAMING": "1"},
         )
 
     async def review(agent, start, end):
         directory = agents[agent]
-        await _command([
-            sys.executable, "-m", "wowswarm.evaluation.dreaming", str(directory),
-            str(directory / "dream-report.json"), "--start", str(start),
-            "--ollama", config["ollama"], "--model", config["model"],
-            *config.get("review_options", []),
-        ], timeout=config.get("review_timeout", 1800))
+        await _command(
+            [
+                sys.executable,
+                "-m",
+                "wowswarm.evaluation.dreaming",
+                str(directory),
+                str(directory / "dream-report.json"),
+                "--start",
+                str(start),
+                "--ollama",
+                config["ollama"],
+                "--model",
+                config["model"],
+                *config.get("review_options", []),
+            ],
+            timeout=config.get("review_timeout", 1800),
+        )
 
     fleet = DreamFleet(sleep, finish, wake, warn)
     return await DreamCycle(
-        fleet, review, seconds=config.get("cycle_timeout", 3600),
+        fleet,
+        review,
+        seconds=config.get("cycle_timeout", 3600),
     ).run(agents, hour_start)
 
 

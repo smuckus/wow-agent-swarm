@@ -300,7 +300,9 @@ SKILL_SPECS = {
         "description": "Fight a visible enemy with the starter combat strategy.",
         "input_schema": {
             "target": {
-                "type": "string", "required": True, "minLength": 1,
+                "type": "string",
+                "required": True,
+                "minLength": 1,
                 "description": "Visible enemy name or GUID.",
             },
         },
@@ -342,7 +344,9 @@ SKILL_SPECS = {
         "description": "Repair equipped items using current funds at a visible named repairer.",
         "input_schema": {
             "target": {
-                "type": "string", "required": True, "minLength": 1,
+                "type": "string",
+                "required": True,
+                "minLength": 1,
                 "description": "NPC name from visible_repairers.",
             },
             "slot": SLOT_REFERENCE,
@@ -605,11 +609,17 @@ def _planner_response_schema(
             "match": {"type": "string", "maxLength": 80},
             "offset": {"type": "integer", "minimum": 0},
         },
-        **({"remember_social": {
-            "evidence": {"type": "string", "required": True, "maxLength": 80},
-            "kind": {"type": "string", "enum": ["note", "commitment"], "required": True},
-            "note": {"type": "string", "maxLength": 320},
-        }} if "social_memory" in inspection_sections else {}),
+        **(
+            {
+                "remember_social": {
+                    "evidence": {"type": "string", "required": True, "maxLength": 80},
+                    "kind": {"type": "string", "enum": ["note", "commitment"], "required": True},
+                    "note": {"type": "string", "maxLength": 320},
+                }
+            }
+            if "social_memory" in inspection_sections
+            else {}
+        ),
         "finish": {},
     }.items():
         observed_key, observed_values = observed_inputs.get(action, (None, None))
@@ -650,14 +660,17 @@ def _planner_response_schema(
                 )
                 others = [value for value in properties["quest"]["enum"] if value != label]
                 if others:
-                    choices.append({
-                        "type": "object",
-                        "properties": {
-                            **properties, "quest": {**properties["quest"], "enum": others},
-                        },
-                        "required": list(required),
-                        "additionalProperties": False,
-                    })
+                    choices.append(
+                        {
+                            "type": "object",
+                            "properties": {
+                                **properties,
+                                "quest": {**properties["quest"], "enum": others},
+                            },
+                            "required": list(required),
+                            "additionalProperties": False,
+                        }
+                    )
                 properties["quest"]["enum"] = [label]
                 properties["choice"] = choice_schema
                 required.append("choice")
@@ -670,25 +683,32 @@ def _planner_response_schema(
             }
         )
     if "inspect_state" not in stalled_skills and inspection_sections:
-        choices.append({
-            "type": "object",
-            "properties": {
-                "action": {"const": "inspect_state"},
-                "reason": {"type": "string", "maxLength": 180},
-                "queries": {
-                    "type": "array", "minItems": 1, "maxItems": INSPECTION_BATCH,
-                    "items": {
-                        "type": "object", "additionalProperties": False, "required": ["section"],
-                        "properties": {
-                            "section": {"type": "string", "enum": list(inspection_sections)},
-                            "match": {"type": "string", "maxLength": 80},
-                            "offset": {"type": "integer", "minimum": 0},
+        choices.append(
+            {
+                "type": "object",
+                "properties": {
+                    "action": {"const": "inspect_state"},
+                    "reason": {"type": "string", "maxLength": 180},
+                    "queries": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": INSPECTION_BATCH,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "required": ["section"],
+                            "properties": {
+                                "section": {"type": "string", "enum": list(inspection_sections)},
+                                "match": {"type": "string", "maxLength": 80},
+                                "offset": {"type": "integer", "minimum": 0},
+                            },
                         },
                     },
                 },
-            },
-            "required": ["action", "reason", "queries"], "additionalProperties": False,
-        })
+                "required": ["action", "reason", "queries"],
+                "additionalProperties": False,
+            }
+        )
     return {"anyOf": choices}
 
 
@@ -726,25 +746,29 @@ def _quest_progress_row(snapshot: dict, quest: int, observed: dict) -> dict:
     for requirement in objectives:
         for kind, count_key, name_key, id_key, current_key in (
             ("kill", "kill_count", "target_name", "creature_id", "server_count"),
-            ("item", "required_item_count", "item_name", "required_item_id",
-             "inventory_count"),
-            ("interact", "gameobject_count", "target_name", "gameobject_id",
-             "server_count"),
+            ("item", "required_item_count", "item_name", "required_item_id", "inventory_count"),
+            ("interact", "gameobject_count", "target_name", "gameobject_id", "server_count"),
         ):
             if not (needed := requirement.get(count_key)):
                 continue
             current = requirement.get(current_key, 0)
             outstanding = max(0, needed - current)
-            (remaining if outstanding else satisfied).append({
-                kind: requirement.get(name_key) or requirement[id_key],
-                "current": current, "needed": needed, "remaining": outstanding,
-            })
+            (remaining if outstanding else satisfied).append(
+                {
+                    kind: requirement.get(name_key) or requirement[id_key],
+                    "current": current,
+                    "needed": needed,
+                    "remaining": outstanding,
+                }
+            )
     server_complete = quest_log[quest].get("complete", False)
     requirements_met = bool(satisfied) and not remaining
     stage = (
-        "ready_to_turn_in" if server_complete else
-        "requirements_met_check_turn_in" if requirements_met else
-        "objectives_pending"
+        "ready_to_turn_in"
+        if server_complete
+        else "requirements_met_check_turn_in"
+        if requirements_met
+        else "objectives_pending"
     )
     return {
         "quest": quest,
@@ -753,8 +777,7 @@ def _quest_progress_row(snapshot: dict, quest: int, observed: dict) -> dict:
         "stage": stage,
         "remaining_objectives": remaining,
         "satisfied_objectives": satisfied,
-        **({"complete": server_complete} if not requirements_met or server_complete
-           else {}),
+        **({"complete": server_complete} if not requirements_met or server_complete else {}),
         **excerpt,
         **(
             {"last_reward_offer_source": observed["last_reward_offer_source"]}
@@ -782,8 +805,10 @@ def _quest_evidence(row: dict) -> dict:
     else:
         pending = "Objective completion or turn-in eligibility."
     return {
-        "kind": "quest", "subject": row["title"] or f"Quest #{row['quest']}",
-        "confirmed": confirmed, "needs_verification": pending,
+        "kind": "quest",
+        "subject": row["title"] or f"Quest #{row['quest']}",
+        "confirmed": confirmed,
+        "needs_verification": pending,
     }
 
 
@@ -796,7 +821,8 @@ def _craft_evidence(recipes, inventory, craft_receipts) -> list[dict]:
     for recipe in recipes:
         confirmed = [
             f"Carrying {carried[item['item']]} × {item.get('name') or item['item']}."
-            for item in recipe.get("outputs", ()) if carried[item["item"]]
+            for item in recipe.get("outputs", ())
+            if carried[item["item"]]
         ]
         if recipe["recipe"] in confirmed_recipes:
             confirmed.insert(0, "Craft and output receipt observed earlier.")
@@ -806,15 +832,21 @@ def _craft_evidence(recipes, inventory, craft_receipts) -> list[dict]:
             f"{item['missing']} × {item.get('name') or item['item']}"
             for item in recipe.get("missing_reagents", ())
         ]
-        evidence.append({
-            "kind": "craft", "subject": recipe["name"],
-            "confirmed": confirmed,
-            **({"outstanding": "Missing reagents for another craft: " + ", ".join(missing)}
-               if missing else {}),
-            "needs_verification": (
-                None if recipe["recipe"] in confirmed_recipes else "Craft output receipt."
-            ),
-        })
+        evidence.append(
+            {
+                "kind": "craft",
+                "subject": recipe["name"],
+                "confirmed": confirmed,
+                **(
+                    {"outstanding": "Missing reagents for another craft: " + ", ".join(missing)}
+                    if missing
+                    else {}
+                ),
+                "needs_verification": (
+                    None if recipe["recipe"] in confirmed_recipes else "Craft output receipt."
+                ),
+            }
+        )
     return evidence
 
 
@@ -830,16 +862,21 @@ def _travel_evidence(destinations: list[str], recent: list[dict]) -> list[dict]:
         key = name.casefold()
         _, attempt = attempts.get(key, (None, {}))
         arrived = (
-            attempt.get("result") == "arrived" and attempt.get("status") == "done"
+            attempt.get("result") == "arrived"
+            and attempt.get("status") == "done"
             and attempt.get("revision") == BUILTIN_SKILL_REVISION
         )
         confirmed = ["Destination has an observed position."] if key in known else []
         if arrived:
             confirmed.append("Arrival verified on the last travel attempt.")
-        progress.append({
-            "kind": "travel", "subject": name,
-            "confirmed": confirmed, "needs_verification": None if arrived else "Arrival.",
-        })
+        progress.append(
+            {
+                "kind": "travel",
+                "subject": name,
+                "confirmed": confirmed,
+                "needs_verification": None if arrived else "Arrival.",
+            }
+        )
     return progress
 
 
@@ -853,7 +890,9 @@ def _quest_road_directions(snapshot: dict) -> list[dict]:
         sentences = re.split(r"\$[bB]|(?<=[.!?])\s+|\n", text)
         for sentence in sentences:
             if re.search(r"\b(?:road|path|trail|highway)\b", sentence, re.IGNORECASE) and re.search(
-                r"\b(?:follow|take|travel|walk|head|go|along|turn|stay)\b", sentence, re.IGNORECASE,
+                r"\b(?:follow|take|travel|walk|head|go|along|turn|stay)\b",
+                sentence,
+                re.IGNORECASE,
             ):
                 entry = {"quest": quest, "text": sentence.strip()[:320]}
                 if entry not in clues:
@@ -863,16 +902,21 @@ def _quest_road_directions(snapshot: dict) -> list[dict]:
 
 def _visible_reward_npcs(snapshot: dict) -> list[str]:
     names = Counter(
-        unit["name"].casefold() for unit in snapshot["nearby"]
-        if unit.get("type") == "creature" and unit.get("alive") and unit.get("name")
-    )
-    return list(dict.fromkeys(
-        unit["name"] if names[unit["name"].casefold()] == 1 else unit["guid"]
+        unit["name"].casefold()
         for unit in snapshot["nearby"]
         if unit.get("type") == "creature" and unit.get("alive") and unit.get("name")
-        and unit.get("quest_marker") in REWARD_MARKERS
-        and ((flags := unit.get("npc_flags")) is None or flags & UNIT_NPC_FLAG_QUESTGIVER)
-    ))
+    )
+    return list(
+        dict.fromkeys(
+            unit["name"] if names[unit["name"].casefold()] == 1 else unit["guid"]
+            for unit in snapshot["nearby"]
+            if unit.get("type") == "creature"
+            and unit.get("alive")
+            and unit.get("name")
+            and unit.get("quest_marker") in REWARD_MARKERS
+            and ((flags := unit.get("npc_flags")) is None or flags & UNIT_NPC_FLAG_QUESTGIVER)
+        )
+    )
 
 
 def _reward_choice_offer(snapshot: dict) -> dict:
@@ -880,27 +924,39 @@ def _reward_choice_offer(snapshot: dict) -> dict:
     choices = dialog.get("choice_item_rewards") or []
     quest = dialog.get("quest_id")
     if (
-        dialog.get("kind") != "offer_reward" or len(choices) < 2
+        dialog.get("kind") != "offer_reward"
+        or len(choices) < 2
         or quest not in snapshot["quest_log"]
     ):
         return {}
     unit = _dialog_source(snapshot, dialog)
-    if (not unit or not unit.get("alive") or unit["distance"] > 6
-            or unit.get("quest_marker") not in REWARD_MARKERS):
+    if (
+        not unit
+        or not unit.get("alive")
+        or unit["distance"] > 6
+        or unit.get("quest_marker") not in REWARD_MARKERS
+    ):
         return {}
     return {
-        "quest": quest, "recipient": _dialog_target(snapshot, unit), "guid": unit["guid"],
+        "quest": quest,
+        "recipient": _dialog_target(snapshot, unit),
+        "guid": unit["guid"],
         "choices": [(row["item"], row.get("name")) for row in choices],
     }
 
 
 def _dialog_target(snapshot: dict, source: dict) -> str:
     name = source.get("name")
-    if name and sum(
-        unit.get("type") == "creature" and unit.get("alive")
-        and (unit.get("name") or "").casefold() == name.casefold()
-        for unit in snapshot["nearby"]
-    ) == 1:
+    if (
+        name
+        and sum(
+            unit.get("type") == "creature"
+            and unit.get("alive")
+            and (unit.get("name") or "").casefold() == name.casefold()
+            for unit in snapshot["nearby"]
+        )
+        == 1
+    ):
         return name
     return source["guid"]
 
@@ -910,7 +966,8 @@ def _dialog_source(snapshot: dict, dialog: dict) -> dict | None:
     if type(guid) is not int:
         return None
     return next(
-        (row for row in snapshot["nearby"] if int(row["guid"], 16) == guid), None,
+        (row for row in snapshot["nearby"] if int(row["guid"], 16) == guid),
+        None,
     )
 
 
@@ -924,10 +981,7 @@ def _open_dialog_options(snapshot: dict) -> tuple[dict, list[dict]]:
         for row in learned_directions(snapshot)
         if (row.get("npc_guid") or "").casefold() == npc_key
     }
-    return dialog, [
-        row for row in gossip_options(dialog) if (row["id"], row["name"]) not in known
-    ]
-
+    return dialog, [row for row in gossip_options(dialog) if (row["id"], row["name"]) not in known]
 
 
 def _dialog_quest_entries(snapshot: dict, dialog: dict) -> list[dict]:
@@ -937,8 +991,11 @@ def _dialog_quest_entries(snapshot: dict, dialog: dict) -> list[dict]:
     quest_log = snapshot["quest_log"]
     target = _dialog_target(snapshot, source)
     kind = dialog.get("kind")
-    offers = (dialog.get("quests", dialog.get("quest_items")) or []
-              if kind in {"gossip", "quest_list"} else [])
+    offers = (
+        dialog.get("quests", dialog.get("quest_items")) or []
+        if kind in {"gossip", "quest_list"}
+        else []
+    )
     label = quest_labels(snapshot)
     entries = []
     for row in offers:
@@ -950,20 +1007,28 @@ def _dialog_quest_entries(snapshot: dict, dialog: dict) -> list[dict]:
             call = {"action": "turn_in", "target": target, "quest": quest}
             entries.append({"label": f"Turn in {label[quest]}", "call": call})
         elif quest not in quest_log and row.get("quest_icon") != 4:
-            entries.append({"label": f"Accept {label[quest]}",
-                            "call": {"action": "accept", "quest": quest}})
+            entries.append(
+                {"label": f"Accept {label[quest]}", "call": {"action": "accept", "quest": quest}}
+            )
 
     quest = dialog.get("quest_id")
     if type(quest) is int:
         if kind == "quest_details" and quest not in quest_log:
-            entries.append({"label": f"Accept {label[quest]}",
-                            "call": {"action": "accept", "quest": quest}})
+            entries.append(
+                {"label": f"Accept {label[quest]}", "call": {"action": "accept", "quest": quest}}
+            )
         elif quest in quest_log and (
-            kind == "offer_reward" and source.get("quest_marker") in REWARD_MARKERS
-            or kind == "request_items" and dialog.get("completable") == "completeable"
+            kind == "offer_reward"
+            and source.get("quest_marker") in REWARD_MARKERS
+            or kind == "request_items"
+            and dialog.get("completable") == "completeable"
         ):
-            entries.append({"label": f"Turn in {label[quest]}",
-                            "call": {"action": "turn_in", "target": target, "quest": quest}})
+            entries.append(
+                {
+                    "label": f"Turn in {label[quest]}",
+                    "call": {"action": "turn_in", "target": target, "quest": quest},
+                }
+            )
     return entries
 
 
@@ -972,23 +1037,36 @@ def _dialog_entries(snapshot: dict, dialog: dict, *, gossip_enabled: bool) -> li
         entries = []
         for index, (item, name) in enumerate(offer["choices"]):
             choice = f"{index} ({name})" if name else index
-            entries.append({
-                "label": name or f"Reward item #{item}",
-                "call": {"action": "turn_in", "target": offer["recipient"],
-                         "quest": offer["quest"], "choice": choice},
-            })
+            entries.append(
+                {
+                    "label": name or f"Reward item #{item}",
+                    "call": {
+                        "action": "turn_in",
+                        "target": offer["recipient"],
+                        "quest": offer["quest"],
+                        "choice": choice,
+                    },
+                }
+            )
         return entries
     entries = _dialog_quest_entries(snapshot, dialog)
     if gossip_enabled and dialog.get("kind") == "gossip":
         _, options = _open_dialog_options(snapshot)
-        entries.extend({
-            "label": option["name"] or f"Option {option['id']}",
-            "call": {"action": DIALOG_OPTION_SKILL, "option": option["id"]},
-        } for option in options)
+        entries.extend(
+            {
+                "label": option["name"] or f"Option {option['id']}",
+                "call": {"action": DIALOG_OPTION_SKILL, "option": option["id"]},
+            }
+            for option in options
+        )
     return entries
 
+
 def _observed_skill_inputs(
-    snapshot: dict, sightings: Mapping, *, dialog_choices_enabled: bool = True,
+    snapshot: dict,
+    sightings: Mapping,
+    *,
+    dialog_choices_enabled: bool = True,
 ) -> dict[str, tuple[str, list]]:
     """Enumerate player-visible inputs for UI actions and discovered travel."""
     nearby = snapshot["nearby"]
@@ -1010,14 +1088,8 @@ def _observed_skill_inputs(
                     for unit in nearby
                     if unit["type"] in {"gameobject", "player"} and unit.get("name")
                 ),
-                *(
-                    name
-                    for name, sighting in sightings.items()
-                    if sighting["map_id"] == map_id
-                ),
-                *(
-                    pin["name"] for pin in pins if pin.get("name") and pin.get("map_id") == map_id
-                ),
+                *(name for name, sighting in sightings.items() if sighting["map_id"] == map_id),
+                *(pin["name"] for pin in pins if pin.get("name") and pin.get("map_id") == map_id),
             ]
         )
     )
@@ -1038,9 +1110,13 @@ def _observed_skill_inputs(
         npcs = [name for name in npcs if name != dialog_npc.get("name")]
     if source and (
         (dialog_choices_enabled and options)
-        or (not options and not offered and any(
-            (pin.get("npc_guid") or "").casefold() == source["guid"].casefold() for pin in pins
-        ))
+        or (
+            not options
+            and not offered
+            and any(
+                (pin.get("npc_guid") or "").casefold() == source["guid"].casefold() for pin in pins
+            )
+        )
     ):
         npcs = [name for name in npcs if name != source.get("name")]
 
@@ -1055,16 +1131,25 @@ def _observed_skill_inputs(
             for reference in (spell["id"], *reference_names(spell))
         )
     )
-    reward_targets = list(dict.fromkeys([
-        *_visible_reward_npcs(snapshot),
-        *(entry["call"]["target"] for entry in dialog_entries
-          if entry["call"]["action"] == "turn_in"),
-    ]))
+    reward_targets = list(
+        dict.fromkeys(
+            [
+                *_visible_reward_npcs(snapshot),
+                *(
+                    entry["call"]["target"]
+                    for entry in dialog_entries
+                    if entry["call"]["action"] == "turn_in"
+                ),
+            ]
+        )
+    )
     return {
         "read": ("quest", sorted({*snapshot.get("quests", {}), *snapshot["quest_log"]})),
         "follow_road": (
-            "heading", list(ROAD_FOLLOW_SKILL["input_schema"]["heading"]["enum"])
-            if QuestSkills._road_headings(snapshot) and not snapshot.get("transport") else [],
+            "heading",
+            list(ROAD_FOLLOW_SKILL["input_schema"]["heading"]["enum"])
+            if QuestSkills._road_headings(snapshot) and not snapshot.get("transport")
+            else [],
         ),
         "equip": (
             "item",
@@ -1092,18 +1177,24 @@ def _observed_skill_inputs(
         ),
         "cast": ("spell", spell_references),
         "accept": ("quest", sorted(set(quest_ids) - snapshot["quest_log"].keys())),
-        "talk": ("target", list(dict.fromkeys(
-            unit["name"] for unit in nearby
-            if unit["type"] == "creature" and unit.get("alive") and unit.get("name")
-            and unit.get("npc_flags") != 0
-            and unit["name"] in npcs
-        ))),
+        "talk": (
+            "target",
+            list(
+                dict.fromkeys(
+                    unit["name"]
+                    for unit in nearby
+                    if unit["type"] == "creature"
+                    and unit.get("alive")
+                    and unit.get("name")
+                    and unit.get("npc_flags") != 0
+                    and unit["name"] in npcs
+                )
+            ),
+        ),
         DIALOG_OPTION_SKILL: ("option", reference_options(options, key="id")),
         "goto": ("target", known),
         "travel": ("destination", _known_destinations(snapshot)),
-        "turn_in": (
-            "target", reward_targets if snapshot["quest_log"] else []
-        ),
+        "turn_in": ("target", reward_targets if snapshot["quest_log"] else []),
         "loot": (
             "target",
             list(
@@ -1226,25 +1317,37 @@ def _inspection_decision(inputs: Mapping, reason: str) -> PlannerDecision:
             raise ValueError("inspect_state queries must be a batch of one to three objects")
     else:
         raw = [inputs]
-    if any(not isinstance(row, Mapping) or set(row) - {"section", "match", "offset"}
-           or "section" not in row for row in raw):
+    if any(
+        not isinstance(row, Mapping)
+        or set(row) - {"section", "match", "offset"}
+        or "section" not in row
+        for row in raw
+    ):
         raise ValueError("inspect_state requires a section and accepts optional match and offset")
     queries = tuple(StateInspection(**_normalize_inputs(row)) for row in raw)
     return PlannerDecision(
-        "inspect_state", reason=reason, inspection=queries[-1], inspection_batch=queries,
+        "inspect_state",
+        reason=reason,
+        inspection=queries[-1],
+        inspection_batch=queries,
     )
 
 
 def _social_memory_decision(inputs: Mapping, reason: str) -> PlannerDecision:
     evidence, kind, note = inputs.get("evidence"), inputs.get("kind"), inputs.get("note", "")
     if (
-        set(inputs) - {"evidence", "kind", "note"} or not isinstance(evidence, str)
-        or not 1 <= len(evidence) <= 80 or kind not in ("note", "commitment")
-        or not isinstance(note, str) or len(note) > 320 or (kind == "note" and not note.strip())
+        set(inputs) - {"evidence", "kind", "note"}
+        or not isinstance(evidence, str)
+        or not 1 <= len(evidence) <= 80
+        or kind not in ("note", "commitment")
+        or not isinstance(note, str)
+        or len(note) > 320
+        or (kind == "note" and not note.strip())
     ):
         raise ValueError("remember_social requires an evidence key and a note or commitment")
     return PlannerDecision(
-        "remember_social", inputs={"evidence": evidence, "kind": kind, "note": note},
+        "remember_social",
+        inputs={"evidence": evidence, "kind": kind, "note": note},
         reason=reason,
     )
 
@@ -1432,7 +1535,8 @@ class TrialTracker:
     def recent_deaths(self) -> list[dict]:
         now = time.time()
         return [
-            death for death in self.data.get("recent_deaths", ())
+            death
+            for death in self.data.get("recent_deaths", ())
             if 0 <= now - death["t"] <= RECENT_DEATH_WINDOW
         ]
 
@@ -1589,7 +1693,9 @@ class QuestBaseline:
         self.character = character["guid"]
         self.memory_journal = memory_journal
         self.memory = AgentMemory(
-            self.state_dir / "memory.sqlite", self.character, self.episodes.directory,
+            self.state_dir / "memory.sqlite",
+            self.character,
+            self.episodes.directory,
             character_name=character.get("name"),
         )
         self.memory.import_sightings(self.sightings)
@@ -1603,13 +1709,20 @@ class QuestBaseline:
         self.stalled_skills: frozenset[str] = frozenset()
         self.search_map = (
             SearchMap(
-                player, self.state_dir / "search-map.json",
+                player,
+                self.state_dir / "search-map.json",
                 SearchLearner(
-                    map_search_backend, self._audit, player_view=player_view_search,
-                    admission=inference_admission, agent=self.character,
+                    map_search_backend,
+                    self._audit,
+                    player_view=player_view_search,
+                    admission=inference_admission,
+                    agent=self.character,
                 ),
-                journal_path=memory_journal, background_learning=True,
-            ) if map_search_backend is not None else None
+                journal_path=memory_journal,
+                background_learning=True,
+            )
+            if map_search_backend is not None
+            else None
         )
         self.skill_specs = SKILL_SPECS
         if profession_skills:
@@ -1651,7 +1764,8 @@ class QuestBaseline:
         if self.search_map is not None:
             self.skill_specs = {**self.skill_specs, "map_search": MAP_SEARCH_SPEC}
         dream_points = {
-            row["waypoint_id"]: row["waypoint"] for row in self.dream_candidates
+            row["waypoint_id"]: row["waypoint"]
+            for row in self.dream_candidates
             if "waypoint_id" in row
         }
         if dreaming:
@@ -1659,9 +1773,13 @@ class QuestBaseline:
                 **self.skill_specs,
                 "scout_waypoint": {
                     "description": "Try a short leg toward a suggested dream waypoint.",
-                    "input_schema": {"waypoint": {
-                        "type": "string", "required": True, "minLength": 1,
-                    }},
+                    "input_schema": {
+                        "waypoint": {
+                            "type": "string",
+                            "required": True,
+                            "minLength": 1,
+                        }
+                    },
                     "tags": ("movement", "explore"),
                 },
             }
@@ -1683,9 +1801,9 @@ class QuestBaseline:
             inspection_sources["vendors"] = self.scenario_skills.vendor_inspection
         if self.scenario_skills and "open_trainer" in scenario_skills:
             inspection_sources["trainers"] = self.scenario_skills.trainer_inspection
-        self.inspection_sections = tuple(dict.fromkeys(
-            (*INSPECTABLE_SECTIONS, *inspection_sources, *MEMORY_SECTIONS)
-        ))
+        self.inspection_sections = tuple(
+            dict.fromkeys((*INSPECTABLE_SECTIONS, *inspection_sources, *MEMORY_SECTIONS))
+        )
         self.response_schema = _planner_response_schema(
             {"finish"} if self.requires_evidence else set(),
             specs=self.skill_specs,
@@ -1702,7 +1820,10 @@ class QuestBaseline:
             if character.get("map_id") != point["map_id"] or not character.get("position"):
                 return SkillResult("needs_replan", "Dream waypoint is on a different map.")
             ground = await ctx.action(
-                "project_walkable", point["x"], point["y"], character["position"]["z"],
+                "project_walkable",
+                point["x"],
+                point["y"],
+                character["position"]["z"],
                 search=(5, 5, 22),
             )
             if ground is None:
@@ -1720,8 +1841,12 @@ class QuestBaseline:
             else INSTRUCTIONS
         )
         instructions += (
-            "\n" + PROGRESS_EVIDENCE_INSTRUCTIONS + "\n" + ITEM_CONTEXT_INSTRUCTIONS
-            + "\n" + REACTION_INSTRUCTIONS
+            "\n"
+            + PROGRESS_EVIDENCE_INSTRUCTIONS
+            + "\n"
+            + ITEM_CONTEXT_INSTRUCTIONS
+            + "\n"
+            + REACTION_INSTRUCTIONS
         )
         if self.search_map is not None:
             instructions += "\n" + MAP_SEARCH_INSTRUCTIONS
@@ -1775,9 +1900,7 @@ class QuestBaseline:
             "Use loot to attempt to collect its contents. If active attackers are shown, "
             "respond to those attackers or disengage before pursuing a missing combat target. "
             "Use retreat when current health or the attacker level makes fighting unsafe. "
-            "Sections: "
-            + ", ".join(self.inspection_sections)
-            + "."
+            "Sections: " + ", ".join(self.inspection_sections) + "."
             " Quest text offsets count characters. Offset 0 starts from the beginning."
         )
         if "send_letter" in scenario_skills:
@@ -1807,12 +1930,15 @@ class QuestBaseline:
         implementations = {
             action: self._bind(
                 action,
-                self.search_map.search if action == "map_search" else getattr(
+                self.search_map.search
+                if action == "map_search"
+                else getattr(
                     recovery if action in scenario_skills or action == "engage" else quest_skills,
                     action,
                 ),
             )
-            for action in self.skill_specs if action != "scout_waypoint"
+            for action in self.skill_specs
+            if action != "scout_waypoint"
         }
         if dreaming:
             implementations["scout_waypoint"] = self._bind("scout_waypoint", scout_waypoint)
@@ -1821,7 +1947,8 @@ class QuestBaseline:
         for action, spec in self.skill_specs.items():
             if action == "fight":
                 library.save(
-                    SkillRef("fight", BUILTIN_SKILL_REVISION), "fight",
+                    SkillRef("fight", BUILTIN_SKILL_REVISION),
+                    "fight",
                     description=LEGACY_FIGHT_SPEC["description"],
                     input_schema=LEGACY_FIGHT_SPEC["input_schema"],
                     expected_effects=LEGACY_FIGHT_SPEC["expected_effects"],
@@ -1841,15 +1968,23 @@ class QuestBaseline:
         if inference_admission is not None and learning_backends is not None:
             reflector, author = learning_backends
             learning_backends = (
-                BackgroundBackend(reflector, inference_admission, self.character, "reflection",
-                                  self._audit),
-                BackgroundBackend(author, inference_admission, self.character, "authoring",
-                                  self._audit),
+                BackgroundBackend(
+                    reflector, inference_admission, self.character, "reflection", self._audit
+                ),
+                BackgroundBackend(
+                    author, inference_admission, self.character, "authoring", self._audit
+                ),
             )
         self.learning = (
-            LearningLoop(self.episodes.directory, library, *learning_backends, memory=self.memory,
-                         prioritize_recent=inference_admission is not None)
-            if learning_backends is not None else None
+            LearningLoop(
+                self.episodes.directory,
+                library,
+                *learning_backends,
+                memory=self.memory,
+                prioritize_recent=inference_admission is not None,
+            )
+            if learning_backends is not None
+            else None
         )
         action_names = GAME_ACTIONS + PROFESSION_ACTIONS if profession_skills else GAME_ACTIONS
         if self.scenario_skills:
@@ -1865,8 +2000,10 @@ class QuestBaseline:
         self.corpse_recovery = Skill("recover_corpse", recovery.recover_corpse, timeout=180)
         self.geometry_recovery = Skill("recover_geometry", recover_geometry, timeout=45)
         actions.update(
-            release_spirit=player.release_spirit, reclaim_corpse=player.reclaim_corpse,
-            find_walkable_escape=player.find_walkable_escape, can_route_to=player.can_route_to,
+            release_spirit=player.release_spirit,
+            reclaim_corpse=player.reclaim_corpse,
+            find_walkable_escape=player.find_walkable_escape,
+            can_route_to=player.can_route_to,
             item_cooldowns=item_cooldowns,
             unstuck=player.unstuck,
         )
@@ -1875,7 +2012,9 @@ class QuestBaseline:
         self.scheduler = ReactionScheduler(player, actions, library=library)
         self.telemetry.track_lifecycle(self.state_dir, self.scheduler)
         self.runner = WorkPlanRunner(
-            self.store, self.scheduler, {"observe": self._check},
+            self.store,
+            self.scheduler,
+            {"observe": self._check},
             on_result=self._record_authored_result,
         )
         self.replies: asyncio.Queue[tuple[PlannerWakeup, ModelReply]] = asyncio.Queue(maxsize=1)
@@ -1891,20 +2030,28 @@ class QuestBaseline:
             observation_radius=RADIUS,
             supplement=self._supplement,
             supplement_row_sections=(
-                "progress_evidence", "quest_progress", "equipment_options", "consumables",
+                "progress_evidence",
+                "quest_progress",
+                "equipment_options",
+                "consumables",
                 VISIBLE_CREATURES,
             ),
             priority_supplement_sections=(
-                "combat_situation", "consumables", "interaction_feedback", "current_dialog",
+                "combat_situation",
+                "consumables",
+                "interaction_feedback",
+                "current_dialog",
                 "equipment_options",
-                "upcoming_sleep", "dream_proposals", "goal_hint", "progress_evidence",
-                "map_search_learning", "storage_capacity",
+                "upcoming_sleep",
+                "dream_proposals",
+                "goal_hint",
+                "progress_evidence",
+                "map_search_learning",
+                "storage_capacity",
                 "quest_progress",
             ),
             skills=library,
-            skill_limit=min(100, (
-                len(self.skill_specs)
-            ) + len(library.authored_cards())),
+            skill_limit=min(100, (len(self.skill_specs)) + len(library.authored_cards())),
             inspection=lambda: self.state_inspection,
             inspection_history=lambda: tuple(self.inspection_answers),
             inspection_sources=inspection_sources,
@@ -1912,7 +2059,9 @@ class QuestBaseline:
             memory=self.memory,
         )
         self.wakeups = PlannerWakeups(
-            self.backend, self.planner_context, self._reply,
+            self.backend,
+            self.planner_context,
+            self._reply,
             coalesce_for=0,
             min_interval=0,
             retry_after=1.0,
@@ -1927,9 +2076,13 @@ class QuestBaseline:
 
     def _waypoint_published(self, publication) -> None:
         reason = publication.error or "A learned waypoint is ready to check."
-        self.wakeups.request(WakeupCause(
-            "map_search_learning", reason, {"target": publication.target},
-        ))
+        self.wakeups.request(
+            WakeupCause(
+                "map_search_learning",
+                reason,
+                {"target": publication.target},
+            )
+        )
 
     def _planner_admitted(self, queue_seconds: float) -> None:
         self._audit("inference_admitted", role="planner", queue_seconds=queue_seconds)
@@ -1956,7 +2109,8 @@ class QuestBaseline:
                         "status": "rejected",
                         "result": data.get("reason"),
                         "position": [round(position["x"]), round(position["y"])]
-                        if position else None,
+                        if position
+                        else None,
                     },
                     snapshot,
                 )
@@ -2008,7 +2162,8 @@ class QuestBaseline:
             def can_resume_movement(snapshot):
                 character = snapshot.get("character") or {}
                 return bool(
-                    character.get("position") and character.get("alive")
+                    character.get("position")
+                    and character.get("alive")
                     and character.get("in_combat") is False
                 )
 
@@ -2020,7 +2175,8 @@ class QuestBaseline:
                 restart_on_interrupt=movable,
                 can_resume_after_reaction_failure=(
                     can_resume_movement
-                    if action in {"goto", "travel", "scout", "search", "follow_road"} else None
+                    if action in {"goto", "travel", "scout", "search", "follow_road"}
+                    else None
                 ),
             )
 
@@ -2032,9 +2188,12 @@ class QuestBaseline:
             raise ValueError("fight only takes a target. Use cast for a specific spell.")
         # Main saved the same built-ins as revision 1 without input metadata.
         schema_ref = (
-            SkillRef(ref.name, MAP_SEARCH_REVISION if ref.name == "map_search" else
-                     BUILTIN_SKILL_REVISION)
-            if ref.revision == "1" and ref.name in self.skill_specs else ref
+            SkillRef(
+                ref.name,
+                MAP_SEARCH_REVISION if ref.name == "map_search" else BUILTIN_SKILL_REVISION,
+            )
+            if ref.revision == "1" and ref.name in self.skill_specs
+            else ref
         )
         if schema_ref != ref:
             card = self.library.card(schema_ref)
@@ -2108,7 +2267,8 @@ class QuestBaseline:
             state = self.store.load()
             if state is not None and state.outcome_unknown:
                 return StepCheck(
-                    "abandon", "authored skill was interrupted; choose from fresh state",
+                    "abandon",
+                    "authored skill was interrupted; choose from fresh state",
                 )
         if step.skill.name == "accept" and step.inputs["quest"] in snapshot["quest_log"]:
             return StepCheck("satisfied", "fresh quest log confirms acceptance")
@@ -2131,20 +2291,28 @@ class QuestBaseline:
             {key: row[key] for key in ("name", "guid", "distance", "level") if key in row}
             for row in active_attackers(snapshot)[:4]
         ]
-        failed = next((
-            row for row in reversed(self.recent)
-            if row.get("action") == "fight" and row.get("status") == "needs_replan"
-        ), None)
+        failed = next(
+            (
+                row
+                for row in reversed(self.recent)
+                if row.get("action") == "fight" and row.get("status") == "needs_replan"
+            ),
+            None,
+        )
         character = snapshot["character"]
         context = {
             "in_combat": character.get("in_combat", False),
-            "self": {key: character[key] for key in ("level", "health", "max_health", "mana")
-                     if key in character},
+            "self": {
+                key: character[key]
+                for key in ("level", "health", "max_health", "mana")
+                if key in character
+            },
             "active_attackers": attackers,
         }
         if failed and (target := failed["args"].get("target")):
             context["last_failed_fight"] = {
-                "target": target, "spell": failed["args"].get("spell"),
+                "target": target,
+                "spell": failed["args"].get("spell"),
                 "result": failed["result"],
                 "target_visible_now": bool(combat_target(snapshot, target)),
             }
@@ -2152,9 +2320,14 @@ class QuestBaseline:
 
     def _interactables(self, snapshot):
         return [
-            {key: row[key] for key in ("name", "guid", "distance", "gameobject_type", "lootable")
-             if key in row} | {"loot_candidate": is_loot_target(row)}
-            for row in snapshot["nearby"] if row.get("type") == "gameobject" and row.get("name")
+            {
+                key: row[key]
+                for key in ("name", "guid", "distance", "gameobject_type", "lootable")
+                if key in row
+            }
+            | {"loot_candidate": is_loot_target(row)}
+            for row in snapshot["nearby"]
+            if row.get("type") == "gameobject" and row.get("name")
         ]
 
     def _interaction_feedback(self, snapshot):
@@ -2165,12 +2338,17 @@ class QuestBaseline:
         if not target or last["action"] not in {"goto", "search", "loot"}:
             return None
         unit = search_target(snapshot, target)
-        if (not unit or unit.get("type") != "gameobject" or
-                not is_loot_target(unit) or unit.get("distance", 100) > 6):
+        if (
+            not unit
+            or unit.get("type") != "gameobject"
+            or not is_loot_target(unit)
+            or unit.get("distance", 100) > 6
+        ):
             return None
         return {
             "nearby_object": {key: unit[key] for key in ("name", "guid", "distance")},
-            "last_action": last["action"], "last_result": last["result"],
+            "last_action": last["action"],
+            "last_result": last["result"],
             **({"approach_only": True} if last["action"] in {"goto", "search"} else {}),
         }
 
@@ -2183,7 +2361,9 @@ class QuestBaseline:
                 continue
             row = _quest_progress_row(snapshot, quest, observed)
             yield {
-                "quest": quest, **_quest_evidence(row), **row,
+                "quest": quest,
+                **_quest_evidence(row),
+                **row,
                 "server_log_complete": log[quest].get("complete", False),
             }
 
@@ -2197,9 +2377,15 @@ class QuestBaseline:
         recipes = snapshot.get("recipes", ())
         rows = [
             *(_quest_evidence(row) for row in quest_rows),
-            *(_craft_evidence(
-                recipes, snapshot.get("inventory", ()), self.player.events(("crafted",)),
-            ) if recipes else []),
+            *(
+                _craft_evidence(
+                    recipes,
+                    snapshot.get("inventory", ()),
+                    self.player.events(("crafted",)),
+                )
+                if recipes
+                else []
+            ),
             *_travel_evidence(_known_destinations(snapshot), self.recent),
         ]
         task = f"{self.goal} {self.goal_hint or ''}".casefold()
@@ -2215,8 +2401,12 @@ class QuestBaseline:
         quest_markers = [
             {key: unit[key] for key in ("name", "distance", "quest_status", "quest_marker")}
             for unit in snapshot["nearby"]
-            if unit.get("name") and unit.get("alive") and unit.get("quest_marker") not in (
-                None, "none",
+            if unit.get("name")
+            and unit.get("alive")
+            and unit.get("quest_marker")
+            not in (
+                None,
+                "none",
             )
         ][:8]
         map_id = snapshot["character"]["map_id"]
@@ -2263,16 +2453,22 @@ class QuestBaseline:
                 gameobjects.append([name, unit["distance"], unit.get("gameobject_type")])
                 continue
             label = "dead" if not unit["alive"] else "alive"
-            seen.append([
-                name, unit["distance"], label, unit.get("lootable", False),
-                unit.get("level") or None,
-            ])
+            seen.append(
+                [
+                    name,
+                    unit["distance"],
+                    label,
+                    unit.get("lootable", False),
+                    unit.get("level") or None,
+                ]
+            )
         _write_json(self.memory_path, self.sightings)
         visible_creatures = {VISIBLE_CREATURES: seen[:20]}
         learning = getattr(self, "learning", None)
         reflection = (
             {"historical_reflection": learning.latest_reflection}
-            if learning is not None and learning.latest_reflection
+            if learning is not None
+            and learning.latest_reflection
             and not getattr(self, "memory", None)
             else {}
         )
@@ -2285,7 +2481,8 @@ class QuestBaseline:
         progress = self._progress_evidence(snapshot)[:8]
         progress_fields = {"progress_evidence": progress} if progress else {}
         item_context = {
-            key: snapshot[key][:8] for key in ("equipment_options", "consumables")
+            key: snapshot[key][:8]
+            for key in ("equipment_options", "consumables")
             if snapshot.get(key)
         }
 
@@ -2329,14 +2526,19 @@ class QuestBaseline:
             if key in dialog and dialog[key] not in (None, "", [])
         }
         if dialog.get("kind") == "quest_details" and isinstance(display_dialog.get("text"), str):
-            dialog_excerpt = quest_text_excerpt({
-                **dialog, **snapshot["quests"].get(dialog.get("quest_id"), {}),
-            })
+            dialog_excerpt = quest_text_excerpt(
+                {
+                    **dialog,
+                    **snapshot["quests"].get(dialog.get("quest_id"), {}),
+                }
+            )
             display_dialog["text"] = dialog_excerpt.get("quest_details", "")
             if "quest_text_next_offset" in dialog_excerpt:
                 display_dialog["quest_text_next_offset"] = dialog_excerpt["quest_text_next_offset"]
         entries = _dialog_entries(
-            snapshot, dialog, gossip_enabled=DIALOG_OPTION_SKILL in self.skill_specs,
+            snapshot,
+            dialog,
+            gossip_enabled=DIALOG_OPTION_SKILL in self.skill_specs,
         )
         if entries:
             display_dialog["entries"] = entries[:16]
@@ -2382,8 +2584,11 @@ class QuestBaseline:
                     "state": state,
                     "objective": excerpt["objective"],
                     "details": excerpt.get("quest_details", ""),
-                    **({"quest_text_next_offset": excerpt["quest_text_next_offset"]}
-                       if "quest_text_next_offset" in excerpt else {}),
+                    **(
+                        {"quest_text_next_offset": excerpt["quest_text_next_offset"]}
+                        if "quest_text_next_offset" in excerpt
+                        else {}
+                    ),
                     "requirements": observed.get("objectives"),
                 }
             )
@@ -2408,8 +2613,11 @@ class QuestBaseline:
             **progress_fields,
             **item_context,
             **({"interaction_feedback": interaction} if interaction else {}),
-            **({"storage_capacity": snapshot["storage_capacity"]}
-               if snapshot.get("storage_capacity") else {}),
+            **(
+                {"storage_capacity": snapshot["storage_capacity"]}
+                if snapshot.get("storage_capacity")
+                else {}
+            ),
             **({"quest_progress": quest_progress[:10]} if quest_progress else {}),
             **({"search_available": search} if search else {}),
             **({"map_search_recovery": search_recovery} if search_recovery else {}),
@@ -2422,9 +2630,16 @@ class QuestBaseline:
             **({"recent_turn_ins": recent_turn_ins} if recent_turn_ins else {}),
             **({"active_attackers": attackers} if attackers else {}),
             **({"quest_road_directions": road_directions} if road_directions else {}),
-            **({"nearby_road": {
-                "distance_yards": snapshot["roads"]["distance"], "local_headings": road_headings,
-            }} if road_headings and not snapshot.get("transport") else {}),
+            **(
+                {
+                    "nearby_road": {
+                        "distance_yards": snapshot["roads"]["distance"],
+                        "local_headings": road_headings,
+                    }
+                }
+                if road_headings and not snapshot.get("transport")
+                else {}
+            ),
             **({"goal_hint": self.goal_hint} if self.goal_hint else {}),
             **({"confirmed_item_uses": confirmed_item_uses} if confirmed_item_uses else {}),
             **(
@@ -2565,14 +2780,17 @@ class QuestBaseline:
         waypoints = self.search_map.learning if self.search_map is not None else None
         episodes = nullcontext() if self.dreaming else self.episodes.watch()
         async with (
-            self.memory.watch(self.player, self.memory_journal), learning, episodes,
+            self.memory.watch(self.player, self.memory_journal),
+            learning,
+            episodes,
             waypoints.run() if waypoints is not None else nullcontext(),
         ):
             try:
                 await self._run(max_decisions=max_decisions)
             finally:
                 await asyncio.to_thread(
-                    self.memory.observe_snapshot, self.player.snapshot(radius=RADIUS),
+                    self.memory.observe_snapshot,
+                    self.player.snapshot(radius=RADIUS),
                 )
 
     async def _run(self, *, max_decisions: int) -> None:
@@ -2666,8 +2884,10 @@ class QuestBaseline:
                     bypassed_routes = []
                 blocked = blocked_routes(position, self.recent) if position else []
                 if (
-                    blocked and not snapshot.get("transport")
-                    and not snapshot.get("active_cast") and not snapshot.get("channel")
+                    blocked
+                    and not snapshot.get("transport")
+                    and not snapshot.get("active_cast")
+                    and not snapshot.get("channel")
                     and time.monotonic() >= next_geometry_at
                 ):
                     destination = None
@@ -2678,10 +2898,13 @@ class QuestBaseline:
                         )
                         if sighting and sighting["map_id"] == character["map_id"]:
                             goal_position = sighting["position"]
-                            if math.dist(
-                                (position["x"], position["y"]),
-                                (goal_position["x"], goal_position["y"]),
-                            ) <= 250:
+                            if (
+                                math.dist(
+                                    (position["x"], position["y"]),
+                                    (goal_position["x"], goal_position["y"]),
+                                )
+                                <= 250
+                            ):
                                 destination = tuple(goal_position[axis] for axis in ("x", "y", "z"))
                                 break
                     recovery = await self.scheduler.run(
@@ -2692,17 +2915,23 @@ class QuestBaseline:
                     snapshot = self.player.snapshot(radius=RADIUS)
                     self.tracker.observe(snapshot)
                     self._audit(
-                        "geometry_recovery", status=recovery.status, result=feedback,
-                        before=position, after=snapshot["character"]["position"],
+                        "geometry_recovery",
+                        status=recovery.status,
+                        result=feedback,
+                        before=position,
+                        after=snapshot["character"]["position"],
                     )
                     next_geometry_at = time.monotonic() + (180 if recovery.status == "done" else 90)
                     if recovery.status == "done":
                         bypassed_routes = blocked if destination is None else []
                         blocked = []
-                        targets = sorted({
-                            row["args"]["target"] for row in bypassed_routes
-                            if isinstance(row["args"].get("target"), str)
-                        })
+                        targets = sorted(
+                            {
+                                row["args"]["target"]
+                                for row in bypassed_routes
+                                if isinstance(row["args"].get("target"), str)
+                            }
+                        )
                         if targets:
                             feedback += " Avoid the blocked approach to " + ", ".join(targets) + "."
                         self.stalled_skills = frozenset()
@@ -2711,7 +2940,9 @@ class QuestBaseline:
                         continue
                 dialog_choices_enabled = DIALOG_OPTION_SKILL in self.skill_specs
                 observed_inputs = _observed_skill_inputs(
-                    snapshot, self.sightings, dialog_choices_enabled=dialog_choices_enabled,
+                    snapshot,
+                    self.sightings,
+                    dialog_choices_enabled=dialog_choices_enabled,
                 )
                 turn_in_quests = sorted(snapshot["quest_log"])
                 quest_names = quest_labels(snapshot)
@@ -2728,8 +2959,11 @@ class QuestBaseline:
                 fighting_units = active_attackers(snapshot)
                 if fighting_units:
                     stalled = stalled - {"fight"}
-                if (self.search_map is not None and self.search_map.learning is not None
-                        and self.search_map.learning.published is not None):
+                if (
+                    self.search_map is not None
+                    and self.search_map.learning is not None
+                    and self.search_map.learning.published is not None
+                ):
                     stalled = stalled - {"map_search"}
                 if self.professions:
                     observed_inputs.update(self.professions.observed_inputs(snapshot))
@@ -2752,24 +2986,25 @@ class QuestBaseline:
                     observed_inputs.update(self.scenario_skills.observed_inputs(snapshot))
                     unavailable_actions = self.scenario_skills.unavailable_actions(snapshot)
                 inspection_limit = (
-                    inspection_blocked or inspection_rounds >= INSPECTION_ROUNDS
+                    inspection_blocked
+                    or inspection_rounds >= INSPECTION_ROUNDS
                     or len(state_queries) >= INSPECTION_QUESTIONS
-                    or (inspection_started is not None
-                        and time.monotonic() - inspection_started >= INSPECTION_SECONDS)
+                    or (
+                        inspection_started is not None
+                        and time.monotonic() - inspection_started >= INSPECTION_SECONDS
+                    )
                 )
                 inspection_sections = () if inspection_limit else self.inspection_sections
                 self.response_schema = _planner_response_schema(
-                    stalled | unavailable_actions.keys()
+                    stalled
+                    | unavailable_actions.keys()
                     | ({"inspect_state"} if not inspection_sections else set())
                     | ({"remember_social"} if inspection_limit else set())
                     | ({"finish"} if self.requires_evidence else set()),
                     observed_inputs,
                     specs={
                         **self.skill_specs,
-                        **{
-                            card.ref.name: {"input_schema": card.inputs}
-                            for card in authored
-                        },
+                        **{card.ref.name: {"input_schema": card.inputs} for card in authored},
                     },
                     inspection_sections=inspection_sections,
                     constrained_targets=constrained_targets,
@@ -2784,7 +3019,8 @@ class QuestBaseline:
                     await self.planner_admitted.wait()
                 try:
                     _wakeup, reply = await asyncio.wait_for(
-                        self.replies.get(), timeout=self.planner_reply_timeout,
+                        self.replies.get(),
+                        timeout=self.planner_reply_timeout,
                     )
                 except TimeoutError:
                     self._audit("planner_reply_timeout", trace=self.wakeups.trace[-4:])
@@ -2792,7 +3028,8 @@ class QuestBaseline:
                     while not self.replies.empty():
                         _, expired_reply = self.replies.get_nowait()
                         self.telemetry.record_action_result(
-                            expired_reply.call_id, "superseded",
+                            expired_reply.call_id,
+                            "superseded",
                             "Planner reply arrived after its deadline",
                         )
                     feedback = "Planner request expired. Choose from fresh observations."
@@ -2813,9 +3050,12 @@ class QuestBaseline:
                     continue
                 if plan.kind == "inspect_state":
                     queries = plan.inspection_batch
-                    if (inspection_limit or any(query in state_queries for query in queries)
-                            or len(set(queries)) != len(queries)
-                            or len(state_queries) + len(queries) > INSPECTION_QUESTIONS):
+                    if (
+                        inspection_limit
+                        or any(query in state_queries for query in queries)
+                        or len(set(queries)) != len(queries)
+                        or len(state_queries) + len(queries) > INSPECTION_QUESTIONS
+                    ):
                         inspection_blocked = True
                         feedback = (
                             "Use the inspection result already shown. Choose a gameplay skill."
@@ -2832,13 +3072,17 @@ class QuestBaseline:
                             self.inspection_answers.append(answer)
                             state_queries.add(query)
                             self._audit(
-                                "state_inspection", section=query.section, match=query.match,
-                                offset=query.offset, matches=answer.matches,
+                                "state_inspection",
+                                section=query.section,
+                                match=query.match,
+                                offset=query.offset,
+                                matches=answer.matches,
                                 round=inspection_rounds,
                             )
                         self.state_inspection = queries[-1]
                         self.telemetry.record_action_result(
-                            reply.call_id, "done",
+                            reply.call_id,
+                            "done",
                             "Inspected " + ", ".join(query.section for query in queries),
                         )
                         feedback = "Use the inspection answers to take a skill or refine the query."
@@ -2853,7 +3097,8 @@ class QuestBaseline:
                     else:
                         try:
                             record = await asyncio.to_thread(
-                                self.memory.remember_social, **plan.inputs,
+                                self.memory.remember_social,
+                                **plan.inputs,
                             )
                         except ValueError as exc:
                             feedback = str(exc)
@@ -2945,9 +3190,15 @@ class QuestBaseline:
                     fresh = self.player.snapshot(radius=RADIUS)
                     dialog = fresh.get("dialog") or {}
                     source = _dialog_source(fresh, dialog)
-                    if source and args["target"].casefold() in (
-                        (source.get("name") or "").casefold(), source["guid"].casefold(),
-                    ) and _dialog_entries(fresh, dialog, gossip_enabled=dialog_choices_enabled):
+                    if (
+                        source
+                        and args["target"].casefold()
+                        in (
+                            (source.get("name") or "").casefold(),
+                            source["guid"].casefold(),
+                        )
+                        and _dialog_entries(fresh, dialog, gossip_enabled=dialog_choices_enabled)
+                    ):
                         feedback = "This conversation is open. Use an entry from current_dialog."
                         self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                         self._audit("invalid_action", reason=feedback, response=reply.content)
@@ -2958,7 +3209,8 @@ class QuestBaseline:
                     input_type = card.inputs.get(key, {}).get("type")
                     # Canonicalize observed name/ID selectors, never movement or NPC targets.
                     if (
-                        key != "target" and isinstance(value, str)
+                        key != "target"
+                        and isinstance(value, str)
                         and isinstance(input_type, list)
                         and set(input_type) == {"integer", "string"}
                     ):
@@ -2991,7 +3243,8 @@ class QuestBaseline:
                                     " If quest_road_directions names a road, use follow_road."
                                 )
                             elif (
-                                "map_search" not in stalled and self.search_map is not None
+                                "map_search" not in stalled
+                                and self.search_map is not None
                                 and self.search_map.matching_quest(snapshot, value) is not None
                             ):
                                 feedback += " Use map_search to request a waypoint for this target."
@@ -3003,8 +3256,10 @@ class QuestBaseline:
                             feedback += (
                                 " Find the quest's recipient and observe their reward marker."
                             )
-                        elif action == "loot" and isinstance(value, str) and combat_target(
-                            snapshot, value
+                        elif (
+                            action == "loot"
+                            and isinstance(value, str)
+                            and combat_target(snapshot, value)
                         ):
                             feedback += " That target is alive. Loot a corpse or container."
                         elif allowed:
@@ -3027,7 +3282,8 @@ class QuestBaseline:
                     self._audit("blocked_route", action=action, args=args, result=feedback)
                     continue
                 advancing_reward_choice = (
-                    action == "turn_in" and args["quest"] == reward_choice_quest
+                    action == "turn_in"
+                    and args["quest"] == reward_choice_quest
                     and args.get("choice") is not None
                 )
                 if action == "turn_in" and args.get("choice") is not None:
@@ -3039,8 +3295,10 @@ class QuestBaseline:
                         or fresh_offer.get("quest") != reward_choice_quest
                         or [i for i, _ in fresh_offer["choices"]]
                         != [i for i, _ in reward_offer["choices"]]
-                        or args["target"].casefold() not in {
-                            reward_offer["recipient"].casefold(), reward_offer["guid"].casefold(),
+                        or args["target"].casefold()
+                        not in {
+                            reward_offer["recipient"].casefold(),
+                            reward_offer["guid"].casefold(),
                         }
                     ):
                         feedback = "That reward offer has changed. Check the current dialog."
@@ -3051,13 +3309,12 @@ class QuestBaseline:
                         self._audit("invalid_action", reason=feedback, response=reply.content)
                         continue
                 addressing_attacker = action == "fight" and any(
-                    args["target"].casefold() in (unit["guid"].casefold(),
-                                                  (unit.get("name") or "").casefold())
+                    args["target"].casefold()
+                    in (unit["guid"].casefold(), (unit.get("name") or "").casefold())
                     for unit in active_attackers(self.player.snapshot(radius=RADIUS))
                 )
-                if (
-                    action in self.stalled_skills
-                    and not (advancing_reward_choice or addressing_attacker)
+                if action in self.stalled_skills and not (
+                    advancing_reward_choice or addressing_attacker
                 ):
                     feedback = (
                         f"Repeated {action} left observations unchanged. Choose another skill."
@@ -3095,7 +3352,8 @@ class QuestBaseline:
                                 "observe",
                                 args,
                                 max_attempts=(
-                                    1 if card.trial_status == "pending" or action in {"buy", "sell"}
+                                    1
+                                    if card.trial_status == "pending" or action in {"buy", "sell"}
                                     else 3
                                 ),
                             ),
@@ -3115,7 +3373,9 @@ class QuestBaseline:
                         inputs=dict(reaction.inputs),
                     )
                 self.telemetry.record_action_result(
-                    reply.call_id, "running", revision=ref.revision,
+                    reply.call_id,
+                    "running",
+                    revision=ref.revision,
                 )
                 sample_trial = self.learning is not None or card.trial_status == "pending"
                 trial_before = (
@@ -3124,7 +3384,10 @@ class QuestBaseline:
                 trial_started = time.monotonic()
                 self.episodes.before_active_attempt = trial_before
                 self.episodes.active_attempt = {
-                    "action": action, "revision": ref.revision, "args": args, "step_id": step_id,
+                    "action": action,
+                    "revision": ref.revision,
+                    "args": args,
+                    "step_id": step_id,
                 }
                 try:
                     with self.scheduler.armed(reaction) if reaction else nullcontext():
@@ -3133,8 +3396,12 @@ class QuestBaseline:
                         # new observations after each batch.
                         while (
                             card.trial_status != "pending"
-                            and action not in {
-                                "scout", "scout_waypoint", "search", "wait_for_transport",
+                            and action
+                            not in {
+                                "scout",
+                                "scout_waypoint",
+                                "search",
+                                "wait_for_transport",
                             }
                             and result.status == "progress"
                             and not result.outcome_unknown
@@ -3169,8 +3436,7 @@ class QuestBaseline:
                                 row
                                 for row in reversed(records)
                                 if row.get("invocation") == completed["invocation"]
-                                and row["kind"]
-                                in {"reaction_finished", "skill_needs_replan"}
+                                and row["kind"] in {"reaction_finished", "skill_needs_replan"}
                             ),
                             None,
                         )
@@ -3205,7 +3471,10 @@ class QuestBaseline:
                     status = "interrupted"
                     feedback = "Reaction interrupted this action. Choose from fresh observations."
                 self.telemetry.record_action_result(
-                    reply.call_id, status, feedback, reaction=reaction_effect,
+                    reply.call_id,
+                    status,
+                    feedback,
+                    reaction=reaction_effect,
                 )
                 latest = snapshot["character"]
                 p = latest["position"]
@@ -3249,7 +3518,8 @@ class QuestBaseline:
                             and row["args"] == args
                             and row["result"] == feedback
                             for row in repeated
-                        ) >= 3
+                        )
+                        >= 3
                     )
                     if not repeatable_wait and (same_failure or repeated.count(recent) >= 3):
                         self.stalled_skills = self.stalled_skills | {action}
@@ -3268,57 +3538,93 @@ class QuestBaseline:
                 executed = skill_result is not None
                 if sample_trial and executed and not interrupted_by_reaction:
                     events = self.player.events(
-                        tuple(EVENT_FIELDS), after=trial_before.get("event_sequence", 0),
+                        tuple(EVENT_FIELDS),
+                        after=trial_before.get("event_sequence", 0),
                     )
                     observation = observe_trial(
-                        trial_before, snapshot, args, events, trial_elapsed, search_target,
+                        trial_before,
+                        snapshot,
+                        args,
+                        events,
+                        trial_elapsed,
+                        search_target,
                         status=recent["status"],
                     )
                     if card.trial_status != "pending":
                         await asyncio.to_thread(
-                            self.library.record_observation, ref,
-                            f"{self.run_number}:{step_id}", args, observation,
+                            self.library.record_observation,
+                            ref,
+                            f"{self.run_number}:{step_id}",
+                            args,
+                            observation,
                         )
                 definition = (
                     self.library.authored_definition(ref)
-                    if card.trial_status == "pending" else None
+                    if card.trial_status == "pending"
+                    else None
                 )
                 hypothesis = definition.get("hypothesis") if definition else None
                 assessment = None
                 if hypothesis and observation is not None:
                     assessment = await asyncio.to_thread(
-                        self.library.compare_trial, ref, hypothesis, args, observation,
+                        self.library.compare_trial,
+                        ref,
+                        hypothesis,
+                        args,
+                        observation,
                     )
                     evidence = (
                         {"kind": "hypothesis_verified", **assessment}
-                        if assessment["verdict"] == "improved" else None
+                        if assessment["verdict"] == "improved"
+                        else None
                     )
                 elif self.progress_check is not None:
                     evidence = self.progress_check(trial_before, snapshot)
                 elif action == "search" and card.trial_status == "pending":
                     target = search_target(snapshot, args["target"])
                     evidence = (
-                        {"kind": "search_target_reached", "guid": target["guid"],
-                         "name": target.get("name"), "distance": target["distance"]}
-                        if skill_result and skill_result.status == "done"
-                        and target and target["distance"] <= 4 else None
+                        {
+                            "kind": "search_target_reached",
+                            "guid": target["guid"],
+                            "name": target.get("name"),
+                            "distance": target["distance"],
+                        }
+                        if skill_result
+                        and skill_result.status == "done"
+                        and target
+                        and target["distance"] <= 4
+                        else None
                     )
                 else:
                     events = self.player.events(
-                        ("area_discovered", "crafted", "quest_kill", "quest_complete",
-                         "quest_rewarded", "spell_learned", "item_equipped", "item_bought",
-                         "item_sold", "items_repaired"),
+                        (
+                            "area_discovered",
+                            "crafted",
+                            "quest_kill",
+                            "quest_complete",
+                            "quest_rewarded",
+                            "spell_learned",
+                            "item_equipped",
+                            "item_bought",
+                            "item_sold",
+                            "items_repaired",
+                        ),
                         after=trial_before.get("event_sequence", 0),
                     )
                     evidence = next(
-                        (event for event in reversed(events)
-                         if event.get("event_source", "").startswith("SMSG_")
-                         or event["kind"] == "crafted" and event.get("outputs")
-                         or event["kind"] == "item_equipped" and event.get("item")
-                         or event["kind"] in {"item_bought", "item_sold"}
-                         and event.get("count", 0) > 0
-                         or event["kind"] == "items_repaired"
-                         and event.get("repaired_count", 0) > 0),
+                        (
+                            event
+                            for event in reversed(events)
+                            if event.get("event_source", "").startswith("SMSG_")
+                            or event["kind"] == "crafted"
+                            and event.get("outputs")
+                            or event["kind"] == "item_equipped"
+                            and event.get("item")
+                            or event["kind"] in {"item_bought", "item_sold"}
+                            and event.get("count", 0) > 0
+                            or event["kind"] == "items_repaired"
+                            and event.get("repaired_count", 0) > 0
+                        ),
                         None,
                     )
                 if evidence is not None:
@@ -3326,38 +3632,55 @@ class QuestBaseline:
                 measured_attempt = {**recent, "step_id": step_id}
                 if observation:
                     measured_attempt["measurement"] = {
-                        "metrics": observation["metrics"], "targets": observation["targets"],
+                        "metrics": observation["metrics"],
+                        "targets": observation["targets"],
                     }
                 self.episodes.record_attempt(measured_attempt, snapshot)
                 if starter_failure:
                     self.episodes.record_starter_failure(snapshot, measured_attempt)
                 if (
-                    card.trial_status == "pending" and executed
+                    card.trial_status == "pending"
+                    and executed
                     and not (waiting_for_reward or interrupted_by_reaction)
                 ):
-                    died = (
-                        trial_before["character"]["alive"] and not latest["alive"]
-                    ) or any(
-                        event.get("guid") == self.character and event.get("health") == 0
+                    died = (trial_before["character"]["alive"] and not latest["alive"]) or any(
+                        event.get("guid") == self.character
+                        and event.get("health") == 0
                         and event.get("event_source", "").startswith("SMSG_")
                         for event in self.player.events(
-                            ("unit_changed",), after=trial_before.get("event_sequence", 0),
+                            ("unit_changed",),
+                            after=trial_before.get("event_sequence", 0),
                         )
                     )
                     failed = (
-                        skill_result is not None and skill_result.status == "needs_replan"
-                        and self.library.starter_card(action) is not None
-                    ) or assessment is not None and assessment["verdict"] == "not_improved"
+                        (
+                            skill_result is not None
+                            and skill_result.status == "needs_replan"
+                            and self.library.starter_card(action) is not None
+                        )
+                        or assessment is not None
+                        and assessment["verdict"] == "not_improved"
+                    )
                     if assessment is not None and evidence is not None and (died or failed):
                         assessment["verdict"] = "execution_failed"
                         evidence = None
                     status = await asyncio.to_thread(
-                        self.library.assess_trial, ref, step_id, died=died, proof=evidence,
-                        failed=failed, assessment=assessment,
+                        self.library.assess_trial,
+                        ref,
+                        step_id,
+                        died=died,
+                        proof=evidence,
+                        failed=failed,
+                        assessment=assessment,
                     )
-                    outcome = {"skill": action, "revision": ref.revision, "status": status,
-                               "evidence": evidence, "died": died,
-                               **({"comparison": assessment} if assessment else {})}
+                    outcome = {
+                        "skill": action,
+                        "revision": ref.revision,
+                        "status": status,
+                        "evidence": evidence,
+                        "died": died,
+                        **({"comparison": assessment} if assessment else {}),
+                    }
                     self._audit("skill_trial", **outcome)
                     if status == "rejected":
                         # The library blocks this revision. A replacement with the same name
@@ -3365,10 +3688,16 @@ class QuestBaseline:
                         self.stalled_skills -= {action}
                         stalled_revisions.pop(action, None)
                         repeated = [row for row in repeated if row["action"] != action]
-                        self.episodes.record_trial_failure(snapshot, {
-                            **outcome, "args": args, "step_id": step_id,
-                            "action_status": recent["status"], "result": recent["result"],
-                        })
+                        self.episodes.record_trial_failure(
+                            snapshot,
+                            {
+                                **outcome,
+                                "args": args,
+                                "step_id": step_id,
+                                "action_status": recent["status"],
+                                "result": recent["result"],
+                            },
+                        )
             raise RuntimeError("planner decision budget exhausted")
 
 
@@ -3457,20 +3786,27 @@ async def run_evaluation(
                 learning_backends=(
                     (
                         OpenAICompatibleBackend(
-                            learning_inference, response_schema=REFLECTION_SCHEMA,
+                            learning_inference,
+                            response_schema=REFLECTION_SCHEMA,
                         ),
                         OpenAICompatibleBackend(
-                            learning_inference, response_schema=WORKSPACE_SCHEMA,
+                            learning_inference,
+                            response_schema=WORKSPACE_SCHEMA,
                         ),
                     )
-                    if learning_inference is not None else None
+                    if learning_inference is not None
+                    else None
                 ),
                 map_search_backend=OpenAICompatibleBackend(
-                    search_backend, response_schema=(
-                        VISION_WAYPOINT_SCHEMA if search_vision_inference is not None
+                    search_backend,
+                    response_schema=(
+                        VISION_WAYPOINT_SCHEMA
+                        if search_vision_inference is not None
                         else WAYPOINT_SCHEMA
                     ),
-                ) if search_backend is not None else None,
+                )
+                if search_backend is not None
+                else None,
                 player_view_search=search_vision_inference is not None,
             )
             try:
@@ -3520,10 +3856,13 @@ def main(argv: list[str] | None = None) -> int:
     inference = InferenceSettings.from_env()
     learning_inference = (
         replace(
-            inference, model=args.learning_model, json_mode=True,
+            inference,
+            model=args.learning_model,
+            json_mode=True,
             base_url=args.learning_url or inference.base_url,
         )
-        if args.learning_model else None
+        if args.learning_model
+        else None
     )
     report = asyncio.run(
         run_evaluation(
@@ -3542,9 +3881,14 @@ def main(argv: list[str] | None = None) -> int:
             max_decisions=args.max_decisions,
             learning_inference=learning_inference,
             search_vision_inference=replace(
-                inference, model=args.search_vision_model, json_mode=True, reasoning_effort="none",
+                inference,
+                model=args.search_vision_model,
+                json_mode=True,
+                reasoning_effort="none",
                 base_url=args.search_vision_url or inference.base_url,
-            ) if args.search_vision_model else None,
+            )
+            if args.search_vision_model
+            else None,
         )
     )
     print(json.dumps(report, indent=2, sort_keys=True))

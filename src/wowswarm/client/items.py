@@ -211,10 +211,24 @@ class ItemQueryResponse:
             inventory_type=fields[5],
             item_level=fields[8],
             required_level=fields[9],
-            requirements=dict(zip((
-                "class_mask", "race_mask", "level", "skill", "skill_rank", "spell",
-                "honor_rank", "city_rank", "reputation_faction", "reputation_rank",
-            ), fields[6:8] + fields[9:17], strict=True)),
+            requirements=dict(
+                zip(
+                    (
+                        "class_mask",
+                        "race_mask",
+                        "level",
+                        "skill",
+                        "skill_rank",
+                        "spell",
+                        "honor_rank",
+                        "city_rank",
+                        "reputation_faction",
+                        "reputation_rank",
+                    ),
+                    fields[6:8] + fields[9:17],
+                    strict=True,
+                )
+            ),
             container_slots=fields[19],
             weapon_delay_ms=struct.unpack_from("<I", body, resistance_offset + 28)[0],
             stat_bonuses=tuple(
@@ -349,10 +363,13 @@ class ItemMixin:
             if position is None:
                 continue
             bag, slot = position
-            items.append({
-                **item, **self._item_metadata(item["entry"]),
-                **({"equipped_bag": True} if bag == MAIN_BAG and slot in BAG_SLOTS else {}),
-            })
+            items.append(
+                {
+                    **item,
+                    **self._item_metadata(item["entry"]),
+                    **({"equipped_bag": True} if bag == MAIN_BAG and slot in BAG_SLOTS else {}),
+                }
+            )
         return items
 
     def _identify_item(self, obj) -> None:
@@ -426,8 +443,12 @@ class ItemMixin:
             **{
                 key: info[key]
                 for key in (
-                    "stat_bonuses", "damage", "resistances", "item_spells",
-                    "requirements", "weapon_delay_ms",
+                    "stat_bonuses",
+                    "damage",
+                    "resistances",
+                    "item_spells",
+                    "requirements",
+                    "weapon_delay_ms",
                 )
                 if player_details and key in info
             },
@@ -460,7 +481,8 @@ class ItemMixin:
             if bag is None or bag.kind != "container":
                 continue
             size = bag.fields.get(CONTAINER_NUM_SLOTS, 0) or self._item_info.get(
-                bag.entry, {},
+                bag.entry,
+                {},
             ).get("container_slots", 0)
             free += sum(
                 not self._item_field_guid(bag, CONTAINER_FIRST_SLOT + index * 2)
@@ -470,12 +492,18 @@ class ItemMixin:
             "free_slots": free,
             "empty_bag_slots": empty_bag_slots,
             "bags_to_equip": [
-                {"name": row.get("name"), "entry": row["entry"],
-                 "adds_slots": self._item_info[row["entry"]]["container_slots"]}
-                for row in inventory if row.get("category") == "Bag"
+                {
+                    "name": row.get("name"),
+                    "entry": row["entry"],
+                    "adds_slots": self._item_info[row["entry"]]["container_slots"],
+                }
+                for row in inventory
+                if row.get("category") == "Bag"
                 and self._item_info.get(row["entry"], {}).get("container_slots")
                 and self._bag_item_position(int(row["guid"], 16)) is not None
-            ] if empty_bag_slots else [],
+            ]
+            if empty_bag_slots
+            else [],
         }
 
     def _empty_storage_position(self, exclude: int | None = None) -> tuple[int, int] | None:
@@ -789,8 +817,9 @@ class ItemMixin:
             before = self._equipment_guids()
             bag_slot = None
             if slot is None and self._item_info.get(obj.entry, {}).get("category") == "Bag":
-                bag_slot = next((bag_slot for bag_slot in BAG_SLOTS
-                                 if not self._equipment_guid(bag_slot)), None)
+                bag_slot = next(
+                    (bag_slot for bag_slot in BAG_SLOTS if not self._equipment_guid(bag_slot)), None
+                )
                 if bag_slot is None:
                     return self._failure(action, "no_empty_bag_slot", item=item_text)
                 slot = bag_slot
@@ -827,7 +856,8 @@ class ItemMixin:
             if reply.name == "SMSG_INVENTORY_CHANGE_FAILURE":
                 return self._failure(action, reason_name(reply.message.result), item=item_text)
             equipped_slot = (
-                bag_slot if bag_slot is not None and self._equipment_guid(bag_slot) == item
+                bag_slot
+                if bag_slot is not None and self._equipment_guid(bag_slot) == item
                 else self._equipped_slot(item)
             )
             if equipped_slot is None:
@@ -837,8 +867,11 @@ class ItemMixin:
                 "item": item_text,
                 "entry": _unsigned(obj.entry),
                 "slot": equipped_slot,
-                "slot_name": (f"bag {equipped_slot - BAG_SLOTS.start + 1}" if bag_slot is not None
-                              else EQUIPMENT_SLOT_NAMES[equipped_slot]),
+                "slot_name": (
+                    f"bag {equipped_slot - BAG_SLOTS.start + 1}"
+                    if bag_slot is not None
+                    else EQUIPMENT_SLOT_NAMES[equipped_slot]
+                ),
             }
             replaced = before.get(equipped_slot)
             if replaced is not None and replaced != item:
@@ -978,9 +1011,7 @@ class ItemMixin:
         }
         self._vendor_inventory = (vendor, set(stock))
         for entry in stock.keys() - self._item_info.keys():
-            self._query(
-                "item", entry, packets.CMSG_ITEM_QUERY_SINGLE, packets.item_query(entry, 0)
-            )
+            self._query("item", entry, packets.CMSG_ITEM_QUERY_SINGLE, packets.item_query(entry, 0))
         if stock.keys() - self._item_info.keys():
             await self.conn.drain()
             await self.wait_until(lambda: stock.keys() <= self._item_info.keys(), timeout=2.0)

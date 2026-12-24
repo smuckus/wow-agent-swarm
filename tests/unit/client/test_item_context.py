@@ -1,28 +1,66 @@
 from wowswarm.client.item_context import consumable_options, equipment_options
 from wowswarm.client.spells import SpellInfo
 
-REQUIREMENTS = dict.fromkeys((
-    "class_mask", "race_mask", "level", "skill", "skill_rank", "spell",
-    "honor_rank", "city_rank", "reputation_faction", "reputation_rank",
-), 0)
+REQUIREMENTS = dict.fromkeys(
+    (
+        "class_mask",
+        "race_mask",
+        "level",
+        "skill",
+        "skill_rank",
+        "spell",
+        "honor_rank",
+        "city_rank",
+        "reputation_faction",
+        "reputation_rank",
+    ),
+    0,
+)
 
 
 def test_equipment_compares_current_slot_and_omits_equipped_bags():
     cloak = {
-        "name": "Cloak", "guid": "01", "entry": 10, "inventory_type": 16, "category": "Armor",
-        "requirements": REQUIREMENTS, "resistances": (7,), "stat_bonuses": ((7, 2),),
+        "name": "Cloak",
+        "guid": "01",
+        "entry": 10,
+        "inventory_type": 16,
+        "category": "Armor",
+        "requirements": REQUIREMENTS,
+        "resistances": (7,),
+        "stat_bonuses": ((7, 2),),
     }
-    current = {**cloak, "name": "Old Cloak", "guid": "02", "entry": 11,
-               "slot_name": "back", "resistances": (4,), "stat_bonuses": ((5, 1),)}
-    bag = {"name": "Worn Bag", "guid": "03", "entry": 12, "inventory_type": 18, "category": "Bag",
-           "equipped_bag": True, "requirements": REQUIREMENTS}
+    current = {
+        **cloak,
+        "name": "Old Cloak",
+        "guid": "02",
+        "entry": 11,
+        "slot_name": "back",
+        "resistances": (4,),
+        "stat_bonuses": ((5, 1),),
+    }
+    bag = {
+        "name": "Worn Bag",
+        "guid": "03",
+        "entry": 12,
+        "inventory_type": 18,
+        "category": "Bag",
+        "equipped_bag": True,
+        "requirements": REQUIREMENTS,
+    }
     mail = {
-        **cloak, "name": "Mail Leggings", "guid": "04", "inventory_type": 7,
+        **cloak,
+        "name": "Mail Leggings",
+        "guid": "04",
+        "inventory_type": 7,
         "subtype": "Mail Armor",
     }
     choices = equipment_options(
-        [cloak, current, bag, mail], [current], {"empty_bag_slots": 3},
-        {"class": "mage", "level": 8}, {415: 1}, set(),
+        [cloak, current, bag, mail],
+        [current],
+        {"empty_bag_slots": 3},
+        {"class": "mage", "level": 8},
+        {415: 1},
+        set(),
     )
     upgrade, blocked = choices
     assert upgrade["stat_changes"] == {"armor": 3, "intellect": -1, "stamina": 2}
@@ -33,8 +71,12 @@ def test_equipment_compares_current_slot_and_omits_equipped_bags():
 
 def test_combat_consumables_expose_cooldown_and_food_restrictions():
     potion = {
-        "name": "Healing Potion", "entry": 1, "count": 2, "category": "Consumable",
-        "requirements": REQUIREMENTS, "item_spells": ((439, 0, 0, 0, 4, 0),),
+        "name": "Healing Potion",
+        "entry": 1,
+        "count": 2,
+        "category": "Consumable",
+        "requirements": REQUIREMENTS,
+        "item_spells": ((439, 0, 0, 0, 4, 0),),
     }
     food = {**potion, "name": "Bread", "entry": 2, "item_spells": ((433, 0, 0, 0, 11, 0),)}
     catalog = {
@@ -42,7 +84,11 @@ def test_combat_consumables_expose_cooldown_and_food_restrictions():
         433: SpellInfo(433, "Food", "", "", False, caster_only=True, out_of_combat_only=True),
     }
     rows = consumable_options(
-        [food, potion], {"level": 8, "in_combat": True}, {}, set(), catalog,
+        [food, potion],
+        {"level": 8, "in_combat": True},
+        {},
+        set(),
+        catalog,
         lambda spell, category: {"remaining_ms": 1250 if category == 4 else 0},
     )
     heal, meal = rows

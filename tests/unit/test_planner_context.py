@@ -29,18 +29,27 @@ GUID = "0x0000000000000001"
 def test_named_quests_use_one_label_in_the_plan_dialog_and_inspection(tmp_path):
     player = PlayerAPI(SimpleNamespace(journal=Journal()))
     player.snapshot = lambda: {
-        "journal_id": "live", "event_sequence": 1, "state_version": 1,
+        "journal_id": "live",
+        "event_sequence": 1,
+        "state_version": 1,
         "character": {"guid": GUID},
         "quests": {2158: {"title": "Rest and Relaxation"}},
         "quest_log": {2158: {"quest_id": 2158, "complete": False}},
         "dialog": {"kind": "offer_reward", "quest_id": 2158},
     }
     store = WorkPlanStore(tmp_path / "plan.sqlite")
-    store.install(GUID, WorkPlan("Claim the reward", (
-        WorkStep("reward", SkillRef("turn_in", "1"), "observe", {"quest": 2158}),
-    )))
+    store.install(
+        GUID,
+        WorkPlan(
+            "Claim the reward",
+            (WorkStep("reward", SkillRef("turn_in", "1"), "observe", {"quest": 2158}),),
+        ),
+    )
     context = PlannerContext(
-        player, store, lambda _: 10, named_quests=True,
+        player,
+        store,
+        lambda _: 10,
+        named_quests=True,
         inspection=lambda: StateInspection("quest_log", "rest and relaxation"),
         supplement=lambda _: {"recent_actions": [{"args": {"quest": 2158}}]},
     )
@@ -65,8 +74,12 @@ def test_quest_text_offsets_cover_the_exact_unread_text(tmp_path):
     assert excerpt["quest_text_next_offset"] == 180
     player = PlayerAPI(SimpleNamespace(journal=Journal()))
     player.snapshot = lambda: {
-        "journal_id": "live", "event_sequence": 1, "state_version": 1,
-        "character": {"guid": GUID}, "quests": {1: quest}, "quest_log": {1: {}},
+        "journal_id": "live",
+        "event_sequence": 1,
+        "state_version": 1,
+        "character": {"guid": GUID},
+        "quests": {1: quest},
+        "quest_log": {1: {}},
     }
     store = WorkPlanStore(tmp_path / "plan.sqlite")
     offset = excerpt["quest_text_next_offset"]
@@ -74,8 +87,11 @@ def test_quest_text_offsets_cover_the_exact_unread_text(tmp_path):
     for _ in range(10):
         query = StateInspection("quest_text", quest["title"], offset)
         context = PlannerContext(
-            player, store, lambda messages: len(messages[1]["content"]) // 3,
-            budget=PlannerBudget(input_tokens=290), named_quests=True,
+            player,
+            store,
+            lambda messages: len(messages[1]["content"]) // 3,
+            budget=PlannerBudget(input_tokens=290),
+            named_quests=True,
             inspection=lambda query=query: query,
         )
         prompt = asyncio.run(context(PlannerWakeup(1, 1, (WakeupCause("step_ready"),))))
@@ -268,11 +284,13 @@ def test_bounded_prompt_keeps_the_plan_and_relevant_observations(tmp_path, chat_
             {"guid": attacker, "distance": 19, "target": GUID, "name": "Kobold", "level": 7},
         ],
         "quest_log": {783: {"complete": False, "counts": [0]}},
-        "quests": {783: {
-            "title": "A Threat Within",
-            "quest_level": 1,
-            "text": "excluded long walkthrough" * 2000,
-        }},
+        "quests": {
+            783: {
+                "title": "A Threat Within",
+                "quest_level": 1,
+                "text": "excluded long walkthrough" * 2000,
+            }
+        },
         "dialog": {"kind": "quest_details", "quest_id": 783, "title": "A Threat Within"},
         "travel": {"private_for_context": "the entire discovered graph"},
     }
@@ -605,12 +623,14 @@ def test_recent_authored_skill_carries_episode_guidance_under_budget(tmp_path, c
     assert reopened.card(revised).to_dict()["guidance"] == guidance
     prompt = asyncio.run(planner(wakeup))
     payload = json.loads(prompt.messages[1]["content"])
-    assert payload["authored_skill_updates"] == [{
-        "name": revised.name,
-        "revision": revised.revision,
-        **guidance,
-        "required_inputs": {"heading": "string", "target": "string"},
-    }]
+    assert payload["authored_skill_updates"] == [
+        {
+            "name": revised.name,
+            "revision": revised.revision,
+            **guidance,
+            "required_inputs": {"heading": "string", "target": "string"},
+        }
+    ]
     assert original.revision not in prompt.messages[1]["content"]
     assert "long_game_text" not in payload.get("task_observations", {})
     assert prompt.input_tokens <= 1150
@@ -620,7 +640,9 @@ def test_inspection_dialogue_keeps_prior_answers_and_marks_the_snapshot(tmp_path
     async def scenario():
         player = PlayerAPI(SimpleNamespace(journal=Journal()))
         state = {
-            "journal_id": "live", "event_sequence": 1, "state_version": 1,
+            "journal_id": "live",
+            "event_sequence": 1,
+            "state_version": 1,
             "character": {"guid": GUID},
             "inventory": [{"name": "Cactus Apple", "count": 2}],
             "nearby": [{"name": "Cactus Apple", "guid": "0x123", "distance": 3}],
@@ -630,9 +652,11 @@ def test_inspection_dialogue_keeps_prior_answers_and_marks_the_snapshot(tmp_path
         first = StateInspection("inventory", "apple")
         second = StateInspection("nearby", "apple")
         context = PlannerContext(
-            player, WorkPlanStore(tmp_path / "plan.sqlite"),
+            player,
+            WorkPlanStore(tmp_path / "plan.sqlite"),
             lambda messages: sum(len(item["content"]) for item in messages) // 4,
-            inspection=lambda: second, inspection_history=lambda: tuple(history),
+            inspection=lambda: second,
+            inspection_history=lambda: tuple(history),
         )
         history.append(await context.answer_inspection(state, first))
         state["event_sequence"] = 2

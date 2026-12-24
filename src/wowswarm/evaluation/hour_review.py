@@ -15,7 +15,8 @@ def repeated_outcomes(events: Iterable[dict]) -> list[dict]:
             args = row.get("args") or {}
             # Keep retries together when callers vary incidental inputs such as equip slot.
             subject = tuple(
-                (key, str(args[key])) for key in ("target", "item", "quest", "recipe")
+                (key, str(args[key]))
+                for key in ("target", "item", "quest", "recipe")
                 if key in args
             )
             key = (row["action"], row["status"], str(row.get("result") or ""), subject)
@@ -24,10 +25,15 @@ def repeated_outcomes(events: Iterable[dict]) -> list[dict]:
             key = ("planner", "rejected", str(row.get("reason") or ""), ())
             groups[key].append(event)
         elif kind in {"quest_info", "quest_rewarded"} and row.get("quest_id") is not None:
-            quest_evidence[str(row["quest_id"])].append({
-                "id": event["id"], "s": event["second"], "kind": kind,
-                "quest_id": row["quest_id"], "title": row.get("title"),
-            })
+            quest_evidence[str(row["quest_id"])].append(
+                {
+                    "id": event["id"],
+                    "s": event["second"],
+                    "kind": kind,
+                    "quest_id": row["quest_id"],
+                    "title": row.get("title"),
+                }
+            )
 
     ranked = sorted(
         ((key, members) for key, members in groups.items() if len(members) >= 2),
@@ -42,13 +48,19 @@ def repeated_outcomes(events: Iterable[dict]) -> list[dict]:
         subjects = dict(subject)
         links = quest_evidence.get(subjects.get("quest"), ())
         samples = sorted({0, len(members) // 2, len(members) - 1})
-        summary.append({
-            "action": action, "status": status, "result": result, "subject": subjects,
-            **({"related_quest_evidence": links[:3]} if links else {}),
-            "count": len(members), "seconds": [members[0]["second"], members[-1]["second"]],
-            "representative_evidence": [
-                {"id": event["id"], "s": event["second"], "args": event["raw"].get("args", {})}
-                for event in (members[index] for index in samples)
-            ],
-        })
+        summary.append(
+            {
+                "action": action,
+                "status": status,
+                "result": result,
+                "subject": subjects,
+                **({"related_quest_evidence": links[:3]} if links else {}),
+                "count": len(members),
+                "seconds": [members[0]["second"], members[-1]["second"]],
+                "representative_evidence": [
+                    {"id": event["id"], "s": event["second"], "args": event["raw"].get("args", {})}
+                    for event in (members[index] for index in samples)
+                ],
+            }
+        )
     return summary

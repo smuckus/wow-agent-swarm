@@ -214,8 +214,11 @@ class OpenAICompatibleBackend:
                 asyncio.timeout(self.settings.timeout),
                 httpx.AsyncClient(follow_redirects=True) as client,
                 client.stream(
-                    "POST", f"{self.settings.base_url}/chat/completions",
-                    headers=self._headers(), json=body, timeout=None,
+                    "POST",
+                    f"{self.settings.base_url}/chat/completions",
+                    headers=self._headers(),
+                    json=body,
+                    timeout=None,
                 ) as response,
             ):
                 await self._check_status(response)

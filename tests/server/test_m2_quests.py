@@ -335,9 +335,7 @@ async def report_to_gornek(player: PlayerAPI) -> dict:
     reward = await player.choose_reward(gornek, 804, chosen["name"])
     assert reward["result"] == "rewarded", reward
     async with asyncio.timeout(5):
-        while not any(
-            row["entry"] == chosen["item"] for row in player.snapshot()["inventory"]
-        ):
+        while not any(row["entry"] == chosen["item"] for row in player.snapshot()["inventory"]):
             await asyncio.sleep(0.1)
     return reward
 

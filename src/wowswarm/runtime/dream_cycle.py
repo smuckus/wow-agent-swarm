@@ -35,7 +35,7 @@ def upcoming_sleep(directory: Path) -> dict | None:
     return {
         "seconds_until_logout": remaining,
         "directive": "Find a safe spot out of combat for logout. "
-                     "Once safe, wait. Continue to respond to immediate danger.",
+        "Once safe, wait. Continue to respond to immediate danger.",
     }
 
 
@@ -58,11 +58,12 @@ def dream_proposals(directory: Path) -> list[dict]:
             if row["kind"] == "waypoint":
                 point = row.get("waypoint")
                 if (
-                    not isinstance(point, dict) or point.keys() != {"map_id", "x", "y"}
+                    not isinstance(point, dict)
+                    or point.keys() != {"map_id", "x", "y"}
                     or type(point["map_id"]) is not int
                     or any(
-                        type(point[axis]) not in (int, float)
-                        or not -1e5 <= point[axis] <= 1e5 for axis in ("x", "y")
+                        type(point[axis]) not in (int, float) or not -1e5 <= point[axis] <= 1e5
+                        for axis in ("x", "y")
                     )
                 ):
                     continue
@@ -90,7 +91,11 @@ class DreamFleet:
 
 class DreamCycle:
     def __init__(
-        self, fleet: DreamFleet, review: HourReview, *, seconds: float = 3600,
+        self,
+        fleet: DreamFleet,
+        review: HourReview,
+        *,
+        seconds: float = 3600,
         warning_seconds: float = 300,
     ):
         if not math.isfinite(seconds) or seconds <= 0:

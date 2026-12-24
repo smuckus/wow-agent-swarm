@@ -187,7 +187,10 @@ def test_failed_reaction_is_reported_separately_and_resume_uses_fresh_state(safe
         scheduler = ReactionScheduler(player, {})
         reaction = Reaction("defend", ("attacked",), always, Skill("defend", defend))
         foreground = Skill(
-            "travel", travel, interruptible=True, restart_on_interrupt=True,
+            "travel",
+            travel,
+            interruptible=True,
+            restart_on_interrupt=True,
             can_resume_after_reaction_failure=lambda snapshot: snapshot["can_travel"],
         )
         with scheduler.armed(reaction):
@@ -198,7 +201,9 @@ def test_failed_reaction_is_reported_separately_and_resume_uses_fresh_state(safe
 
         [outcome] = [row for row in scheduler.trace if row["kind"] == "reaction_finished"]
         assert (outcome["skill"], outcome["status"], outcome["reason"]) == (
-            "defend", "needs_replan", "defense failed",
+            "defend",
+            "needs_replan",
+            "defense failed",
         )
         if safe_after_reaction:
             assert starts == 2 and result == SkillResult("done", "arrived")

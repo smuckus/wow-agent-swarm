@@ -21,10 +21,15 @@ def test_native_base_survives_until_each_overlay_is_discovered(tmp_path):
         bundle.writestr("base.png", png((5, 3), "tan"))
         bundle.writestr("west.png", png((2, 3), "green"))
         bundle.writestr("east.png", png((2, 3), "blue"))
-        bundle.writestr("layers.json", json.dumps([
-            {"flags": [20], "tiles": [["west.png", 0, 0]]},
-            {"flags": [21], "tiles": [["east.png", 3, 0]]},
-        ]))
+        bundle.writestr(
+            "layers.json",
+            json.dumps(
+                [
+                    {"flags": [20], "tiles": [["west.png", 0, 0]]},
+                    {"flags": [21], "tiles": [["east.png", 3, 0]]},
+                ]
+            ),
+        )
 
     unexplored = compose_player_map(path, set())
     discovered_west = compose_player_map(path, {20})
@@ -48,10 +53,15 @@ def test_vision_gets_full_zone_art_with_only_discovered_layers(tmp_path, monkeyp
             bundle.writestr("base.png", png((1002, 668), (160, 120, 90)))
             bundle.writestr("west.png", png((200, 668), (0, 128, 0)))
             bundle.writestr("east.png", png((200, 668), (0, 0, 255)))
-            bundle.writestr("layers.json", json.dumps([
-                {"flags": [20], "tiles": [["west.png", 0, 0]]},
-                {"flags": [21], "tiles": [["east.png", 802, 0]]},
-            ]))
+            bundle.writestr(
+                "layers.json",
+                json.dumps(
+                    [
+                        {"flags": [20], "tiles": [["west.png", 0, 0]]},
+                        {"flags": [21], "tiles": [["east.png", 802, 0]]},
+                    ]
+                ),
+            )
 
     character = {"map_id": 1, "location": {"zone_id": 14}, "position": {"x": 0, "y": 0}}
     inputs = player_map_inputs(character, [20], (0, 0), [{"north": 80, "west": 0, "number": 1}])

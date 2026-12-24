@@ -12,7 +12,10 @@ from wowswarm.perception.map_views import _art_dir, _lookup
 
 
 def player_map_inputs(
-    character: dict, flags: list[int], origin: tuple, waypoints: list[dict] | None = None,
+    character: dict,
+    flags: list[int],
+    origin: tuple,
+    waypoints: list[dict] | None = None,
     traversed: list[tuple[int, int]] | None = None,
 ) -> list[tuple[dict, str]]:
     data_dir = load_env().get("WOWSWARM_DATA_DIR")
@@ -41,8 +44,12 @@ def player_map_inputs(
         }
         if kind == "zone" and waypoints:
             local, local_bounds = _marked_zone(
-                image, {**bounds, "image": "local"}, character["position"], origin,
-                waypoints, traversed or [],
+                image,
+                {**bounds, "image": "local"},
+                character["position"],
+                origin,
+                waypoints,
+                traversed or [],
             )
             images.append((local_bounds, _image_url(local)))
         if kind == "continent":
@@ -65,18 +72,28 @@ def _marked_zone(image, bounds, position, origin, waypoints, traversed):
     north_top, north_bottom = min(north + 200, top), max(north - 200, bottom)
     west_left, west_right = min(west + 200, left), max(west - 200, right)
     image = image.transform(
-        (480, 480), Image.Transform.EXTENT, (
+        (480, 480),
+        Image.Transform.EXTENT,
+        (
             (left - west_left) / (left - right) * image.width,
             (top - north_top) / (top - bottom) * image.height,
             (left - west_right) / (left - right) * image.width,
             (top - north_bottom) / (top - bottom) * image.height,
-        ), Image.Resampling.BICUBIC,
+        ),
+        Image.Resampling.BICUBIC,
     )
-    bounds.update(north_top_yards=round(north_top), north_bottom_yards=round(north_bottom),
-                  west_left_yards=round(west_left), west_right_yards=round(west_right))
+    bounds.update(
+        north_top_yards=round(north_top),
+        north_bottom_yards=round(north_bottom),
+        west_left_yards=round(west_left),
+        west_right_yards=round(west_right),
+    )
+
     def project(north, west):
-        return ((west_left - west) / (west_left - west_right) * image.width,
-                (north_top - north) / (north_top - north_bottom) * image.height)
+        return (
+            (west_left - west) / (west_left - west_right) * image.width,
+            (north_top - north) / (north_top - north_bottom) * image.height,
+        )
 
     if traversed:
         overlay = Image.new("RGBA", image.size)

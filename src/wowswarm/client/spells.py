@@ -126,7 +126,8 @@ def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
             caster_only=bool(targets) and targets <= {(1, 0), (1, 9)},
             out_of_combat_only=bool(row[6] & 0x10000000),
             base_heal=(sum(low for low, _ in heals), sum(high for _, high in heals))
-            if heals else None,
+            if heals
+            else None,
             effects=effects,
             effect_misc=tuple(_signed32(int(value)) for value in row[106:109]),
             reagents=reagents,

@@ -53,8 +53,20 @@ async def saved_result(eventually, saveall, guid, quest, *, rewarded):
 
 
 async def scored_arm(
-    client, settings, inference, tokenizer, state, quest, eventually, saveall, *,
-    role, experience=None, lesson=None, ready_to_turn_in=False, group_quest_evidence=False,
+    client,
+    settings,
+    inference,
+    tokenizer,
+    state,
+    quest,
+    eventually,
+    saveall,
+    *,
+    role,
+    experience=None,
+    lesson=None,
+    ready_to_turn_in=False,
+    group_quest_evidence=False,
 ):
     quest_id, title = quest
     player = PlayerAPI(client)
@@ -97,7 +109,8 @@ async def scored_arm(
             status = "timeout"
         except RuntimeError as exc:
             if str(exc) not in {
-                "planner decision budget exhausted", "character death budget exceeded",
+                "planner decision budget exhausted",
+                "character death budget exceeded",
             }:
                 raise
             status = str(exc)
@@ -107,9 +120,12 @@ async def scored_arm(
         after = await saved_result(
             eventually, saveall, client.guid, quest_id, rewarded=bool(receipt)
         )
-        telemetry.set_learning({
-            **learning, "status": "rewarded" if after["rewarded"] else "incomplete",
-        })
+        telemetry.set_learning(
+            {
+                **learning,
+                "status": "rewarded" if after["rewarded"] else "incomplete",
+            }
+        )
         if settings.dashboard_url:
             with suppress(OSError, TimeoutError):
                 await publish(settings.dashboard_url, telemetry.report(client))
@@ -127,7 +143,8 @@ async def scored_arm(
     if group_quest_evidence:
         evidence = next(
             prompt["task_observations"]["grouped_quest_evidence"]
-            for prompt in prompts if "grouped_quest_evidence" in prompt["task_observations"]
+            for prompt in prompts
+            if "grouped_quest_evidence" in prompt["task_observations"]
         )
         assert evidence["active_objectives"]
     await client.close()
@@ -143,8 +160,15 @@ async def scored_arm(
         "planner": report["planner"],
         "invalid_actions": report["invalid_actions"],
         "before": {
-            key: initial[key] for key in (
-                "map_id", "level", "class", "position", "health", "max_health", "money",
+            key: initial[key]
+            for key in (
+                "map_id",
+                "level",
+                "class",
+                "position",
+                "health",
+                "max_health",
+                "money",
             )
         },
         "starting_spells": sorted(spell["id"] for spell in starting_snapshot["spellbook"]),
@@ -177,9 +201,7 @@ def test_held_out_quest_with_and_without_experience(
     }
 
     def prepare(name):
-        [character] = eventually(
-            "characters", "SELECT guid FROM characters WHERE name=%s", name
-        )
+        [character] = eventually("characters", "SELECT guid FROM characters WHERE name=%s", name)
         with db.lock, db("characters").cursor() as cursor:
             cursor.execute(
                 "UPDATE characters SET level=%s,position_x=%s,position_y=%s,position_z=%s,"
@@ -219,7 +241,14 @@ def test_held_out_quest_with_and_without_experience(
         training_dir = tmp_path / "training"
         training = await new_client(race="human", class_="warrior")
         report["training"] = await scored_arm(
-            training, settings, inference, tokenizer, training_dir, TRAINING, eventually, saveall,
+            training,
+            settings,
+            inference,
+            tokenizer,
+            training_dir,
+            TRAINING,
+            eventually,
+            saveall,
             role="training",
         )
         assert report["training"]["server"]["rewarded"] == 1, report["training"]
@@ -233,7 +262,9 @@ def test_held_out_quest_with_and_without_experience(
             quest_id=TRAINING[0],
         )
         memory = QuestExperience.from_reply(
-            memory_path.read_text(), evidence, confirmed_step=confirmed,
+            memory_path.read_text(),
+            evidence,
+            confirmed_step=confirmed,
         )
         report["confirmed_reward_step"] = confirmed
         report["reflection"] = json.loads(memory_path.read_text())
@@ -246,7 +277,8 @@ def test_held_out_quest_with_and_without_experience(
                 {
                     "step": index,
                     "summary": (
-                        row["rejected"] if "rejected" in row
+                        row["rejected"]
+                        if "rejected" in row
                         else f"{row['action']} · {row['result']}"
                         + (" · server reward confirmed" if row.get("reward_confirmation") else "")
                     )[:240],
@@ -259,8 +291,16 @@ def test_held_out_quest_with_and_without_experience(
 
         for label, experience in (("fresh", None), ("experienced", memory)):
             report["arms"][label] = await scored_arm(
-                await held_out_client(), settings, inference, tokenizer, tmp_path / label,
-                HELD_OUT, eventually, saveall, role=label, experience=experience,
+                await held_out_client(),
+                settings,
+                inference,
+                tokenizer,
+                tmp_path / label,
+                HELD_OUT,
+                eventually,
+                saveall,
+                role=label,
+                experience=experience,
                 lesson=lesson if experience else None,
             )
             write_report(report, report_path)

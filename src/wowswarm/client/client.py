@@ -341,8 +341,11 @@ class HeadlessClient(
                 raise ClientError(f"login as {name} failed")
             self._dispatch(packet)
         self.journal.record(
-            "entered_world", character=name, guid=guid_text(self.guid),
-            map=self.map_id, position=self.position.rounded(),
+            "entered_world",
+            character=name,
+            guid=guid_text(self.guid),
+            map=self.map_id,
+            position=self.position.rounded(),
         )
         self._tasks = [
             asyncio.create_task(self._read_loop(), name="read"),
@@ -579,7 +582,9 @@ class HeadlessClient(
                     self._identify(obj)
                     self._observe_questgiver(obj)
                     self.journal.record(
-                        "appeared", map_id=self.map_id, **obj.describe(self.position),
+                        "appeared",
+                        map_id=self.map_id,
+                        **obj.describe(self.position),
                     )
             elif t == wm.UpdateType.VALUES:
                 obj, changed = self.objects.update_values(update.guid1, update.mask1)
@@ -1070,13 +1075,15 @@ class HeadlessClient(
         if obj.kind == "creature" and self.me is not None:
             faction = self.me.unit_stats()["faction_template"]
             reaction = faction_catalog(self.settings.data_dir).reaction(
-                observation["faction_template"], faction,
+                observation["faction_template"],
+                faction,
             )
             if reaction is not None:
                 observation["static_faction_reaction"] = reaction
             if self.position is not None and (position := observation.get("position")) is not None:
                 observation["bearing"] = compass_bearing(
-                    position["x"] - self.position.x, position["y"] - self.position.y,
+                    position["x"] - self.position.x,
+                    position["y"] - self.position.y,
                 )
         if obj.kind == "gameobject" and obj.gameobject_type == 3:
             requirements = self._gathering_requirements(self._gameobject_info.get(obj.entry))

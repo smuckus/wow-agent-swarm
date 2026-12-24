@@ -105,19 +105,17 @@ class LearningEpisodes:
                             snapshot = self.player.snapshot()
                             self._observe_life(snapshot)
                             if (
-                                self._alive and not self._reported_idle
+                                self._alive
+                                and not self._reported_idle
                                 and time.monotonic() - self._started >= self.idle_seconds
                             ):
                                 self._reported_idle = True
                                 self._emit("no_verified_progress", snapshot)
                         else:
                             cursor = event.sequence
-                            if (
-                                event.kind == "resurrected"
-                                or (
-                                    event.data.get("guid") == self._character_guid
-                                    and (event.data.get("health") == 0) == self._alive
-                                )
+                            if event.kind == "resurrected" or (
+                                event.data.get("guid") == self._character_guid
+                                and (event.data.get("health") == 0) == self._alive
                             ):
                                 self._observe_life(self.player.snapshot())
             except ObservationGap:

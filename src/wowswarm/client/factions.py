@@ -58,8 +58,9 @@ def faction_catalog(data_dir: str | None) -> FactionCatalog:
                     for row in _rows(dbc / "FactionTemplate.dbc", 14)
                 }
                 # Reputation-dependent standing is unavailable here. Keep those reactions unknown.
-                static = frozenset(row[0] for row in _rows(dbc / "Faction.dbc", 37)
-                                   if row[1] == 0xFFFFFFFF)
+                static = frozenset(
+                    row[0] for row in _rows(dbc / "Faction.dbc", 37) if row[1] == 0xFFFFFFFF
+                )
             except (OSError, ValueError, struct.error):
                 continue
             return FactionCatalog(templates, static)

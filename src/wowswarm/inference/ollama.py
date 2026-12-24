@@ -42,8 +42,9 @@ class TimedOllamaBackend(OpenAICompatibleBackend):
             async with (
                 asyncio.timeout(self.settings.timeout),
                 httpx.AsyncClient(follow_redirects=True) as client,
-                client.stream("POST", self.url, headers=self._headers(), json=native,
-                              timeout=None) as response,
+                client.stream(
+                    "POST", self.url, headers=self._headers(), json=native, timeout=None
+                ) as response,
             ):
                 await self._check_status(response)
                 async for line in response.aiter_lines():
@@ -64,8 +65,9 @@ class TimedOllamaBackend(OpenAICompatibleBackend):
             if final is None:
                 raise InferenceError("Ollama stream ended before its final timing record")
             status = "completed"
-            return ModelReply("".join(parts), model=final.get("model"),
-                              finish_reason=final.get("done_reason"))
+            return ModelReply(
+                "".join(parts), model=final.get("model"), finish_reason=final.get("done_reason")
+            )
         except asyncio.CancelledError:
             status = "cancelled"
             raise
@@ -79,15 +81,24 @@ class TimedOllamaBackend(OpenAICompatibleBackend):
             server = final or {}
             seconds = {
                 key.removesuffix("_duration") + "_seconds": server[key] / 1e9
-                for key in ("total_duration", "load_duration", "prompt_eval_duration",
-                            "eval_duration")
+                for key in (
+                    "total_duration",
+                    "load_duration",
+                    "prompt_eval_duration",
+                    "eval_duration",
+                )
                 if isinstance(server.get(key), (int, float))
             }
             self.record(
-                "authoring_timing", model=self.settings.model, status=status,
-                request_seconds=elapsed, time_to_first_token_seconds=first_token,
-                seconds_after_first_token=(elapsed - first_token if first_token is not None
-                                           else None),
+                "authoring_timing",
+                model=self.settings.model,
+                status=status,
+                request_seconds=elapsed,
+                time_to_first_token_seconds=first_token,
+                seconds_after_first_token=(
+                    elapsed - first_token if first_token is not None else None
+                ),
                 prompt_tokens=server.get("prompt_eval_count"),
-                generated_tokens=server.get("eval_count"), **seconds,
+                generated_tokens=server.get("eval_count"),
+                **seconds,
             )

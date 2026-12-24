@@ -1220,9 +1220,11 @@ class TransportMixin:
                 return False
             if max_distance is not None:
                 point = row.get("transport_position") or row["position"]
-                if self.position is None or self.position.distance_to(
-                    Position(point["x"], point["y"], point["z"])
-                ) > max_distance:
+                if (
+                    self.position is None
+                    or self.position.distance_to(Position(point["x"], point["y"], point["z"]))
+                    > max_distance
+                ):
                     return False
             return True
 
@@ -1230,9 +1232,13 @@ class TransportMixin:
         last_error = "timeout"
         while time.monotonic() < deadline:
             summary = self.transport_ride_summary()
-            if summary is not None and eligible(summary) and (
-                summary["entry"] == number
-                or name in {summary["name"].casefold(), summary["transport"].casefold()}
+            if (
+                summary is not None
+                and eligible(summary)
+                and (
+                    summary["entry"] == number
+                    or name in {summary["name"].casefold(), summary["transport"].casefold()}
+                )
             ):
                 return {"result": "stopped", **summary}
             transports = await self.observe_transports()
@@ -1243,7 +1249,8 @@ class TransportMixin:
                 named = ranked_name_matches(name, ((row["name"],) for row in candidates))
                 if name.startswith("0x"):
                     named = [
-                        index for index, row in enumerate(candidates)
+                        index
+                        for index, row in enumerate(candidates)
                         if row["transport"].casefold() == name
                     ]
                 candidates = [candidates[index] for index in named]

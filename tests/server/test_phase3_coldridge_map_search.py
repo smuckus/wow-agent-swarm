@@ -55,10 +55,16 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
         pytest.skip("set WOWSWARM_PHASE3_SCORE=1 for the real-model comparison")
     inference = replace(InferenceSettings.from_env(), temperature=0)
     vision_model = os.environ.get("WOWSWARM_SEARCH_VISION_MODEL")
-    search_inference = replace(
-        inference, model=vision_model, reasoning_effort="none",
-        base_url=os.environ.get("WOWSWARM_SEARCH_VISION_URL", inference.base_url),
-    ) if vision_model else inference
+    search_inference = (
+        replace(
+            inference,
+            model=vision_model,
+            reasoning_effort="none",
+            base_url=os.environ.get("WOWSWARM_SEARCH_VISION_URL", inference.base_url),
+        )
+        if vision_model
+        else inference
+    )
     tokenizer = QwenChatTokens(Path(os.environ["WOWSWARM_BENCHMARK_TOKENIZER"]))
     report = Path(os.environ.get("WOWSWARM_PHASE3_REPORT", tmp_path / "comparison.json"))
     monkeypatch.setenv("WOWSWARM_PHASE2_AUDIT", "1")
@@ -88,9 +94,11 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
         search_backend = None
         if role == "map_guided":
             search_backend = (
-                CapturedVisionBackend(search_inference, state) if vision_model
+                CapturedVisionBackend(search_inference, state)
+                if vision_model
                 else OpenAICompatibleBackend(search_inference, response_schema=WAYPOINT_SCHEMA)
             )
+
         def complete():
             return "Received Coldridge quest reward" if QUEST in baseline.rewards else None
 
@@ -98,9 +106,12 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
             baseline = QuestExperienceBaseline(
                 player,
                 OpenAICompatibleBackend(
-                    inference, response_schema=lambda: baseline.response_schema,
+                    inference,
+                    response_schema=lambda: baseline.response_schema,
                 ),
-                tokenizer, state, f"Earn the quest reward for {TITLE}.",
+                tokenizer,
+                state,
+                f"Earn the quest reward for {TITLE}.",
                 completion_check=complete,
                 telemetry=telemetry,
                 map_search_backend=search_backend,
@@ -115,32 +126,43 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
                 status = "timeout"
             except RuntimeError as exc:
                 if str(exc) not in {
-                    "planner decision budget exhausted", "character death budget exceeded",
+                    "planner decision budget exhausted",
+                    "character death budget exceeded",
                 }:
                     raise
                 status = str(exc)
             elapsed = time.time() - started
             seen = [
-                row for row in player.events(("appeared", "identified"), after=cursor)
+                row
+                for row in player.events(("appeared", "identified"), after=cursor)
                 if row.get("name") == RECIPIENT
             ]
             receipts = [
-                row for row in player.events(("quest_rewarded",), after=cursor)
+                row
+                for row in player.events(("quest_rewarded",), after=cursor)
                 if row.get("quest_id") == QUEST
                 and row["event_source"] == "SMSG_QUESTGIVER_QUEST_COMPLETE"
             ]
             after = await saved_result(
-                eventually, saveall, client.guid, QUEST, rewarded=bool(receipts),
+                eventually,
+                saveall,
+                client.guid,
+                QUEST,
+                rewarded=bool(receipts),
             )
             assert bool(after["rewarded"]) == bool(receipts)
         audit = [json.loads(line) for line in baseline.audit_path.read_text().splitlines()]
         calls = [row for row in audit if row["kind"] == "model_call"]
         prompts = [
             json.loads(row["messages"][-1]["content"])
-            for row in audit if row["kind"] == "planner_input"
+            for row in audit
+            if row["kind"] == "planner_input"
         ]
-        maps = [p["task_observations"]["search_available"] for p in prompts
-                if "search_available" in p.get("task_observations", {})]
+        maps = [
+            p["task_observations"]["search_available"]
+            for p in prompts
+            if "search_available" in p.get("task_observations", {})
+        ]
         assert not any("search_map" in p.get("task_observations", {}) for p in prompts)
         learner_calls = sum(row["kind"] == "search_learner_call" for row in audit)
         player_map_calls = sum(
@@ -152,22 +174,34 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
         for row in audit:
             if row["kind"] == "search_waypoint_proposed":
                 proposal = row
-            if (row["kind"] == "search_waypoint_checked" and row["status"] == "done"
-                    and row["player_map_images"] > 0 and proposal
-                    and (not seen or proposal["t"] < seen[0]["t"])):
-                visual_waypoints.append({**row, "proposed_at": proposal["t"],
-                                         "model": proposal["model"]})
+            if (
+                row["kind"] == "search_waypoint_checked"
+                and row["status"] == "done"
+                and row["player_map_images"] > 0
+                and proposal
+                and (not seen or proposal["t"] < seen[0]["t"])
+            ):
+                visual_waypoints.append(
+                    {**row, "proposed_at": proposal["t"], "model": proposal["model"]}
+                )
         output = {
-            "role": role, "character": client.character.name, "status": status,
+            "role": role,
+            "character": client.character.name,
+            "status": status,
             "elapsed_seconds": round(elapsed, 2),
             "first_sighting_seconds": round(seen[0]["t"] - started, 2) if seen else None,
             "reward_seconds": round(receipts[0]["t"] - started, 2) if receipts else None,
-            "server": after, "server_before": verified, "reward_receipt": bool(receipts),
-            "planner_calls": len(calls), "planner_seconds": round(
-                sum(row["duration_seconds"] for row in calls), 2,
+            "server": after,
+            "server_before": verified,
+            "reward_receipt": bool(receipts),
+            "planner_calls": len(calls),
+            "planner_seconds": round(
+                sum(row["duration_seconds"] for row in calls),
+                2,
             ),
-            "waypoint_steps": [row for row in audit
-                               if row["kind"] == "step" and row["action"] == "map_search"],
+            "waypoint_steps": [
+                row for row in audit if row["kind"] == "step" and row["action"] == "map_search"
+            ],
             "search_available_in_planner": len(maps),
             "learner_calls": learner_calls,
             "player_map_calls": player_map_calls,
@@ -180,13 +214,20 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
     async def scenario(new_client):
         prepared = [await setup(new_client) for _ in range(2)]
         arms = await asyncio.gather(
-            arm(prepared[0], "baseline"), arm(prepared[1], "map_guided"),
+            arm(prepared[0], "baseline"),
+            arm(prepared[1], "map_guided"),
         )
-        write_report({
-            "model": inference.model, "temperature": inference.temperature,
-            "limit_seconds": LIMIT, "quest": TITLE, "arms": arms,
-            "search_model": search_inference.model,
-        }, report)
+        write_report(
+            {
+                "model": inference.model,
+                "temperature": inference.temperature,
+                "limit_seconds": LIMIT,
+                "quest": TITLE,
+                "arms": arms,
+                "search_model": search_inference.model,
+            },
+            report,
+        )
         assert arms[0]["planner_calls"] and arms[1]["planner_calls"]
         assert not arms[0]["learner_calls"]
         assert arms[1]["learner_calls"] and arms[1]["waypoint_steps"]
@@ -204,8 +245,13 @@ def test_vision_checks_reachable_ground_without_a_road_clue(world, tmp_path):
     model = os.environ.get("WOWSWARM_SEARCH_VISION_MODEL")
     if not model or os.environ.get("WOWSWARM_PHASE3_SCORE") != "1":
         pytest.skip("requires the real vision learner")
-    inference = replace(InferenceSettings.from_env(), model=model, temperature=0,
-                        reasoning_effort="none", timeout=85)
+    inference = replace(
+        InferenceSettings.from_env(),
+        model=model,
+        temperature=0,
+        reasoning_effort="none",
+        timeout=85,
+    )
     if vision_url := os.environ.get("WOWSWARM_SEARCH_VISION_URL"):
         inference = replace(inference, base_url=vision_url)
 
@@ -225,19 +271,30 @@ def test_vision_checks_reachable_ground_without_a_road_clue(world, tmp_path):
             return await getattr(player, name)(*args, **kwargs)
 
         trace = []
-        search = SearchMap(player, tmp_path / "search-map.json", SearchLearner(
-            CapturedVisionBackend(inference, tmp_path),
-            lambda kind, **fields: trace.append({"kind": kind, **fields}),
-            player_view=True,
-        ))
+        search = SearchMap(
+            player,
+            tmp_path / "search-map.json",
+            SearchLearner(
+                CapturedVisionBackend(inference, tmp_path),
+                lambda kind, **fields: trace.append({"kind": kind, **fields}),
+                player_view=True,
+            ),
+        )
         assert "Rude Awakening" in search.available(snapshot)
-        result = await search.search(SimpleNamespace(
-            inputs={"quest": 363, "target": target}, snapshot=player.snapshot, action=action,
-        ))
+        result = await search.search(
+            SimpleNamespace(
+                inputs={"quest": 363, "target": target},
+                snapshot=player.snapshot,
+                action=action,
+            )
+        )
         write_report({"result": result.reason, "trace": trace}, tmp_path / "landmark-search.json")
-        assert any(row["kind"] == "search_waypoint_proposed" and row["player_map_images"] > 0
-                   for row in trace), result.reason
-        assert any(row["kind"] == "search_waypoint_checked" and row["status"] == "done"
-                   for row in trace), result.reason
+        assert any(
+            row["kind"] == "search_waypoint_proposed" and row["player_map_images"] > 0
+            for row in trace
+        ), result.reason
+        assert any(
+            row["kind"] == "search_waypoint_checked" and row["status"] == "done" for row in trace
+        ), result.reason
 
     world(scenario, timeout=150)

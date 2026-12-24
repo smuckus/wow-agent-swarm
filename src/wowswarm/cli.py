@@ -156,12 +156,21 @@ def cmd_author_skill(args: argparse.Namespace) -> int:
         if args.model is not None:
             settings = replace(settings, model=args.model)
         backend = OpenAICompatibleBackend(settings, response_schema=AUTHOR_SCHEMA)
-        definition = asyncio.run(author_skill(
-            backend, goal=args.goal, evidence=json.loads(args.evidence.read_text()),
-            skills=[card.to_dict() for card in library.find_skills(
-                args.goal, limit=12, include_unmatched=True,
-            )],
-        ))
+        definition = asyncio.run(
+            author_skill(
+                backend,
+                goal=args.goal,
+                evidence=json.loads(args.evidence.read_text()),
+                skills=[
+                    card.to_dict()
+                    for card in library.find_skills(
+                        args.goal,
+                        limit=12,
+                        include_unmatched=True,
+                    )
+                ],
+            )
+        )
     except (OSError, ValueError, InferenceError, sqlite3.Error) as exc:
         print(exc, file=sys.stderr)
         return 2
@@ -220,7 +229,8 @@ def main(argv: list[str] | None = None) -> int:
     p_author.set_defaults(func=cmd_author_skill)
 
     p_publish = sub.add_parser(
-        "publish-skill", help="validate and store an authored skill revision",
+        "publish-skill",
+        help="validate and store an authored skill revision",
     )
     p_publish.add_argument("library", type=Path, help="path to the agent's SQLite skill library")
     p_publish.add_argument("definition", type=Path, help="JSON authored skill definition")

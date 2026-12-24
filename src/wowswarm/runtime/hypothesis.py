@@ -25,7 +25,10 @@ METRICS = ("completion", "elapsed_seconds", "displacement_yards", "health_lost")
 
 def validate_hypothesis(value: Any, inputs: dict) -> None:
     if not isinstance(value, dict) or value.keys() != {
-        "claim", "evidence", "metric", "minimum_improvement",
+        "claim",
+        "evidence",
+        "metric",
+        "minimum_improvement",
     }:
         raise ValueError("hypothesis requires claim, evidence, metric, and minimum_improvement")
     claim, evidence = value["claim"], value["evidence"]
@@ -70,7 +73,8 @@ def snapshot_proves_nearby(evidence: dict, inputs: dict, snapshot: dict) -> bool
         return False
     return any(
         value.casefold() in ((row.get("name") or "").casefold(), row["guid"].casefold())
-        and row.get("alive", True) and row.get("distance", math.inf) <= evidence["within_yards"]
+        and row.get("alive", True)
+        and row.get("distance", math.inf) <= evidence["within_yards"]
         for row in snapshot.get("nearby", ())
     )
 
@@ -81,8 +85,14 @@ def _position(character: dict) -> list[float] | None:
 
 
 def observe_trial(
-    before: dict, after: dict, inputs: dict, events: list[dict], elapsed: float,
-    find_target: Callable[[dict, str], dict | None], *, status: str,
+    before: dict,
+    after: dict,
+    inputs: dict,
+    events: list[dict],
+    elapsed: float,
+    find_target: Callable[[dict, str], dict | None],
+    *,
+    status: str,
 ) -> dict:
     """Record measurements from the client and runtime, outside the authored program."""
     start, end = before["character"], after["character"]
@@ -100,22 +110,32 @@ def observe_trial(
                 }
 
     return {
-        "map": start.get("map_id"), "end_map": end.get("map_id"), "level": start.get("level"),
-        "origin": first, "in_combat": bool(start.get("in_combat")),
+        "map": start.get("map_id"),
+        "end_map": end.get("map_id"),
+        "level": start.get("level"),
+        "origin": first,
+        "in_combat": bool(start.get("in_combat")),
         "start_health": start.get("health", 0) / max(1, start.get("max_health", 1)),
-        "start_rage": start.get("rage", 0), "start_mana": start.get("mana", 0),
-        "alive": bool(start["alive"] and end["alive"]), "status": status,
+        "start_rage": start.get("rage", 0),
+        "start_mana": start.get("mana", 0),
+        "alive": bool(start["alive"] and end["alive"]),
+        "status": status,
         "metrics": {
             "elapsed_seconds": round(elapsed, 3),
             "displacement_yards": round(math.dist(first, last), 2)
-            if first and last and start.get("map_id") == end.get("map_id") else None,
+            if first and last and start.get("map_id") == end.get("map_id")
+            else None,
             "health_lost": max(0, start.get("health", 0) - end.get("health", 0)),
         },
         "targets": targets,
         "events": [
-            {key: event[key] for key in ("kind", "sequence", *EVENT_FIELDS[event["kind"]])
-             if key in event}
-            for event in events if event["kind"] in EVENT_FIELDS
+            {
+                key: event[key]
+                for key in ("kind", "sequence", *EVENT_FIELDS[event["kind"]])
+                if key in event
+            }
+            for event in events
+            if event["kind"] in EVENT_FIELDS
             and (event["kind"] != "spell_damage" or event.get("attacker") == start.get("guid"))
         ],
     }
@@ -124,11 +144,14 @@ def observe_trial(
 def comparable(starter: dict, candidate: dict, target_input: str | None = None) -> bool:
     if not all(starter[key] == candidate[key] for key in ("map", "level", "in_combat")):
         return False
-    if (not starter["origin"] or not candidate["origin"]
-            or math.dist(starter["origin"], candidate["origin"]) > 6
-            or abs(starter["start_health"] - candidate["start_health"]) > .1
-            or abs(starter["start_rage"] - candidate["start_rage"]) > 30
-            or abs(starter["start_mana"] - candidate["start_mana"]) > 30):
+    if (
+        not starter["origin"]
+        or not candidate["origin"]
+        or math.dist(starter["origin"], candidate["origin"]) > 6
+        or abs(starter["start_health"] - candidate["start_health"]) > 0.1
+        or abs(starter["start_rage"] - candidate["start_rage"]) > 30
+        or abs(starter["start_mana"] - candidate["start_mana"]) > 30
+    ):
         return False
     if target_input is None:
         return True
@@ -150,26 +173,37 @@ def _proof(observation: dict, evidence: dict, inputs: dict) -> dict | None:
     def matches(row):
         actual = row.get(evidence["field"])
         expected = inputs.get(name)
-        return (row["kind"] == evidence["event"] and actual is not None and expected is not None
-                and str(actual).casefold() == str(expected).casefold())
+        return (
+            row["kind"] == evidence["event"]
+            and actual is not None
+            and expected is not None
+            and str(actual).casefold() == str(expected).casefold()
+        )
 
     return next((row for row in observation["events"] if matches(row)), None)
 
 
 def assess_hypothesis(
-    hypothesis: dict, inputs: dict, candidate: dict, baseline: dict | None,
+    hypothesis: dict,
+    inputs: dict,
+    candidate: dict,
+    baseline: dict | None,
 ) -> dict:
     """Decide against the declared evidence and metric, independently of claimed success."""
     evidence = hypothesis["evidence"]
     metric = hypothesis["metric"]
     candidate_proof = _proof(candidate, evidence, inputs)
     result = {
-        "claim": hypothesis["claim"], "metric": metric,
+        "claim": hypothesis["claim"],
+        "metric": metric,
         "minimum_improvement": hypothesis["minimum_improvement"],
-        "candidate_evidence": candidate_proof, "starter_evidence": None,
-        "candidate_value": int(candidate_proof is not None) if metric == "completion"
+        "candidate_evidence": candidate_proof,
+        "starter_evidence": None,
+        "candidate_value": int(candidate_proof is not None)
+        if metric == "completion"
         else candidate["metrics"][metric],
-        "starter_value": None, "improvement": None,
+        "starter_value": None,
+        "improvement": None,
     }
     if baseline is None:
         return {**result, "verdict": "no_comparable_starter"}
@@ -188,5 +222,7 @@ def assess_hypothesis(
     improvement = round(second - first if metric == "completion" else first - second, 3)
     improved = improvement >= hypothesis["minimum_improvement"]
     return {
-        **result, "improvement": improvement, "verdict": "improved" if improved else "not_improved",
+        **result,
+        "improvement": improvement,
+        "verdict": "improved" if improved else "not_improved",
     }

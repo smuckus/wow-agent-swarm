@@ -37,11 +37,14 @@ class Player:
         return ObservationStream(self.journal, kinds, after, max_pending)
 
 
-@pytest.mark.parametrize("errors", [
-    ("schema", "entry"),
-    ("watch", "child"),
-    ("binding", "unused"),
-])
+@pytest.mark.parametrize(
+    "errors",
+    [
+        ("schema", "entry"),
+        ("watch", "child"),
+        ("binding", "unused"),
+    ],
+)
 def test_episode_reflects_validates_publishes_and_checks_observed_trial_progress(tmp_path, errors):
     async def scenario():
         player = Player()
@@ -52,11 +55,16 @@ def test_episode_reflects_validates_publishes_and_checks_observed_trial_progress
             return SkillResult("done", "Crafted")
 
         library = SkillLibrary(
-            tmp_path / "skills.sqlite", {"craft": lambda _: Skill("craft", craft)},
+            tmp_path / "skills.sqlite",
+            {"craft": lambda _: Skill("craft", craft)},
         )
-        library.save(SkillRef("craft", "1"), "craft", input_schema={
-            "recipe": {"type": "string", "required": True},
-        })
+        library.save(
+            SkillRef("craft", "1"),
+            "craft",
+            input_schema={
+                "recipe": {"type": "string", "required": True},
+            },
+        )
         recorder = LearningEpisodes(player, tmp_path / "episodes", "Make a potion")
 
         class Reflector:
@@ -64,12 +72,16 @@ def test_episode_reflects_validates_publishes_and_checks_observed_trial_progress
                 evidence = json.loads(messages[1]["content"])["episode"]
                 assert evidence["kind"] == "action_cycle"
                 assert [step["action"] for step in evidence["cycle"]] == ["buy", "craft"] * 2
-                return ModelReply(json.dumps({
-                    "observation": "The repeated craft attempts produced no potion.",
-                    "strategy": "Verify ingredients and perform one craft attempt.",
-                    "event_sequences": [],
-                    "author_skill": True,
-                }))
+                return ModelReply(
+                    json.dumps(
+                        {
+                            "observation": "The repeated craft attempts produced no potion.",
+                            "strategy": "Verify ingredients and perform one craft attempt.",
+                            "event_sequences": [],
+                            "author_skill": True,
+                        }
+                    )
+                )
 
         feedback = {
             "schema": "edits[1].input_schema['recipe'].required must be a boolean",
@@ -86,21 +98,35 @@ def test_episode_reflects_validates_publishes_and_checks_observed_trial_progress
                 evidence = json.loads(messages[1]["content"])["evidence"]
                 assert evidence["reflection"]["author_skill"] is True
                 edit = {
-                    "name": "craft_once", "description": "Attempt one craft.",
+                    "name": "craft_once",
+                    "description": "Attempt one craft.",
                     "guidance": {
                         "episode_observation": "Repeated craft attempts produced no potion.",
                         "when_to_use": "Reagents are ready.",
                         "how_to_use": "Pass the recipe to attempt one craft.",
                     },
                     "input_schema": {"recipe": {"type": "string", "required": True}},
-                    "body": [{"call": {
-                        "skill": "craft", "inputs": {"recipe": {"get": ["inputs", "recipe"]}},
-                    }}],
+                    "body": [
+                        {
+                            "call": {
+                                "skill": "craft",
+                                "inputs": {"recipe": {"get": ["inputs", "recipe"]}},
+                            }
+                        }
+                    ],
                 }
                 child = {**edit, "name": "craft_child"}
-                parent = {**edit, "body": [{"call": {
-                    "skill": "craft_child", "inputs": {"recipe": {"get": ["inputs", "recipe"]}},
-                }}]}
+                parent = {
+                    **edit,
+                    "body": [
+                        {
+                            "call": {
+                                "skill": "craft_child",
+                                "inputs": {"recipe": {"get": ["inputs", "recipe"]}},
+                            }
+                        }
+                    ],
+                }
                 entry = "craft_once"
                 assert json.loads(messages[1]["content"])["existing_authored_entries"] == []
                 attempt = (len(messages) - 2) // 2
@@ -114,25 +140,35 @@ def test_episode_reflects_validates_publishes_and_checks_observed_trial_progress
                 elif error == "watch":
                     child["body"] = [{"watch": {"when": True, "then": edit["body"]}}]
                 elif error == "child":
-                    child["body"] = [{
-                        "call": {
-                            "skill": "missing_skill",
-                            "inputs": {"recipe": {"get": ["inputs", "recipe"]}},
-                        },
-                    }]
+                    child["body"] = [
+                        {
+                            "call": {
+                                "skill": "missing_skill",
+                                "inputs": {"recipe": {"get": ["inputs", "recipe"]}},
+                            },
+                        }
+                    ]
                 elif error in {"binding", "unused"}:
                     value = "inputs.recipe" if error == "binding" else "recipe"
                     child["body"] = [{"call": {"skill": "craft", "inputs": {"recipe": value}}}]
-                return ModelReply(json.dumps({
-                    "entry_skill": entry, "edits": [parent, child],
-                }))
+                return ModelReply(
+                    json.dumps(
+                        {
+                            "entry_skill": entry,
+                            "edits": [parent, child],
+                        }
+                    )
+                )
 
         loop = LearningLoop(recorder.directory, library, Reflector(), Author())
         async with loop.run(), recorder.watch():
             for action in ("buy", "craft") * 2:
                 recorder.record_attempt(
-                    {"action": action, "args": {"recipe": "Potion"} if action == "craft" else {},
-                     "position": [0, 0]},
+                    {
+                        "action": action,
+                        "args": {"recipe": "Potion"} if action == "craft" else {},
+                        "position": [0, 0],
+                    },
                     player.snapshot(),
                 )
         [record_path] = loop.outputs.glob("*.json")
@@ -171,13 +207,15 @@ def test_episode_reflects_validates_publishes_and_checks_observed_trial_progress
 def test_rejected_trial_stays_in_catalog_and_falls_back_to_previous_revision(tmp_path):
     library = SkillLibrary(tmp_path / "skills.sqlite", {})
     definition = {
-        "name": "scout_safely", "description": "Prototype",
+        "name": "scout_safely",
+        "description": "Prototype",
         "input_schema": {},
         "body": [{"return": {"status": "needs_replan", "reason": "Stop."}}],
     }
     prior = library.publish_authored(definition)
     ref = library.publish_authored(
-        {**definition, "description": "Trial"}, trial_episode="episode.json",
+        {**definition, "description": "Trial"},
+        trial_episode="episode.json",
     )
     assert library.assess_trial(ref, "a", died=False, proof=None) == "pending"
     assert library.assess_trial(ref, "a", died=False, proof=None) == "pending"
@@ -193,18 +231,23 @@ def test_workspace_waits_for_dispatch_and_does_not_block_other_candidates(tmp_pa
     path = tmp_path / "skills.sqlite"
     library = SkillLibrary(path, {})
     definition = {
-        "name": "scout_safely", "description": "Prototype", "input_schema": {},
+        "name": "scout_safely",
+        "description": "Prototype",
+        "input_schema": {},
         "body": [{"return": {"status": "needs_replan", "reason": "Stop."}}],
     }
     ref = SkillRef("scout_safely", "authored-" + "a" * 40)
     library.publish_workspace({ref: definition}, ref, episode="older.json")
     other = SkillRef("look_around", "authored-" + "b" * 40)
     library.publish_workspace(
-        {other: {**definition, "name": other.name}}, other, episode="other.json",
+        {other: {**definition, "name": other.name}},
+        other,
+        episode="other.json",
     )
     with closing(sqlite3.connect(path)) as db, db:
-        db.execute("UPDATE skill_trial SET published_at=published_at-?",
-                   (WORKSPACE_TRIAL_SECONDS + 1,))
+        db.execute(
+            "UPDATE skill_trial SET published_at=published_at-?", (WORKSPACE_TRIAL_SECONDS + 1,)
+        )
     for _ in range(WORKSPACE_TRIAL_DECISIONS + 1):
         assert not library.advance_workspace_trial_windows(decision_completed=True)
     assert library.trial_status(ref) == library.trial_status(other) == "pending"
@@ -216,8 +259,9 @@ def test_workspace_waits_for_dispatch_and_does_not_block_other_candidates(tmp_pa
             assert not library.advance_workspace_trial_windows(decision_completed=True)
     else:
         with closing(sqlite3.connect(path)) as db, db:
-            db.execute("UPDATE skill_trial SET started_at=started_at-?",
-                       (WORKSPACE_TRIAL_SECONDS + 1,))
+            db.execute(
+                "UPDATE skill_trial SET started_at=started_at-?", (WORKSPACE_TRIAL_SECONDS + 1,)
+            )
 
     library = SkillLibrary(path, {})
     [expired] = library.advance_workspace_trial_windows(
@@ -230,7 +274,9 @@ def test_workspace_waits_for_dispatch_and_does_not_block_other_candidates(tmp_pa
 
     newer = SkillRef(other.name, "authored-" + "c" * 40)
     library.publish_workspace(
-        {newer: {**definition, "name": newer.name}}, newer, episode="newer.json",
+        {newer: {**definition, "name": newer.name}},
+        newer,
+        episode="newer.json",
     )
     assert library.trial_status(other) == "superseded_untested"
     assert library.latest(other.name).ref == newer
@@ -242,13 +288,20 @@ def test_combat_dry_run_rejects_a_cast_from_the_recorded_unready_state(tmp_path)
             raise AssertionError("The sandbox issued a live cast")
 
         library = SkillLibrary(
-            tmp_path / "skills.sqlite", {"cast": lambda _: Skill("cast", cast)},
+            tmp_path / "skills.sqlite",
+            {"cast": lambda _: Skill("cast", cast)},
         )
-        library.save(SkillRef("cast", "1"), "cast", input_schema={
-            "spell": {"type": "string", "required": True},
-        })
+        library.save(
+            SkillRef("cast", "1"),
+            "cast",
+            input_schema={
+                "spell": {"type": "string", "required": True},
+            },
+        )
         program = {
-            "name": "combat_rotation", "description": "Attempt a cast.", "input_schema": {},
+            "name": "combat_rotation",
+            "description": "Attempt a cast.",
+            "input_schema": {},
             "body": [{"call": {"skill": "cast", "revision": "1", "inputs": {"spell": "42"}}}],
         }
         ref = SkillRef(program["name"], "authored-" + "a" * 40)
@@ -256,11 +309,19 @@ def test_combat_dry_run_rejects_a_cast_from_the_recorded_unready_state(tmp_path)
         episode = {"kind": "combat_trial", "observations_before_action": {"spellbook": [spell]}}
         with pytest.raises(ValueError, match="opening snapshot has '42' unready"):
             await _validate_candidate(
-                library, {ref: program}, ref, episode, edited_skills={ref.name},
+                library,
+                {ref: program},
+                ref,
+                episode,
+                edited_skills={ref.name},
             )
         spell["ready"] = True
         outcome = await _validate_candidate(
-            library, {ref: program}, ref, episode, edited_skills={ref.name},
+            library,
+            {ref: program},
+            ref,
+            episode,
+            edited_skills={ref.name},
         )
         assert outcome["result"] == "done"
 
@@ -270,7 +331,8 @@ def test_combat_dry_run_rejects_a_cast_from_the_recorded_unready_state(tmp_path)
 def test_reject_pending_workspace_retains_exact_source_and_allows_revision(tmp_path):
     library = SkillLibrary(tmp_path / "skills.sqlite", {})
     definition = {
-        "name": "scout_safely", "description": "Prototype",
+        "name": "scout_safely",
+        "description": "Prototype",
         "input_schema": {},
         "body": [{"return": {"status": "needs_replan", "reason": "Stop."}}],
     }
@@ -291,14 +353,20 @@ def test_workspace_child_edit_changes_call_at_new_commit_without_editing_parent(
         player = Player()
         library = SkillLibrary(tmp_path / "skills.sqlite", {})
         child = {
-            "name": "child_skill", "description": "Original child", "input_schema": {},
+            "name": "child_skill",
+            "description": "Original child",
+            "input_schema": {},
             "body": [{"return": {"status": "done", "reason": "original"}}],
         }
         original_child = library.publish_authored(child)
-        original_parent = library.publish_authored({
-            "name": "parent_skill", "description": "Calls the child", "input_schema": {},
-            "body": [{"call": {"skill": "child_skill", "inputs": {}}}],
-        })
+        original_parent = library.publish_authored(
+            {
+                "name": "parent_skill",
+                "description": "Calls the child",
+                "input_schema": {},
+                "body": [{"call": {"skill": "child_skill", "inputs": {}}}],
+            }
+        )
         workspace = SkillWorkspace(tmp_path / "skills.git", library)
         first = workspace.prepare([child], "parent_skill", "first")
         library.publish_workspace(first.programs, first.entry, episode="first")
@@ -312,7 +380,8 @@ def test_workspace_child_edit_changes_call_at_new_commit_without_editing_parent(
 
         def git_show(pointer):
             return subprocess.check_output(
-                ["git", f"--git-dir={workspace.path}", "show", pointer], text=True,
+                ["git", f"--git-dir={workspace.path}", "show", pointer],
+                text=True,
             )
 
         assert git_show(f"{first.commit}:parent_skill.json") == git_show(
@@ -330,9 +399,15 @@ def test_workspace_child_edit_changes_call_at_new_commit_without_editing_parent(
         revised = workspace.prepare([edit], "parent_skill", "third")
         library.publish_workspace(revised.programs, revised.entry, episode="third")
         assert await scheduler.run(revised.entry) == SkillResult("done", "changed")
-        assert library.assess_trial(
-            revised.entry, "third-use", died=False, proof={"observed": True},
-        ) == "accepted"
+        assert (
+            library.assess_trial(
+                revised.entry,
+                "third-use",
+                died=False,
+                proof={"observed": True},
+            )
+            == "accepted"
+        )
         assert library.latest("child_skill").ref.revision == f"authored-{revised.commit}"
         assert library.accepted_workspace() == revised.commit
         assert library.authored_definition(original_parent)["body"][0]["call"]["revision"] == (
@@ -350,16 +425,25 @@ def test_authored_child_with_invalid_runtime_args_replans_without_crashing(tmp_p
             return SkillResult("done", "still running")
 
         library = SkillLibrary(
-            tmp_path / "skills.sqlite", {"healthy": lambda _: Skill("healthy", healthy)},
+            tmp_path / "skills.sqlite",
+            {"healthy": lambda _: Skill("healthy", healthy)},
         )
         child = SkillRef("healthy", "1")
-        library.save(child, "healthy", input_schema={
-            "number": {"type": "integer", "required": True},
-        })
-        parent = library.publish_authored({
-            "name": "bad_runtime_args", "description": "An invalid child input", "input_schema": {},
-            "body": [{"call": {"skill": "healthy", "inputs": {"number": "invalid"}}}],
-        })
+        library.save(
+            child,
+            "healthy",
+            input_schema={
+                "number": {"type": "integer", "required": True},
+            },
+        )
+        parent = library.publish_authored(
+            {
+                "name": "bad_runtime_args",
+                "description": "An invalid child input",
+                "input_schema": {},
+                "body": [{"call": {"skill": "healthy", "inputs": {"number": "invalid"}}}],
+            }
+        )
         scheduler = ReactionScheduler(player, {}, library=library)
         result = await scheduler.run(parent)
         assert result.status == "needs_replan"
@@ -382,13 +466,16 @@ def test_workspace_rejects_recursive_drafts_and_allows_repeated_road_calls(tmp_p
             {"follow_road": lambda _: Skill("follow_road", follow)},
         )
         library.save(
-            SkillRef("follow_road", "1"), "follow_road",
+            SkillRef("follow_road", "1"),
+            "follow_road",
             input_schema={"heading": {"type": "string", "required": True}},
         )
 
         def draft(name, child):
             return {
-                "name": name, "description": "Follow a road", "input_schema": {},
+                "name": name,
+                "description": "Follow a road",
+                "input_schema": {},
                 "body": [{"call": {"skill": child, "inputs": {"heading": "N"}}}],
             }
 
@@ -444,11 +531,14 @@ def test_rejected_noncombat_trial_revises_exact_entry_with_its_recorded_inputs(t
 
         inputs = {"item": {"type": "string", "required": True}}
         library = SkillLibrary(
-            tmp_path / "skills.sqlite", {"equip": lambda _: Skill("equip", equip)},
+            tmp_path / "skills.sqlite",
+            {"equip": lambda _: Skill("equip", equip)},
         )
         library.save(SkillRef("equip", "1"), "equip", input_schema=inputs)
         program = {
-            "name": "equip_upgrade", "description": "Equip a carried item.", "input_schema": inputs,
+            "name": "equip_upgrade",
+            "description": "Equip a carried item.",
+            "input_schema": inputs,
             "guidance": {
                 "episode_observation": "The first equip attempt failed.",
                 "when_to_use": "When carrying an upgrade.",
@@ -461,21 +551,32 @@ def test_rejected_noncombat_trial_revises_exact_entry_with_its_recorded_inputs(t
         library.publish_workspace(old.programs, old.entry, episode="old.json")
         assert library.reject_trial(old.entry)
         recorder = LearningEpisodes(player, tmp_path / "episodes", "Equip an upgrade")
-        recorder.record_trial_failure(player.snapshot(), {
-            "skill": old.entry.name, "revision": old.entry.revision, "status": "rejected",
-            "args": {"item": "Field Boots"}, "result": "equipping in the wrong slot failed",
-        })
+        recorder.record_trial_failure(
+            player.snapshot(),
+            {
+                "skill": old.entry.name,
+                "revision": old.entry.revision,
+                "status": "rejected",
+                "args": {"item": "Field Boots"},
+                "result": "equipping in the wrong slot failed",
+            },
+        )
 
         class Reflector:
             async def complete(self, messages, **_options):
                 evidence = json.loads(messages[1]["content"])["episode"]
                 assert evidence["previous_authored_revision"]["revision"] == old.entry.revision
                 assert evidence["trial"]["args"] == {"item": "Field Boots"}
-                return ModelReply(json.dumps({
-                    "observation": evidence["trial"]["result"],
-                    "strategy": "Allow equip to resolve the slot from the carried item.",
-                    "event_sequences": [], "author_skill": True,
-                }))
+                return ModelReply(
+                    json.dumps(
+                        {
+                            "observation": evidence["trial"]["result"],
+                            "strategy": "Allow equip to resolve the slot from the carried item.",
+                            "event_sequences": [],
+                            "author_skill": True,
+                        }
+                    )
+                )
 
         class Author:
             async def complete(self, messages, **_options):
@@ -484,17 +585,35 @@ def test_rejected_noncombat_trial_revises_exact_entry_with_its_recorded_inputs(t
                 assert "Revise equip_upgrade" in request["evidence"]["revision_task"]
                 if len(messages) == 2:
                     wrong_name = {**program, "name": "another_equip_skill"}
-                    return ModelReply(json.dumps({
-                        "entry_skill": wrong_name["name"], "edits": [wrong_name],
-                    }))
+                    return ModelReply(
+                        json.dumps(
+                            {
+                                "entry_skill": wrong_name["name"],
+                                "edits": [wrong_name],
+                            }
+                        )
+                    )
                 if len(messages) == 4:
                     assert "Revise equip_upgrade as the entry_skill" in messages[-1]["content"]
-                    wrong_inputs = {**program, "body": [{"call": {
-                        "skill": "equip", "inputs": {"target": {"get": ["inputs", "item"]}},
-                    }}]}
-                    return ModelReply(json.dumps({
-                        "entry_skill": program["name"], "edits": [wrong_inputs],
-                    }))
+                    wrong_inputs = {
+                        **program,
+                        "body": [
+                            {
+                                "call": {
+                                    "skill": "equip",
+                                    "inputs": {"target": {"get": ["inputs", "item"]}},
+                                }
+                            }
+                        ],
+                    }
+                    return ModelReply(
+                        json.dumps(
+                            {
+                                "entry_skill": program["name"],
+                                "edits": [wrong_inputs],
+                            }
+                        )
+                    )
                 assert "unexpected target; missing item" in messages[-1]["content"]
                 updated = {**program, "description": "Use the item's natural equipment slot."}
                 return ModelReply(json.dumps({"entry_skill": program["name"], "edits": [updated]}))
@@ -521,7 +640,8 @@ def test_same_name_trial_pins_starter_and_falls_back_after_failure(tmp_path):
             return SkillResult("needs_replan", "target remained out of sight")
 
         library = SkillLibrary(
-            tmp_path / "skills.sqlite", {"search": lambda _: Skill("search", search)},
+            tmp_path / "skills.sqlite",
+            {"search": lambda _: Skill("search", search)},
         )
         starter = SkillRef("search", "43")
         contract = {
@@ -530,16 +650,29 @@ def test_same_name_trial_pins_starter_and_falls_back_after_failure(tmp_path):
         }
         library.save(starter, "search", input_schema=contract, defaults={"heading": "N"})
         draft = {
-            "name": "search", "description": "Search using an eastern bearing.", "input_schema": {},
-            "body": [{"call": {"skill": "search", "inputs": {
-                "target": {"get": ["inputs", "target"]}, "heading": "E",
-            }}}],
+            "name": "search",
+            "description": "Search using an eastern bearing.",
+            "input_schema": {},
+            "body": [
+                {
+                    "call": {
+                        "skill": "search",
+                        "inputs": {
+                            "target": {"get": ["inputs", "target"]},
+                            "heading": "E",
+                        },
+                    }
+                }
+            ],
         }
         workspace = SkillWorkspace(tmp_path / "skills.git", library)
         trial = workspace.prepare([draft], "search", "search-failed.json")
         library.publish_workspace(trial.programs, trial.entry, episode="search-failed.json")
         library.save(
-            SkillRef("search", "44"), "search", input_schema=contract, defaults={"heading": "N"},
+            SkillRef("search", "44"),
+            "search",
+            input_schema=contract,
+            defaults={"heading": "N"},
         )
         active = library.latest("search")
         assert active.ref == trial.entry and active.inputs == contract
@@ -547,21 +680,36 @@ def test_same_name_trial_pins_starter_and_falls_back_after_failure(tmp_path):
         scheduler = ReactionScheduler(Player(), {}, library=library)
         result = await scheduler.run(active.ref, target="Traveler")
         assert result.status == "needs_replan" and calls[-1]["heading"] == "E"
-        assert library.assess_trial(
-            active.ref, "trial", died=False, proof=None, failed=True,
-        ) == "rejected"
+        assert (
+            library.assess_trial(
+                active.ref,
+                "trial",
+                died=False,
+                proof=None,
+                failed=True,
+            )
+            == "rejected"
+        )
         assert library.latest("search").ref == SkillRef("search", "44")
         await scheduler.run(library.latest("search").ref, target="Traveler")
         assert calls[-1]["heading"] == "N"
         assert library.catalog()[0].ref == active.ref
         next_trial = workspace.prepare([draft], "search", "learned.json")
         library.publish_workspace(next_trial.programs, next_trial.entry, episode="learned.json")
-        assert library.assess_trial(
-            next_trial.entry, "success", died=False, proof={"kind":"search_target_reached"},
-        ) == "accepted"
+        assert (
+            library.assess_trial(
+                next_trial.entry,
+                "success",
+                died=False,
+                proof={"kind": "search_target_reached"},
+            )
+            == "accepted"
+        )
         replacement = workspace.prepare([draft], "search", "replacement.json")
         library.publish_workspace(
-            replacement.programs, replacement.entry, episode="replacement.json",
+            replacement.programs,
+            replacement.entry,
+            episode="replacement.json",
         )
         assert library.reject_trial(replacement.entry)
         assert library.latest("search").ref == next_trial.entry
@@ -584,11 +732,16 @@ def test_temporary_admission_limit_keeps_a_learning_episode_retryable(tmp_path):
                 self.attempts += 1
                 if self.attempts == 1:
                     raise AdmissionQueueFull("full")
-                return ModelReply(json.dumps({
-                    "observation": "The quest was rewarded.",
-                    "strategy": "Remember the successful interaction.",
-                    "event_sequences": [], "author_skill": False,
-                }))
+                return ModelReply(
+                    json.dumps(
+                        {
+                            "observation": "The quest was rewarded.",
+                            "strategy": "Remember the successful interaction.",
+                            "event_sequences": [],
+                            "author_skill": False,
+                        }
+                    )
+                )
 
         loop = LearningLoop(recorder.directory, library, Reflector(), None, prioritize_recent=True)
         loop.outputs.mkdir()
@@ -614,14 +767,22 @@ def test_repeated_deaths_share_work_but_new_progress_and_trial_rejections_do_not
 
     def death(number, *, enemy="Wendigo", progress=None):
         path = episodes / f"{number:02}-death.json"
-        path.write_text(json.dumps({
-            "kind": "death", "goal": "Explore", "last_verified_progress": progress,
-            "observations": {
-                "character": {"guid": "player", "map_id": 0, "location": {"area_id": 12}},
-                "nearby": [{"guid": f"enemy-{number}", "name": enemy, "level": 4}],
-            },
-            "events": [{"kind": "melee", "attacker": f"enemy-{number}", "target": "player"}],
-        }))
+        path.write_text(
+            json.dumps(
+                {
+                    "kind": "death",
+                    "goal": "Explore",
+                    "last_verified_progress": progress,
+                    "observations": {
+                        "character": {"guid": "player", "map_id": 0, "location": {"area_id": 12}},
+                        "nearby": [{"guid": f"enemy-{number}", "name": enemy, "level": 4}],
+                    },
+                    "events": [
+                        {"kind": "melee", "attacker": f"enemy-{number}", "target": "player"}
+                    ],
+                }
+            )
+        )
         return path
 
     old, latest = death(1), death(2)
@@ -632,9 +793,12 @@ def test_repeated_deaths_share_work_but_new_progress_and_trial_rejections_do_not
     loop = LearningLoop(episodes, library, None, None, prioritize_recent=True)
     loop.outputs.mkdir()
 
-    groups = dict(loop._coalesce(
-        [(path, None) for path in (old, latest, distinct, after_progress, trial)], {},
-    ))
+    groups = dict(
+        loop._coalesce(
+            [(path, None) for path in (old, latest, distinct, after_progress, trial)],
+            {},
+        )
+    )
     assert set(groups) == {latest, distinct, after_progress, trial}
     assert groups[latest]["coalesced_episodes"] == [old.name]
     assert groups[trial] is None

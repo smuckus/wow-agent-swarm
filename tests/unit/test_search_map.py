@@ -28,12 +28,14 @@ def test_search_learner_gets_coverage_and_the_previous_attempt():
         "previous_guesses": [{"north": 0, "west": 25, "status": "done"}],
     }
     assert asyncio.run(SearchLearner(model, record).propose("Recipient", coverage)) == {
-        "north": 25, "west": 75,
+        "north": 25,
+        "west": 75,
     }
     messages = model.complete.await_args.args[0]
     assert json.loads(messages[-1]["content"]) == {"target": "Recipient", **coverage}
     assert [call.args for call in record.call_args_list] == [
-        ("search_waypoint_proposed",), ("search_learner_call",),
+        ("search_waypoint_proposed",),
+        ("search_learner_call",),
     ]
 
 
@@ -44,12 +46,16 @@ def test_vision_search_learner_sends_a_native_map_as_image_input():
         ({"image": name}, f"data:image/jpeg;base64,{name}")
         for name in ("local", "zone", "continent")
     ]
-    coverage = {"origin": "Guide", "waypoints": [
-        {"number": 1, "north": 0, "west": 80},
-        {"number": 2, "north": 25, "west": 75},
-    ]}
+    coverage = {
+        "origin": "Guide",
+        "waypoints": [
+            {"number": 1, "north": 0, "west": 80},
+            {"number": 2, "north": 25, "west": 75},
+        ],
+    }
     assert asyncio.run(learner.propose("Recipient", coverage, images)) == {
-        "north": 25, "west": 75,
+        "north": 25,
+        "west": 75,
     }
     messages = model.complete.await_args.args[0]
     parts = messages[-1]["content"][1:]
@@ -70,8 +76,14 @@ def test_numbered_waypoints_stay_local_and_exclude_failed_cells():
 def test_map_keeps_giver_origin_and_marks_only_sampled_travel(tmp_path):
     class Player:
         events_seen = [
-            {"kind": "quest_accepted", "sequence": 1, "quest_id": 42, "map_id": 0,
-             "giver_name": "Giver", "giver_position": {"x": 100, "y": 200}},
+            {
+                "kind": "quest_accepted",
+                "sequence": 1,
+                "quest_id": 42,
+                "map_id": 0,
+                "giver_name": "Giver",
+                "giver_position": {"x": 100, "y": 200},
+            },
             {"kind": "entered_world", "sequence": 2, "map": 0, "position": {"x": 100, "y": 200}},
         ]
 
@@ -87,13 +99,18 @@ def test_map_keeps_giver_origin_and_marks_only_sampled_travel(tmp_path):
         "event_sequence": 2,
         "journal_id": "session",
         "quest_log": {42: {}},
-        "quests": {42: {
-            "title": "Delivery", "details": "Find the recipient west down the road.",
-            "objective_text": "Deliver the parcel to the Recipient.",
-        }},
-        "travel": {"places": [
-            {"kind": "poi", "map_id": 0, "name": "Camp", "position": {"x": 110, "y": 305}},
-        ]},
+        "quests": {
+            42: {
+                "title": "Delivery",
+                "details": "Find the recipient west down the road.",
+                "objective_text": "Deliver the parcel to the Recipient.",
+            }
+        },
+        "travel": {
+            "places": [
+                {"kind": "poi", "map_id": 0, "name": "Camp", "position": {"x": 110, "y": 305}},
+            ]
+        },
     }
     report_path = tmp_path / "search-map.json"
     search = SearchMap(player, report_path)
@@ -124,11 +141,17 @@ def test_landmark_clue_is_available_without_bearing_or_quest_giver_position():
     player = Mock(events=Mock(return_value=[]), nearby_roads=Mock(return_value={}))
     snapshot = {
         "character": {"map_id": 0, "position": {"x": 100, "y": 200, "z": 20}},
-        "nearby": [], "event_sequence": 0, "journal_id": "session",
-        "quest_log": {42: {}}, "quests": {42: {
-            "title": "Introduction", "objective_text": "Speak with the Recipient.",
-            "details": "The Recipient is in the chapel at the base of the hill.",
-        }},
+        "nearby": [],
+        "event_sequence": 0,
+        "journal_id": "session",
+        "quest_log": {42: {}},
+        "quests": {
+            42: {
+                "title": "Introduction",
+                "objective_text": "Speak with the Recipient.",
+                "details": "The Recipient is in the chapel at the base of the hill.",
+            }
+        },
     }
     search = SearchMap(player)
     assert search.available(snapshot) == ["Introduction"]
@@ -144,14 +167,21 @@ def test_coverage_search_offers_new_ground_and_supplies_relevant_text(monkeypatc
     async def scenario():
         player = Mock(events=Mock(return_value=[]), nearby_roads=Mock(return_value={}))
         character = {"map_id": 0, "alive": True, "position": {"x": 100, "y": 200, "z": 20}}
-        snapshot = {"character": character, "nearby": [], "quests": {}, "quest_log": {},
-                    "event_sequence": 0, "journal_id": "session"}
+        snapshot = {
+            "character": character,
+            "nearby": [],
+            "quests": {},
+            "quest_log": {},
+            "event_sequence": 0,
+            "journal_id": "session",
+        }
         target = "Vile Familiar" if with_quest else "Merchant"
         details = "A long introduction. " * 25 + "They are skulking in a cave to the northeast."
         if with_quest:
             snapshot["quest_log"][42] = {}
             snapshot["quests"][42] = {
-                "title": "Vile Familiars", "objective_text": "Kill 12 Vile Familiars.",
+                "title": "Vile Familiars",
+                "objective_text": "Kill 12 Vile Familiars.",
                 "details": details,
             }
         model = Mock(complete=AsyncMock(return_value=ModelReply('{"waypoint": 1}')))
@@ -177,9 +207,13 @@ def test_coverage_search_offers_new_ground_and_supplies_relevant_text(monkeypatc
             snapshot["nearby"].append({"name": target})
             return {"result": "arrived"}
 
-        result = await search.search(SimpleNamespace(
-            inputs={"target": target}, snapshot=lambda **_: snapshot, action=action,
-        ))
+        result = await search.search(
+            SimpleNamespace(
+                inputs={"target": target},
+                snapshot=lambda **_: snapshot,
+                action=action,
+            )
+        )
         assert result.status == "done" and moved and unreachable not in moved
         input_text = json.loads(model.complete.await_args.args[0][-1]["content"][0]["text"])
         assert input_text["clue"] == "" and input_text["local_map"]["rows"]
@@ -197,8 +231,14 @@ def test_map_learning_releases_foreground_and_consumes_a_fresh_waypoint(monkeypa
     async def scenario():
         player = Mock(events=Mock(return_value=[]), nearby_roads=Mock(return_value={}))
         character = {"map_id": 0, "alive": True, "position": {"x": 100, "y": 200, "z": 20}}
-        snapshot = {"character": character, "nearby": [], "quests": {}, "quest_log": {},
-                    "event_sequence": 0, "journal_id": "session"}
+        snapshot = {
+            "character": character,
+            "nearby": [],
+            "quests": {},
+            "quest_log": {},
+            "event_sequence": 0,
+            "journal_id": "session",
+        }
         started, release = asyncio.Event(), asyncio.Event()
         actions = []
 
@@ -219,15 +259,20 @@ def test_map_learning_releases_foreground_and_consumes_a_fresh_waypoint(monkeypa
 
         admission = InferenceAdmission(slots=1)
         learner = SearchLearner(
-            Mock(complete=AsyncMock(side_effect=complete)), Mock(), player_view=True,
-            admission=admission, agent="agent",
+            Mock(complete=AsyncMock(side_effect=complete)),
+            Mock(),
+            player_view=True,
+            admission=admission,
+            agent="agent",
         )
         search = SearchMap(player, learner=learner, background_learning=True)
         notify = Mock()
         search.learning.notify = notify
         monkeypatch.setattr("wowswarm.runtime.search_map.player_map_inputs", lambda *_: [])
         ctx = SimpleNamespace(
-            inputs={"target": "Merchant"}, snapshot=lambda **_: snapshot, action=action,
+            inputs={"target": "Merchant"},
+            snapshot=lambda **_: snapshot,
+            action=action,
         )
         async with search.learning.run():
             async with admission.lease("other", planner=True):

@@ -117,8 +117,13 @@ def write_player_layers(archives, folder, base, overlays, target):
                         tile.save(image, "PNG")
                         member = f"{index}-{tile_index}.png"
                         bundle.writestr(member, image.getvalue())
-                        entries.append([member, left + tile_index % columns * 256,
-                                        top + tile_index // columns * 256])
+                        entries.append(
+                            [
+                                member,
+                                left + tile_index % columns * 256,
+                                top + tile_index // columns * 256,
+                            ]
+                        )
                     manifest.append({"flags": flags, "tiles": entries})
                 bundle.writestr("layers.json", json.dumps(manifest))
             os.chmod(temporary, 0o644)
@@ -146,8 +151,9 @@ def main(data_dir: Path, out_dir: Path) -> None:
         if zone in zones and text(texture):
             layer = (text(texture), width, height, left, top)
             zones[zone][3].append(layer)
-            flags = sorted({flags_by_area[area] for area in (a, b, c, d)
-                            if area and area in flags_by_area})
+            flags = sorted(
+                {flags_by_area[area] for area in (a, b, c, d) if area and area in flags_by_area}
+            )
             player_overlays[zone].append((*layer, flags))
     out_dir.mkdir(parents=True, exist_ok=True)
     written = []
@@ -165,7 +171,10 @@ def main(data_dir: Path, out_dir: Path) -> None:
         base = compose(archives, folder, [])
         if base is not None:
             write_player_layers(
-                archives, folder, base, player_overlays[zone],
+                archives,
+                folder,
+                base,
+                player_overlays[zone],
                 out_dir / f"{map_id}-{area_id}.player-map.zip",
             )
         written.append(folder)

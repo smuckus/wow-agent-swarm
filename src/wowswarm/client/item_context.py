@@ -4,24 +4,59 @@ from wow_world_messages import vanilla as wm
 
 # InventoryType values from the item query response.
 SLOTS = {
-    1: ("head",), 2: ("neck",), 3: ("shoulders",), 4: ("shirt",), 5: ("chest",),
-    6: ("waist",), 7: ("legs",), 8: ("boots",), 9: ("wrist",), 10: ("hands",),
-    11: ("ring1", "ring2"), 12: ("trinket1", "trinket2"), 13: ("main_hand", "off_hand"),
-    14: ("off_hand",), 15: ("ranged",), 16: ("back",), 17: ("main_hand",),
-    18: ("bag",), 19: ("tabard",), 20: ("chest",), 21: ("main_hand",),
-    22: ("off_hand",), 23: ("off_hand",), 25: ("ranged",), 26: ("ranged",),
+    1: ("head",),
+    2: ("neck",),
+    3: ("shoulders",),
+    4: ("shirt",),
+    5: ("chest",),
+    6: ("waist",),
+    7: ("legs",),
+    8: ("boots",),
+    9: ("wrist",),
+    10: ("hands",),
+    11: ("ring1", "ring2"),
+    12: ("trinket1", "trinket2"),
+    13: ("main_hand", "off_hand"),
+    14: ("off_hand",),
+    15: ("ranged",),
+    16: ("back",),
+    17: ("main_hand",),
+    18: ("bag",),
+    19: ("tabard",),
+    20: ("chest",),
+    21: ("main_hand",),
+    22: ("off_hand",),
+    23: ("off_hand",),
+    25: ("ranged",),
+    26: ("ranged",),
     28: ("ranged",),
 }
 ARMOR_PROFICIENCIES = {"cloth": 415, "leather": 414, "mail": 413, "plate": 293, "shield": 433}
 WEAPON_PROFICIENCIES = {
-    "one-handed axe": 44, "two-handed axe": 172, "bow": 45, "gun": 46,
-    "one-handed mace": 54, "two-handed mace": 160, "polearm": 229,
-    "one-handed sword": 43, "two-handed sword": 55, "staff": 136,
-    "fist weapon": 473, "dagger": 173, "thrown": 176, "crossbow": 226, "wand": 228,
+    "one-handed axe": 44,
+    "two-handed axe": 172,
+    "bow": 45,
+    "gun": 46,
+    "one-handed mace": 54,
+    "two-handed mace": 160,
+    "polearm": 229,
+    "one-handed sword": 43,
+    "two-handed sword": 55,
+    "staff": 136,
+    "fist weapon": 473,
+    "dagger": 173,
+    "thrown": 176,
+    "crossbow": 226,
+    "wand": 228,
 }
 STAT_NAMES = {
-    0: "mana", 1: "health", 3: "agility", 4: "strength", 5: "intellect",
-    6: "spirit", 7: "stamina",
+    0: "mana",
+    1: "health",
+    3: "agility",
+    4: "strength",
+    5: "intellect",
+    6: "spirit",
+    7: "stamina",
 }
 
 
@@ -60,7 +95,8 @@ def _stats(item):
     if resistances := item.get("resistances"):
         for name, amount in zip(
             ("armor", "holy", "fire", "nature", "frost", "shadow", "arcane"),
-            resistances, strict=False,
+            resistances,
+            strict=False,
         ):
             if amount:
                 stats[name if name == "armor" else f"{name}_resistance"] = amount
@@ -76,8 +112,10 @@ def equipment_options(inventory, equipment, storage, character, skills, spells):
     for item in inventory:
         slots = SLOTS.get(item.get("inventory_type"))
         if (
-            not slots or not item.get("name")
-            or item["guid"] in equipped or item.get("equipped_bag")
+            not slots
+            or not item.get("name")
+            or item["guid"] in equipped
+            or item.get("equipped_bag")
         ):
             continue
         blockers, unknown = _requirements(item, character, skills, spells)
@@ -100,17 +138,23 @@ def equipment_options(inventory, equipment, storage, character, skills, spells):
         current = [by_slot.get(slot) for slot in slots]
         new_stats = _stats(item)
         row = {
-            "name": item["name"], "entry": item["entry"], "slots": list(slots),
+            "name": item["name"],
+            "entry": item["entry"],
+            "slots": list(slots),
             "eligibility": "blocked" if blockers else "unverified" if unknown else "eligible",
             **({"blockers": blockers} if blockers else {}),
             **({"unverified": unknown} if unknown else {}),
             **({"broken": True} if item.get("broken") else {}),
         }
         if bag:
-            row["adds_slots"] = next((
-                candidate["adds_slots"] for candidate in storage.get("bags_to_equip", ())
-                if candidate["entry"] == item["entry"]
-            ), None)
+            row["adds_slots"] = next(
+                (
+                    candidate["adds_slots"]
+                    for candidate in storage.get("bags_to_equip", ())
+                    if candidate["entry"] == item["entry"]
+                ),
+                None,
+            )
         else:
             row["currently_equipped"] = [old["name"] if old else None for old in current]
             row["stats"] = new_stats
@@ -149,8 +193,11 @@ def consumable_options(inventory, character, skills, spells, catalog, cooldown):
         if character.get("alive") is False:
             blockers.append("Character is dead.")
         row = {
-            "name": item["name"], "entry": item["entry"], "carried": item["count"],
-            "effect": info.name, "usable_in_combat": not info.out_of_combat_only,
+            "name": item["name"],
+            "entry": item["entry"],
+            "carried": item["count"],
+            "effect": info.name,
+            "usable_in_combat": not info.out_of_combat_only,
             "cooldown_ms": cooldown(spell, category=category)["remaining_ms"],
             **({"base_heal": list(info.base_heal)} if info.base_heal else {}),
             **({"blockers": blockers} if blockers else {}),

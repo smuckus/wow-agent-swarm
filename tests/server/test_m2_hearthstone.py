@@ -151,9 +151,13 @@ def test_bind_home_and_hearthstone_teleport(world, eventually, saveall, at_innke
         ] == ["player_bound", "home_bound", "teleported"]
         assert player.snapshot()["character"] is not None
         # VMaNGOS records a safe movement position during the current world session.
-        assert (await player.move_to(
-            home["position"]["x"], home["position"]["y"] + 10, home["position"]["z"],
-        ))["result"] == "arrived"
+        assert (
+            await player.move_to(
+                home["position"]["x"],
+                home["position"]["y"] + 10,
+                home["position"]["z"],
+            )
+        )["result"] == "arrived"
         await asyncio.sleep(1)
         before = player.snapshot()["event_sequence"]
         cooldown_before = player.item_cooldowns(stone_guid)[HEARTHSTONE_SPELL]["remaining_ms"]

@@ -23,8 +23,12 @@ _TIMELINE_EVENTS = {
 }
 _STARTS = {"skill_started", "skill_resumed"}
 _ENDS = {
-    "skill_completed", "skill_progress", "skill_needs_replan", "skill_failed",
-    "skill_timed_out", "skill_interrupted",
+    "skill_completed",
+    "skill_progress",
+    "skill_needs_replan",
+    "skill_failed",
+    "skill_timed_out",
+    "skill_interrupted",
 }
 
 
@@ -33,7 +37,7 @@ def _text(value, limit=220):
 
 
 def _clip(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[:limit - 1] + "…"
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def _arguments(inputs, *, checkpoint=False):
@@ -115,10 +119,14 @@ def _plan(directory):
         last = payload.get("last_result") or {}
         evidence = payload.get("evidence") or {}
         return {
-            "goal": _text(plan["goal"], 360), "version": version, "step": _text(step.get("id"), 90),
-            "skill": _text(skill.get("name"), 96), "revision": _text(skill.get("revision"), 128),
+            "goal": _text(plan["goal"], 360),
+            "version": version,
+            "step": _text(step.get("id"), 90),
+            "skill": _text(skill.get("name"), 96),
+            "revision": _text(skill.get("revision"), 128),
             "status": _text(payload.get("status"), 48),
-            "outcome_unknown": payload["outcome_unknown"], "attempts": payload["attempts"],
+            "outcome_unknown": payload["outcome_unknown"],
+            "attempts": payload["attempts"],
             "reason": _text(last.get("reason") or payload.get("reason")),
             "evidence": _text(evidence.get("reason")),
             "arguments": _arguments(step.get("inputs"), checkpoint=True),
@@ -143,14 +151,17 @@ def _decision(records):
         inputs = choice.get("inputs", choice.get("args"))
         if inputs is None:
             inputs = {
-                key: value for key, value in choice.items()
+                key: value
+                for key, value in choice.items()
                 if key not in {"action", "skill", "revision", "reason", "reasoning", "reaction"}
             }
         if isinstance(inputs, dict) and choice.get("reaction"):
             inputs = {**inputs, "reaction": choice["reaction"]}
         return {
-            "time": row["t"], "action": _text(skill, 96),
-            "reason": _text(choice.get("reason"), 420), "arguments": _arguments(inputs),
+            "time": row["t"],
+            "action": _text(skill, 96),
+            "reason": _text(choice.get("reason"), 420),
+            "arguments": _arguments(inputs),
         }
     return {}
 
@@ -160,11 +171,17 @@ def _timeline(records):
     for row in records:
         kind = row.get("kind")
         if phase := _TIMELINE_EVENTS.get(kind):
-            timeline.append({
-                "time": row["t"], "phase": phase, "kind": kind,
-                "title": _text(row.get("action") or row.get("skill") or row.get("section"), 100),
-                "detail": _text(row.get("result") or row.get("reason") or row.get("status")),
-            })
+            timeline.append(
+                {
+                    "time": row["t"],
+                    "phase": phase,
+                    "kind": kind,
+                    "title": _text(
+                        row.get("action") or row.get("skill") or row.get("section"), 100
+                    ),
+                    "detail": _text(row.get("result") or row.get("reason") or row.get("status")),
+                }
+            )
     return timeline[-8:]
 
 
@@ -174,8 +191,10 @@ def _active_skills(trace):
         event = row["kind"]
         if event in _STARTS:
             active[row["invocation"]] = {
-                "id": row["invocation"], "parent": row.get("parent_invocation"),
-                "skill": _text(row["skill"], 96), "revision": _text(row["revision"], 128),
+                "id": row["invocation"],
+                "parent": row.get("parent_invocation"),
+                "skill": _text(row["skill"], 96),
+                "revision": _text(row["revision"], 128),
                 "arguments": _arguments(row.get("inputs")),
             }
         elif event in _ENDS:
@@ -207,24 +226,31 @@ def _learning(directory):
                 trial = state[0][0]
         if activity.get("episode") == path.name:
             trial = activity.get("stage") or trial
-        episodes.append({
-            "id": path.name[:120], "time": entry.get("recorded_at", 0),
-            "kind": _text(entry["kind"], 48), "status": _text(trial, 48),
-            "observation": _text(reflection.get("observation"), 260),
-            "strategy": _text(reflection.get("strategy"), 260),
-            "action": _text(prior.get("action"), 96),
-            "place": _text(location.get("subzone") or location.get("zone"), 100),
-            "skill": _text(result.get("skill"), 96), "revision": _text(result.get("revision"), 128),
-            "error": _text(result.get("error"), 240),
-            "evidence": [
-                seq for seq in (reflection.get("event_sequences") or [])[:8] if type(seq) is int
-            ],
-        })
+        episodes.append(
+            {
+                "id": path.name[:120],
+                "time": entry.get("recorded_at", 0),
+                "kind": _text(entry["kind"], 48),
+                "status": _text(trial, 48),
+                "observation": _text(reflection.get("observation"), 260),
+                "strategy": _text(reflection.get("strategy"), 260),
+                "action": _text(prior.get("action"), 96),
+                "place": _text(location.get("subzone") or location.get("zone"), 100),
+                "skill": _text(result.get("skill"), 96),
+                "revision": _text(result.get("revision"), 128),
+                "error": _text(result.get("error"), 240),
+                "evidence": [
+                    seq for seq in (reflection.get("event_sequences") or [])[:8] if type(seq) is int
+                ],
+            }
+        )
     return episodes
 
 
 def _world_facts(path):
-    rows = _query(path, """
+    rows = _query(
+        path,
+        """
         WITH facts AS (
             SELECT m.*, coalesce(related.name, m.name) AS label,
                    row_number() OVER (
@@ -245,16 +271,22 @@ def _world_facts(path):
             WHEN 'legacy_sighting' THEN 3 ELSE 2 END,
             observed_at DESC, kind, key
         LIMIT 40
-    """)
+    """,
+    )
     if not rows:
         return []
-    item_names = dict(_query(path, """
+    item_names = dict(
+        _query(
+            path,
+            """
         SELECT DISTINCT json_extract(objective.value, '$.required_item_id'),
                         json_extract(objective.value, '$.item_name')
         FROM memory, json_each(memory.data, '$.objectives') AS objective
         WHERE scope = 'world' AND kind = 'quest'
           AND json_extract(objective.value, '$.item_name') IS NOT NULL
-    """))
+    """,
+        )
+    )
     facts = []
     for kind, name, raw, provenance, confidence, when in rows:
         try:
@@ -280,12 +312,17 @@ def _world_facts(path):
             if level := data.get("level"):
                 parts[f"Level {level}"] = None
             detail = " · ".join(parts)
-        facts.append({
-            "kind": _text(kind, 32), "name": _text(name, 90), "detail": _text(detail, 150),
-            "confidence": _text(confidence, 24), "time": when,
-            "source": _text(source.get("observed_via") or source.get("kind"), 40),
-            **({"sequence": source["sequence"]} if type(source.get("sequence")) is int else {}),
-        })
+        facts.append(
+            {
+                "kind": _text(kind, 32),
+                "name": _text(name, 90),
+                "detail": _text(detail, 150),
+                "confidence": _text(confidence, 24),
+                "time": when,
+                "source": _text(source.get("observed_via") or source.get("kind"), 40),
+                **({"sequence": source["sequence"]} if type(source.get("sequence")) is int else {}),
+            }
+        )
     return facts
 
 
@@ -300,7 +337,10 @@ def agent_lifecycle(directory: Path, trace: Sequence[dict] = ()) -> dict:
         "search_map": _read_json(directory / "search-map.json"),
         "episodes": _learning(directory),
         "world_facts": _world_facts(directory / "memory.sqlite"),
-        "memory": dict(_query(
-            directory / "memory.sqlite", "SELECT scope, count(*) FROM memory GROUP BY scope",
-        )),
+        "memory": dict(
+            _query(
+                directory / "memory.sqlite",
+                "SELECT scope, count(*) FROM memory GROUP BY scope",
+            )
+        ),
     }

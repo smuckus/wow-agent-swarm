@@ -58,8 +58,10 @@ QUEST_TEXT_PAGE = 600
 
 def quest_text_parts(row: Mapping) -> tuple[str, str]:
     objective = row.get("objective_text") or " ".join(row.get("objective_texts") or ())
-    details = row.get("details") or row.get("text") or " ".join(
-        text for text in row.get("texts") or () if text
+    details = (
+        row.get("details")
+        or row.get("text")
+        or " ".join(text for text in row.get("texts") or () if text)
     )
     return objective, details
 
@@ -81,9 +83,7 @@ def quest_text_excerpt(row: Mapping) -> dict:
 def quest_labels(snapshot: Mapping) -> dict[int, str]:
     """Use the observed title, qualifying collisions and unlabeled quests by ID."""
     dialog = snapshot.get("dialog") or {}
-    titles = {
-        quest: row.get("title") for quest, row in snapshot.get("quests", {}).items()
-    }
+    titles = {quest: row.get("title") for quest, row in snapshot.get("quests", {}).items()}
     for quest in snapshot.get("quest_log", {}):
         titles.setdefault(quest, None)
     for row in [*(dialog.get("quests", dialog.get("quest_items")) or ()), dialog]:
@@ -91,9 +91,9 @@ def quest_labels(snapshot: Mapping) -> dict[int, str]:
             titles[quest] = row.get("title")
     counts = Counter(title.casefold() for title in titles.values() if title)
     return {
-        quest: (
-            title if counts[title.casefold()] == 1 else f"{title} [#{quest}]"
-        ) if title else f"Quest #{quest}"
+        quest: (title if counts[title.casefold()] == 1 else f"{title} [#{quest}]")
+        if title
+        else f"Quest #{quest}"
         for quest, title in titles.items()
     }
 
@@ -178,13 +178,18 @@ def _quest_text_record(snapshot: dict, query: StateInspection) -> tuple[int, lis
         return len(candidates), []
     quest = candidates[0]
     dialog = snapshot.get("dialog") or {}
-    row = {**(dialog if dialog.get("quest_id") == quest else {}),
-           **snapshot.get("quests", {}).get(quest, {})}
+    row = {
+        **(dialog if dialog.get("quest_id") == quest else {}),
+        **snapshot.get("quests", {}).get(quest, {}),
+    }
     text = "\n\n".join(part for part in quest_text_parts(row) if part)
-    return 1, [{
-        "quest": labels[quest], "text": text[query.offset:query.offset + QUEST_TEXT_PAGE],
-        "text_length": len(text),
-    }]
+    return 1, [
+        {
+            "quest": labels[quest],
+            "text": text[query.offset : query.offset + QUEST_TEXT_PAGE],
+            "text_length": len(text),
+        }
+    ]
 
 
 class PlannerContextError(ValueError):
@@ -384,15 +389,27 @@ class PlannerContext:
                 include_unmatched=True,
             )
         return await asyncio.to_thread(
-            self._assemble, state, snapshot, wakeup, evidence, extra, skill_cards, authored_updates,
-            query, answer.rows if answer else [], answer.matches if answer else 0, recalled,
+            self._assemble,
+            state,
+            snapshot,
+            wakeup,
+            evidence,
+            extra,
+            skill_cards,
+            authored_updates,
+            query,
+            answer.rows if answer else [],
+            answer.matches if answer else 0,
+            recalled,
             tuple(entry for entry in history if entry is not answer),
         )
 
     async def answer_inspection(self, snapshot: dict, query: StateInspection) -> InspectionAnswer:
         if query.section in MEMORY_SECTIONS and self._memory is not None:
             matches, rows = await asyncio.to_thread(
-                self._memory.search, MEMORY_SECTIONS[query.section], query.match,
+                self._memory.search,
+                MEMORY_SECTIONS[query.section],
+                query.match,
                 offset=query.offset,
             )
         elif query.section == "quest_text":
@@ -404,25 +421,31 @@ class PlannerContext:
             elif query.section == "game_manual":
                 manual = load_manual()
                 exact = manual.get(query.match)
-                entries = [exact["entry"]] if exact["found"] else [
-                    manual.get(match["id"])["entry"]
-                    for match in manual.search(query.match, limit=20)["matches"]
-                ]
+                entries = (
+                    [exact["entry"]]
+                    if exact["found"]
+                    else [
+                        manual.get(match["id"])["entry"]
+                        for match in manual.search(query.match, limit=20)["matches"]
+                    ]
+                )
                 rows = [_pick(entry, "id title summary body") for entry in entries]
             elif query.section == "learned_directions":
                 rows = query.rows(learned_directions(snapshot))
             elif self._named_quests and query.section in {"quests", "quest_log"}:
                 labels = quest_labels(snapshot)
-                rows = query.rows([
-                    _named_quest_fields({**row, "quest": quest}, labels)
-                    for quest, row in snapshot.get(query.section, {}).items()
-                ])
+                rows = query.rows(
+                    [
+                        _named_quest_fields({**row, "quest": quest}, labels)
+                        for quest, row in snapshot.get(query.section, {}).items()
+                    ]
+                )
             elif query.section in INSPECTABLE_SECTIONS:
                 rows = query.rows(snapshot.get(query.section))
             else:
                 rows = []
             matches = len(rows)
-            rows = rows[query.offset:query.offset + 6]
+            rows = rows[query.offset : query.offset + 6]
         return InspectionAnswer(query, matches, rows, snapshot.get("event_sequence", 0))
 
     def _recall_memory(self, state, snapshot):
@@ -434,8 +457,14 @@ class PlannerContext:
         inputs = _public_inputs(step.inputs) if step else {}
         references = " ".join(sorted(str(value) for value in _references(inputs)))
         goal = state.plan.goal
-        context = " ".join((goal, references, step.skill.name if step else "",
-                            str(state.last_result.reason or "") if state.last_result else ""))
+        context = " ".join(
+            (
+                goal,
+                references,
+                step.skill.name if step else "",
+                str(state.last_result.reason or "") if state.last_result else "",
+            )
+        )
         recalled = {}
         if sources := self._memory.quest_item_sources(snapshot):
             recalled["confirmed_loot_sources"] = sources
@@ -519,18 +548,23 @@ class PlannerContext:
             quest_page = display.get("inspection_result", {})
             goal = str(display.get("goal") or "").casefold()
             unfinished_text = [
-                row for row in display.get("task_observations", {}).get("quest_progress", ())
+                row
+                for row in display.get("task_observations", {}).get("quest_progress", ())
                 if "quest_text_next_offset" in row and str(row.get("quest", "")).casefold() in goal
             ]
             if quest_page.get("section") == "quest_text" and "next_offset" in quest_page:
                 next_read = {
-                    "action": "inspect_state", "section": "quest_text",
-                    "match": quest_page["match"], "offset": quest_page["next_offset"],
+                    "action": "inspect_state",
+                    "section": "quest_text",
+                    "match": quest_page["match"],
+                    "offset": quest_page["next_offset"],
                 }
             elif unfinished_text and not quest_page:
                 quest = unfinished_text[0]
                 next_read = {
-                    "action": "inspect_state", "section": "quest_text", "match": quest["quest"],
+                    "action": "inspect_state",
+                    "section": "quest_text",
+                    "match": quest["quest"],
                     "offset": quest["quest_text_next_offset"],
                 }
             else:
@@ -539,12 +573,14 @@ class PlannerContext:
                 guidance = (
                     "Read the next page of the quest named in your goal before choosing its "
                     "next action."
-                    if not quest_page else
-                    "If the current page leaves the next action unclear, read the next page."
+                    if not quest_page
+                    else "If the current page leaves the next action unclear, read the next page."
                 )
                 instructions = (
                     f"{guidance} Use this inspection request and add a reason: "
-                    + json.dumps(next_read) + "\n\n" + instructions
+                    + json.dumps(next_read)
+                    + "\n\n"
+                    + instructions
                 )
             if context.get("authored_skill_updates"):
                 instructions += (
@@ -594,15 +630,20 @@ class PlannerContext:
                 return
             if key in self._supplement_row_sections and isinstance(value, list):
                 while len(value) > 1:
-                    value = value[:len(value) // 2]
+                    value = value[: len(value) // 2]
                     task_observations[key] = value
                     if keep():
                         return
             del task_observations[key]
 
         if query is not None and query.section == "quest_text":
-            result = {"section": query.section, "match": query.match,
-                      "offset": query.offset, "matches": matches, "rows": []}
+            result = {
+                "section": query.section,
+                "match": query.match,
+                "offset": query.offset,
+                "matches": matches,
+                "rows": [],
+            }
             context["inspection_result"] = result
             if not keep():
                 del context["inspection_result"]
@@ -619,7 +660,7 @@ class PlannerContext:
                     if not row["text"]:
                         result["rows"].clear()
                         break
-                    row["text"] = row["text"][:len(row["text"]) // 2]
+                    row["text"] = row["text"][: len(row["text"]) // 2]
 
         for key in self._priority_supplement_sections:
             if key in extra:
@@ -628,16 +669,19 @@ class PlannerContext:
         if authored_updates:
             updates = context["authored_skill_updates"] = []
             for card in authored_updates:
-                updates.append({
-                    "name": card.ref.name,
-                    "revision": card.ref.revision,
-                    **(card.guidance or {"description": _brief(card.description, text=160)}),
-                    **({"trial_status": card.trial_status} if card.trial_status else {}),
-                    "required_inputs": {
-                        name: spec["type"] for name, spec in card.inputs.items()
-                        if spec.get("required") and name not in card.defaults
-                    },
-                })
+                updates.append(
+                    {
+                        "name": card.ref.name,
+                        "revision": card.ref.revision,
+                        **(card.guidance or {"description": _brief(card.description, text=160)}),
+                        **({"trial_status": card.trial_status} if card.trial_status else {}),
+                        "required_inputs": {
+                            name: spec["type"]
+                            for name, spec in card.inputs.items()
+                            if spec.get("required") and name not in card.defaults
+                        },
+                    }
+                )
                 if not keep():
                     updates.pop()
                     break
@@ -684,8 +728,11 @@ class PlannerContext:
             for entry in reversed(history):
                 question = entry.query
                 part = {
-                    "section": question.section, "match": question.match, "offset": question.offset,
-                    "observed_at_sequence": entry.observed_at_sequence, "matches": entry.matches,
+                    "section": question.section,
+                    "match": question.match,
+                    "offset": question.offset,
+                    "observed_at_sequence": entry.observed_at_sequence,
+                    "matches": entry.matches,
                     "rows": [_brief(row, text=160, depth=4) for row in entry.rows[:2]],
                 }
                 transcript.insert(0, part)

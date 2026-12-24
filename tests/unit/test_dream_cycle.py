@@ -84,7 +84,11 @@ def test_warning_precedes_disconnect_and_is_cleared(tmp_path):
     async def review(agent, start, end):
         events.append("review")
 
-    asyncio.run(DreamCycle(
-        DreamFleet(sleep, finish, wake, warn), review, warning_seconds=.01,
-    ).run(["one"], 100))
+    asyncio.run(
+        DreamCycle(
+            DreamFleet(sleep, finish, wake, warn),
+            review,
+            warning_seconds=0.01,
+        ).run(["one"], 100)
+    )
     assert events == ["warning", "sleep", "review", "unload", "clear", "wake"]

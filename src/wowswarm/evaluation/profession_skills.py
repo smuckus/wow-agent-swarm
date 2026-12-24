@@ -149,7 +149,8 @@ class ProfessionSkills(QuestSkills):
         unit = self._npc(ctx, "is_trainer")
         if unit is None:
             return SkillResult(
-                "needs_replan", "trainer is missing or ambiguous; use its observed GUID",
+                "needs_replan",
+                "trainer is missing or ambiguous; use its observed GUID",
             )
         if self._exhausted_trainer(unit["guid"], ctx.snapshot()):
             return SkillResult("needs_replan", "trainer has no affordable new training")
@@ -176,7 +177,8 @@ class ProfessionSkills(QuestSkills):
             return
         snapshot = ctx.snapshot()
         self.trainer = {
-            "target": unit["name"], "guid": unit["guid"],
+            "target": unit["name"],
+            "guid": unit["guid"],
             "training_state": self._training_state(snapshot),
             "observed_sequence": snapshot.get("event_sequence"),
             "offers": [
@@ -284,7 +286,8 @@ class ProfessionSkills(QuestSkills):
         unit = self._npc(ctx, "is_vendor")
         if unit is None:
             return SkillResult(
-                "needs_replan", "vendor is missing or ambiguous; use its observed GUID",
+                "needs_replan",
+                "vendor is missing or ambiguous; use its observed GUID",
             )
         if not self._vendor_has_new_stock_options(unit["guid"], ctx.snapshot()):
             return SkillResult(
@@ -334,7 +337,8 @@ class ProfessionSkills(QuestSkills):
     @staticmethod
     def _npc(ctx, flag, target=None):
         units = (
-            unit for unit in ctx.snapshot(radius=RADIUS)["nearby"]
+            unit
+            for unit in ctx.snapshot(radius=RADIUS)["nearby"]
             if unit.get(flag) and unit.get("alive")
         )
         matched = service_matches(units, target or ctx.inputs["target"])
@@ -445,8 +449,10 @@ class ProfessionSkills(QuestSkills):
                 "target",
                 service_options(
                     (unit for unit in snapshot["nearby"] if unit.get("is_trainer")),
-                    lambda unit: (trainer is None or unit["guid"] != trainer["guid"])
-                    and not self._exhausted_trainer(unit["guid"], snapshot),
+                    lambda unit: (
+                        (trainer is None or unit["guid"] != trainer["guid"])
+                        and not self._exhausted_trainer(unit["guid"], snapshot)
+                    ),
                 )[:12],
             ),
             "train": (

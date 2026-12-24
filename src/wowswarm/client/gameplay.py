@@ -589,11 +589,16 @@ class GameplayMixin:
     def _on_SMSG_SPELLHEALLOG(self, m):
         in_combat = (
             bool(self.me.fields.get(F.UNIT_FLAGS, 0) & UNIT_FLAG_IN_COMBAT)
-            if self.me is not None and self.guid in (m.caster, m.victim) else None
+            if self.me is not None and self.guid in (m.caster, m.victim)
+            else None
         )
         self.journal.record(
-            "spell_heal", caster=guid_text(m.caster), target=guid_text(m.victim),
-            spell=m.id, amount=m.damage, critical=m.critical,
+            "spell_heal",
+            caster=guid_text(m.caster),
+            target=guid_text(m.victim),
+            spell=m.id,
+            amount=m.damage,
+            critical=m.critical,
             **({"in_combat": in_combat} if in_combat is not None else {}),
         )
 
@@ -678,7 +683,9 @@ class GameplayMixin:
         if obj and obj.name and obj.kind in {"creature", "gameobject"}:
             source = {"name": obj.name, "entry": obj.entry, "type": obj.kind}
         self.journal.record(
-            "loot_opened", **self.loot_window, **({"loot_source": source} if source else {}),
+            "loot_opened",
+            **self.loot_window,
+            **({"loot_source": source} if source else {}),
         )
 
     def _on_SMSG_LOOT_REMOVED(self, m):

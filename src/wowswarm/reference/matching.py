@@ -38,8 +38,10 @@ def ranked_name_matches(query: str, aliases: Iterable[Iterable[str]]) -> list[in
     if exact or len(wanted) < 5:
         return exact
     scores = [
-        max((SequenceMatcher(None, wanted, name, autojunk=False).ratio() for name in group),
-            default=0.0)
+        max(
+            (SequenceMatcher(None, wanted, name, autojunk=False).ratio() for name in group),
+            default=0.0,
+        )
         for group in names
     ]
     best = max(scores, default=0.0)
@@ -62,7 +64,9 @@ def resolve_id(
         text = reference.strip()
         digits = text[2:]
         if (
-            hexadecimal and text[:2].lower() == "0x" and 0 < len(digits) <= 16
+            hexadecimal
+            and text[:2].lower() == "0x"
+            and 0 < len(digits) <= 16
             and all(char in hexdigits for char in digits)
         ):
             return int(digits, 16)
@@ -73,8 +77,10 @@ def resolve_id(
             if labelled := re.fullmatch(r"([0-9]+)\s*\((.*)\)", text):
                 ident = numeric_reference(labelled[1])
                 label = _normalized_name(labelled[2])
-                if ident is not None and label and any(
-                    label == _normalized_name(name) for name in names.get(ident, ())
+                if (
+                    ident is not None
+                    and label
+                    and any(label == _normalized_name(name) for name in names.get(ident, ()))
                 ):
                     return ident
                 raise ValueError(f"{field} ID and name do not match an observed choice")

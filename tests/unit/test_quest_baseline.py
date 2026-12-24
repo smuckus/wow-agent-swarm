@@ -98,8 +98,7 @@ def test_service_schema_lists_real_npcs_and_can_constrain_goto_after_rejection(c
         constrained_targets=frozenset({"goto"} if constrain_goto else ()),
     )
     choices = {
-        choice["properties"]["action"]["const"]: choice["properties"]
-        for choice in schema["anyOf"]
+        choice["properties"]["action"]["const"]: choice["properties"] for choice in schema["anyOf"]
     }
     assert choices["repair"]["target"]["enum"] == ["Dermot Johns"]
     assert choices["open_flight_map"]["target"]["enum"] == ["Dungar Longdrink"]
@@ -107,23 +106,30 @@ def test_service_schema_lists_real_npcs_and_can_constrain_goto_after_rejection(c
 
 
 def test_quest_action_schema_and_dispatch_use_the_same_observed_labels():
-    labels = quest_labels({
-        "quests": {1: {"title": "A Humble Task"}, 8: {"title": "Sarkoth"}},
-        "quest_log": {1: {}, 9: {}},
-        "dialog": {"quests": [{"quest_id": 2, "title": "A Humble Task"}]},
-    })
+    labels = quest_labels(
+        {
+            "quests": {1: {"title": "A Humble Task"}, 8: {"title": "Sarkoth"}},
+            "quest_log": {1: {}, 9: {}},
+            "dialog": {"quests": [{"quest_id": 2, "title": "A Humble Task"}]},
+        }
+    )
     schema = _planner_response_schema(
         observed_inputs={"accept": ("quest", [2]), "read": ("quest", [1, 2, 8, 9])},
-        turn_in_quests=[1, 9], quest_names=labels,
+        turn_in_quests=[1, 9],
+        quest_names=labels,
     )
     choices = {
         row["properties"]["action"]["const"]: row["properties"]["quest"]
-        for row in schema["anyOf"] if "quest" in row["properties"]
+        for row in schema["anyOf"]
+        if "quest" in row["properties"]
     }
     assert choices["accept"]["enum"] == ["A Humble Task [#2]"]
     assert choices["turn_in"]["enum"] == ["A Humble Task [#1]", "Quest #9"]
     assert choices["read"]["enum"] == [
-        "A Humble Task [#1]", "A Humble Task [#2]", "Sarkoth", "Quest #9",
+        "A Humble Task [#1]",
+        "A Humble Task [#2]",
+        "Sarkoth",
+        "Quest #9",
     ]
     assert all(row["type"] == "string" for row in choices.values())
     assert _resolve_quest_label(" a HUMBLE task [#2] ", labels) == 2
@@ -268,14 +274,18 @@ def test_road_planner_observes_innkeepers_separately_from_nearby_creatures():
 
 def test_ordinary_quest_planner_can_follow_road_directions_with_one_bounded_leg():
     snapshot = {
-        "character": {"map_id": 0}, "nearby": [], "quest_log": {},
+        "character": {"map_id": 0},
+        "nearby": [],
+        "quest_log": {},
         "roads": {"distance": 2, "nearest": {"bearing_to_start": 0, "bearing_to_end": 2.3}},
     }
 
     def actions():
         schema = _planner_response_schema(observed_inputs=_observed_skill_inputs(snapshot, {}))
-        return {choice["properties"]["action"]["const"]: choice["properties"]
-                for choice in schema["anyOf"]}
+        return {
+            choice["properties"]["action"]["const"]: choice["properties"]
+            for choice in schema["anyOf"]
+        }
 
     # A sign can give a general heading even when the local road bends.
     assert "S" in actions()["follow_road"]["heading"]["enum"]
@@ -288,9 +298,14 @@ def test_ordinary_quest_planner_can_follow_road_directions_with_one_bounded_leg(
         assert options == {"max_yards": 100, "stop_at_junction": False}
         return {"result": "arrived", "road_distance": 100}
 
-    result = asyncio.run(QuestSkills({}).follow_road(SimpleNamespace(
-        inputs={"heading": "S", "yards": 100, "stop_at_junction": False}, action=follow,
-    )))
+    result = asyncio.run(
+        QuestSkills({}).follow_road(
+            SimpleNamespace(
+                inputs={"heading": "S", "yards": 100, "stop_at_junction": False},
+                action=follow,
+            )
+        )
+    )
     assert result == SkillResult("done", "followed the road for 100 yards")
 
 
@@ -411,7 +426,8 @@ def test_boarding_choices_prioritize_scheduled_local_stops():
         ],
     }
     assert skills.observed_inputs(snapshot)["board"] == (
-        "target", ["Local Boat", "0x3", "Approachable Boat", "0x4"],
+        "target",
+        ["Local Boat", "0x3", "Approachable Boat", "0x4"],
     )
     facts = skills.benchmark_observations(snapshot)
     assert facts["transport_activity"] == [receipt]
@@ -429,22 +445,24 @@ def test_boarding_choices_prioritize_scheduled_local_stops():
         assert kwargs == {"map_id": 0, "max_distance": 500.0, "timeout": 30.0}
         return {"result": "stopped"}
 
-    ctx = SimpleNamespace(
-        inputs={"target": "Local Boat"}, action=action, snapshot=lambda: snapshot
-    )
+    ctx = SimpleNamespace(inputs={"target": "Local Boat"}, action=action, snapshot=lambda: snapshot)
     assert asyncio.run(skills.wait_for_transport(ctx)) == SkillResult(
         "done", "Local Boat is docked. Use board to approach and board it."
     )
-    snapshot["travel"] = {"places": [{
-        "name": "Deeprun Tram",
-        "map_id": 0,
-        "position": {"x": 120, "y": 0},
-        "evidence": [{"source": "npc_gossip_poi"}],
-    }]}
+    snapshot["travel"] = {
+        "places": [
+            {
+                "name": "Deeprun Tram",
+                "map_id": 0,
+                "position": {"x": 120, "y": 0},
+                "evidence": [{"source": "npc_gossip_poi"}],
+            }
+        ]
+    }
     ctx.inputs = {"target": "Deeprun Tram"}
     assert asyncio.run(skills.wait_for_transport(ctx)) == SkillResult(
-        "needs_replan", "Deeprun Tram is a map pin. Nearby scheduled vehicles: "
-        "Local Boat, Approachable Boat."
+        "needs_replan",
+        "Deeprun Tram is a map pin. Nearby scheduled vehicles: Local Boat, Approachable Boat.",
     )
 
 
@@ -675,7 +693,9 @@ def test_planner_omits_already_known_gossip_directions():
     assert choices["choose_dialog_option"] == ("option", [1, "Bank"])
     assert choices["talk"] == ("target", [])
     assert _observed_skill_inputs(
-        snapshot, {}, dialog_choices_enabled=False,
+        snapshot,
+        {},
+        dialog_choices_enabled=False,
     )["talk"] == ("target", ["Guard"])
     snapshot["dialog"]["options"].clear()
     assert _observed_skill_inputs(snapshot, {})["talk"] == ("target", [])
@@ -775,8 +795,12 @@ def test_planner_schema_uses_observed_dialog_targets_and_travel_endpoints():
         "character": {"map_id": 7},
         "nearby": [
             {
-                "guid": "0xA", "type": "creature", "name": "Guide", "alive": True,
-                "distance": 3, "quest_marker": "yellow_question_mark",
+                "guid": "0xA",
+                "type": "creature",
+                "name": "Guide",
+                "alive": True,
+                "distance": 3,
+                "quest_marker": "yellow_question_mark",
             },
             {"guid": "0xB", "type": "creature", "name": "Corpse", "alive": False},
             {"guid": "0xC", "type": "gameobject", "name": "Marker"},
@@ -819,7 +843,11 @@ def test_planner_schema_uses_observed_dialog_targets_and_travel_endpoints():
     assert "enum" not in options["goto"]["target"]
     assert options["use"]["item"]["enum"] == [90, 91]
     assert options["cast"]["spell"]["enum"] == [
-        133, "Fireball", "Fireball (Rank 1)", 143, "Fireball (Rank 2)"
+        133,
+        "Fireball",
+        "Fireball (Rank 1)",
+        143,
+        "Fireball (Rank 2)",
     ]
 
     snapshot["nearby"][0]["distance"] = 12
@@ -837,10 +865,17 @@ def test_planner_schema_uses_observed_dialog_targets_and_travel_endpoints():
 
 def test_reward_preview_and_remembered_giver_do_not_enable_turn_in():
     snapshot = {
-        "character": {"map_id": 0}, "quest_log": {42: {}},
+        "character": {"map_id": 0},
+        "quest_log": {42: {}},
         "nearby": [
-            {"guid": "0xAA", "type": "creature", "name": "Sender", "alive": True,
-             "quest_marker": "none", "distance": 2},
+            {
+                "guid": "0xAA",
+                "type": "creature",
+                "name": "Sender",
+                "alive": True,
+                "quest_marker": "none",
+                "distance": 2,
+            },
         ],
         "dialog": {"kind": "offer_reward", "guid": 170, "quest_id": 42},
     }
@@ -852,10 +887,16 @@ def test_reward_preview_and_remembered_giver_do_not_enable_turn_in():
         return {row["properties"]["action"]["const"]: row["properties"] for row in schema["anyOf"]}
 
     assert "turn_in" not in choices()
-    snapshot["nearby"].append({
-        "guid": "0xBB", "type": "creature", "name": "Recipient", "alive": True,
-        "quest_marker": "yellow_question_mark", "distance": 50,
-    })
+    snapshot["nearby"].append(
+        {
+            "guid": "0xBB",
+            "type": "creature",
+            "name": "Recipient",
+            "alive": True,
+            "quest_marker": "yellow_question_mark",
+            "distance": 50,
+        }
+    )
     assert _observed_skill_inputs(snapshot, sightings)["turn_in"] == ("target", ["Recipient"])
     assert "enum" not in choices()["turn_in"]["target"]
     assert choices()["turn_in"]["quest"]["enum"] == [42]
@@ -865,20 +906,27 @@ def test_reactive_turn_in_resolves_the_quest_label_and_checks_fresh_reward_evide
     baseline = QuestBaseline.__new__(QuestBaseline)
     ref = SkillRef("turn_in", BUILTIN_SKILL_REVISION)
     baseline.skill_specs = SKILL_SPECS
-    baseline.library = SkillLibrary(tmp_path / "skills.sqlite", {
-        "turn_in": lambda _: Skill("turn_in", lambda _: None),
-    })
+    baseline.library = SkillLibrary(
+        tmp_path / "skills.sqlite",
+        {
+            "turn_in": lambda _: Skill("turn_in", lambda _: None),
+        },
+    )
     baseline.library.save(ref, "turn_in", input_schema=SKILL_SPECS["turn_in"]["input_schema"])
     recipient = {"type": "creature", "name": "Recipient", "alive": True, "quest_marker": "none"}
     snapshot = {"quest_log": {42: {}}, "nearby": [recipient]}
     baseline.player = SimpleNamespace(snapshot=lambda **_: snapshot)
     request = PlannerReaction(
-        ("dialog",), {}, ref, {"target": "Recipient", "quest": "A Delivery", "choice": None},
+        ("dialog",),
+        {},
+        ref,
+        {"target": "Recipient", "quest": "A Delivery", "choice": None},
     )
     reaction = baseline._reaction(request, {42: "A Delivery"})
     assert reaction.inputs == {"target": "Recipient", "quest": 42}
     assert baseline._planner_skill_inputs(
-        baseline.library.card(ref), {"target": "Recipient", "quest": "42", "choice": "0"},
+        baseline.library.card(ref),
+        {"target": "Recipient", "quest": "42", "choice": "0"},
         {42: "A Delivery"},
     ) == {"target": "Recipient", "quest": 42, "choice": 0}
     event = SimpleNamespace(data={})
@@ -1035,28 +1083,39 @@ def test_unseen_goto_returns_its_own_error_without_starting_map_search(tmp_path)
         async def sync():
             pass
 
-        player = PlayerAPI(SimpleNamespace(
-            journal=journal, closed=asyncio.Event(), conn=object(), me=object(), sync=sync,
-        ))
+        player = PlayerAPI(
+            SimpleNamespace(
+                journal=journal,
+                closed=asyncio.Event(),
+                conn=object(),
+                me=object(),
+                sync=sync,
+            )
+        )
         player.snapshot = lambda **_: {
             "character": {"guid": "agent", "alive": True, "map_id": 0, "position": None},
             "journal_id": journal.id,
             "event_sequence": journal.sequence,
             "state_version": journal.state_version,
             "quest_log": {363: {}},
-            "quests": {363: {
-                "title": "Rude Awakening", "objective_text": "Find Shadow Priest Sarvis",
-            }},
+            "quests": {
+                363: {
+                    "title": "Rude Awakening",
+                    "objective_text": "Find Shadow Priest Sarvis",
+                }
+            },
             "dialog": None,
             "nearby": [],
             "spellbook": [],
             "inventory": [],
         }
-        replies = iter([
-            {"action": "goto", "target": "Shadow Priest Sarvis"},
-            {"action": "gossip", "option": 1},
-            {"action": "finish"},
-        ])
+        replies = iter(
+            [
+                {"action": "goto", "target": "Shadow Priest Sarvis"},
+                {"action": "gossip", "option": 1},
+                {"action": "finish"},
+            ]
+        )
 
         class Planner:
             async def complete(self, messages, **_options):
@@ -1067,8 +1126,13 @@ def test_unseen_goto_returns_its_own_error_without_starting_map_search(tmp_path)
                 pytest.fail("The planner did not request map search")
 
         baseline = QuestBaseline(
-            player, Planner(), lambda _: 1, tmp_path, "Find Shadow Priest Sarvis",
-            map_search_backend=MapLearner(), scenario_skills=("choose_dialog_option",),
+            player,
+            Planner(),
+            lambda _: 1,
+            tmp_path,
+            "Find Shadow Priest Sarvis",
+            map_search_backend=MapLearner(),
+            scenario_skills=("choose_dialog_option",),
         )
         await baseline.run(max_decisions=3)
         rows = [json.loads(line) for line in baseline.audit_path.read_text().splitlines()]
@@ -1094,10 +1158,16 @@ def test_repeated_approaches_leave_interaction_available(tmp_path):
             conversations.append(guid)
             return {"result": "opened", "kind": "gossip"}
 
-        player = PlayerAPI(SimpleNamespace(
-            journal=journal, closed=asyncio.Event(), conn=object(), me=object(),
-            sync=sync, talk_to=talk_to,
-        ))
+        player = PlayerAPI(
+            SimpleNamespace(
+                journal=journal,
+                closed=asyncio.Event(),
+                conn=object(),
+                me=object(),
+                sync=sync,
+                talk_to=talk_to,
+            )
+        )
         player.snapshot = lambda **_: {
             "character": {"guid": "agent", "alive": True, "map_id": 0, "position": None},
             "journal_id": journal.id,
@@ -1110,21 +1180,25 @@ def test_repeated_approaches_leave_interaction_available(tmp_path):
             "spellbook": [],
             "inventory": [],
         }
-        replies = iter([
-            {"action": "goto", "target": "Guide"},
-            {"action": "goto", "target": "Guide"},
-            {"action": "goto", "target": "Guide"},
-            {"action": "talk", "target": "Guide"},
-            {"action": "finish"},
-        ])
+        replies = iter(
+            [
+                {"action": "goto", "target": "Guide"},
+                {"action": "goto", "target": "Guide"},
+                {"action": "goto", "target": "Guide"},
+                {"action": "talk", "target": "Guide"},
+                {"action": "finish"},
+            ]
+        )
         choices = []
 
         class Backend:
             async def complete(self, messages, **_options):
-                choices.append({
-                    option["properties"]["action"]["const"]
-                    for option in baseline.response_schema["anyOf"]
-                })
+                choices.append(
+                    {
+                        option["properties"]["action"]["const"]
+                        for option in baseline.response_schema["anyOf"]
+                    }
+                )
                 return ModelReply(json.dumps(next(replies)))
 
         baseline = QuestBaseline(player, Backend(), lambda _: 1, tmp_path, "Find a guide")
@@ -1178,11 +1252,13 @@ def test_planner_completion_requires_observed_evidence(tmp_path, completes_durin
             "spellbook": [],
             "inventory": [],
         }
-        replies = iter([
-            {"action": "finish"},
-            *[{"action": "read", "quest": 791}] * 3,
-            {"action": "read", "quest": 790},
-        ])
+        replies = iter(
+            [
+                {"action": "finish"},
+                *[{"action": "read", "quest": 791}] * 3,
+                {"action": "read", "quest": 790},
+            ]
+        )
 
         class Backend:
             async def complete(self, messages, **_options):
@@ -1256,7 +1332,9 @@ def test_turn_in_reuses_an_open_reward_offer_and_honors_reward_choice():
             def snapshot(self, **_options):
                 return {
                     "character": {"map_id": 1},
-                    "nearby": [] if self.away else [
+                    "nearby": []
+                    if self.away
+                    else [
                         {
                             "guid": "0x0000000000000010",
                             "name": "Hana'zua",
@@ -1287,9 +1365,7 @@ def test_turn_in_reuses_an_open_reward_offer_and_honors_reward_choice():
                     return {"result": "read", "marker": "yellow_question_mark"}
                 return {"result": "rewarded", "quest_id": 790}
 
-        skill = QuestSkills(
-            {"hana'zua": {"position": {"x": 1.0, "y": 2.0, "z": 3.0}, "map_id": 1}}
-        )
+        skill = QuestSkills({"hana'zua": {"position": {"x": 1.0, "y": 2.0, "z": 3.0}, "map_id": 1}})
         needs_choice = await skill.turn_in(Context())
         assert needs_choice.status == "waiting_for_reward_selection"
         assert actions == [("quest_status", 16)]
@@ -1397,12 +1473,14 @@ def test_profession_schema_uses_current_offers_and_craftable_recipes():
 def test_profession_observations_keep_recipe_materials_beyond_the_first_inventory_rows():
     missing = {"item": 765, "name": "Silverleaf", "missing": 1}
     snapshot = {
-        "nearby": [{
-            "guid": "0x0000000000000003",
-            "name": "Silverleaf",
-            "distance": 4.0,
-            "gathering_requirements": [{"skill_id": 182, "required_skill": 0}],
-        }],
+        "nearby": [
+            {
+                "guid": "0x0000000000000003",
+                "name": "Silverleaf",
+                "distance": 4.0,
+                "gathering_requirements": [{"skill_id": 182, "required_skill": 0}],
+            }
+        ],
         "professions": [{"name": "Alchemy", "id": 171, "value": 1}],
         "tracked_resources": {"mask": 0, "herbs": False, "minerals": False},
         "tracked_nodes": [],
@@ -1429,10 +1507,17 @@ def test_profession_observations_keep_recipe_materials_beyond_the_first_inventor
     observations = ProfessionSkills({}).observations(snapshot)
 
     assert next(iter(observations)) == "current_profession_state"
-    assert observations["unavailable_resource_nodes"] == [{
-        "name": "Silverleaf", "distance": 4.0, "resource": "herbs",
-        "skill_id": 182, "required_skill": 0, "profession_known": False, "current_skill": 0,
-    }]
+    assert observations["unavailable_resource_nodes"] == [
+        {
+            "name": "Silverleaf",
+            "distance": 4.0,
+            "resource": "herbs",
+            "skill_id": 182,
+            "required_skill": 0,
+            "profession_known": False,
+            "current_skill": 0,
+        }
+    ]
     current = observations["current_profession_state"]
     assert current["learned_professions"] == [
         {"name": "Alchemy", "skill_id": 171, "skill_value": 1}
@@ -1833,14 +1918,26 @@ def test_planner_can_select_a_published_authored_revision(tmp_path):
         async def sync():
             return None
 
-        player = PlayerAPI(SimpleNamespace(
-            journal=journal, closed=asyncio.Event(), conn=object(), me=object(), sync=sync,
-        ))
+        player = PlayerAPI(
+            SimpleNamespace(
+                journal=journal,
+                closed=asyncio.Event(),
+                conn=object(),
+                me=object(),
+                sync=sync,
+            )
+        )
         player.snapshot = lambda **_options: {
             "character": {"guid": "agent", "alive": True, "map_id": 0, "position": None},
-            "journal_id": journal.id, "state_version": journal.state_version,
-            "event_sequence": journal.sequence, "quest_log": {}, "quests": {}, "dialog": None,
-            "nearby": [], "spellbook": [], "inventory": [],
+            "journal_id": journal.id,
+            "state_version": journal.state_version,
+            "event_sequence": journal.sequence,
+            "quest_log": {},
+            "quests": {},
+            "dialog": None,
+            "nearby": [],
+            "spellbook": [],
+            "inventory": [],
         }
 
         class Backend:
@@ -1858,12 +1955,14 @@ def test_planner_can_select_a_published_authored_revision(tmp_path):
                 return ModelReply('{"action":"confirm_position","reason":"Inspect the location"}')
 
         baseline = QuestBaseline(player, Backend(), lambda _: 1, tmp_path, "Confirm the position")
-        ref = baseline.library.publish_authored({
-            "name": "confirm_position",
-            "description": "Confirm the position.",
-            "input_schema": {},
-            "body": [{"return": {"status": "done", "reason": "position checked"}}],
-        })
+        ref = baseline.library.publish_authored(
+            {
+                "name": "confirm_position",
+                "description": "Confirm the position.",
+                "input_schema": {},
+                "body": [{"return": {"status": "done", "reason": "position checked"}}],
+            }
+        )
         await baseline.run(max_decisions=2)
         assert baseline.library.metrics(ref).successes == 1
         assert baseline.report()["steps"] == 1
@@ -1878,7 +1977,8 @@ def test_inspection_accepts_a_batch_and_rejects_an_overlarge_batch():
         {"section": "recent_actions", "match": "apple"},
     ]
     assert decision(json.dumps({"action": "inspect_state", "queries": batch})).inspection_batch == (
-        StateInspection("interactables", "apple"), StateInspection("recent_actions", "apple"),
+        StateInspection("interactables", "apple"),
+        StateInspection("recent_actions", "apple"),
     )
     with pytest.raises(ValueError, match="one to three"):
         decision(json.dumps({"action": "inspect_state", "queries": batch * 2}))
@@ -1886,17 +1986,26 @@ def test_inspection_accepts_a_batch_and_rejects_an_overlarge_batch():
 
 def test_combat_context_distinguishes_the_failed_target_from_the_attacker():
     baseline = QuestBaseline.__new__(QuestBaseline)
-    baseline.recent = [{
-        "action": "fight", "status": "needs_replan",
-        "args": {"target": "Mangy Nightsaber", "spell": "Wrath"},
-        "result": "living fight target is not visible",
-    }]
+    baseline.recent = [
+        {
+            "action": "fight",
+            "status": "needs_replan",
+            "args": {"target": "Mangy Nightsaber", "spell": "Wrath"},
+            "result": "living fight target is not visible",
+        }
+    ]
     snapshot = {
         "character": {"guid": "self", "in_combat": True},
-        "nearby": [{
-            "type": "creature", "name": "Webwood Lurker", "guid": "0xDEAD", "alive": True,
-            "target": "self", "distance": 2,
-        }],
+        "nearby": [
+            {
+                "type": "creature",
+                "name": "Webwood Lurker",
+                "guid": "0xDEAD",
+                "alive": True,
+                "target": "self",
+                "distance": 2,
+            }
+        ],
     }
     result = baseline._combat_context(snapshot)
     assert result["active_attackers"][0]["name"] == "Webwood Lurker"
@@ -1906,9 +2015,7 @@ def test_combat_context_distinguishes_the_failed_target_from_the_attacker():
 
 def test_planner_fight_schema_has_only_target_and_cast_keeps_spell():
     schema = _planner_response_schema()
-    actions = {
-        row["properties"]["action"]["const"]: row for row in schema["anyOf"]
-    }
+    actions = {row["properties"]["action"]["const"]: row for row in schema["anyOf"]}
     assert set(actions["fight"]["properties"]) == {"action", "reason", "target"}
     assert "spell" in actions["cast"]["required"]
 
@@ -1925,15 +2032,26 @@ def test_new_call_after_completed_run_executes_again_on_same_connection(tmp_path
             conversations.append(guid)
             return {"result": "opened", "kind": "gossip"}
 
-        player = PlayerAPI(SimpleNamespace(
-            journal=journal, closed=asyncio.Event(), conn=object(), me=object(),
-            sync=synchronize, talk_to=talk_to,
-        ))
+        player = PlayerAPI(
+            SimpleNamespace(
+                journal=journal,
+                closed=asyncio.Event(),
+                conn=object(),
+                me=object(),
+                sync=synchronize,
+                talk_to=talk_to,
+            )
+        )
         player.snapshot = lambda **_: {
             "character": {"guid": "agent", "alive": True, "map_id": 0, "position": None},
-            "journal_id": journal.id, "event_sequence": journal.sequence,
-            "state_version": journal.state_version, "quest_log": {}, "quests": {},
-            "dialog": None, "spellbook": [], "inventory": [],
+            "journal_id": journal.id,
+            "event_sequence": journal.sequence,
+            "state_version": journal.state_version,
+            "quest_log": {},
+            "quests": {},
+            "dialog": None,
+            "spellbook": [],
+            "inventory": [],
             "nearby": [
                 {"name": "Guide", "guid": "0x0A", "distance": 3, "type": "creature", "alive": True},
             ],

@@ -679,11 +679,13 @@ def test_wait_for_transport_by_name_keeps_polling_until_it_stops_on_the_requeste
             "node_index": 7,
             "position": {"x": 25, "y": 0, "z": 0},
         }
-        samples = iter([
-            [{**ship, "map_id": 1}, {**ship, "node_index": 5}],
-            [{**ship, "position": {"x": 800, "y": 0, "z": 0}}],
-            [ship],
-        ])
+        samples = iter(
+            [
+                [{**ship, "map_id": 1}, {**ship, "node_index": 5}],
+                [{**ship, "position": {"x": 800, "y": 0, "z": 0}}],
+                [ship],
+            ]
+        )
 
         async def observe():
             return next(samples)

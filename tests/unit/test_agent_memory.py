@@ -18,18 +18,31 @@ VENDOR = "0xF130000000000031"
 
 def _snapshot():
     return {
-        "journal_id": "one", "event_sequence": 21, "state_version": 4,
+        "journal_id": "one",
+        "event_sequence": 21,
+        "state_version": 4,
         "character": {
-            "guid": OWNER, "name": "Learner", "map_id": 0,
+            "guid": OWNER,
+            "name": "Learner",
+            "map_id": 0,
             "location": {"zone": "Elwynn Forest", "subzone": "Goldshire"},
         },
-        "nearby": [{
-            "guid": VENDOR, "type": "creature", "name": "Tharynn Bouden", "npc_flags": 4,
-            "position": {"x": 1, "y": 2, "z": 3},
-        }, {
-            "guid": "wolf", "type": "creature", "name": "Forest Wolf",
-            "static_faction_reaction": "hostile", "level": 5,
-        }],
+        "nearby": [
+            {
+                "guid": VENDOR,
+                "type": "creature",
+                "name": "Tharynn Bouden",
+                "npc_flags": 4,
+                "position": {"x": 1, "y": 2, "z": 3},
+            },
+            {
+                "guid": "wolf",
+                "type": "creature",
+                "name": "Forest Wolf",
+                "static_faction_reaction": "hostile",
+                "level": 5,
+            },
+        ],
         "quests": {51: {"title": "Learn to Gather", "quest_level": 7}},
     }
 
@@ -39,22 +52,43 @@ def _memory(path: Path) -> AgentMemory:
 
 
 def _event(kind, sequence, **data):
-    return {"journal_id": "one", "kind": kind, "sequence": sequence, "t": float(sequence),
-            "event_source": "SMSG_TEST", **data}
+    return {
+        "journal_id": "one",
+        "kind": kind,
+        "sequence": sequence,
+        "t": float(sequence),
+        "event_source": "SMSG_TEST",
+        **data,
+    }
 
 
 def test_world_facts_survive_restart_and_new_vendor_stock_replaces_old_evidence(tmp_path):
     memory = _memory(tmp_path)
     memory.observe_snapshot(_snapshot())
-    memory.observe_events([_event(
-        "identified", 21, guid="herb", type="gameobject", name="Peacebloom", map_id=0,
-        position={"x": 4, "y": 5, "z": 6},
-    )])
-    memory.observe_events([_event(
-        "vendor_stock", 22, vendor=VENDOR,
-        items=[{"name": f"Stock {item}"} for item in range(12)]
-        + [{"name": "Empty Vial", "entry": 3371, "price": 5, "available": None}],
-    )])
+    memory.observe_events(
+        [
+            _event(
+                "identified",
+                21,
+                guid="herb",
+                type="gameobject",
+                name="Peacebloom",
+                map_id=0,
+                position={"x": 4, "y": 5, "z": 6},
+            )
+        ]
+    )
+    memory.observe_events(
+        [
+            _event(
+                "vendor_stock",
+                22,
+                vendor=VENDOR,
+                items=[{"name": f"Stock {item}"} for item in range(12)]
+                + [{"name": "Empty Vial", "entry": 3371, "price": 5, "available": None}],
+            )
+        ]
+    )
     reopened = _memory(tmp_path)
     total, [stock] = reopened.search("world", "tharynn empty vial")
     assert total == 1
@@ -69,9 +103,11 @@ def test_world_facts_survive_restart_and_new_vendor_stock_replaces_old_evidence(
     assert reopened.search("world", "peacebloom")[1][0]["data"]["position"]["x"] == 4
 
     reopened.observe_events([_event("vendor_stock", 24, vendor=VENDOR, items=[])])
-    reopened.observe_events([
-        _event("vendor_stock", 23, vendor=VENDOR, items=[{"name": "Empty Vial"}]),
-    ])
+    reopened.observe_events(
+        [
+            _event("vendor_stock", 23, vendor=VENDOR, items=[{"name": "Empty Vial"}]),
+        ]
+    )
     assert reopened.search("world", "empty vial")[0] == 0
     _, [latest] = reopened.search("world", "vendor_stock tharynn")
     assert latest["first_seen"] == 22 and latest["observed_at"] == 24
@@ -88,26 +124,39 @@ def test_quest_item_source_requires_an_observed_loot_window_and_matches_exact_it
     snapshot["quests"][51]["objectives"] = [
         {"required_item_id": 100, "required_item_count": 2, "inventory_count": 0},
     ]
-    memory.observe_events([
-        _event("loot_opened", 22, loot_source=wolf, items=[]),
-        {**_event("loot_opened", 23, loot_source=wolf, items=[{"item": 1000}]),
-         "event_source": "SMSG_LOOT_RESPONSE"},
-        {**_event("loot_opened", 24, loot_source=wolf, items=[{"item": 100}]),
-         "event_source": "client"},
-    ])
+    memory.observe_events(
+        [
+            _event("loot_opened", 22, loot_source=wolf, items=[]),
+            {
+                **_event("loot_opened", 23, loot_source=wolf, items=[{"item": 1000}]),
+                "event_source": "SMSG_LOOT_RESPONSE",
+            },
+            {
+                **_event("loot_opened", 24, loot_source=wolf, items=[{"item": 100}]),
+                "event_source": "client",
+            },
+        ]
+    )
     assert not memory.quest_item_sources(snapshot)
-    memory.observe_events([
-        {**_event("loot_opened", 25, loot_source=wolf, items=[{"item": 100}]),
-         "event_source": "SMSG_LOOT_RESPONSE"},
-    ])
+    memory.observe_events(
+        [
+            {
+                **_event("loot_opened", 25, loot_source=wolf, items=[{"item": 100}]),
+                "event_source": "SMSG_LOOT_RESPONSE",
+            },
+        ]
+    )
     [fact] = _memory(tmp_path).quest_item_sources(snapshot)
     assert fact["item"] == 100 and fact["loot_source"] == wolf
     assert fact["evidence"]["sequence"] == 25
     assert fact["observed_in_loot_window"] is True
     snapshot["quests"][51]["objectives"][0]["item_name"] = "Wolf Tooth"
     memory.observe_snapshot(snapshot)
-    [card] = [row for row in agent_lifecycle(tmp_path)["world_facts"]
-              if row["kind"] == "loot_source" and row["name"] == "Wolf Tooth"]
+    [card] = [
+        row
+        for row in agent_lifecycle(tmp_path)["world_facts"]
+        if row["kind"] == "loot_source" and row["name"] == "Wolf Tooth"
+    ]
     assert card["detail"] == "Seen in loot from Forest Wolf."
     assert card["source"] == "SMSG_LOOT_RESPONSE" and card["sequence"] == 25
     snapshot["quests"][51]["objectives"][0]["inventory_count"] = 2
@@ -117,11 +166,18 @@ def test_quest_item_source_requires_an_observed_loot_window_and_matches_exact_it
 def _episode(path: Path, goal: str, observed_at: float, *, owner=OWNER) -> None:
     snapshot = _snapshot()
     snapshot["character"]["guid"] = owner
-    path.write_text(json.dumps({
-        "goal": goal, "recorded_at": observed_at, "kind": "action_cycle",
-        "observations": snapshot, "attempts": [{"action": "search", "result": "No path"}],
-        "events": [],
-    }))
+    path.write_text(
+        json.dumps(
+            {
+                "goal": goal,
+                "recorded_at": observed_at,
+                "kind": "action_cycle",
+                "observations": snapshot,
+                "attempts": [{"action": "search", "result": "No path"}],
+                "events": [],
+            }
+        )
+    )
 
 
 def test_episode_recall_prefers_related_history_and_refreshes_later_reflection(tmp_path):
@@ -130,17 +186,27 @@ def test_episode_recall_prefers_related_history_and_refreshes_later_reflection(t
     old = memory.episodes / "older.json"
     _episode(old, "Reach Goldshire Innkeeper Farley", 100)
     _episode(memory.episodes / "newer.json", "Find herbs near Darnassus", 200)
-    _episode(memory.episodes / "foreign.json", "Reach Goldshire Innkeeper Farley", 300,
-             owner="somebody-else")
+    _episode(
+        memory.episodes / "foreign.json",
+        "Reach Goldshire Innkeeper Farley",
+        300,
+        owner="somebody-else",
+    )
     memory.index_episodes()
     _, [older] = memory.search("episode", "reach goldshire innkeeper farley", automatic=True)
     assert older["key"] == "older.json"
     assert older["data"]["actions"] == [{"action": "search", "result": "No path"}]
     memory.reflections.mkdir()
-    (memory.reflections / old.name).write_text(json.dumps({
-        "reflection": {"observation": "The Innkeeper was out of view.",
-                       "strategy": "Read the road sign before searching."},
-    }))
+    (memory.reflections / old.name).write_text(
+        json.dumps(
+            {
+                "reflection": {
+                    "observation": "The Innkeeper was out of view.",
+                    "strategy": "Read the road sign before searching.",
+                },
+            }
+        )
+    )
     reopened = _memory(tmp_path)
     reopened.index_episodes()
     assert reopened.search("episode", "road sign")[1][0]["source"]["episode"] == "older.json"
@@ -201,13 +267,21 @@ def test_planner_recalls_a_related_episode_and_can_page_memory(tmp_path):
             return _snapshot()
 
     store = WorkPlanStore(tmp_path / "work.sqlite")
-    store.install(OWNER, WorkPlan(
-        "Find Innkeeper Farley", (WorkStep("seek", SkillRef("search", "1"), "observe"),),
-    ))
+    store.install(
+        OWNER,
+        WorkPlan(
+            "Find Innkeeper Farley",
+            (WorkStep("seek", SkillRef("search", "1"), "observe"),),
+        ),
+    )
     inspection = None
     builder = PlannerContext(
-        Player(), store, lambda messages: sum(len(row["content"]) for row in messages) // 4,
-        budget=PlannerBudget(input_tokens=1600), memory=memory, inspection=lambda: inspection,
+        Player(),
+        store,
+        lambda messages: sum(len(row["content"]) for row in messages) // 4,
+        budget=PlannerBudget(input_tokens=1600),
+        memory=memory,
+        inspection=lambda: inspection,
     )
     wakeup = PlannerWakeup(1, 1, (WakeupCause("step_ready"),))
     prompt = asyncio.run(builder(wakeup))

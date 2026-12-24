@@ -220,7 +220,12 @@ class AgentTelemetry:
             }
 
     def record_action_result(
-        self, call_id: int | None, status: str, reason: str = "", *, revision: str | None = None,
+        self,
+        call_id: int | None,
+        status: str,
+        reason: str = "",
+        *,
+        revision: str | None = None,
         reaction: dict | None = None,
     ) -> None:
         """Put an executed or rejected decision on its originating planner call."""
@@ -234,11 +239,17 @@ class AgentTelemetry:
                         "status": status[:32],
                         "reason": _short_text(reason, 300),
                         **({"revision": revision} if revision else {}),
-                        **({"reaction": {
-                            "skill": reaction["skill"][:128],
-                            "status": reaction["status"][:32],
-                            "reason": _short_text(reaction.get("reason") or "", 300),
-                        }} if reaction else {}),
+                        **(
+                            {
+                                "reaction": {
+                                    "skill": reaction["skill"][:128],
+                                    "status": reaction["status"][:32],
+                                    "reason": _short_text(reaction.get("reason") or "", 300),
+                                }
+                            }
+                            if reaction
+                            else {}
+                        ),
                     }
                     return
 
@@ -285,26 +296,45 @@ class AgentTelemetry:
                 hypothesis = definition.get("hypothesis") if definition else None
                 if hypothesis and card.trial_status:
                     assessment = self._skill_library.latest_assessment(card.ref)
-            cards.append({
-                "name": card.ref.name,
-                "revision": card.ref.revision,
-                "description": card.description,
-                "tags": list(card.tags),
-                "metrics": card.metrics.as_dict(),
-                "inputs": list(card.inputs),
-                **({"active_revision": active[name]} if name in active else {}),
-                **({"starter_revision": starters[name].revision} if name in starters else {}),
-                **({"hypothesis": {
-                    key: hypothesis[key] for key in ("claim", "metric", "minimum_improvement")
-                }} if hypothesis else {}),
-                **({"comparison": {
-                    key: assessment[key] for key in (
-                        "starter_value", "candidate_value", "improvement", "verdict",
-                    )
-                }} if assessment else {}),
-                **({"guidance": card.guidance} if card.guidance else {}),
-                **({"trial_status": card.trial_status} if card.trial_status else {}),
-            })
+            cards.append(
+                {
+                    "name": card.ref.name,
+                    "revision": card.ref.revision,
+                    "description": card.description,
+                    "tags": list(card.tags),
+                    "metrics": card.metrics.as_dict(),
+                    "inputs": list(card.inputs),
+                    **({"active_revision": active[name]} if name in active else {}),
+                    **({"starter_revision": starters[name].revision} if name in starters else {}),
+                    **(
+                        {
+                            "hypothesis": {
+                                key: hypothesis[key]
+                                for key in ("claim", "metric", "minimum_improvement")
+                            }
+                        }
+                        if hypothesis
+                        else {}
+                    ),
+                    **(
+                        {
+                            "comparison": {
+                                key: assessment[key]
+                                for key in (
+                                    "starter_value",
+                                    "candidate_value",
+                                    "improvement",
+                                    "verdict",
+                                )
+                            }
+                        }
+                        if assessment
+                        else {}
+                    ),
+                    **({"guidance": card.guidance} if card.guidance else {}),
+                    **({"trial_status": card.trial_status} if card.trial_status else {}),
+                }
+            )
         return encode_skill_catalog(guid, cards)
 
     def fields(self) -> dict:

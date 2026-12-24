@@ -13,13 +13,24 @@ def position(x, y=0.0):
 
 def test_fight_keeps_the_selected_target_with_multiple_attackers_and_low_health():
     enemies = [
-        {"name": name, "guid": guid, "type": "creature", "alive": True,
-         "distance": 3, "target": "01"}
+        {
+            "name": name,
+            "guid": guid,
+            "type": "creature",
+            "alive": True,
+            "distance": 3,
+            "target": "01",
+        }
         for name, guid in (("Wolf", "02"), ("Spider", "03"))
     ]
     snapshot = {
-        "character": {"guid": "01", "alive": True, "in_combat": True,
-                      "health": 30, "max_health": 100},
+        "character": {
+            "guid": "01",
+            "alive": True,
+            "in_combat": True,
+            "health": 30,
+            "max_health": 100,
+        },
         "nearby": enemies,
         "spellbook": [],
     }
@@ -30,7 +41,9 @@ def test_fight_keeps_the_selected_target_with_multiple_attackers_and_low_health(
         return {"result": "target_died"} if name == "attack" else {"result": "faced"}
 
     ctx = SimpleNamespace(
-        inputs={"target": "Wolf"}, snapshot=lambda **_: snapshot, action=action,
+        inputs={"target": "Wolf"},
+        snapshot=lambda **_: snapshot,
+        action=action,
     )
     result = asyncio.run(QuestSkills({}).fight(ctx))
     assert result.reason == "defeated Wolf"
@@ -45,8 +58,14 @@ def test_explicit_attack_stays_in_basic_melee(spell):
         "nearby": [enemy],
         "spellbook": [
             {"id": 6603, "name": "Attack", "ready": True},
-            {"id": 133, "name": "Fireball", "ready": True, "direct_damage": True,
-             "max_range_yards": 30, "min_range_yards": 0},
+            {
+                "id": 133,
+                "name": "Fireball",
+                "ready": True,
+                "direct_damage": True,
+                "max_range_yards": 30,
+                "min_range_yards": 0,
+            },
         ],
     }
     actions = []
@@ -62,7 +81,9 @@ def test_explicit_attack_stays_in_basic_melee(spell):
         return {"result": "started" if name == "attack" else "faced"}
 
     ctx = SimpleNamespace(
-        inputs={"target": "Wolf", "spell": spell}, snapshot=observe, action=action,
+        inputs={"target": "Wolf", "spell": spell},
+        snapshot=observe,
+        action=action,
     )
     result = asyncio.run(QuestSkills({}).fight(ctx))
     assert result.status == "done" and result.reason == "defeated Wolf"

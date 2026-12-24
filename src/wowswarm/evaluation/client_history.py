@@ -18,7 +18,9 @@ class RecordedClientHistory:
 
     def __init__(self, events: Iterable[dict]):
         self._views: dict[str, list[dict]] = {
-            "client": [], "planner_view": [], "actions": [],
+            "client": [],
+            "planner_view": [],
+            "actions": [],
         }
         for event in events:
             raw = event["raw"]
@@ -32,19 +34,33 @@ class RecordedClientHistory:
                     continue
                 if not isinstance(body, dict):
                     continue
-                view, data = "planner_view", {
-                    key: body[key] for key in (
-                        "observations", "task_observations", "inspection_result",
-                        "inspection_history", "inspection_results", "inspection_dialogue",
-                    ) if key in body
-                }
+                view, data = (
+                    "planner_view",
+                    {
+                        key: body[key]
+                        for key in (
+                            "observations",
+                            "task_observations",
+                            "inspection_result",
+                            "inspection_history",
+                            "inspection_results",
+                            "inspection_dialogue",
+                        )
+                        if key in body
+                    },
+                )
             elif event["source"] == "decisions.jsonl" and kind in _ACTION_KINDS:
                 view, data = "actions", raw
             else:
                 continue
-            self._views[view].append({
-                "id": event["id"], "second": event["second"], "kind": kind, "data": data,
-            })
+            self._views[view].append(
+                {
+                    "id": event["id"],
+                    "second": event["second"],
+                    "kind": kind,
+                    "data": data,
+                }
+            )
 
     def catalog(self) -> dict:
         kinds = Counter(row["kind"] for row in self._views["client"])
@@ -60,9 +76,19 @@ class RecordedClientHistory:
         }
 
     def read(
-        self, *, view: str = "client", kind: str = "", quest_id: int | None = None,
-        query: str = "", ids: Iterable[str] = (), start: float = 0, end: float | None = None,
-        offset: int = 0, chunk_offset: int = 0, limit: int = 8, max_chars: int = 3800,
+        self,
+        *,
+        view: str = "client",
+        kind: str = "",
+        quest_id: int | None = None,
+        query: str = "",
+        ids: Iterable[str] = (),
+        start: float = 0,
+        end: float | None = None,
+        offset: int = 0,
+        chunk_offset: int = 0,
+        limit: int = 8,
+        max_chars: int = 3800,
     ) -> dict:
         """Page complete records, or reversible JSON chunks if a record exceeds the page."""
         if view not in self._views:
@@ -74,8 +100,10 @@ class RecordedClientHistory:
         ids = set(ids)
         query = query.casefold().strip()
         matches = [
-            row for row in self._views[view]
-            if start <= row["second"] and (end is None or row["second"] < end)
+            row
+            for row in self._views[view]
+            if start <= row["second"]
+            and (end is None or row["second"] < end)
             and (not kind or row["kind"] == kind)
             and (quest_id is None or str(row["data"].get("quest_id")) == str(quest_id))
             and (not ids or row["id"] in ids)
@@ -86,7 +114,7 @@ class RecordedClientHistory:
             result["coverage"] = "No further matching records in this recorded view."
             return result
 
-        for row in matches[offset:offset + limit]:
+        for row in matches[offset : offset + limit]:
             if chunk_offset or len(_json([*result["rows"], row])) > max_chars:
                 if result["rows"]:
                     break
@@ -107,8 +135,11 @@ class RecordedClientHistory:
         if offset >= len(serialized):
             raise ValueError("chunk offset is past the recorded payload")
         page = {
-            "id": row["id"], "second": row["second"], "kind": row["kind"],
-            "char_offset": offset, "total_chars": len(serialized),
+            "id": row["id"],
+            "second": row["second"],
+            "kind": row["kind"],
+            "char_offset": offset,
+            "total_chars": len(serialized),
         }
         low, high = offset + 1, min(offset + max_chars, len(serialized))
         while low < high:

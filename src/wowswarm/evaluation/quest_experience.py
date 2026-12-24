@@ -37,7 +37,11 @@ class QuestExperience:
 
     @classmethod
     def from_reply(
-        cls, content: str, evidence: list[dict], *, confirmed_step: int,
+        cls,
+        content: str,
+        evidence: list[dict],
+        *,
+        confirmed_step: int,
         search_step: int | None = None,
     ) -> QuestExperience:
         data = json.loads(content)
@@ -82,10 +86,13 @@ def episode_evidence(audit_path: Path) -> list[dict]:
     for line in audit_path.read_text().splitlines():
         row = json.loads(line)
         if row["kind"] == "step":
-            evidence.append({
-                key: row[key] for key in ("action", "args", "result", "reward_confirmation")
-                if key in row
-            })
+            evidence.append(
+                {
+                    key: row[key]
+                    for key in ("action", "args", "result", "reward_confirmation")
+                    if key in row
+                }
+            )
         elif row["kind"] == "invalid_action":
             evidence.append({"rejected": row["reason"]})
     return evidence
@@ -93,7 +100,8 @@ def episode_evidence(audit_path: Path) -> list[dict]:
 
 def confirmed_reward_step(evidence: list[dict], quest_id: int) -> int:
     matches = [
-        number for number, row in enumerate(evidence, start=1)
+        number
+        for number, row in enumerate(evidence, start=1)
         if row.get("reward_confirmation", {}).get("quest_id") == quest_id
     ]
     if len(matches) != 1:
@@ -105,7 +113,8 @@ def confirmed_recipient_search(evidence: list[dict], reward_step: int) -> int:
     """Find the successful search that reached the NPC who later gave the reward."""
     recipient = evidence[reward_step - 1]["args"]["target"].casefold()
     matches = [
-        number for number, row in enumerate(evidence[:reward_step - 1], start=1)
+        number
+        for number, row in enumerate(evidence[: reward_step - 1], start=1)
         if row.get("action") == "search"
         and row["args"]["target"].casefold() == recipient
         and row["result"].casefold() == f"within 4 yards of {recipient}"
@@ -116,7 +125,11 @@ def confirmed_recipient_search(evidence: list[dict], reward_step: int) -> int:
 
 
 async def reflect_on_quest(
-    backend: ModelBackend, evidence: list[dict], path: Path, *, quest_id: int,
+    backend: ModelBackend,
+    evidence: list[dict],
+    path: Path,
+    *,
+    quest_id: int,
     recipient_context: dict | None = None,
 ) -> QuestExperience:
     confirmed = confirmed_reward_step(evidence, quest_id)
@@ -154,12 +167,14 @@ async def reflect_on_quest(
         },
         {
             "role": "user",
-            "content": json.dumps({
-                **episode,
-                "steps": [
-                    {"step": number, **row} for number, row in enumerate(evidence, start=1)
-                ],
-            }),
+            "content": json.dumps(
+                {
+                    **episode,
+                    "steps": [
+                        {"step": number, **row} for number, row in enumerate(evidence, start=1)
+                    ],
+                }
+            ),
         },
     ]
     attempts = 3 if search_step is not None else 2
@@ -167,7 +182,10 @@ async def reflect_on_quest(
         reply = await backend.complete(messages, max_tokens=240)
         try:
             experience = QuestExperience.from_reply(
-                reply.content, evidence, confirmed_step=confirmed, search_step=search_step,
+                reply.content,
+                evidence,
+                confirmed_step=confirmed,
+                search_step=search_step,
             )
         except ValueError as exc:
             if attempt == attempts - 1:
@@ -182,14 +200,16 @@ async def reflect_on_quest(
 def reward_confirmation(quest_id: int, events: list[dict]) -> dict | None:
     """Link a reward packet to the sole reward request made within a successful step."""
     requests = [
-        event for event in events
+        event
+        for event in events
         if event["kind"] == "action_sent" and event.get("action") == "choose_reward"
     ]
     if len(requests) != 1:
         return None
     request = requests[0]
     receipts = [
-        event for event in events
+        event
+        for event in events
         if event["kind"] == "quest_rewarded"
         and event.get("event_source") == "SMSG_QUESTGIVER_QUEST_COMPLETE"
         and event.get("quest_id") == quest_id
@@ -200,9 +220,17 @@ def reward_confirmation(quest_id: int, events: list[dict]) -> dict | None:
         return None
     receipt = receipts[0]
     return {
-        **{key: receipt[key] for key in (
-            "kind", "quest_id", "experience_reward", "journal_id", "sequence", "event_source",
-        )},
+        **{
+            key: receipt[key]
+            for key in (
+                "kind",
+                "quest_id",
+                "experience_reward",
+                "journal_id",
+                "sequence",
+                "event_source",
+            )
+        },
         "request_sequence": request["sequence"],
     }
 
@@ -224,9 +252,11 @@ def grouped_quest_evidence(observations: dict) -> dict:
         "nearby_road": observations.get("nearby_road"),
         "visible_reward_npcs": observations.get("visible_reward_npcs", ()),
         "current_dialog": {
-            key: dialog[key] for key in ("kind", "source_name", "source_quest_marker", "quest")
+            key: dialog[key]
+            for key in ("kind", "source_name", "source_quest_marker", "quest")
             if key in dialog
-        } or None,
+        }
+        or None,
         "last_action": recent[-1] if recent else None,
     }
 
@@ -235,8 +265,11 @@ class QuestExperienceBaseline(QuestBaseline):
     """Use the same runtime for control and experienced episodes."""
 
     def __init__(
-        self, *args, experience: QuestExperience | None = None,
-        group_quest_evidence: bool = False, **kwargs,
+        self,
+        *args,
+        experience: QuestExperience | None = None,
+        group_quest_evidence: bool = False,
+        **kwargs,
     ):
         self.experience = experience
         self.group_quest_evidence = group_quest_evidence
@@ -249,11 +282,14 @@ class QuestExperienceBaseline(QuestBaseline):
 
     def _audit(self, kind: str, **data) -> None:
         if (
-            kind == "step" and data["action"] == "turn_in" and data["result"] == "rewarded"
+            kind == "step"
+            and data["action"] == "turn_in"
+            and data["result"] == "rewarded"
             and self._step_event_cursor is not None
         ):
             events = self.player.events(
-                ("action_sent", "quest_rewarded"), after=self._step_event_cursor,
+                ("action_sent", "quest_rewarded"),
+                after=self._step_event_cursor,
             )
             if confirmation := reward_confirmation(data["args"]["quest"], events):
                 data["reward_confirmation"] = confirmation

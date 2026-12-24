@@ -75,19 +75,36 @@ def main():
         app.store.areas = AreaLookup(root)
         app.dream_dir = root / "dreams"
         app.dream_dir.mkdir()
-        (app.dream_dir / "trial.json").write_text(json.dumps({
-            "phase": "logout_warning", "deadline": time.time() + 180, "cycle": 2,
-            "groups": {"dream": {"quest_rewards": 4, "xp": 210},
-                       "control": {"quest_rewards": 2, "xp": 130}},
-            "logout_counts": {"recorded": 10, "safe": 9, "acknowledged": 8},
-            "agents": {"99": {
-                "arm": "dream", "warning_prompts": 3, "dream_prompts": 2,
-                "logout": {"safe": True, "acknowledged": True},
-                "proposals": [{"kind": "waypoint", "change": "Check the road to the west.",
-                               "waypoint": {"map_id": 0, "x": 31, "y": -25}}],
-                "maps": ["99-1-zone.png", "99-1-local.png"],
-            }},
-        }))
+        (app.dream_dir / "trial.json").write_text(
+            json.dumps(
+                {
+                    "phase": "logout_warning",
+                    "deadline": time.time() + 180,
+                    "cycle": 2,
+                    "groups": {
+                        "dream": {"quest_rewards": 4, "xp": 210},
+                        "control": {"quest_rewards": 2, "xp": 130},
+                    },
+                    "logout_counts": {"recorded": 10, "safe": 9, "acknowledged": 8},
+                    "agents": {
+                        "99": {
+                            "arm": "dream",
+                            "warning_prompts": 3,
+                            "dream_prompts": 2,
+                            "logout": {"safe": True, "acknowledged": True},
+                            "proposals": [
+                                {
+                                    "kind": "waypoint",
+                                    "change": "Check the road to the west.",
+                                    "waypoint": {"map_id": 0, "x": 31, "y": -25},
+                                }
+                            ],
+                            "maps": ["99-1-zone.png", "99-1-local.png"],
+                        }
+                    },
+                }
+            )
+        )
         Image.new("RGB", (32, 32)).save(app.dream_dir / "99-1-zone.png")
         app.art_dir = root / "zone-art"
         app.art_dir.mkdir()
@@ -101,10 +118,15 @@ def main():
                 output = io.BytesIO()
                 Image.new("RGB", size, color).save(output, "PNG")
                 bundle.writestr(name, output.getvalue())
-            bundle.writestr("layers.json", json.dumps([
-                {"flags": [101], "tiles": [["visible.png", 0, 0]]},
-                {"flags": [102], "tiles": [["hidden.png", 128, 0]]},
-            ]))
+            bundle.writestr(
+                "layers.json",
+                json.dumps(
+                    [
+                        {"flags": [101], "tiles": [["visible.png", 0, 0]]},
+                        {"flags": [102], "tiles": [["hidden.png", 128, 0]]},
+                    ]
+                ),
+            )
         icons = root / "item-icons"
         icons.mkdir()
         Image.new("RGBA", (64, 64), (170, 125, 55, 255)).save(icons / "jerky.png")
@@ -242,8 +264,13 @@ def run_browser(base, bridge_requests, dream_dir):
                         "required_level": 1,
                     },
                     "752": {
-                        "name": "Red Burlap Bandana", "quality": "normal", "category": "Quest item",
-                        "subtype": "Quest", "display_id": 0, "item_level": 1, "required_level": 0,
+                        "name": "Red Burlap Bandana",
+                        "quality": "normal",
+                        "category": "Quest item",
+                        "subtype": "Quest",
+                        "display_id": 0,
+                        "item_level": 1,
+                        "required_level": 0,
                     },
                     "4500": {
                         "name": "Linen Bag",
@@ -319,10 +346,14 @@ def run_browser(base, bridge_requests, dream_dir):
                         "input": json.dumps(
                             {"goal": "Talk to Hana'zua", "observations": {"nearby": ["Hana'zua"]}}
                         ),
-                        "text": json.dumps({
-                            "action": "turn_in", "target": "Hana'zua", "choice": "1",
-                            "reason": "ask",
-                        }),
+                        "text": json.dumps(
+                            {
+                                "action": "turn_in",
+                                "target": "Hana'zua",
+                                "choice": "1",
+                                "reason": "ask",
+                            }
+                        ),
                         "duration_seconds": 1.2,
                         "prompt_tokens": 800,
                         "completion_tokens": 18,
@@ -330,8 +361,11 @@ def run_browser(base, bridge_requests, dream_dir):
                         "error": "",
                         "started_at": 100.0,
                         "updated_at": 101.2,
-                        "action_result": {"status": "needs_replan", "reason": "not_visible",
-                                          "revision": "authored-trial"},
+                        "action_result": {
+                            "status": "needs_replan",
+                            "reason": "not_visible",
+                            "revision": "authored-trial",
+                        },
                     }
                 ],
             }
@@ -350,9 +384,11 @@ def run_browser(base, bridge_requests, dream_dir):
                 }
                 if index == 0:
                     older["action_result"] = {
-                        "status": "interrupted", "reason": "Reaction interrupted this action.",
+                        "status": "interrupted",
+                        "reason": "Reaction interrupted this action.",
                         "reaction": {
-                            "skill": "gather", "status": "needs_replan",
+                            "skill": "gather",
+                            "status": "needs_replan",
                             "reason": "node out of view",
                         },
                     }
@@ -374,28 +410,44 @@ def run_browser(base, bridge_requests, dream_dir):
             assert response.status == 204
 
     def send_skills():
-        cards = [{
-            "name": f"search_{index:03}", "revision": "1", "description": "Search a sector.",
-            "tags": ["movement"], "inputs": ["heading"],
-            "metrics": {"successes": 2, "failures": 1, "interruptions": 0, "progress": 0},
-        } for index in range(85)]
-        cards.append({
-            **cards[-1], "name": "safe_search", "revision": "authored-trial", "tags": ["authored"],
-            "trial_status": "rejected", "active_revision": "43", "starter_revision": "43",
-            "hypothesis": {
-                "claim": "Reach a visible target with less movement.",
-                "metric": "displacement_yards", "minimum_improvement": 5,
-            },
-            "comparison": {
-                "starter_value": 16, "candidate_value": 13, "improvement": 3,
-                "verdict": "not_improved",
-            },
-            "guidance": {
-                "episode_observation": "Combat interrupted the search.",
-                "when_to_use": "An unsafe approach is visible.",
-                "how_to_use": "Supply the intended heading.",
-            },
-        })
+        cards = [
+            {
+                "name": f"search_{index:03}",
+                "revision": "1",
+                "description": "Search a sector.",
+                "tags": ["movement"],
+                "inputs": ["heading"],
+                "metrics": {"successes": 2, "failures": 1, "interruptions": 0, "progress": 0},
+            }
+            for index in range(85)
+        ]
+        cards.append(
+            {
+                **cards[-1],
+                "name": "safe_search",
+                "revision": "authored-trial",
+                "tags": ["authored"],
+                "trial_status": "rejected",
+                "active_revision": "43",
+                "starter_revision": "43",
+                "hypothesis": {
+                    "claim": "Reach a visible target with less movement.",
+                    "metric": "displacement_yards",
+                    "minimum_improvement": 5,
+                },
+                "comparison": {
+                    "starter_value": 16,
+                    "candidate_value": 13,
+                    "improvement": 3,
+                    "verdict": "not_improved",
+                },
+                "guidance": {
+                    "episode_observation": "Combat interrupted the search.",
+                    "when_to_use": "An unsafe approach is visible.",
+                    "how_to_use": "Supply the intended heading.",
+                },
+            }
+        )
         request = urllib.request.Request(
             base + "/api/skill-catalog",
             data=json.dumps({"guid": "99", "total": len(cards), "cards": cards}).encode(),
@@ -408,44 +460,99 @@ def run_browser(base, bridge_requests, dream_dir):
         payload = {
             "guid": "99",
             "lifecycle": {
-                "plan": {"goal": "Deliver the necklace", "skill": "follow_road", "version": 12,
-                         "status": "progress", "outcome_unknown": True, "attempts": 1,
-                         "arguments": "heading=S · yards=45"},
-                "decision": {"action": "follow_road", "reason": "The guide pointed south.",
-                             "arguments": "heading=S · avoid_combat=true"},
-                "active_skills": [{"id": 1, "skill": "follow_road", "revision": "43"},
-                                  {"id": 2, "parent": 1, "skill": "scout", "revision": "43",
-                                   "arguments": "yards=15"}],
-                "timeline": [{"time": 103, "kind": "reaction_outcome", "phase": "act",
-                              "title": "retreat", "detail": "Out of combat"}],
-                "episodes": [{
-                    "id": "episode-test", "time": 102, "kind": "death", "status": "accepted",
-                    "observation": "A hostile blocked the road.",
-                    "strategy": "Scout a route around the pack.",
-                    "skill": "safe_search", "revision": "authored-example", "evidence": [41, 45],
-                }],
+                "plan": {
+                    "goal": "Deliver the necklace",
+                    "skill": "follow_road",
+                    "version": 12,
+                    "status": "progress",
+                    "outcome_unknown": True,
+                    "attempts": 1,
+                    "arguments": "heading=S · yards=45",
+                },
+                "decision": {
+                    "action": "follow_road",
+                    "reason": "The guide pointed south.",
+                    "arguments": "heading=S · avoid_combat=true",
+                },
+                "active_skills": [
+                    {"id": 1, "skill": "follow_road", "revision": "43"},
+                    {
+                        "id": 2,
+                        "parent": 1,
+                        "skill": "scout",
+                        "revision": "43",
+                        "arguments": "yards=15",
+                    },
+                ],
+                "timeline": [
+                    {
+                        "time": 103,
+                        "kind": "reaction_outcome",
+                        "phase": "act",
+                        "title": "retreat",
+                        "detail": "Out of combat",
+                    }
+                ],
+                "episodes": [
+                    {
+                        "id": "episode-test",
+                        "time": 102,
+                        "kind": "death",
+                        "status": "accepted",
+                        "observation": "A hostile blocked the road.",
+                        "strategy": "Scout a route around the pack.",
+                        "skill": "safe_search",
+                        "revision": "authored-example",
+                        "evidence": [41, 45],
+                    }
+                ],
                 "memory": {"world": 14, "episode": 2, "social": 3},
                 "world_facts": [
-                    {"kind": "loot_source", "name": "Item #752", "time": 101,
-                     "detail": "Seen in loot from Defias Thug.", "confidence": "observed",
-                     "source": "SMSG_LOOT_RESPONSE", "sequence": 47},
-                    {"kind": "quest", "name": "Brotherhood of Thieves", "time": 100,
-                     "detail": "Bring twelve bandanas to Deputy Willem."},
+                    {
+                        "kind": "loot_source",
+                        "name": "Item #752",
+                        "time": 101,
+                        "detail": "Seen in loot from Defias Thug.",
+                        "confidence": "observed",
+                        "source": "SMSG_LOOT_RESPONSE",
+                        "sequence": 47,
+                    },
+                    {
+                        "kind": "quest",
+                        "name": "Brotherhood of Thieves",
+                        "time": 100,
+                        "detail": "Bring twelve bandanas to Deputy Willem.",
+                    },
                 ],
                 "search_map": {
-                    "quest": "Deliver the necklace", "origin": "The guide",
+                    "quest": "Deliver the necklace",
+                    "origin": "The guide",
                     "clue": "West down the road",
                     "local_map": {"cell_yards": 25, "rows": ["G@=", "?+?"]},
                     "world_map": {"cell_yards": 500, "rows": ["?@?"]},
-                    "view": {"map": 0, "zone": 10, "origin": [-10, -60],
-                             "north_top": 0, "west_left": -60},
-                    "guesses": [{"target": "Recipient", "north": 0, "west": 50,
-                                 "status": "done", "cell": [0, 2], "result": "Checked ground."}],
+                    "view": {
+                        "map": 0,
+                        "zone": 10,
+                        "origin": [-10, -60],
+                        "north_top": 0,
+                        "west_left": -60,
+                    },
+                    "guesses": [
+                        {
+                            "target": "Recipient",
+                            "north": 0,
+                            "west": 50,
+                            "status": "done",
+                            "cell": [0, 2],
+                            "result": "Checked ground.",
+                        }
+                    ],
                 },
             },
         }
         request = urllib.request.Request(
-            base + "/api/agent-lifecycle", data=json.dumps(payload).encode(),
+            base + "/api/agent-lifecycle",
+            data=json.dumps(payload).encode(),
             headers={"Content-Type": "application/json"},
         )
         with urllib.request.urlopen(request, timeout=2) as response:
@@ -523,7 +630,8 @@ def run_browser(base, bridge_requests, dream_dir):
             dreaming.get_by_text("Latest review").click()
             expect(dreaming).to_contain_text("Map 0 · X 31 · Y -25")
             expect(dreaming.get_by_role("link", name="Zone map")).to_have_attribute(
-                "href", "/api/dreaming/maps/99-1-zone.png",
+                "href",
+                "/api/dreaming/maps/99-1-zone.png",
             )
             assert page.request.get(base + "/api/dreaming/maps/99-1-zone.png").ok
             assert not page.request.get(base + "/api/dreaming/maps/99-1-invalid.png").ok
@@ -534,9 +642,13 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(lifecycle).to_contain_text("Deliver the necklace")
             expect(lifecycle).to_contain_text("follow_road → scout")
             expect(lifecycle).to_contain_text("The guide pointed south.")
-            expect(lifecycle.locator(".agent-loop-arguments")).to_have_text([
-                "heading=S · yards=45", "scout · yards=15", "heading=S · avoid_combat=true",
-            ])
+            expect(lifecycle.locator(".agent-loop-arguments")).to_have_text(
+                [
+                    "heading=S · yards=45",
+                    "scout · yards=15",
+                    "heading=S · avoid_combat=true",
+                ]
+            )
             lifecycle.get_by_text("Search map", exact=True).click()
             expect(lifecycle.locator("#agent-search-zone-canvas")).to_be_visible()
             expect(lifecycle.locator("#agent-search-zone-note")).to_contain_text(
@@ -601,8 +713,9 @@ def run_browser(base, bridge_requests, dream_dir):
             skills.get_by_text("safe_search").click()
             evidence = skills.get_by_text("Combat interrupted the search.", exact=False)
             expect(evidence).to_be_visible()
-            expect(skills.get_by_text("Reach a visible target with less movement.", exact=False)
-                   ).to_be_visible()
+            expect(
+                skills.get_by_text("Reach a visible target with less movement.", exact=False)
+            ).to_be_visible()
             expect(skills.get_by_text("Starter 16 · Candidate 13 · not improved")).to_be_visible()
             skills.locator("summary").first.click()
             expect(page.locator("#agent-skills-search")).to_be_hidden()
@@ -675,10 +788,12 @@ def run_browser(base, bridge_requests, dream_dir):
             page.get_by_role("button", name="Load older calls").click()
             expect(page.locator("#agent-llm-calls button")).to_have_count(26)
             page.locator('#agent-llm-calls button[data-call="100"]').click()
-            expect(feed.locator(".agent-llm-result p")).to_have_text([
-                "interrupted · Reaction interrupted this action.",
-                "needs_replan · node out of view",
-            ])
+            expect(feed.locator(".agent-llm-result p")).to_have_text(
+                [
+                    "interrupted · Reaction interrupted this action.",
+                    "needs_replan · node out of view",
+                ]
+            )
             expect(feed.get_by_text("Reaction · gather", exact=True)).to_be_visible()
             page.get_by_role("searchbox", name="Search calls").fill("not_visible")
             expect(page.locator("#agent-llm-calls button")).to_have_count(1)
@@ -856,8 +971,10 @@ def run_browser(base, bridge_requests, dream_dir):
             trial = json.loads(trial_path.read_text())
             trial["phase"] = "dream_review"
             trial["agents"]["222"] = {
-                **trial["agents"]["99"], "name": "Sleeper",
-                "maps": [], "review_status": "complete",
+                **trial["agents"]["99"],
+                "name": "Sleeper",
+                "maps": [],
+                "review_status": "complete",
             }
             trial_path.write_text(json.dumps(trial))
             page.set_viewport_size({"width": 1400, "height": 980})

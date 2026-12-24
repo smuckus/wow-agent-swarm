@@ -37,13 +37,20 @@ pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 
 REPETITIONS = 3
 RUDE_AWAKENING = (
-    (363, "Rude Awakening"), "undead",
-    (1680.5, 1667.86, 135.855), "Undertaker Mordo",
-    (1843.32, 1639.9, 97.8113), "Shadow Priest Sarvis",
+    (363, "Rude Awakening"),
+    "undead",
+    (1680.5, 1667.86, 135.855),
+    "Undertaker Mordo",
+    (1843.32, 1639.9, 97.8113),
+    "Shadow Priest Sarvis",
 )
 REST_AND_RELAXATION = (
-    (2158, "Rest and Relaxation"), "human", (-9042.56, -45.9817, 88.4193),
-    "Falkhaan Isenstrider", (-9462.66, 16.1915, 57.0459), "Innkeeper Farley",
+    (2158, "Rest and Relaxation"),
+    "human",
+    (-9042.56, -45.9817, 88.4193),
+    "Falkhaan Isenstrider",
+    (-9462.66, 16.1915, 57.0459),
+    "Innkeeper Farley",
 )
 RECIPIENT_WARRIOR_LEVEL = 6
 RECIPIENT_WARRIOR_GEAR = (
@@ -61,14 +68,22 @@ RECIPIENT_WARRIOR_SPELLS = (100, 772, 6343, 6673)  # Charge, Rend, Thunder Clap,
 # Coordinates and names are for disposable character placement and scripted setup.
 QUESTS = (
     pytest.param(
-        (4641, "Your Place In The World"), "orc",
-        (-606.0, -4251.33, 39.0393), "Kaltunk",
-        (-600.132, -4186.19, 41.2663), "Gornek", id="your-place",
+        (4641, "Your Place In The World"),
+        "orc",
+        (-606.0, -4251.33, 39.0393),
+        "Kaltunk",
+        (-600.132, -4186.19, 41.2663),
+        "Gornek",
+        id="your-place",
     ),
     pytest.param(
-        (458, "The Woodland Protector"), "night_elf",
-        (10391.0, 763.477, 1320.33), "Melithar Staghelm",
-        (10296.9, 870.227, 1335.91), "Tarindrella", id="woodland-protector",
+        (458, "The Woodland Protector"),
+        "night_elf",
+        (10391.0, 763.477, 1320.33),
+        "Melithar Staghelm",
+        (10296.9, 870.227, 1335.91),
+        "Tarindrella",
+        id="woodland-protector",
     ),
     pytest.param(*RUDE_AWAKENING, id="rude-awakening"),
 )
@@ -90,7 +105,10 @@ async def reconnect_disposable_character(new_client, client, eventually, prepare
     account, name = client.account, client.character.name
     await client.close()
     await asyncio.to_thread(
-        eventually, "characters", "SELECT online FROM characters WHERE name=%s", name,
+        eventually,
+        "characters",
+        "SELECT online FROM characters WHERE name=%s",
+        name,
         check=lambda rows: bool(rows) and rows[0]["online"] == 0,
     )
     return await new_client(name, account=account, reconnect=True, before_login=prepare)
@@ -136,7 +154,8 @@ def recipient_milestones(audit, recipient):
         elif row["kind"] == "planner":
             decision += 1
         elif (
-            row["kind"] == "step" and milestones["first_approach_call"] is None
+            row["kind"] == "step"
+            and milestones["first_approach_call"] is None
             and row["result"] == f"within 4 yards of {recipient}"
         ):
             milestones.update(first_approach_call=decision, approach_action=row["action"])
@@ -146,24 +165,63 @@ def recipient_milestones(audit, recipient):
 @pytest.mark.parametrize(("quest", "race", "start", "giver", "destination", "recipient"), QUESTS)
 @pytest.mark.parametrize("turn_in_only", (False, True), ids=("full-quest", "turn-in-only"))
 def test_repeated_quest_transfer(
-    quest, race, start, giver, destination, recipient, world, settings, tmp_path, db,
-    eventually, saveall, monkeypatch, turn_in_only,
+    quest,
+    race,
+    start,
+    giver,
+    destination,
+    recipient,
+    world,
+    settings,
+    tmp_path,
+    db,
+    eventually,
+    saveall,
+    monkeypatch,
+    turn_in_only,
 ):
     run_transfer(
-        quest, race, start, giver, destination, recipient, world, settings, tmp_path, db,
-        eventually, saveall, monkeypatch, turn_in_only=turn_in_only,
+        quest,
+        race,
+        start,
+        giver,
+        destination,
+        recipient,
+        world,
+        settings,
+        tmp_path,
+        db,
+        eventually,
+        saveall,
+        monkeypatch,
+        turn_in_only=turn_in_only,
     )
 
 
 def test_find_held_out_recipient(
-    world, settings, tmp_path, db, eventually, saveall, gm, monkeypatch,
+    world,
+    settings,
+    tmp_path,
+    db,
+    eventually,
+    saveall,
+    gm,
+    monkeypatch,
 ):
     repetitions = int(os.environ.get("WOWSWARM_PHASE3_RECIPIENT_PAIRS", REPETITIONS))
     assert repetitions > 0
     run_transfer(
         *REST_AND_RELAXATION,
-        world, settings, tmp_path, db, eventually, saveall, monkeypatch, find_recipient=True,
-        repetitions=repetitions, gm=gm,
+        world,
+        settings,
+        tmp_path,
+        db,
+        eventually,
+        saveall,
+        monkeypatch,
+        find_recipient=True,
+        repetitions=repetitions,
+        gm=gm,
     )
 
 
@@ -175,12 +233,22 @@ def test_find_held_out_recipient(
     ),
 )
 def test_reward_preview_without_recipient_marker(
-    quest, race, start, giver, destination, recipient, reward_choice, world,
-    db, eventually, saveall,
+    quest,
+    race,
+    start,
+    giver,
+    destination,
+    recipient,
+    reward_choice,
+    world,
+    db,
+    eventually,
+    saveall,
 ):
     async def scenario(new_client):
         client = await new_client(
-            race=race, class_="warrior",
+            race=race,
+            class_="warrior",
             before_login=lambda name: place_disposable_character(db, eventually, name, start),
         )
         player = PlayerAPI(client)
@@ -194,7 +262,9 @@ def test_reward_preview_without_recipient_marker(
             return await getattr(player, name)(*args)
 
         ctx = SimpleNamespace(
-            inputs={"target": giver, "quest": quest[0]}, snapshot=player.snapshot, action=action,
+            inputs={"target": giver, "quest": quest[0]},
+            snapshot=player.snapshot,
+            action=action,
         )
         skills = QuestSkills({})
         wrong = await skills.turn_in(ctx)
@@ -204,7 +274,9 @@ def test_reward_preview_without_recipient_marker(
 
         # Isolate the two reward interactions from incidental combat on the road.
         client = await reconnect_disposable_character(
-            new_client, client, eventually,
+            new_client,
+            client,
+            eventually,
             lambda name: place_disposable_character(db, eventually, name, destination),
         )
         player = PlayerAPI(client)
@@ -221,9 +293,24 @@ def test_reward_preview_without_recipient_marker(
 
 
 def run_transfer(
-    quest, race, start, giver, destination, recipient, world, settings, tmp_path, db,
-    eventually, saveall, monkeypatch, *, turn_in_only=False, find_recipient=False,
-    repetitions=REPETITIONS, gm=None,
+    quest,
+    race,
+    start,
+    giver,
+    destination,
+    recipient,
+    world,
+    settings,
+    tmp_path,
+    db,
+    eventually,
+    saveall,
+    monkeypatch,
+    *,
+    turn_in_only=False,
+    find_recipient=False,
+    repetitions=REPETITIONS,
+    gm=None,
 ):
     source_var = (
         "WOWSWARM_PHASE3_RECIPIENT_SOURCE" if find_recipient else "WOWSWARM_PHASE3_TRANSFER_SOURCE"
@@ -240,9 +327,9 @@ def run_transfer(
     tokenizer = QwenChatTokens(tokenizer_path)
     inference = replace(InferenceSettings.from_env(), temperature=source["temperature"])
     model_override = os.environ.get("WOWSWARM_PHASE3_RECIPIENT_MODEL") if find_recipient else None
-    group_quest_evidence = find_recipient and os.environ.get(
-        "WOWSWARM_PHASE3_GROUP_QUEST_EVIDENCE"
-    ) == "1"
+    group_quest_evidence = (
+        find_recipient and os.environ.get("WOWSWARM_PHASE3_GROUP_QUEST_EVIDENCE") == "1"
+    )
     if model_override:
         assert os.environ.get("WOWSWARM_PHASE3_RECIPIENT_LESSON"), "reuse the saved lesson"
         inference = replace(inference, model=model_override)
@@ -288,15 +375,22 @@ def run_transfer(
                 )
                 assert cursor.rowcount == 1
             prepare_kit(
-                guid=guid, name=name, gm=gm, db=db, eventually=eventually,
-                gear=RECIPIENT_WARRIOR_GEAR, spells=RECIPIENT_WARRIOR_SPELLS,
-                skills=(43, 95), skill_rank=5 * RECIPIENT_WARRIOR_LEVEL,
+                guid=guid,
+                name=name,
+                gm=gm,
+                db=db,
+                eventually=eventually,
+                gear=RECIPIENT_WARRIOR_GEAR,
+                spells=RECIPIENT_WARRIOR_SPELLS,
+                skills=(43, 95),
+                skill_rank=5 * RECIPIENT_WARRIOR_LEVEL,
             )
 
     async def scenario(new_client):
         async def at_start():
             client = await new_client(
-                race=race, class_="warrior",
+                race=race,
+                class_="warrior",
                 before_login=lambda name: prepare(name, first_login=True),
             )
             assert await client.wait_until(
@@ -319,15 +413,17 @@ def run_transfer(
                 return client, None
             await accept_from_giver(client)
             client = await reconnect_disposable_character(
-                new_client, client, eventually,
+                new_client,
+                client,
+                eventually,
                 lambda chosen: prepare(chosen, destination if turn_in_only else start),
             )
             player = PlayerAPI(client)
             if find_recipient:
                 assert (await player.quest_info(quest[0]))["result"] == "read"
-                assert await client.wait_until(lambda: any(
-                    unit.get("name") == giver for unit in player.snapshot()["nearby"]
-                ))
+                assert await client.wait_until(
+                    lambda: any(unit.get("name") == giver for unit in player.snapshot()["nearby"])
+                )
                 snapshot = player.snapshot(radius=RADIUS)
                 character = snapshot["character"]
                 assert character["level"] == RECIPIENT_WARRIOR_LEVEL
@@ -343,10 +439,14 @@ def run_transfer(
                 return client, {"visible": False}
 
             def nearby_recipient():
-                return next((
-                    unit for unit in player.snapshot()["nearby"]
-                    if unit.get("name") == recipient and unit["distance"] <= 4
-                ), None)
+                return next(
+                    (
+                        unit
+                        for unit in player.snapshot()["nearby"]
+                        if unit.get("name") == recipient and unit["distance"] <= 4
+                    ),
+                    None,
+                )
 
             assert await client.wait_until(nearby_recipient)
             target = nearby_recipient()
@@ -363,7 +463,8 @@ def run_transfer(
             training_quest = source["held_out_quest"]
             assert training_quest == [363, "Rude Awakening"]
             [training] = [
-                pair["arms"]["fresh"] for pair in source["pairs"]
+                pair["arms"]["fresh"]
+                for pair in source["pairs"]
                 if pair["arms"]["fresh"]["server"]["rewarded"] == 1
             ]
             audit = Path(training["audit"])
@@ -371,7 +472,8 @@ def run_transfer(
             confirmed = confirmed_reward_step(evidence, training_quest[0])
             search = confirmed_recipient_search(evidence, confirmed)
             quest_text = next(
-                item for line in audit.read_text().splitlines()
+                item
+                for line in audit.read_text().splitlines()
                 if (row := json.loads(line))["kind"] == "planner_input"
                 for item in json.loads(row["messages"][-1]["content"])["task_observations"].get(
                     "quests_and_directions", ()
@@ -384,7 +486,9 @@ def run_transfer(
                 "properties": {
                     **REFLECTION_SCHEMA["properties"],
                     "evidence_steps": {
-                        "type": "array", "minItems": 2, "maxItems": 2,
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 2,
                         "items": {"type": "integer", "enum": [search, confirmed]},
                     },
                 },
@@ -392,15 +496,19 @@ def run_transfer(
             if saved_lesson := os.environ.get("WOWSWARM_PHASE3_RECIPIENT_LESSON"):
                 content = Path(saved_lesson).read_text()
                 memory = QuestExperience.from_reply(
-                    content, evidence, confirmed_step=confirmed, search_step=search,
+                    content,
+                    evidence,
+                    confirmed_step=confirmed,
+                    search_step=search,
                 )
                 save_to.write_text(content)
             else:
                 memory = await reflect_on_quest(
                     OpenAICompatibleBackend(inference, response_schema=search_schema),
-                    evidence, save_to, quest_id=training_quest[0], recipient_context={
-                        key: quest_text[key] for key in ("objective", "details")
-                    },
+                    evidence,
+                    save_to,
+                    quest_id=training_quest[0],
+                    recipient_context={key: quest_text[key] for key in ("objective", "details")},
                 )
             reflection = json.loads(save_to.read_text())
             planner_models = training["planner"]["models"]
@@ -415,22 +523,32 @@ def run_transfer(
                 evidence[index - 1] = row
             confirmed = confirmed_reward_step(evidence, training_quest[0])
             memory = QuestExperience.from_reply(
-                json.dumps(reflection), evidence, confirmed_step=confirmed,
+                json.dumps(reflection),
+                evidence,
+                confirmed_step=confirmed,
             )
             planner_models = source["arms"]["fresh"]["planner"]["models"]
         cited_evidence = [evidence[index - 1] for index in memory.evidence_steps]
         report.update(
-            training_quest=training_quest, reflection=reflection,
+            training_quest=training_quest,
+            reflection=reflection,
             reflection_evidence=cited_evidence,
             confirmed_reward_step=confirmed,
         )
         lesson = {
-            "source": training_quest[1], "when": memory.when, "strategy": memory.strategy,
+            "source": training_quest[1],
+            "when": memory.when,
+            "strategy": memory.strategy,
             "evidence": [
-                {"step": index, "summary": (
-                    row["rejected"] if "rejected" in row else f"{row['action']} · {row['result']}"
-                    + (" · server reward confirmed" if index == confirmed else "")
-                )[:240]}
+                {
+                    "step": index,
+                    "summary": (
+                        row["rejected"]
+                        if "rejected" in row
+                        else f"{row['action']} · {row['result']}"
+                        + (" · server reward confirmed" if index == confirmed else "")
+                    )[:240],
+                }
                 for index, row in zip(memory.evidence_steps, cited_evidence, strict=True)
             ],
         }
@@ -462,8 +580,16 @@ def run_transfer(
                 state = tmp_path / f"pair-{trial}" / role
                 client, readiness = await at_scored_start()
                 arm = await scored_arm(
-                    client, settings, inference, tokenizer, state, quest,
-                    eventually, saveall, role=role, experience=experience,
+                    client,
+                    settings,
+                    inference,
+                    tokenizer,
+                    state,
+                    quest,
+                    eventually,
+                    saveall,
+                    role=role,
+                    experience=experience,
                     lesson=lesson if experience else None,
                     ready_to_turn_in=turn_in_only or find_recipient,
                     group_quest_evidence=group_quest_evidence,

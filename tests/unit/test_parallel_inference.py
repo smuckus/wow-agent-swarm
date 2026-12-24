@@ -33,8 +33,10 @@ def test_admission_prefers_planners_and_cancellation_returns_the_slot():
             await first
         assert await started.get() == "second"
         assert pool.snapshot() == {
-            "planner_active": 1, "background_active": 1,
-            "planner_queued": 0, "background_queued": 1,
+            "planner_active": 1,
+            "background_active": 1,
+            "planner_queued": 0,
+            "background_queued": 1,
         }
         work["study"].set()
         assert await started.get() == "later"
@@ -50,11 +52,15 @@ def test_admitted_deadlines_free_both_busy_slots():
     async def scenario():
         started = asyncio.Queue()
         pool = InferenceAdmission(
-            slots=2, planner_slots=1, planner_timeout=0.08, background_timeout=0.16,
+            slots=2,
+            planner_slots=1,
+            planner_timeout=0.08,
+            background_timeout=0.16,
         )
 
         async def request(name, planner, slow):
             async with pool.lease(name, planner=planner) as slot:
+
                 async def query():
                     started.put_nowait(name)
                     if slow:

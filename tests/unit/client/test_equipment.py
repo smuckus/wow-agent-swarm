@@ -124,10 +124,14 @@ def test_equip_carried_bag_adds_storage_without_replacing_equipment():
         client = equipment_client()
         bag = 0x4000000000000020
         client.objects.objects[bag] = WorldObject(
-            bag, "container", {F.OBJECT_ENTRY: 805, F.CONTAINER_NUM_SLOTS: 6},
+            bag,
+            "container",
+            {F.OBJECT_ENTRY: 805, F.CONTAINER_NUM_SLOTS: 6},
         )
         client._item_info[805] = {
-            "name": "Small Red Pouch", "category": "Bag", "container_slots": 6,
+            "name": "Small Red Pouch",
+            "category": "Bag",
+            "container_slots": 6,
         }
         set_guid(client.me.fields, PLAYER_INVENTORY_FIELD + 25 * 2, bag)
         before = client.storage_capacity(client.carried_inventory)

@@ -336,7 +336,8 @@ class QuestMixin:
                     self._is_dialog_reply(p, guid)
                     and (quest is None or getattr(p.message, "quest_id", None) == quest)
                 )
-                or service and p.name in DIALOG_SERVICE_KINDS
+                or service
+                and p.name in DIALOG_SERVICE_KINDS
                 and getattr(p.message, "vendor", self._dialog_guid(p.message)) == guid
                 or self._is_quest_failure(p, quest)
             ),
@@ -470,9 +471,13 @@ class QuestMixin:
                 return self._quest_failure("accept_quest", p)
             giver = self.objects.get(guid)
             anchor = (
-                {"map_id": self.map_id, "giver_name": giver.name,
-                 "giver_position": giver.position.rounded()}
-                if giver and giver.position and giver.name and self.map_id is not None else {}
+                {
+                    "map_id": self.map_id,
+                    "giver_name": giver.name,
+                    "giver_position": giver.position.rounded(),
+                }
+                if giver and giver.position and giver.name and self.map_id is not None
+                else {}
             )
             self.journal.record("quest_accepted", quest_id=quest, guid=guid, **anchor)
             return {"result": "accepted", "quest_id": quest}
@@ -551,8 +556,10 @@ class QuestMixin:
                 named = number is None and isinstance(choice, str)
                 if named and any(not row["name"] for row in choices):
                     await self.wait_until(
-                        lambda: self.dialog is not d
-                        or all(row["name"] for row in self._reward_choices(d)),
+                        lambda: (
+                            self.dialog is not d
+                            or all(row["name"] for row in self._reward_choices(d))
+                        ),
                         timeout=2.0,
                     )
                     if self.dialog is not d:
@@ -565,7 +572,8 @@ class QuestMixin:
                 if named:
                     try:
                         slot = resolve_id(
-                            choice, field="reward",
+                            choice,
+                            field="reward",
                             choices=lambda: (
                                 (row["choice_index"], (row["name"],)) for row in choices
                             ),
@@ -712,12 +720,16 @@ class QuestMixin:
                 entry = creature & 0x7FFFFFFF
                 if entry and entry not in self._gameobject_names:
                     self._query(
-                        "gameobject", entry, packets.CMSG_GAMEOBJECT_QUERY,
+                        "gameobject",
+                        entry,
+                        packets.CMSG_GAMEOBJECT_QUERY,
                         packets.gameobject_query(entry, 0),
                     )
             elif creature and creature not in self._creature_names:
                 self._query(
-                    "creature", creature, packets.CMSG_CREATURE_QUERY,
+                    "creature",
+                    creature,
+                    packets.CMSG_CREATURE_QUERY,
                     packets.creature_query(creature, 0),
                 )
             item = requirement.get("required_item_id")

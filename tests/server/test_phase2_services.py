@@ -265,12 +265,9 @@ def test_t8_hearthstone(world, settings, tmp_path, at_innkeeper, eventually, sav
             home = player.snapshot()["home"]
             if not home:
                 return None
-            if (
-                distance(client.position.rounded(), home["position"]) < 2
-                and (
-                    client.journal.query(("teleported",))
-                    and player.cooldown(HEARTHSTONE_SPELL)["remaining_ms"] > 0
-                )
+            if distance(client.position.rounded(), home["position"]) < 2 and (
+                client.journal.query(("teleported",))
+                and player.cooldown(HEARTHSTONE_SPELL)["remaining_ms"] > 0
             ):
                 return "Hearthstone returned to the bound position and is on cooldown"
             return None

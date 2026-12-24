@@ -23,10 +23,14 @@ def position(x):
 
 def test_progress_inspection_distinguishes_craft_and_travel_inputs_from_outcomes():
     snapshot = {
-        "recipes": [{
-            "recipe": 2330, "name": "Minor Healing Potion", "can_craft": True,
-            "outputs": [{"item": 118, "name": "Minor Healing Potion"}],
-        }],
+        "recipes": [
+            {
+                "recipe": 2330,
+                "name": "Minor Healing Potion",
+                "can_craft": True,
+                "outputs": [{"item": 118, "name": "Minor Healing Potion"}],
+            }
+        ],
         "inventory": [],
         "travel": {"places": [{"name": "Goldshire", "position": position(5)}]},
     }
@@ -36,13 +40,16 @@ def test_progress_inspection_distinguishes_craft_and_travel_inputs_from_outcomes
     receipts = []
     baseline.player = SimpleNamespace(events=lambda _: receipts)
     context = PlannerContext(
-        baseline.player, None, lambda _: 1,
+        baseline.player,
+        None,
+        lambda _: 1,
         inspection_sources={"progress_evidence": baseline._progress_evidence},
     )
 
     async def inspect(subject):
         answer = await context.answer_inspection(
-            snapshot, StateInspection("progress_evidence", subject),
+            snapshot,
+            StateInspection("progress_evidence", subject),
         )
         assert answer.matches == 1
         [row] = answer.rows
@@ -62,10 +69,15 @@ def test_progress_inspection_distinguishes_craft_and_travel_inputs_from_outcomes
         assert "Carrying 1 × Minor Healing Potion." in craft["confirmed"]
         assert craft["needs_verification"] == "Craft output receipt."
         receipts.append({"recipe": 2330, "outputs": [{"item": 118, "count": 1}]})
-        baseline.recent.append({
-            "action": "travel", "args": {"destination": "Goldshire"},
-            "revision": "43", "status": "done", "result": "arrived",
-        })
+        baseline.recent.append(
+            {
+                "action": "travel",
+                "args": {"destination": "Goldshire"},
+                "revision": "43",
+                "status": "done",
+                "result": "arrived",
+            }
+        )
         craft = await inspect("Minor Healing Potion")
         assert "Craft and output receipt observed earlier." in craft["confirmed"]
         assert "Carrying 1 × Minor Healing Potion." in craft["confirmed"]
@@ -74,10 +86,15 @@ def test_progress_inspection_distinguishes_craft_and_travel_inputs_from_outcomes
         assert "Arrival verified on the last travel attempt." in travel["confirmed"]
         assert travel["needs_verification"] is None
 
-        baseline.recent.append({
-            "action": "travel", "args": {"destination": "Goldshire"},
-            "revision": "43", "status": "needs_replan", "result": "blocked",
-        })
+        baseline.recent.append(
+            {
+                "action": "travel",
+                "args": {"destination": "Goldshire"},
+                "revision": "43",
+                "status": "needs_replan",
+                "result": "blocked",
+            }
+        )
         assert (await inspect("Goldshire"))["needs_verification"] == "Arrival."
 
     asyncio.run(scenario())
@@ -123,20 +140,28 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
             "quests": [{"quest_id": 790, "level": 3}, {"quest_id": 804, "level": 11}],
         },
         "quest_log": {790: {"counts": [1], "complete": False}},
-        "quests": {790: {
-            "quest_level": 5,
-            "objective_text": "Return to Hana'zua",
-            "details": "Follow the road south.",
-            "last_reward_offer_source": "Gornek",
-            "objectives": [
-                {"target_name": "Young Wolf", "creature_id": 1, "kill_count": 1, "server_count": 1},
-                {"target_name": "Wolf", "creature_id": 2, "kill_count": 3, "server_count": 1},
-            ],
-        }},
+        "quests": {
+            790: {
+                "quest_level": 5,
+                "objective_text": "Return to Hana'zua",
+                "details": "Follow the road south.",
+                "last_reward_offer_source": "Gornek",
+                "objectives": [
+                    {
+                        "target_name": "Young Wolf",
+                        "creature_id": 1,
+                        "kill_count": 1,
+                        "server_count": 1,
+                    },
+                    {"target_name": "Wolf", "creature_id": 2, "kill_count": 3, "server_count": 1},
+                ],
+            }
+        },
         "spellbook": [
             {"id": spell, "name": "Passive", "passive": True, "power_cost": 0}
             for spell in range(1, 20)
-        ] + [{"id": 20589, "name": "Escape Artist", "power_cost": 0, "ready": True}],
+        ]
+        + [{"id": 20589, "name": "Escape Artist", "power_cost": 0, "ready": True}],
         "travel": {
             "places": [{"name": "Brill", "position": position(50)}, {"name": "Unknown endpoint"}]
         },
@@ -149,17 +174,22 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     assert offered["quest_level"] == 11
     assert context["current_dialog"]["completable"] == "not_completable"
     assert context["current_dialog"]["source_name"] == "Gornek"
-    assert context["quest_progress"] == [{
-        "quest": 790, "title": None, "quest_level": 5, "complete": False,
-        "stage": "objectives_pending",
-        "objective": "Return to Hana'zua",
-        "quest_details": "Follow the road south.",
-        "remaining_objectives": [{"kill": "Wolf", "current": 1, "needed": 3, "remaining": 2}],
-        "satisfied_objectives": [
-            {"kill": "Young Wolf", "current": 1, "needed": 1, "remaining": 0},
-        ],
-        "last_reward_offer_source": "Gornek",
-    }]
+    assert context["quest_progress"] == [
+        {
+            "quest": 790,
+            "title": None,
+            "quest_level": 5,
+            "complete": False,
+            "stage": "objectives_pending",
+            "objective": "Return to Hana'zua",
+            "quest_details": "Follow the road south.",
+            "remaining_objectives": [{"kill": "Wolf", "current": 1, "needed": 3, "remaining": 2}],
+            "satisfied_objectives": [
+                {"kill": "Young Wolf", "current": 1, "needed": 1, "remaining": 0},
+            ],
+            "last_reward_offer_source": "Gornek",
+        }
+    ]
     assert "next_objective" not in context
     assert "targets" not in accepted
     assert context["known_travel_destinations"] == ["Brill"]
@@ -184,10 +214,14 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
     assert inspected["needs_verification"] == quest_evidence["needs_verification"]
 
     snapshot["quests"][790]["source_item_id"] = 42
-    snapshot["quests"][790]["objectives"].append({
-        "item_name": "Sealed Letter", "required_item_id": 42,
-        "required_item_count": 1, "inventory_count": 1,
-    })
+    snapshot["quests"][790]["objectives"].append(
+        {
+            "item_name": "Sealed Letter",
+            "required_item_id": 42,
+            "required_item_count": 1,
+            "inventory_count": 1,
+        }
+    )
     delivery = baseline._supplement(snapshot)["quest_progress"][0]
     assert delivery["stage"] == "requirements_met_check_turn_in"
     assert delivery["satisfied_objectives"][-1]["item"] == "Sealed Letter"
@@ -212,47 +246,74 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
         {"quest": 806, "xp": 225, "title": "An already rewarded quest"},
     ]
     assert [(row["map"], row["x"], row["y"]) for row in review["recent_deaths"]] == [
-        (0, 5, 0), (0, 5, 0),
+        (0, 5, 0),
+        (0, 5, 0),
     ]
     assert "quest_reconsideration" not in review
     assert "named_recipient" not in review["quest_progress"][0]
     assert {row["quest"]: row["complete"] for row in review["quest_progress"]} == {
-        790: True, 804: False, 805: False,
+        790: True,
+        804: False,
+        805: False,
     }
 
 
 def test_dialog_entries_distinguish_quest_choices_services_and_reward_offers():
     trainer = {
-        "guid": "0x000000000000000A", "name": "Trainer", "type": "creature", "alive": True,
-        "distance": 2, "quest_marker": "yellow_question_mark",
+        "guid": "0x000000000000000A",
+        "name": "Trainer",
+        "type": "creature",
+        "alive": True,
+        "distance": 2,
+        "quest_marker": "yellow_question_mark",
     }
     snapshot = {
-        "nearby": [trainer], "quest_log": {3089: {"complete": False}},
+        "nearby": [trainer],
+        "quest_log": {3089: {"complete": False}},
         "quests": {3089: {"title": "Parchment"}, 792: {"title": "Another quest"}},
         "dialog": {
-            "guid": 10, "kind": "gossip", "quests": [
-                {"quest_id": 3089, "quest_icon": 4}, {"quest_id": 792, "quest_icon": 5},
-            ], "options": [{"id": 0, "message": "Train me."}],
+            "guid": 10,
+            "kind": "gossip",
+            "quests": [
+                {"quest_id": 3089, "quest_icon": 4},
+                {"quest_id": 792, "quest_icon": 5},
+            ],
+            "options": [{"id": 0, "message": "Train me."}],
         },
     }
     assert _dialog_entries(snapshot, snapshot["dialog"], gossip_enabled=True) == [
-        {"label": "Turn in Parchment",
-         "call": {"action": "turn_in", "target": "Trainer", "quest": 3089}},
+        {
+            "label": "Turn in Parchment",
+            "call": {"action": "turn_in", "target": "Trainer", "quest": 3089},
+        },
         {"label": "Accept Another quest", "call": {"action": "accept", "quest": 792}},
         {"label": "Train me.", "call": {"action": "choose_dialog_option", "option": 0}},
     ]
     snapshot["dialog"] = {
-        "guid": 10, "kind": "offer_reward", "quest_id": 3089,
+        "guid": 10,
+        "kind": "offer_reward",
+        "quest_id": 3089,
         "choice_item_rewards": [{"item": 4656, "name": "Small Pumpkin"}, {"item": 159}],
     }
     assert _dialog_entries(snapshot, snapshot["dialog"], gossip_enabled=True) == [
-        {"label": "Small Pumpkin", "call": {
-            "action": "turn_in", "target": "Trainer", "quest": 3089,
-            "choice": "0 (Small Pumpkin)",
-        }},
-        {"label": "Reward item #159", "call": {
-            "action": "turn_in", "target": "Trainer", "quest": 3089, "choice": 1,
-        }},
+        {
+            "label": "Small Pumpkin",
+            "call": {
+                "action": "turn_in",
+                "target": "Trainer",
+                "quest": 3089,
+                "choice": "0 (Small Pumpkin)",
+            },
+        },
+        {
+            "label": "Reward item #159",
+            "call": {
+                "action": "turn_in",
+                "target": "Trainer",
+                "quest": 3089,
+                "choice": 1,
+            },
+        },
     ]
     trainer["quest_marker"] = "none"
     assert _dialog_entries(snapshot, snapshot["dialog"], gossip_enabled=True) == []
@@ -265,7 +326,9 @@ def test_turn_in_passes_the_selected_reward_name_to_the_player_api():
                 {"name": "Innkeeper", "guid": "0x0A", "alive": True, "distance": 1},
             ],
             "dialog": {
-                "kind": "offer_reward", "guid": 10, "quest_id": 2158,
+                "kind": "offer_reward",
+                "guid": 10,
+                "quest_id": 2158,
                 "choice_item_rewards": [{"item": 4656}, {"item": 159}],
             },
         }
@@ -279,7 +342,8 @@ def test_turn_in_passes_the_selected_reward_name_to_the_player_api():
 
         ctx = SimpleNamespace(
             inputs={"target": "Innkeeper", "quest": 2158, "choice": "Small Pumpkin"},
-            snapshot=lambda **_: snapshot, action=action,
+            snapshot=lambda **_: snapshot,
+            action=action,
         )
         skills = QuestSkills({})
         assert (await skills.turn_in(ctx)).status == "done"
@@ -312,7 +376,8 @@ def test_turn_in_ignores_choice_only_for_an_explicitly_empty_offer(cached_offer)
 
         ctx = SimpleNamespace(
             inputs={"target": "Innkeeper", "quest": 2158, "choice": "?"},
-            snapshot=lambda **_: snapshot, action=action,
+            snapshot=lambda **_: snapshot,
+            action=action,
         )
         skills = QuestSkills({})
         await skills.turn_in(ctx)
@@ -326,8 +391,8 @@ def test_turn_in_ignores_choice_only_for_an_explicitly_empty_offer(cached_offer)
 
 
 @pytest.mark.parametrize(
-    ("choice", "marker"), [(None, "none"), ("0", "yellow_exclamation"),
-                           ("Small Pumpkin", "gray_question_mark")],
+    ("choice", "marker"),
+    [(None, "none"), ("0", "yellow_exclamation"), ("Small Pumpkin", "gray_question_mark")],
 )
 def test_reward_preview_without_a_reward_marker_prioritizes_the_recipient_issue(choice, marker):
     async def action(name, *_):
@@ -341,8 +406,12 @@ def test_reward_preview_without_a_reward_marker_prioritizes_the_recipient_issue(
         inputs={"target": "Scout", "quest": 2158, "choice": choice},
         snapshot=lambda **_: {
             "nearby": [{"name": "Scout", "guid": "0x0A", "alive": True, "distance": 1}],
-            "dialog": {"kind": "offer_reward", "guid": 10, "quest_id": 2158,
-                       "choice_item_rewards": [{"item": 4656}, {"item": 159}]},
+            "dialog": {
+                "kind": "offer_reward",
+                "guid": 10,
+                "quest_id": 2158,
+                "choice_item_rewards": [{"item": 4656}, {"item": 159}],
+            },
         },
         action=action,
     )
@@ -640,7 +709,8 @@ def test_search_resolves_plural_against_observed_names_without_switching_targets
         ],
     }
     ctx = SimpleNamespace(
-        inputs={"target": "Test Spiders"}, snapshot=lambda **_: snapshot,
+        inputs={"target": "Test Spiders"},
+        snapshot=lambda **_: snapshot,
     )
     result = asyncio.run(QuestSkills({}).search(ctx))
     assert result.status == "done"
@@ -662,12 +732,16 @@ def test_goto_uses_a_learned_local_map_pin_when_the_target_is_not_visible():
             "character": {"map_id": 0},
             "nearby": [],
             "quest_log": {},
-            "travel": {"places": [{
-                "name": "Deeprun Tram",
-                "map_id": 0,
-                "position": {"x": 125.0, "y": 50.0},
-                "evidence": [{"source": "npc_gossip_poi"}],
-            }]},
+            "travel": {
+                "places": [
+                    {
+                        "name": "Deeprun Tram",
+                        "map_id": 0,
+                        "position": {"x": 125.0, "y": 50.0},
+                        "evidence": [{"source": "npc_gossip_poi"}],
+                    }
+                ]
+            },
         }
 
         async def action(command, destination):

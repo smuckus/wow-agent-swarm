@@ -104,7 +104,8 @@ def service_matches(units, target: str) -> list[dict]:
     key = target.strip().casefold()
     number = numeric_reference(key)
     exact = [
-        unit for unit in units
+        unit
+        for unit in units
         if unit["guid"].casefold() == key
         or (number is not None and int(unit["guid"], 16) == number)
     ]
@@ -117,10 +118,13 @@ def service_matches(units, target: str) -> list[dict]:
 def service_options(units, allowed=lambda _: True) -> list[str]:
     units = list(units)
     names = Counter(" ".join(unit["name"].casefold().split()) for unit in units if unit.get("name"))
-    return list(dict.fromkeys(
-        unit["name"] if names[" ".join(unit["name"].casefold().split())] == 1 else unit["guid"]
-        for unit in units if unit.get("name") and allowed(unit)
-    ))
+    return list(
+        dict.fromkeys(
+            unit["name"] if names[" ".join(unit["name"].casefold().split())] == 1 else unit["guid"]
+            for unit in units
+            if unit.get("name") and allowed(unit)
+        )
+    )
 
 
 def reference_names(row: dict) -> tuple[str, ...]:
@@ -348,7 +352,9 @@ class QuestSkills:
     async def follow_road(self, ctx):
         heading = math.radians(HEADINGS[ctx.inputs["heading"]])
         result = await ctx.action(
-            "follow_road", heading, max_yards=ctx.inputs["yards"],
+            "follow_road",
+            heading,
+            max_yards=ctx.inputs["yards"],
             stop_at_junction=ctx.inputs.get("stop_at_junction", True),
         )
         distance = result.get("road_distance", 0)
@@ -395,12 +401,17 @@ class QuestSkills:
         if not character or not character["position"]:
             return SkillResult("needs_replan", "search origin is unavailable")
         observed_names = {
-            name: name for name, sighting in self.sightings.items()
+            name: name
+            for name, sighting in self.sightings.items()
             if sighting["map_id"] == character["map_id"]
         }
-        observed_names.update({
-            unit["name"].casefold(): unit["name"] for unit in snapshot["nearby"] if unit.get("name")
-        })
+        observed_names.update(
+            {
+                unit["name"].casefold(): unit["name"]
+                for unit in snapshot["nearby"]
+                if unit.get("name")
+            }
+        )
         names = list(observed_names.values())
         candidates = ranked_name_matches(target, ((name,) for name in names))
         if len(candidates) == 1:
@@ -449,7 +460,9 @@ class QuestSkills:
                     for turn in (-45, 45):
                         bearing = math.radians(angle + turn)
                         around_bend = (
-                            x + 25 * math.cos(bearing), y + 25 * math.sin(bearing), elevation
+                            x + 25 * math.cos(bearing),
+                            y + 25 * math.sin(bearing),
+                            elevation,
                         )
                         ground = await ctx.action(
                             "project_walkable", *around_bend, search=EXPLORATION_GROUND_SEARCH
@@ -627,7 +640,8 @@ class QuestSkills:
             (
                 entry
                 for entry in spellbook
-                if not basic_melee and entry.get("ready")
+                if not basic_melee
+                and entry.get("ready")
                 and not entry.get("around_caster")
                 and entry.get("max_range_yards", 0) > 8
                 and (
@@ -863,7 +877,9 @@ class QuestSkills:
             try:
                 if item is not None:
                     slot = (
-                        item if isinstance(item, str) else next(
+                        item
+                        if isinstance(item, str)
+                        else next(
                             (row["slot"] for row in opened["items"] if row["item"] == item), None
                         )
                     )
@@ -970,12 +986,18 @@ class QuestSkills:
         choice = None if choices == [] else ctx.inputs.get("choice")
         if choices and len(choices) > 1 and choice is None:
             return await self._reward_issue(
-                ctx, guid, target, "Select a reward from the open offer.", waiting=True,
+                ctx,
+                guid,
+                target,
+                "Select a reward from the open offer.",
+                waiting=True,
             )
         result = await ctx.action("choose_reward", guid, quest, 0 if choice is None else choice)
         if result.get("reason") == "timeout":
             return await self._reward_issue(
-                ctx, guid, target,
+                ctx,
+                guid,
+                target,
                 f"Claiming the quest {quest} reward from {unit['name']} timed out after an offer.",
             )
         if result.get("choices"):
@@ -984,14 +1006,20 @@ class QuestSkills:
                 for row in result["choices"]
             )
             return await self._reward_issue(
-                ctx, guid, target, f"Choose one of the offered rewards: {labels}",
+                ctx,
+                guid,
+                target,
+                f"Choose one of the offered rewards: {labels}",
             )
         return action_result(result, "rewarded")
 
     async def _reward_issue(self, ctx, guid, target, reason, *, waiting=False):
         status = await ctx.action("quest_status", guid)
         if status.get("result") == "read" and status.get("marker") in {
-            "none", "yellow_exclamation", "gray_question_mark", "chat_bubble",
+            "none",
+            "yellow_exclamation",
+            "gray_question_mark",
+            "chat_bubble",
         }:
             return SkillResult(
                 "needs_replan",

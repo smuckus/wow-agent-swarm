@@ -246,7 +246,8 @@ def _validate_llm_call(value) -> dict | None:
         if "reaction" in result:
             reaction = result["reaction"]
             if (
-                not isinstance(reaction, dict) or reaction.keys() != {"skill", "status", "reason"}
+                not isinstance(reaction, dict)
+                or reaction.keys() != {"skill", "status", "reason"}
                 or any(
                     not isinstance(reaction[key], str) or len(reaction[key]) > limit
                     for key, limit in (("skill", 128), ("status", 32), ("reason", 300))
@@ -326,13 +327,18 @@ def validate_skill_catalog(report: object) -> tuple[str, int, list[dict]]:
         return isinstance(value, str) and len(value) <= limit
 
     if (
-        not isinstance(report, dict) or report.keys() != {"guid", "total", "cards"}
-        or not text(report["guid"], 20) or not report["guid"].isascii()
-        or not report["guid"].isdigit() or not 0 < int(report["guid"]) < 2**64
-        or not isinstance(report["cards"], list) or type(report["total"]) is not int
+        not isinstance(report, dict)
+        or report.keys() != {"guid", "total", "cards"}
+        or not text(report["guid"], 20)
+        or not report["guid"].isascii()
+        or not report["guid"].isdigit()
+        or not 0 < int(report["guid"]) < 2**64
+        or not isinstance(report["cards"], list)
+        or type(report["total"]) is not int
         or report["total"] < len(report["cards"])
     ):
         raise ValueError("invalid skill catalog")
+
     def finite(value):
         return type(value) in (int, float) and abs(value) <= 10**9
 
@@ -341,21 +347,41 @@ def validate_skill_catalog(report: object) -> tuple[str, int, list[dict]]:
     for card in cards:
         if (
             not isinstance(card, dict)
-            or not keys <= card.keys() <= keys | {
-                "guidance", "trial_status", "active_revision", "starter_revision",
-                "hypothesis", "comparison",
+            or not keys
+            <= card.keys()
+            <= keys
+            | {
+                "guidance",
+                "trial_status",
+                "active_revision",
+                "starter_revision",
+                "hypothesis",
+                "comparison",
             }
-            or any(key in card and not text(card[key], 128)
-                   for key in ("active_revision", "starter_revision"))
-            or any(not text(card[key], limit) for key, limit in (
-                ("name", 128), ("revision", 128), ("description", 500),
-            ))
+            or any(
+                key in card and not text(card[key], 128)
+                for key in ("active_revision", "starter_revision")
+            )
+            or any(
+                not text(card[key], limit)
+                for key, limit in (
+                    ("name", 128),
+                    ("revision", 128),
+                    ("description", 500),
+                )
+            )
             or not isinstance(card["tags"], list)
             or any(not text(tag, 32) for tag in card["tags"])
             or not isinstance(card["inputs"], list)
             or any(not text(name, 128) for name in card["inputs"])
-            or card.get("trial_status") not in (
-                None, "pending", "accepted", "rejected", "expired_untested", "expired_inconclusive",
+            or card.get("trial_status")
+            not in (
+                None,
+                "pending",
+                "accepted",
+                "rejected",
+                "expired_untested",
+                "expired_inconclusive",
                 "superseded_untested",
             )
             or not isinstance(card["metrics"], dict)
@@ -374,7 +400,8 @@ def validate_skill_catalog(report: object) -> tuple[str, int, list[dict]]:
         if hypothesis is not None and (
             not isinstance(hypothesis, dict)
             or hypothesis.keys() != {"claim", "metric", "minimum_improvement"}
-            or not text(hypothesis["claim"], 240) or not text(hypothesis["metric"], 32)
+            or not text(hypothesis["claim"], 240)
+            or not text(hypothesis["metric"], 32)
             or not finite(hypothesis["minimum_improvement"])
         ):
             raise ValueError("invalid skill hypothesis")
@@ -383,8 +410,10 @@ def validate_skill_catalog(report: object) -> tuple[str, int, list[dict]]:
             not isinstance(comparison, dict)
             or comparison.keys() != {"starter_value", "candidate_value", "improvement", "verdict"}
             or not text(comparison["verdict"], 64)
-            or any(comparison[key] is not None and not finite(comparison[key])
-                   for key in ("starter_value", "candidate_value", "improvement"))
+            or any(
+                comparison[key] is not None and not finite(comparison[key])
+                for key in ("starter_value", "candidate_value", "improvement")
+            )
         ):
             raise ValueError("invalid skill comparison")
     return str(int(report["guid"])), report["total"], cards
@@ -416,7 +445,8 @@ def validate_lifecycle(value) -> dict:
         chart = record(data, "zone", ("cell_yards",))
         if isinstance(lines := data.get("rows"), list):
             chart["rows"] = [
-                line[:32] for line in lines[:20]
+                line[:32]
+                for line in lines[:20]
                 if isinstance(line, str) and line and set(line) <= set("@G.+=?")
             ]
         return chart
@@ -433,23 +463,37 @@ def validate_lifecycle(value) -> dict:
             origin = view.get("origin")
             coordinates = [view.get("north_top"), view.get("west_left")]
             if (
-                isinstance(origin, list) and len(origin) == 2
-                and all(type(axis) in (int, float) and abs(axis) <= 50000
-                        for axis in [*origin, *coordinates])
-                and all(type(view.get(field)) is int and 0 <= view[field] <= 100000
-                        for field in ("map", "zone"))
+                isinstance(origin, list)
+                and len(origin) == 2
+                and all(
+                    type(axis) in (int, float) and abs(axis) <= 50000
+                    for axis in [*origin, *coordinates]
+                )
+                and all(
+                    type(view.get(field)) is int and 0 <= view[field] <= 100000
+                    for field in ("map", "zone")
+                )
             ):
-                item["view"] = {key: view[key] for key in (
-                    "origin", "map", "zone", "north_top", "west_left",
-                )}
+                item["view"] = {
+                    key: view[key]
+                    for key in (
+                        "origin",
+                        "map",
+                        "zone",
+                        "north_top",
+                        "west_left",
+                    )
+                }
         if isinstance(guesses := data.get("guesses"), list):
             item["guesses"] = []
             for guess in guesses[:8]:
                 if not isinstance(guess, dict):
                     continue
                 cell = guess.get("cell")
-                if not isinstance(cell, list) or len(cell) != 2 or any(
-                    type(axis) is not int or abs(axis) > 100 for axis in cell
+                if (
+                    not isinstance(cell, list)
+                    or len(cell) != 2
+                    or any(type(axis) is not int or abs(axis) > 100 for axis in cell)
                 ):
                     continue
                 point = record(guess, "target status result")
@@ -461,12 +505,17 @@ def validate_lifecycle(value) -> dict:
                     item["guesses"].append({**point, "cell": cell})
         return item
 
-    plan = record(value.get("plan"), "goal step skill revision status reason evidence arguments",
-                  ("version", "attempts"))
+    plan = record(
+        value.get("plan"),
+        "goal step skill revision status reason evidence arguments",
+        ("version", "attempts"),
+    )
     if plan and isinstance(value["plan"].get("outcome_unknown"), bool):
         plan["outcome_unknown"] = value["plan"]["outcome_unknown"]
     episodes = rows(
-        "episodes", 5, "id kind status observation strategy action place skill revision error",
+        "episodes",
+        5,
+        "id kind status observation strategy action place skill revision error",
         ("time",),
     )
     if episodes:
@@ -483,7 +532,10 @@ def validate_lifecycle(value) -> dict:
         "episodes": episodes,
         "memory": record(value.get("memory"), "", ("world", "episode", "social")),
         "world_facts": rows(
-            "world_facts", 40, "kind name detail confidence source", ("time", "sequence"),
+            "world_facts",
+            40,
+            "kind name detail confidence source",
+            ("time", "sequence"),
         ),
         "search_map": search_report(value.get("search_map")),
     }
@@ -603,8 +655,10 @@ def validate(report: object) -> dict:
     }
     flags = report.get("explored_area_flags")
     if flags is not None:
-        if not isinstance(flags, list) or len(flags) > 2048 or any(
-            type(flag) is not int or not 0 <= flag < 2048 for flag in flags
+        if (
+            not isinstance(flags, list)
+            or len(flags) > 2048
+            or any(type(flag) is not int or not 0 <= flag < 2048 for flag in flags)
         ):
             raise ValueError("invalid exploration flags")
         data["explored_area_flags"] = sorted(set(flags))
@@ -687,18 +741,27 @@ class Store:
         for card in cards:
             if authored_only and "authored" not in card["tags"]:
                 continue
-            searchable = " ".join((
-                card["name"], card["revision"], card["description"], *card["tags"],
-                *card["inputs"], *(card.get("guidance") or {}).values(),
-            )).casefold()
+            searchable = " ".join(
+                (
+                    card["name"],
+                    card["revision"],
+                    card["description"],
+                    *card["tags"],
+                    *card["inputs"],
+                    *(card.get("guidance") or {}).values(),
+                )
+            ).casefold()
             if all(term in searchable for term in terms):
                 matches.append(card)
         max_offset = max(0, (len(matches) - 1) // SKILL_PAGE * SKILL_PAGE)
         offset = min(offset, max_offset)
         return {
-            "cards": matches[offset:offset + SKILL_PAGE], "offset": offset,
-            "page_size": SKILL_PAGE, "matches": len(matches),
-            "total": total, "reported": len(cards),
+            "cards": matches[offset : offset + SKILL_PAGE],
+            "offset": offset,
+            "page_size": SKILL_PAGE,
+            "matches": len(matches),
+            "total": total,
+            "reported": len(cards),
         }
 
     def _remove_llm_call(self, key: tuple[str, float, int]) -> None:
@@ -771,8 +834,16 @@ class Store:
                 {
                     k: v
                     for k, v in row.items()
-                    if k not in ("quests", "stats", "inventory", "journal", "llm", "learning",
-                                 "explored_area_flags")
+                    if k
+                    not in (
+                        "quests",
+                        "stats",
+                        "inventory",
+                        "journal",
+                        "llm",
+                        "learning",
+                        "explored_area_flags",
+                    )
                 }
             )
         return None if guid is not None else sorted(rows, key=lambda r: r["name"].lower())
@@ -915,9 +986,14 @@ class Dashboard:
                 stem, dot, suffix = name.partition(".")
                 parts = stem.split("-")
                 if (
-                    dot and suffix == "png" and len(parts) == 3
-                    and all(value.isascii() and value.isdigit() and len(value) <= 12
-                            for value in parts[:2]) and parts[2] in ("zone", "local")
+                    dot
+                    and suffix == "png"
+                    and len(parts) == 3
+                    and all(
+                        value.isascii() and value.isdigit() and len(value) <= 12
+                        for value in parts[:2]
+                    )
+                    and parts[2] in ("zone", "local")
                 ):
                     data = self.dream_asset(name, 2 * 1024 * 1024)
                     if data and data.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -970,7 +1046,9 @@ class Dashboard:
                     if zone is not None:
                         bundle = self.art_dir / f"{row['map']}-{zone}.player-map.zip"
                         art = await asyncio.to_thread(
-                            self.player_map_art, bundle, tuple(row["explored_area_flags"]),
+                            self.player_map_art,
+                            bundle,
+                            tuple(row["explored_area_flags"]),
                         )
                         if art is not None:
                             return 200, "image/jpeg", art

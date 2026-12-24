@@ -134,9 +134,12 @@ class SkillContext:
 
         try:
             result = await self._scheduler._call_child(
-                self._invocation, ref, inputs,
+                self._invocation,
+                ref,
+                inputs,
                 watch=watch if condition is not None else None,
-                watch_kinds=None if kinds is None else frozenset(kinds), validate=True,
+                watch_kinds=None if kinds is None else frozenset(kinds),
+                validate=True,
             )
             return result, triggered, cause
         finally:
@@ -416,7 +419,11 @@ class ReactionScheduler:
         return self._library.resolve(ref, inputs)
 
     async def _call_child(
-        self, parent: _Invocation, ref: SkillRef, inputs: dict[str, Any], *,
+        self,
+        parent: _Invocation,
+        ref: SkillRef,
+        inputs: dict[str, Any],
+        *,
         watch: Precondition | None = None,
         watch_kinds: frozenset[str] | None = None,
         validate: bool = False,
@@ -445,8 +452,11 @@ class ReactionScheduler:
         )
         if watch is not None and watch(snapshot, None):
             self._record_skill(
-                "child_watch_matched", parent, child=ref.name,
-                state_version=snapshot["state_version"], trigger_sequence=None,
+                "child_watch_matched",
+                parent,
+                child=ref.name,
+                state_version=snapshot["state_version"],
+                trigger_sequence=None,
             )
             return SkillResult("needs_replan", "child_watch_matched")
         cursor = snapshot["event_sequence"]
@@ -458,7 +468,10 @@ class ReactionScheduler:
                 await asyncio.wait((child.task,))
             else:
                 interrupted = await self._watch_child(
-                    child, cursor, watch=watch, watch_kinds=watch_kinds,
+                    child,
+                    cursor,
+                    watch=watch,
+                    watch_kinds=watch_kinds,
                 )
                 if interrupted is not None:
                     return interrupted
@@ -488,13 +501,16 @@ class ReactionScheduler:
             kinds = watch_kinds
             if precondition is not None:
                 kinds = (
-                    None if child_kinds is None or watch_kinds is None
+                    None
+                    if child_kinds is None or watch_kinds is None
                     else watch_kinds.union(child_kinds)
                 )
         pending = None
         try:
             async with self._player.observe_events(
-                kinds, after=cursor, max_pending=self._max_pending,
+                kinds,
+                after=cursor,
+                max_pending=self._max_pending,
             ) as events:
                 while not child.task.done():
                     pending = asyncio.create_task(anext(events))
@@ -506,12 +522,14 @@ class ReactionScheduler:
                         full = self._player.snapshot(radius=None)
                         if watch(full, event):
                             self._record_skill(
-                                "child_watch_matched", invocation,
+                                "child_watch_matched",
+                                invocation,
                                 trigger_sequence=event.sequence,
                                 state_version=full["state_version"],
                             )
                             await self._interrupt(
-                                child, "child_watch_matched",
+                                child,
+                                "child_watch_matched",
                                 trigger_sequence=event.sequence,
                                 state_version=full["state_version"],
                             )
@@ -522,7 +540,8 @@ class ReactionScheduler:
                         snapshot = self._player.snapshot()
                         if not precondition(snapshot, invocation.cause):
                             await self._interrupt(
-                                child, "precondition_invalidated",
+                                child,
+                                "precondition_invalidated",
                                 trigger_sequence=event.sequence,
                                 state_version=snapshot["state_version"],
                             )
@@ -587,7 +606,10 @@ class ReactionScheduler:
             raise asyncio.CancelledError
 
     def _resume(
-        self, invocation: _Invocation, *, after_reaction_failure: bool = False,
+        self,
+        invocation: _Invocation,
+        *,
+        after_reaction_failure: bool = False,
     ) -> _Running | None:
         if not invocation.skill.restart_on_interrupt:
             self._record_skill("skill_needs_replan", invocation, reason="restart_not_enabled")
@@ -620,8 +642,11 @@ class ReactionScheduler:
                     result = await self._run(foreground, inputs)
             else:
                 result = await self._run(foreground, inputs)
-            wakeup_kinds = {"done": "skill_finished", "needs_replan": "skill_needs_replan",
-                            WAITING_FOR_REWARD: WAITING_FOR_REWARD}
+            wakeup_kinds = {
+                "done": "skill_finished",
+                "needs_replan": "skill_needs_replan",
+                WAITING_FOR_REWARD: WAITING_FOR_REWARD,
+            }
             if self._wakeups is not None and result.status in wakeup_kinds:
                 self._wakeups.request(
                     WakeupCause(
@@ -670,7 +695,8 @@ class ReactionScheduler:
                         if not suspended:
                             return result
                         self._record_skill(
-                            "reaction_finished", invocation,
+                            "reaction_finished",
+                            invocation,
                             status="interrupted" if cancelled else result.status,
                             reason=result.reason,
                         )

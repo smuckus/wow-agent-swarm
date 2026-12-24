@@ -82,11 +82,14 @@ def test_quoted_ids_reach_the_client_as_integers():
                 "choose_dialog_option": "select_gossip",
             }.get(name, name)
             if name in {"recipe", "cooldown"}:
+
                 def record(*args, **kwargs):
                     return args, kwargs
             else:
+
                 async def record(*args, **kwargs):
                     return args, kwargs
+
             client = SimpleNamespace(**{wire: record}, cached_transports=lambda: [])
             call = getattr(PlayerAPI(client), name)(*supplied)
             args, _ = await call if asyncio.iscoroutine(call) else call
@@ -109,11 +112,17 @@ def test_observed_names_can_be_fuzzy_but_ambiguous_references_do_not_dispatch():
         return {"result": "ok"}
 
     client = SimpleNamespace(
-        nearby=lambda _: units, carried_inventory=items, quests={42: {"title": "A Delivery"}},
+        nearby=lambda _: units,
+        carried_inventory=items,
+        quests={42: {"title": "A Delivery"}},
         dialog={"guid": 16, "options": [{"id": 0, "message": "Show me the bank"}]},
         flight={"guid": 17, "destinations": [{"node": 11, "name": "Stormwind Harbor"}]},
-        talk_to=dispatch, equip_item=dispatch, accept_quest=dispatch, select_gossip=dispatch,
-        fly_to=dispatch, cast=dispatch,
+        talk_to=dispatch,
+        equip_item=dispatch,
+        accept_quest=dispatch,
+        select_gossip=dispatch,
+        fly_to=dispatch,
+        cast=dispatch,
     )
     player = PlayerAPI(client)
     player.spellbook = lambda: [{"id": 133, "name": "Fireball", "rank": "Rank 1"}]
@@ -152,7 +161,10 @@ def test_opaque_ids_and_multi_argument_references():
         calls.append((args, kwargs))
 
     client = SimpleNamespace(
-        wait_for_transport_stop=record, follow_road=record, send_mail=record, read_mail=record,
+        wait_for_transport_stop=record,
+        follow_road=record,
+        send_mail=record,
+        read_mail=record,
     )
     player = PlayerAPI(client)
 
