@@ -76,13 +76,13 @@ main { display: flex; min-height: 0; flex: 1; position: relative; }
 .group-panel input { font-size: 12px; margin-bottom: 4px; }
 #inspector {
   flex: 1; min-width: 0; position: relative; padding: 20px 26px;
-  overflow: auto; background: #121e17;
+  overflow: auto; overflow-anchor: none; scrollbar-gutter: stable; background: #121e17;
 }
 .character-overview {
   display: grid; grid-template-columns: minmax(0, 1fr) clamp(110px, 21vw, 216px);
   align-items: start; gap: 16px; padding-right: 30px;
 }
-#character-minimap { margin: 0 0 12px; min-width: 0; }
+#character-minimap { margin: 0 0 12px; min-width: 0; min-height: clamp(68px, 11vw, 125px); }
 #open-location-map {
   display: block; width: 100%; padding: 0; overflow: hidden;
   background: #1b2a20; border: 1px solid var(--line); border-radius: 7px;
@@ -235,7 +235,7 @@ main { display: flex; min-height: 0; flex: 1; position: relative; }
 .agent-controls button { padding: 5px 10px; border: 1px solid #486153; border-radius: 5px; background: #22382b; font-size: 12px; }
 .agent-controls button:hover:not(:disabled), .agent-controls button:focus-visible { background: #2d4936; }
 .agent-controls button:disabled { opacity: .5; cursor: default; }
-.agent-feed { display: grid; align-content: start; gap: 8px; max-height: 440px; min-height: 84px; overflow: auto; padding-right: 3px; }
+.agent-feed { display: grid; align-content: start; gap: 8px; max-height: 440px; min-height: 84px; overflow: auto; overflow-anchor: none; scrollbar-gutter: stable; padding-right: 3px; }
 .agent-empty { margin: 2px 0; }
 .agent-event { padding: 8px 0; border-top: 1px solid #293a2f; }
 .agent-event:first-child { padding-top: 0; border-top: 0; }
@@ -274,7 +274,7 @@ main { display: flex; min-height: 0; flex: 1; position: relative; }
 .agent-llm-goal p { margin: 2px 0 0; font-size: 13px; overflow-wrap: anywhere; }
 .agent-llm-block { margin-top: 9px; }
 .agent-llm-block summary { width: fit-content; cursor: pointer; color: var(--accent); font-size: 12px; }
-.agent-llm-code { max-height: 360px; margin: 6px 0 0; padding: 9px; overflow: auto; border-radius: 4px; background: #0a110d; color: #dce8df; font: 12px/1.5 ui-monospace, SFMono-Regular, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
+.agent-llm-code { max-height: 360px; scrollbar-gutter: stable; margin: 6px 0 0; padding: 9px; overflow: auto; border-radius: 4px; background: #0a110d; color: #dce8df; font: 12px/1.5 ui-monospace, SFMono-Regular, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
 .agent-llm-output { border-left: 2px solid #5f8b67; }
 .agent-llm-error { margin: 7px 0 0; font-size: 12px; }
 .agent-llm-call.agent-llm-failed { border-color: #704448; background: #302023; }

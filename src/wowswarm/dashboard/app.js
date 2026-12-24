@@ -170,11 +170,23 @@ function formatClock(value) {
 }
 function replaceAgentFeed(container, signature, entries, emptyText) {
   if (container.dataset.signature === signature) return;
+  const scrollTop = container.scrollTop;
   const follow = !container.childElementCount
-    || container.scrollHeight - container.scrollTop - container.clientHeight < 32;
+    || container.scrollHeight - scrollTop - container.clientHeight < 32;
+  const top = container.getBoundingClientRect().top;
+  const anchor = !follow && [...container.children].find(row =>
+    row.dataset.eventKey && row.getBoundingClientRect().bottom > top
+  );
+  const offset = anchor && anchor.getBoundingClientRect().top - top;
   container.replaceChildren(...(entries.length ? entries : [node("p", emptyText, "hint agent-empty")]));
   container.dataset.signature = signature;
-  if (follow) container.scrollTop = container.scrollHeight;
+  if (follow) {
+    container.scrollTop = container.scrollHeight;
+  } else {
+    const updated = anchor && entries.find(row => row.dataset.eventKey === anchor.dataset.eventKey);
+    container.scrollTop = scrollTop;
+    if (updated) container.scrollTop += updated.getBoundingClientRect().top - top - offset;
+  }
 }
 function parsedJSON(text) {
   try {
@@ -264,6 +276,13 @@ function renderLlmCall(call) {
   if (detail.dataset.signature === signature) return;
   const open = new Set([...detail.querySelectorAll("details[open]")].map(item => item.dataset.disclosure));
   const sameCall = detail.dataset.call === plannerCallKey(call);
+  const scrollPositions = new Map();
+  if (sameCall) {
+    for (const pre of detail.querySelectorAll("pre")) {
+      const panel = pre.closest("details")?.dataset.disclosure || "output";
+      scrollPositions.set(panel, [pre.scrollLeft, pre.scrollTop]);
+    }
+  }
   detail.dataset.signature = signature;
   detail.dataset.call = plannerCallKey(call);
   if (!call) {
@@ -324,6 +343,10 @@ function renderLlmCall(call) {
   if (decision) content.append(disclosure("Response JSON", output, "response", sameCall && open.has("response")));
   if (call.error) content.append(node("p", call.error, "error agent-llm-error"));
   detail.replaceChildren(content);
+  for (const pre of content.querySelectorAll("pre")) {
+    const panel = pre.closest("details")?.dataset.disclosure || "output";
+    if (scrollPositions.has(panel)) pre.scrollTo(...scrollPositions.get(panel));
+  }
 }
 function renderLlmFeed() {
   if (!llmHistory && !llmPaused) {
@@ -1045,6 +1068,7 @@ function renderAgentPane(character) {
   const journalSignature = JSON.stringify(journal);
   const journalEntries = journal.map(event => {
     const item = node("article", undefined, "agent-event");
+    item.dataset.eventKey = [event.t, event.seq].join("/");
     const head = node("div", undefined, "agent-event-head");
     head.append(
       node("time", formatClock(event.t), "agent-time"),
@@ -1791,32 +1815,59 @@ async function requestWatch(character) {
   }
 }
 
-function detail(character) {
-  offlineDreamSelection = null;
-  currentCharacter = character;
-  const fragment = document.createDocumentFragment();
+// Anchor the section currently being read when a live update resizes earlier sections.
+function preserveInspectorPosition() {
+  const inspector = $("inspector");
+  const scrollTop = inspector.scrollTop;
+  if (!scrollTop || inspector.hidden) return () => {};
+  const viewport = inspector.getBoundingClientRect();
+  const top = Math.max(viewport.top, $("inspector-tabs").parentElement.getBoundingClientRect().bottom);
+  const nearEnd = inspector.scrollHeight - scrollTop - inspector.clientHeight < 24;
+  const visibleSections = [...inspector.querySelectorAll('.tab-panel:not([hidden]) > :not([hidden])')]
+    .filter(element => {
+      const rect = element.getBoundingClientRect();
+      return rect.height && rect.bottom > top && rect.top < viewport.bottom;
+    });
+  const anchor = nearEnd ? visibleSections.at(-1) : visibleSections[0];
+  const position = anchor?.getBoundingClientRect().top;
+  return () => {
+    inspector.scrollTop = scrollTop;
+    if (anchor?.isConnected && !anchor.hidden) {
+      inspector.scrollTop += anchor.getBoundingClientRect().top - position;
+    }
+  };
+}
+
+function renderCharacterHeading(character) {
+  const detail = $("detail");
+  const age = (character.stale ? "Stale · " : "") + character.age_seconds.toFixed(1) + "s since receipt";
+  const watch = viewerStatus.configured ? watchButton(character) : null;
+  const identity = [character.guid, character.name, character.level, character.race,
+    character.class, character.gender, character.stale, viewerError, watch?.outerHTML];
+  const signature = JSON.stringify(identity);
+  const badge = detail.querySelector(".badge");
+  if (badge && detail.dataset.signature === signature) {
+    if (badge.textContent !== age) badge.textContent = age;
+    return;
+  }
+  detail.dataset.signature = signature;
   const heading = node("div", undefined, "section-heading");
   const titleRow = node("div", undefined, "row character-title-row");
   titleRow.append(node("h2", character.name, "character-name"));
-  if (viewerStatus.configured) titleRow.append(watchButton(character));
-  heading.append(
-    titleRow,
-    node(
-      "span",
-      `${character.stale ? "Stale · " : ""}${character.age_seconds.toFixed(1)}s since receipt`,
-      character.stale ? "badge stale" : "badge",
-    ),
-  );
-  fragment.append(
-    heading,
-    node(
-      "p",
-      `Level ${show(character.level)} · ${character.race} ${character.class} · ${character.gender} · GUID ${character.guid}`,
-      "subtitle",
-    ),
-  );
-  if (viewerError) fragment.append(node("p", viewerError, "viewer-error"));
-  $("detail").replaceChildren(fragment);
+  if (watch) titleRow.append(watch);
+  heading.append(titleRow, node("span", age, character.stale ? "badge stale" : "badge"));
+  detail.replaceChildren(heading, node("p",
+    "Level " + show(character.level) + " · " + character.race + " " + character.class
+      + " · " + character.gender + " · GUID " + character.guid,
+    "subtitle"));
+  if (viewerError) detail.append(node("p", viewerError, "viewer-error"));
+}
+
+function detail(character) {
+  offlineDreamSelection = null;
+  currentCharacter = character;
+  const restoreScroll = preserveInspectorPosition();
+  renderCharacterHeading(character);
   renderAgentPane(character);
   renderCharacterPane(character);
   renderInventory(character);
@@ -1830,6 +1881,7 @@ function detail(character) {
   renderCharacterHistory(character);
   renderInventoryResults();
   renderQuests();
+  restoreScroll();
 }
 
 function renderQuests() {

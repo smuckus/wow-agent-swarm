@@ -785,6 +785,23 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(feed).not_to_contain_text("A new streamed token")
             page.get_by_role("button", name="Resume live").click()
             expect(feed).to_contain_text("A new streamed token")
+            page.set_viewport_size({"width": 920, "height": 510})
+            journal_heading = page.locator("#agent-journal-heading")
+            page.locator("#inspector").evaluate("el => el.scrollTop = el.scrollHeight")
+            original_top = journal_heading.bounding_box()["y"]
+            send(99, llm_text="\n".join(f"Growing output line {n}" for n in range(75)))
+            expect(feed).to_contain_text("Growing output line 74")
+            assert abs(journal_heading.bounding_box()["y"] - original_top) <= 2, (
+                original_top,
+                journal_heading.bounding_box(),
+            )
+            send(99, llm_text="A short response again")
+            expect(feed).to_contain_text("A short response again")
+            assert abs(journal_heading.bounding_box()["y"] - original_top) <= 2, (
+                original_top,
+                journal_heading.bounding_box(),
+            )
+            page.set_viewport_size({"width": 1440, "height": 1000})
             call = page.locator('#agent-llm-calls button[data-call="1"]')
             expect(call.locator(".agent-llm-args-preview").first).to_have_text(
                 'target=Hana\'zua · choice="1"'
@@ -887,7 +904,9 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(tooltip).to_contain_text("Weapon · One-handed sword")
             detail_heading = page.locator("#detail .character-name").element_handle()
             gear_slot = gear.element_handle()
-            page.wait_for_function("(heading) => !heading.isConnected", arg=detail_heading)
+            with page.expect_response(lambda resp: resp.url.endswith("/api/characters/99")):
+                send(99)
+            assert detail_heading.evaluate("heading => heading.isConnected")
             assert gear_slot.evaluate("slot => slot.isConnected")
             expect(tooltip).to_be_visible()
             page.mouse.move(4, 4)
