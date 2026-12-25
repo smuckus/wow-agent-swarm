@@ -241,10 +241,10 @@ def test_travel_road_to_can_stop_at_a_budget_and_accept_a_near_arrival(tmp_path)
         limited = await client.travel_road_to(25, 0, 0, max_yards=10)
         assert limited["result"] == "partial"
         assert limited["stopped"] == "max_yards"
-        assert limited["planned_path_yards"] == 20.0
-        assert limited["remaining_yards"] == 10.0
-        assert limited["exit"] == [10.0, 0.0]
-        assert client.position.x == 10.0
+        assert limited["planned_path_yards"] == 30.0
+        assert limited["remaining_yards"] == 20.0
+        assert limited["exit"] == [20.0, 0.0]
+        assert client.position.x == 5.0
 
         near = make_client(tmp_path, (-5, 0, 0))
         assert isinstance(near.navigator, FakeNavigator)
@@ -318,5 +318,30 @@ def test_client_reuses_the_road_direction_across_bounded_calls(tmp_path):
         reversed_leg = await client.follow_road(math.pi, max_yards=5)
         assert reversed_leg["road_distance"] == 5
         assert client.position.x == 15
+
+    asyncio.run(scenario())
+
+
+def test_partial_mesh_stops_at_verified_prefix_and_cannot_reverse_into_a_loop(tmp_path):
+    async def scenario():
+        client = make_client(tmp_path)
+        # A partial final path reports a reachable endpoint in the wrong direction.
+        client.navigator.partial_end = ((20.0, 0.0), (0.0, 0.0))
+        result = await client.follow_road(0, max_yards=10)
+        assert result["road_distance"] == 10
+        blocked = await client.follow_road(0, max_yards=10, stop_at_junction=False)
+        assert blocked["road_distance"] == 0
+        assert blocked["planned_road_distance"] == 10
+        assert blocked["stopped"] == "road_blocked"
+        assert blocked["result"] == "no_path"
+        assert client.position.x == 10
+        calls = len(client.navigator.calls)
+        again = await client.follow_road(0, max_yards=10)
+        assert again["reason"] == "road_blocked"
+        assert len(client.navigator.calls) == calls
+        assert client.position.x == 10
+        reverse = await client.follow_road(math.pi, max_yards=5)
+        assert reverse["road_distance"] == 5
+        assert client.position.x == 5
 
     asyncio.run(scenario())

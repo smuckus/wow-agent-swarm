@@ -58,7 +58,13 @@ from wowswarm.client.travel_graph import TravelKnowledgeMixin
 from wowswarm.client.world import Packet, WorldConnection
 from wowswarm.config import ServerSettings
 from wowswarm.navigation import NavigationError, Navigator
-from wowswarm.roads import DEFAULT_ROAD_VIEW_RADIUS, RoadBook, RoadContinuation
+from wowswarm.roads import (
+    DEFAULT_ON_ROAD_DISTANCE,
+    DEFAULT_ROAD_VIEW_RADIUS,
+    RoadBook,
+    RoadContinuation,
+    road_progress,
+)
 
 RACES = {m.name.lower(): m.value for m in wm.Race}
 CLASSES = {m.name.lower(): m.value for m in wm.Class}
@@ -83,6 +89,7 @@ MOVEMENT_SETTLE_S = 1.0  # see _let_movement_land
 CINEMATIC_SKIP_DELAY_S = 1.5  # a player can press Escape after a moment
 TURN_THRESHOLD = math.radians(3)  # smaller heading changes along a path are not turns
 ROAD_WAYPOINT_YARDS = 75.0  # pathfinding legs along a prebaked road
+FOLLOW_ROAD_CHECKPOINT_YARDS = 25.0
 ROAD_ARRIVAL_YARDS = 5.0  # an innkeeper/building target may sit just off the mesh
 
 
@@ -193,6 +200,7 @@ class HeadlessClient(
         self.navigator = Navigator(settings.navigation_url) if settings.navigation_url else None
         self.road_book = RoadBook(settings.data_dir)
         self._road_continuation: RoadContinuation | None = None
+        self._blocked_road: tuple[int, float, Position, int | None] | None = None
         self.objects = ObjectManager()
 
         self.session: LoginSession | None = None
@@ -1289,10 +1297,12 @@ class HeadlessClient(
         road_points: list[list[float]] | list[tuple[float, float]],
         *,
         offroad_goal: tuple[float, float, float | None] | None = None,
+        strict_road: bool = False,
     ) -> tuple[list[tuple[float, float, float]] | None, dict]:
         assert self.navigator is not None and self.map_id is not None and self.position is not None
         start = (self.position.x, self.position.y, self.position.z)
-        waypoints = _road_waypoints(road_points, ROAD_WAYPOINT_YARDS)
+        spacing = FOLLOW_ROAD_CHECKPOINT_YARDS if strict_road else ROAD_WAYPOINT_YARDS
+        waypoints = _road_waypoints(road_points, spacing)
         if not waypoints:
             return None, {"reason": "no_road"}
         targets: list[tuple[float, float, float | None, str]] = [
@@ -1334,6 +1344,16 @@ class HeadlessClient(
                         return None, {"reason": str(exc)}
                     if retry.status == "complete" or (kind == "goal" and retry.found):
                         path = retry
+            if (
+                strict_road
+                and kind == "road"
+                and (
+                    path.status != "complete"
+                    or not path.points
+                    or math.dist(path.points[-1][:2], (tx, ty)) > DEFAULT_ON_ROAD_DISTANCE
+                )
+            ):
+                return combined, {"partial": True, "legs": legs, "blocked_at": [tx, ty]}
             if kind == "road" and path.status != "complete":
                 if index < last_road_index and skipped < 2:
                     index += 1
@@ -1428,6 +1448,26 @@ class HeadlessClient(
             desired_heading = (
                 float(heading) if heading is not None else float(self.position.orientation)
             )
+            if self._blocked_road is not None:
+                blocked_map, blocked_heading, blocked_position, blocked_segment = self._blocked_road
+                if (
+                    self.map_id == blocked_map
+                    and self.position.distance_to(blocked_position) <= DEFAULT_ON_ROAD_DISTANCE
+                ):
+                    if (
+                        abs(math.remainder(desired_heading - blocked_heading, math.tau)) < 1e-4
+                        and segment == blocked_segment
+                    ):
+                        return {
+                            "result": "no_path",
+                            "reason": "road_blocked",
+                            "stopped": "road_blocked",
+                            "road_distance": 0.0,
+                            "requested_road_distance": float(max_yards),
+                            "position": self.position.rounded(),
+                        }
+                else:
+                    self._blocked_road = None
             trace = self.road_book.trace(
                 self.map_id,
                 self.position.x,
@@ -1448,7 +1488,28 @@ class HeadlessClient(
                     position=self.position.rounded(),
                 )
                 return {"result": "no_road", "reason": reason, "position": self.position.rounded()}
-            planned, info = await self._plan_road_movement(trace["points"])
+            if (
+                trace["distance"] > DEFAULT_ON_ROAD_DISTANCE
+                and math.dist(trace["points"][-1], trace["entry"]) <= 0.5
+            ):
+                self.journal.record(
+                    "road_failed",
+                    action="follow",
+                    reason="road_loop",
+                    position=self.position.rounded(),
+                    segments=trace["segments"],
+                )
+                return {
+                    "result": "no_path",
+                    "reason": "road_loop",
+                    "stopped": "loop",
+                    "road_distance": 0.0,
+                    "requested_road_distance": float(max_yards),
+                    "planned_road_distance": trace["distance"],
+                    "segments": trace["segments"],
+                    "position": self.position.rounded(),
+                }
+            planned, info = await self._plan_road_movement(trace["points"], strict_road=True)
             if planned is None:
                 reason = info.get("reason", "no route along road")
                 self.journal.record(
@@ -1459,9 +1520,12 @@ class HeadlessClient(
                 )
                 return {"result": "no_path", "reason": reason, "position": self.position.rounded()}
             goal_position = Position(*planned[-1])
+            requested = float(max_yards)
             self.journal.record(
                 "road_started",
                 action="follow",
+                requested_road_yards=requested,
+                planned_road_yards=trace["distance"],
                 road_yards=trace["distance"],
                 stopped=trace["stopped"],
                 segments=trace["segments"],
@@ -1469,25 +1533,49 @@ class HeadlessClient(
             )
             start_position = self.position.rounded()
             result = await self._follow(planned, goal_position)
+            stopped = trace["stopped"]
+            start_progress = road_progress(
+                trace["points"], start_position["x"], start_position["y"]
+            )
+            distance = round(
+                max(
+                    0.0,
+                    road_progress(trace["points"], self.position.x, self.position.y)
+                    - start_progress,
+                ),
+                2,
+            )
             next_leg = trace["continuation"]
-            if (
-                result["result"] == "arrived"
-                and self.position is not None
-                and next_leg is not None
-                and next_leg.near(self.map_id, self.position.x, self.position.y)
-            ):
-                self._road_continuation = next_leg
+            if result["result"] == "arrived":
+                if info.get("blocked_at"):
+                    stopped = "road_blocked"
+                    result.update(result="no_path", reason=stopped, blocked_at=info["blocked_at"])
+                    self._blocked_road = (
+                        self.map_id,
+                        desired_heading,
+                        Position(self.position.x, self.position.y, self.position.z),
+                        segment,
+                    )
+                elif stopped == "max_yards":
+                    result["result"] = "partial"
+                elif stopped == "junction":
+                    result["junction"] = trace.get("junction")
+                if (
+                    stopped != "road_blocked"
+                    and next_leg is not None
+                    and next_leg.near(self.map_id, self.position.x, self.position.y)
+                ):
+                    self._road_continuation = next_leg
+                else:
+                    self._road_continuation = None
+                result["stopped"] = stopped
             else:
                 self._road_continuation = None
-            if result["result"] == "arrived":
-                if trace["stopped"] == "max_yards" or info.get("partial"):
-                    result["result"] = "partial"
-                result["stopped"] = trace["stopped"]
-                if trace["stopped"] == "junction":
-                    result["junction"] = trace.get("junction")
             result.update(
                 {
-                    "road_distance": trace["distance"],
+                    "road_distance": distance,
+                    "requested_road_distance": requested,
+                    "planned_road_distance": trace["distance"],
                     "segments": trace["segments"],
                     "entry": trace["entry"],
                     "start_distance": trace["start_distance"],
@@ -1498,8 +1586,11 @@ class HeadlessClient(
                 action="follow",
                 result=result["result"],
                 position=self.position.rounded(),
-                road_yards=trace["distance"],
-                stopped=trace["stopped"],
+                road_yards=distance,
+                requested_road_yards=requested,
+                planned_road_yards=trace["distance"],
+                stopped=result.get("stopped"),
+                **({"blocked_at": info["blocked_at"]} if info.get("blocked_at") else {}),
             )
             self._travel_on_road_outcome(
                 action="follow",
@@ -1507,10 +1598,10 @@ class HeadlessClient(
                 map_id=self.map_id,
                 start=start_position,
                 end=self.position.rounded(),
-                road_distance=trace["distance"],
+                road_distance=distance,
                 segments=len(trace["segments"]),
-                stopped=trace["stopped"],
-                junction=trace.get("junction"),
+                stopped=result.get("stopped"),
+                junction=trace.get("junction") if result.get("stopped") == "junction" else None,
             )
             return result
 
@@ -1526,8 +1617,8 @@ class HeadlessClient(
 
         The character may begin off the road (for example at an innkeeper), walk
         to the nearest useful road, follow it, and leave it near the destination
-        for the final off-road approach. The route itself contains only geometry,
-        not destination names.
+        for the final off-road approach. A movement budget includes both off-road
+        approaches and the movement along the road.
         """
         async with self._moving:
             if self.conn is None or self.position is None or self.map_id is None:
@@ -1579,17 +1670,7 @@ class HeadlessClient(
                 return {"result": "no_road", "reason": reason, "position": current.rounded()}
             road_points = [(float(p[0]), float(p[1])) for p in route["points"]]
             original_distance = float(route["distance"])
-            step_limited = False
-            if max_yards is not None and original_distance > float(max_yards) + 0.5:
-                limited, _ = _limit_polyline(
-                    [(px, py, 0.0) for px, py in road_points], float(max_yards)
-                )
-                if len(limited) >= 2:
-                    road_points = [(p[0], p[1]) for p in limited]
-                step_limited = True
-            offroad_goal = (
-                None if step_limited else (float(x), float(y), None if z is None else float(z))
-            )
+            offroad_goal = (float(x), float(y), None if z is None else float(z))
             start_position = current.rounded()
             planned, info = await self._plan_road_movement(road_points, offroad_goal=offroad_goal)
             if planned is None:
@@ -1602,6 +1683,12 @@ class HeadlessClient(
                     position=current.rounded(),
                 )
                 return {"result": "no_path", "reason": reason, "position": current.rounded()}
+            step_limited = False
+            if max_yards is not None:
+                limited, planned_distance = _limit_polyline(planned, float(max_yards))
+                if planned_distance > float(max_yards) + 0.5:
+                    planned = limited
+                    step_limited = True
             self.journal.record(
                 "road_started",
                 action="travel",
@@ -1618,10 +1705,10 @@ class HeadlessClient(
                     result["result"] = "partial"
                     result["stopped"] = "max_yards"
                     result["requested_goal"] = goal.rounded()
-                    result["planned_path_yards"] = round(original_distance, 1)
+                    result["planned_path_yards"] = round(planned_distance, 1)
                     result["max_yards"] = round(float(max_yards), 1)
                     result["remaining_yards"] = round(
-                        max(0.0, original_distance - float(max_yards)), 1
+                        max(0.0, planned_distance - float(max_yards)), 1
                     )
                 else:
                     if info.get("partial"):

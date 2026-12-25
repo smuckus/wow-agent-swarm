@@ -363,15 +363,21 @@ class QuestSkills:
         )
         distance = result.get("road_distance", 0)
         stopped = result.get("stopped")
+        if stopped in {"road_blocked", "loop"}:
+            reason = (
+                "the next stretch is not walkable"
+                if stopped == "road_blocked"
+                else ("the road would retrace an earlier segment")
+            )
+            return SkillResult(
+                "needs_replan", f"Followed the road for {distance:g} yards; {reason}."
+            )
         if result["result"] in {"arrived", "partial"} and distance > 0:
             reached = {
                 "junction": " and reached a junction",
                 "end_of_road": " and reached the end of the road",
-                "loop": " and stopped before retracing the same road",
             }.get(stopped, "")
             return SkillResult("done", f"followed the road for {distance:g} yards{reached}")
-        if stopped == "loop":
-            return SkillResult("needs_replan", "The road loops back. Choose another approach.")
         if stopped == "end_of_road":
             return SkillResult(
                 "needs_replan", "end_of_road. Check nearby landmarks or explore another direction."

@@ -235,3 +235,27 @@ def test_road_fork_prefers_progress_past_the_first_bend():
     result = roads.trace(0, 0, 0, stop_at_junction=False)
     assert result["segments"] == [0, 2]
     assert result["points"][-1] == [25, 7]
+
+
+def test_routing_graph_contracts_bends_but_keeps_junctions_and_observed_ids(tmp_path):
+    payload = road_payload()
+    payload["nodes"].append({"id": 4, "x": 15, "y": 15})
+    payload["segments"].append(
+        {"id": 3, "start": 3, "end": 4, "points": [[10, 10], [15, 15]], "length": math.sqrt(50)}
+    )
+    payload["tiles"]["31_31"].append(3)
+    write_road(tmp_path, payload=payload)
+    book = RoadBook(tmp_path)
+    observed = book.map(0)
+    routing = book.routing_map(0)
+
+    assert set(routing.nodes) == {0, 1, 2, 4}
+    assert routing.nodes[1].degree == observed.nodes[1].degree == 3
+    assert set(observed.segments_by_id) == {0, 1, 2, 3}
+    result = routing.route(20, 0, 15, 15, start_snap=2, goal_snap=2)
+    assert result["points"] == [[20, 0], [10, 0], [10, 10], [15, 15]]
+    result = book.trace(0, 10, 9, math.pi / 2, segment=2)
+    assert result["points"] == [[10, 9], [10, 10], [15, 15]]
+    assert result["segments"] == [2, 3]
+    short = book.trace(0, 13, 13, -3 * math.pi / 4, segment=3, max_yards=2)
+    assert short["segments"] == [3]

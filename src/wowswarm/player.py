@@ -565,7 +565,7 @@ class PlayerAPI:
         position, map_id = client.position, client.map_id
         if client.navigator is None or position is None or map_id is None:
             return False
-        nearby = self.nearby_roads()
+        nearby = self.nearby_roads(125)
         distance = nearby.get("distance")
         if distance is None or distance > DEFAULT_ROAD_SNAP:
             return False
@@ -586,7 +586,7 @@ class PlayerAPI:
             or math.dist(trace["points"][-1], destination[:2]) > tolerance
         ):
             return False
-        planned, info = await client._plan_road_movement(trace["points"])
+        planned, info = await client._plan_road_movement(trace["points"], strict_road=True)
         return bool(
             planned
             and not info.get("partial")

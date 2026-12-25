@@ -130,6 +130,14 @@ def _segment_projection(
     return best
 
 
+def road_progress(points: list[list[float]], x: float, y: float) -> float:
+    """Measure the actual position along the requested road, excluding the road snap."""
+    if not points:
+        return 0.0
+    distance, _, _, _, _, along, _ = _segment_projection(tuple(map(tuple, points)), x, y)
+    return along if distance <= DEFAULT_ON_ROAD_DISTANCE else 0.0
+
+
 def _trim_polyline(
     points: list[tuple[float, float]], max_yards: float
 ) -> tuple[list[tuple[float, float]], float]:
@@ -203,6 +211,7 @@ class RoadMap:
             node_segments.setdefault(segment.start, []).append(segment.id)
             node_segments.setdefault(segment.end, []).append(segment.id)
         self.map_id = map_id
+        self._source_ranges: dict[int, tuple[tuple[int, float, float], ...]] = {}
         self.segments = tuple(segments)
         self.segments_by_id = {segment.id: segment for segment in self.segments}
         self.nodes: dict[int, RoadNode] = {}
@@ -230,6 +239,112 @@ class RoadMap:
             for key, values in raw_tiles.items()
             if isinstance(values, list)
         }
+
+    def compact(self) -> tuple[RoadMap, dict[int, int]]:
+        """Contract degree-two chains without changing junctions or polyline geometry."""
+        edges = []
+        aliases = {}
+        source_ranges = {}
+        next_id = max(self.segments_by_id, default=-1) + 1
+        for origin in self.nodes.values():
+            if origin.degree == 2:
+                continue
+            for first in origin.segments:
+                if first in aliases:
+                    continue
+                chain = []
+                points = []
+                node = origin
+                segment_id = first
+                while segment_id not in aliases and segment_id not in chain:
+                    segment = self.segments_by_id[segment_id]
+                    part = self._oriented_segment_points(segment, node.id)
+                    if points and points[-1] != part[0]:
+                        break
+                    points.extend(part[1:] if points else part)
+                    chain.append(segment_id)
+                    node = self.nodes[segment.end if segment.start == node.id else segment.start]
+                    if node.degree != 2:
+                        break
+                    segment_id = next(sid for sid in node.segments if sid != segment_id)
+
+                # Keep closed rings and chains with mismatched endpoint geometry intact.
+                if len(chain) < 2 or node.id == origin.id or node.degree == 2:
+                    continue
+                edges.append(
+                    RoadSegment(
+                        next_id,
+                        origin.id,
+                        node.id,
+                        tuple(points),
+                        math.fsum(self.segments_by_id[sid].length for sid in chain),
+                    )
+                )
+                aliases.update(dict.fromkeys(chain, next_id))
+                ranges = []
+                offset = 0.0
+                for sid in chain:
+                    end = offset + math.fsum(
+                        math.dist(a, b) for a, b in pairwise(self.segments_by_id[sid].points)
+                    )
+                    ranges.append((sid, offset, end))
+                    offset = end
+                source_ranges[next_id] = tuple(ranges)
+                next_id += 1
+
+        edges.extend(segment for segment in self.segments if segment.id not in aliases)
+        if not aliases:
+            return self, {}
+        endpoints = {node for segment in edges for node in (segment.start, segment.end)}
+        graph = RoadMap(
+            self.map_id,
+            {
+                "version": ROAD_DATA_VERSION,
+                "map": self.map_id,
+                "nodes": [
+                    {"id": node.id, "x": node.x, "y": node.y}
+                    for node in self.nodes.values()
+                    if node.id in endpoints
+                ],
+                "segments": [
+                    {
+                        "id": row.id,
+                        "start": row.start,
+                        "end": row.end,
+                        "points": row.points,
+                        "length": row.length,
+                    }
+                    for row in edges
+                ],
+                "tiles": {
+                    key: sorted({aliases.get(segment, segment) for segment in values})
+                    for key, values in self.tiles.items()
+                },
+            },
+        )
+        graph._source_ranges = source_ranges
+        return graph, aliases
+
+    def _source_segments_along(self, segment, projection, toward_end, distance):
+        ranges = self._source_ranges.get(segment.id)
+        if not ranges:
+            return [segment.id]
+        _, _, _, _, _, start, _ = _segment_projection(
+            segment.points, projection["x"], projection["y"]
+        )
+        if distance <= 1e-5:
+            return [next((sid for sid, _, end in ranges if start < end - 1e-5), ranges[-1][0])]
+        if toward_end:
+            return [
+                sid
+                for sid, low, high in ranges
+                if high > start + 1e-5 and low < start + distance - 1e-5
+            ]
+        return [
+            sid
+            for sid, low, high in reversed(ranges)
+            if low < start - 1e-5 and high > start - distance + 1e-5
+        ]
 
     def _candidate_segments(self, x: float, y: float, radius: float) -> set[int]:
         ids: set[int] = set()
@@ -559,25 +674,27 @@ class RoadMap:
             return {"found": False, "reason": "invalid_query"}
         if heading is not None and not _finite(heading):
             return {"found": False, "reason": "invalid_heading"}
-        resuming = (
+        on_continuation = (
             continuation is not None
             and heading is not None
             and segment is None
-            and _angle_difference(heading, continuation.heading) < 1e-4
             and continuation.near(self.map_id, x, y)
             and math.dist(continuation.point, (x, y)) <= max_snap
             and continuation.segment in self.segments_by_id
         )
+        turn = _angle_difference(heading, continuation.heading) if on_continuation else None
+        reversing = turn is not None and math.pi - turn < 1e-4
+        resuming = turn is not None and (turn < 1e-4 or reversing)
         if resuming:
             current_segment = self.segments_by_id[continuation.segment]
-            toward_end = continuation.toward_end
+            toward_end = continuation.toward_end != reversing
             _, px, py, piece, _, _, _ = _segment_projection(
                 current_segment.points, *continuation.point
             )
             nearest = {"x": px, "y": py, "piece": piece, "distance": math.hypot(x - px, y - py)}
             start, end = current_segment.points[piece : piece + 2]
             current_heading = _bearing(*(start + end if toward_end else end + start))
-            visited = set(continuation.visited)
+            visited = set() if reversing else set(continuation.visited)
             visited.discard(current_segment.id)
         else:
             entry = self._road_entry(x, y, heading, max_snap, segment)
@@ -588,6 +705,7 @@ class RoadMap:
 
         total = 0.0
         used_segments: list[int] = []
+        source_segments: list[int] = []
         current_projection = nearest
         points: list[tuple[float, float]] = []
         stopped = "max_yards"
@@ -601,6 +719,14 @@ class RoadMap:
             used_segments.append(current_segment.id)
             part = self._segment_part(current_segment, current_projection, toward_end)
             segment_length = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in pairwise(part))
+            source_segments.extend(
+                self._source_segments_along(
+                    current_segment,
+                    current_projection,
+                    toward_end,
+                    min(segment_length, max_yards - total),
+                )
+            )
             if len(points) > 1:
                 part = part[1:]
             points.extend(part)
@@ -612,6 +738,11 @@ class RoadMap:
                 break
             departing = resuming and len(used_segments) == 1 and segment_length < 1e-5
             total += segment_length
+            incoming = self._oriented_segment_points(
+                current_segment,
+                current_segment.start if toward_end else current_segment.end,
+            )
+            current_heading = _bearing(*incoming[-2], *incoming[-1])
             node_id = current_segment.end if toward_end else current_segment.start
             node = self.nodes.get(node_id)
             if node is None or node.degree == 1:
@@ -628,6 +759,11 @@ class RoadMap:
             if node.degree >= 3:
                 chosen = None
                 if (departing or not stop_at_junction) and current_heading is not None:
+                    if reversing:
+                        known_branches = [
+                            edge for edge in candidates if edge[1] in continuation.visited
+                        ]
+                        candidates = known_branches or candidates
                     scored = []
                     for other_node, other_segment_id in candidates:
                         other = self.segments_by_id[other_segment_id]
@@ -707,7 +843,7 @@ class RoadMap:
             "points": [[round(px, 2), round(py, 2)] for px, py in points],
             "distance": round(total, 2),
             "stopped": stopped,
-            "segments": used_segments,
+            "segments": source_segments,
             "junction": stop_junction,
             "start_distance": round(nearest["distance"], 2),
             **({"continuation": next_leg} if with_continuation else {}),
@@ -906,6 +1042,7 @@ class RoadBook:
     def __init__(self, data_dir: str | Path | None = None) -> None:
         self.root = _roads_dir(data_dir)
         self._maps: dict[int, RoadMap | None] = {}
+        self._routing: dict[int, tuple[RoadMap, dict[int, int]]] = {}
 
     def _path(self, map_id: int) -> Path | None:
         if self.root is None:
@@ -949,18 +1086,38 @@ class RoadBook:
             }
         return road_map.nearby(x, y, radius)
 
+    def routing_map(self, map_id: int) -> RoadMap | None:
+        if map_id not in self._routing:
+            original = self.map(map_id)
+            if original is None:
+                return None
+            self._routing[map_id] = original.compact()
+        return self._routing[map_id][0]
+
     def trace(
         self, map_id: int, x: float, y: float, heading: float | None = None, **kwargs
     ) -> dict:
-        road_map = self.map(map_id)
+        road_map = self.routing_map(map_id)
         if road_map is None:
             return {"found": False, "reason": "no_road_data"}
+        _, aliases = self._routing[map_id]
+        segment = kwargs.get("segment")
+        if segment in aliases:
+            original = self.map(map_id)
+            if not any(
+                candidate["segment"].id == segment
+                for candidate in original.nearest_segments(
+                    x, y, kwargs.get("max_snap", DEFAULT_ROAD_SNAP)
+                )
+            ):
+                return {"found": False, "reason": "segment_not_nearby"}
+            kwargs["segment"] = aliases[segment]
         return road_map.trace(x, y, heading, **kwargs)
 
     def route(
         self, map_id: int, start_x: float, start_y: float, goal_x: float, goal_y: float, **kwargs
     ) -> dict:
-        road_map = self.map(map_id)
+        road_map = self.routing_map(map_id)
         if road_map is None:
             return {"found": False, "reason": "no_road_data"}
         return road_map.route(start_x, start_y, goal_x, goal_y, **kwargs)
