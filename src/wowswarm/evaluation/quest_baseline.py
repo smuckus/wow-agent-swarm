@@ -64,6 +64,7 @@ from wowswarm.runtime.context import (
     quest_text_excerpt,
 )
 from wowswarm.runtime.dream_cycle import dream_proposals, upcoming_sleep
+from wowswarm.runtime.encounters import EncounterLearning
 from wowswarm.runtime.episodes import LearningEpisodes
 from wowswarm.runtime.hypothesis import TRIAL_EVENT_KINDS, capture_sustained_escape, observe_trial
 from wowswarm.runtime.learning import REFLECTION_SCHEMA, LearningLoop
@@ -118,6 +119,7 @@ from .scenario_skills import (
     active_gossip,
     gossip_options,
 )
+from .survival import POLICIES, SurvivalPolicy
 
 SEARCH_COMBAT_STOP = "Search paused by combat. Fight or retreat, then resume searching when safe."
 
@@ -642,6 +644,7 @@ def _planner_response_schema(
     turn_in_quests: list[int] | None = None,
     reward_choice_quest: int | None = None,
     quest_names: Mapping[int, str] | None = None,
+    control: bool = False,
 ) -> dict:
     """Constrain the reply format while leaving the action and values to the model."""
     choices = []
@@ -672,6 +675,8 @@ def _planner_response_schema(
             continue
         properties = {"reason": {"type": "string", "maxLength": 180}, "action": {"const": action}}
         required = ["reason", "action"]
+        if control and action in specs:
+            properties["stance"] = {"type": "string", "enum": list(POLICIES)}
         if action in INTERRUPTIBLE_ACTIONS:
             properties["reaction"] = REACTION_SCHEMA
         for name, schema in inputs.items():
@@ -1776,6 +1781,9 @@ class QuestBaseline:
         planner_reply_timeout: float = 60.0,
         inference_admission: InferenceAdmission | None = None,
         planner_budget: PlannerBudget = DEFAULT_QUEST_PLANNER_BUDGET,
+        survival: bool = False,
+        use_experience: bool = True,
+        learn_encounters: bool = True,
     ) -> None:
         if required_rewards is not None and required_rewards < 1:
             raise ValueError("required_rewards must be positive")
@@ -1815,6 +1823,25 @@ class QuestBaseline:
             raise RuntimeError("the player is not logged in")
         self.tracker.observe(snapshot)
         self.character = character["guid"]
+        self.control_path = self.state_dir / "control.json"
+        self.survival = self.encounters = None
+        self.intention = None
+        if survival:
+            previous = (
+                json.loads(self.control_path.read_text()) if self.control_path.exists() else {}
+            )
+            if previous and previous.get("character") != self.character:
+                raise ValueError("Encounter state belongs to another character")
+            self.control_metrics = previous.get(
+                "metrics", {"local_actions": 0, "planner_calls": 0, "superseded": 0}
+            )
+            self.encounters = EncounterLearning(
+                self.state_dir, use_experience=use_experience, learn=learn_encounters
+            )
+            self.survival = SurvivalPolicy(
+                player, self.encounters, self._control, previous.get("policy")
+            )
+            self.survival.last = previous.get("last_decision", {})
         self.memory_journal = memory_journal
         self.memory = AgentMemory(
             self.state_dir / "memory.sqlite",
@@ -1944,8 +1971,13 @@ class QuestBaseline:
             specs=self.skill_specs,
             inspection_sections=self.inspection_sections,
             quest_names={},
+            control=survival,
         )
         quest_skills = self.professions or QuestSkills(self.sightings)
+        if self.survival:
+            if not {"fight", "retreat"} <= self.skill_specs.keys():
+                raise ValueError("Standing defense needs fight and retreat")
+            quest_skills.rank_retreat_points = self.survival.retreat_points
 
         async def scout_waypoint(ctx):
             point = dream_points.get(ctx.inputs["waypoint"])
@@ -2079,6 +2111,12 @@ class QuestBaseline:
         )
         if profession_skills:
             instructions += "\n" + GATHER_WATCH_EXAMPLE
+        if self.survival:
+            instructions += (
+                "\nSet stance before travel or combat. balanced fights isolated opponents, "
+                "cautious disengages earlier, avoid_combat escapes. Your stance persists during "
+                "inference. If a route was deferred, choose another approach or safer work."
+            )
         recovery = self.scenario_skills or ScenarioSkills(self.sightings, player, (), None)
         self.recovery = recovery
         implementations = {
@@ -2170,17 +2208,25 @@ class QuestBaseline:
         )
         if interrupt_after_accept:
             actions["accept_quest"] = self._interrupting_accept
-        self.scheduler = ReactionScheduler(
-            player,
-            actions,
-            library=library,
-            stops={
-                name: SkillStop(
-                    ("attack_started", "unit_changed"), _search_in_danger, SEARCH_COMBAT_STOP
-                )
-                for name in ("search", "map_search")
-            },
-        )
+        stops = {
+            name: SkillStop(
+                ("attack_started", "unit_changed"), _search_in_danger, SEARCH_COMBAT_STOP
+            )
+            for name in ("search", "map_search")
+        }
+        if self.survival:
+            danger = SkillStop(
+                ("attack_started", "unit_changed"),
+                _search_in_danger,
+                "Contact interrupted movement. Reassess after local defense.",
+            )
+            stops.update(dict.fromkeys(INTERRUPTIBLE_ACTIONS | {"rest", "scout_waypoint"}, danger))
+            stops["fight"] = SkillStop(
+                ("attack_started", "unit_changed", "melee", "spell_damage"),
+                self.survival.disengage,
+                "Risk changed during combat. Break contact.",
+            )
+        self.scheduler = ReactionScheduler(player, actions, library=library, stops=stops)
         self.telemetry.track_lifecycle(self.state_dir, self.scheduler)
         self.runner = WorkPlanRunner(
             self.store,
@@ -2224,6 +2270,7 @@ class QuestBaseline:
             ),
             required_supplement_sections=(
                 "resurrection_options",
+                "standing_policy",
                 "combat_situation",
                 "current_dialog",
                 "visible_quest_markers",
@@ -2283,6 +2330,30 @@ class QuestBaseline:
 
         if self.search_map is not None and self.search_map.learning is not None:
             self.search_map.learning.notify = self._waypoint_published
+
+    def _control(self, kind=None, **data):
+        if not self.survival:
+            return
+        if kind:
+            self._audit(kind, **data)
+        metric = {
+            "local_tactic": "local_actions",
+            "planner_request": "planner_calls",
+            "decision_superseded": "superseded",
+        }.get(kind)
+        if metric:
+            self.control_metrics[metric] += 1
+        _write_json(
+            self.control_path,
+            {
+                "character": self.character,
+                "policy": self.survival.policy,
+                "last_decision": self.survival.last,
+                "encounters": self.encounters.summary(),
+                "intention": self.intention,
+                "metrics": self.control_metrics,
+            },
+        )
 
     def _waypoint_published(self, publication) -> None:
         reason = publication.error or "A learned waypoint is ready to check."
@@ -2762,6 +2833,8 @@ class QuestBaseline:
     def _supplement(self, snapshot):
         mob_targets = self.mob_labels.offer(snapshot)
         tagged = {"mob_targets": mob_targets} if mob_targets else {}
+        if getattr(self, "survival", None):
+            tagged["standing_policy"] = {"stance": self.survival.policy, "last": self.survival.last}
         skill_choices = self._skill_choices(snapshot)
         recovery = (
             {"resurrection_options": self._resurrection_options(snapshot)}
@@ -3113,6 +3186,24 @@ class QuestBaseline:
         pending.set_result((wakeup, reply))
 
     async def _decide(self, feedback: str, version: int) -> ModelReply | None:
+        if not self.survival:
+            return await self._request_decision(feedback, version)
+        self._control("planner_request", version=version)
+        request = asyncio.create_task(self._request_decision(feedback, version))
+        try:
+            acted = await self.survival.while_pending(request, self.scheduler, self.library)
+            reply = await request
+        finally:
+            if not request.done():
+                request.cancel()
+                await asyncio.gather(request, return_exceptions=True)
+        if acted and reply:
+            self.telemetry.record_action_result(reply.call_id, "superseded", acted)
+            self._control("decision_superseded", reason=acted, call_id=reply.call_id)
+            return None
+        return reply
+
+    async def _request_decision(self, feedback: str, version: int) -> ModelReply | None:
         self._decision_id += 1
         self._pending_reply = asyncio.get_running_loop().create_future()
         if self.planner_admitted is not None:
@@ -3236,6 +3327,9 @@ class QuestBaseline:
     async def _advance(self, step_id: str) -> PlanState:
         self._active_step_id = step_id
         try:
+            if self.survival:
+                with self.survival.guarding(self.store.load().current_step.skill.name):
+                    return await self.runner.advance()
             return await self.runner.advance()
         finally:
             self._active_step_id = None
@@ -3246,6 +3340,7 @@ class QuestBaseline:
         episodes = nullcontext() if self.dreaming else self.episodes.watch()
         async with (
             self.memory.watch(self.player, self.memory_journal),
+            self.encounters.watch(self.player) if self.encounters else nullcontext(),
             learning,
             episodes,
             waypoints.run() if waypoints is not None else nullcontext(),
@@ -3253,6 +3348,7 @@ class QuestBaseline:
             try:
                 await self._run(max_decisions=max_decisions)
             finally:
+                self._control()
                 await asyncio.to_thread(
                     self.memory.observe_snapshot,
                     self.player.snapshot(radius=RADIUS),
@@ -3334,6 +3430,11 @@ class QuestBaseline:
                 character = snapshot["character"]
                 if character["alive"]:
                     recovery_choice = False
+                    if self.survival and (
+                        local := await self.survival.defend(self.scheduler, self.library)
+                    ):
+                        feedback = local
+                        continue
                 elif not character["ghost"]:
                     release = await self.scheduler.run(self.release_for_recovery)
                     self._audit("corpse_recovery", status=release.status, result=release.reason)
@@ -3341,9 +3442,15 @@ class QuestBaseline:
                         await asyncio.sleep(1)
                     continue
                 else:
-                    if not recovery_choice and self._repeated_deaths_near_corpse(snapshot):
-                        recovery_choice = True
-                        feedback = CORPSE_DANGER
+                    if not recovery_choice:
+                        unsafe = self._repeated_deaths_near_corpse(snapshot)
+                        recovery_choice = (
+                            self.survival.recovery(snapshot, unsafe) == "defer"
+                            if self.survival
+                            else unsafe
+                        )
+                        if recovery_choice:
+                            feedback = CORPSE_DANGER
                     if not recovery_choice:
                         if time.monotonic() < next_recovery_at:
                             await asyncio.sleep(min(5, next_recovery_at - time.monotonic()))
@@ -3502,17 +3609,23 @@ class QuestBaseline:
                     turn_in_quests=turn_in_quests,
                     reward_choice_quest=reward_choice_quest,
                     quest_names=quest_names,
+                    control=self.survival is not None,
                 )
                 version = self.store.load().version
                 reply = await self._decide(feedback, version)
                 if reply is None:
-                    feedback = "Planner request expired. Choose from fresh observations."
+                    feedback = (
+                        "Planner request expired or superseded. Choose from fresh observations."
+                    )
                     continue
                 decision_completed = True
                 fresh = self.player.snapshot(radius=RADIUS)
                 if stale := self._stale_decision(snapshot, fresh, version):
                     self.telemetry.record_action_result(reply.call_id, "superseded", stale)
-                    self._audit_model("decision_superseded", reason=stale)
+                    if self.survival:
+                        self._control("decision_superseded", reason=stale, call_id=reply.call_id)
+                    else:
+                        self._audit_model("decision_superseded", reason=stale)
                     feedback = stale
                     continue
                 snapshot = fresh
@@ -3524,7 +3637,16 @@ class QuestBaseline:
                     )
                     return
                 try:
-                    plan = decision(reply.content)
+                    if self.survival:
+                        raw = json.loads(reply.content)
+                        if not isinstance(raw, dict):
+                            raise ValueError("Expected an object")
+                        stance = raw.pop("stance", self.survival.policy)
+                        if stance not in POLICIES:
+                            raise ValueError("Invalid survival stance")
+                        plan = decision(json.dumps(raw))
+                    else:
+                        plan = decision(reply.content)
                 except ValueError as exc:
                     feedback = f"Invalid planner decision: {exc}. Follow the skill JSON schema."
                     self.telemetry.record_action_result(reply.call_id, "rejected", str(exc))
@@ -3886,6 +4008,13 @@ class QuestBaseline:
                     self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                     self._audit("invalid_action", reason=feedback, response=reply.content)
                     continue
+                if self.survival and not ghost_choice:
+                    self.survival.policy = stance
+                    if risk := self.survival.check_target(snapshot, action, args):
+                        feedback = risk + ". Reconsider the target or approach."
+                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
+                        self._audit("deferred", action=action, args=args, reason=feedback)
+                        continue
                 if card.trial_status == "pending":
                     opening = await asyncio.to_thread(self.library.start_workspace_trial, ref)
                     if opening:

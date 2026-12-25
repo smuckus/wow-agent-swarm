@@ -1,0 +1,292 @@
+"""Standing agent tactics. Only the strategic planner picks objectives."""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import time
+from collections import deque
+from contextlib import contextmanager
+
+from wowswarm.client.client import guard_route
+from wowswarm.runtime.encounters import EncounterContext, EncounterLearning
+
+from .quest_skills import RADIUS, active_attackers, combat_target, coordinates
+
+POLICIES = ("balanced", "cautious", "avoid_combat")
+
+
+def _fraction(unit, key):
+    maximum = unit.get("max_" + key)
+    if maximum and unit.get(key) is not None:
+        return unit[key] / maximum
+    return None
+
+
+def _distance(point, segment):
+    start, end = segment
+    delta = [b - a for a, b in zip(start, end, strict=True)]
+    square = sum(d * d for d in delta)
+    where = sum((p - a) * d for p, a, d in zip(point, start, delta, strict=True))
+    t = min(1, max(0, where / square)) if square else 0
+    return math.dist(point, [a + t * d for a, d in zip(start, delta, strict=True)])
+
+
+def _hostiles(snapshot):
+    return [
+        u
+        for u in snapshot.get("nearby", ())
+        if u.get("alive")
+        and u.get("type") == "creature"
+        and u.get("position")
+        and u.get("static_faction_reaction") == "hostile"
+    ]
+
+
+def _exposures(snapshot, route):
+    """Conservative proximity estimate from visible units, never a server aggro oracle."""
+    level = snapshot["character"].get("level") or 1
+    segments = list(zip(route[:-1], route[1:], strict=True))
+    exposed = []
+    for unit in _hostiles(snapshot):
+        pos = coordinates(unit["position"])
+        # Don't block a way out of an existing hazard.
+        radius = min(30, max(8, 20 + (unit.get("level") or level) - level))
+        if any(
+            _distance(pos, edge) < min(radius, math.dist(pos, route[0]) - 0.1) for edge in segments
+        ):
+            exposed.append(unit)
+    return exposed
+
+
+class SurvivalPolicy:
+    """A replaceable baseline. Only feasible alternatives participate in learning."""
+
+    def __init__(self, player, history: EncounterLearning, publish, policy="balanced"):
+        self.player = player
+        self.history = history
+        self.publish = publish
+        self.policy = policy if policy in POLICIES else "balanced"
+        self.last = {}
+        self.safe = deque(maxlen=24)
+        self._last_map = None
+        self._fallback_until = 0.0
+        self._local_cooldown = 0.0
+
+    def remember(self, snapshot):
+        char = snapshot.get("character") or {}
+        if self._last_map != char.get("map_id") or not char.get("alive"):
+            self.safe.clear()
+            self._last_map = char.get("map_id")
+        if not char.get("alive") or not char.get("position") or char.get("in_combat"):
+            return
+        here = coordinates(char["position"])
+        if any(math.dist(here, coordinates(u["position"])) < 24 for u in _hostiles(snapshot)):
+            return
+        if not self.safe or math.dist(here, self.safe[-1][1]) >= 6:
+            self.safe.append((time.monotonic(), here))
+
+    def exits(self, snapshot):
+        char = snapshot["character"]
+        if char.get("map_id") != self._last_map or not char.get("position"):
+            return []
+        here = coordinates(char["position"])
+        return [
+            p
+            for stamp, p in self.safe
+            if 10 <= math.dist(here, p) <= 45 and time.monotonic() - stamp < 120
+        ]
+
+    def retreat_points(self, snapshot, options):
+        here = coordinates(snapshot["character"]["position"])
+        known = self.exits(snapshot)
+        enemies = [
+            coordinates(u["position"]) for u in active_attackers(snapshot) if u.get("position")
+        ]
+
+        def rank(point):
+            nearest = min((math.dist(p, point) for p in enemies), default=0)
+            return (
+                len(_exposures(snapshot, [here, point])),
+                -(nearest + (12 if point in known else 0)),
+            )
+
+        return sorted(known + options, key=rank)
+
+    def _context(self, snapshot, phase, threats):
+        char = snapshot["character"]
+        levels = [u["level"] for u in threats if u.get("level")]
+        return EncounterContext(
+            phase,
+            len(threats),
+            max(levels) - char["level"] if levels and char.get("level") else None,
+            _fraction(char, "health"),
+            _fraction(char, char.get("power_type") or "mana"),
+            "traversed" if self.exits(snapshot) else "unknown",
+        )
+
+    def _record(self, context, tactic, reason, *, target=None, route=None):
+        self.history.choose(context, tactic, target=target, route=route)
+        row = dict(
+            phase=context.phase,
+            tactic=tactic,
+            basis=(self.history.summary().get("last_comparison") or {}).get("basis", "dispatched"),
+            reason=reason,
+            target=target,
+            threat_count=context.threat_count,
+            level_delta=context.level_delta,
+            exit_kind=context.exit_kind,
+        )
+        if row != self.last:
+            self.last = row
+            self.publish("tactic", **row)
+
+    def _must_escape(self, context):
+        return (
+            self.policy == "avoid_combat"
+            or context.threat_count > 1
+            or (context.level_delta or 0) >= 2
+            or (context.health_fraction is not None and context.health_fraction < 0.30)
+        )
+
+    def contact(self, snapshot):
+        char = snapshot.get("character") or {}
+        attackers = active_attackers(snapshot)
+        if not attackers or not char.get("alive"):
+            return None
+        ctx = self._context(snapshot, "contact", attackers)
+        threshold = 0.60 if self.policy == "cautious" else 0.40
+        emergency = self._must_escape(ctx)
+        prefer_escape = emergency or (
+            ctx.health_fraction is not None and ctx.health_fraction <= threshold
+        )
+        options = ["retreat"] if emergency else ["fight", "retreat"]
+        default = "retreat" if prefer_escape else "fight"
+        if time.monotonic() < self._fallback_until:
+            default = "retreat"
+            options = [default]
+        tactic = self.history.recommend(ctx, options, default)
+        return tactic, ctx, min(attackers, key=lambda u: u.get("distance", 999))["guid"]
+
+    def disengage(self, snapshot, event=None):
+        decision = self.contact(snapshot)
+        if decision is None:
+            return False
+        tactic, ctx, target = decision
+        if tactic == "retreat":
+            return True
+        if self.last.get("phase") != "contact" or self.last.get("target") != target:
+            self._record(ctx, tactic, "Continue the active fight", target=target)
+        return False
+
+    def _approach(self, snapshot, threats, target, route):
+        ctx = self._context(snapshot, "approach", threats)
+        too_risky = self._must_escape(ctx) or (
+            ctx.health_fraction is not None
+            and ctx.health_fraction < (0.75 if self.policy == "cautious" else 0.50)
+        )
+        tactic = self.history.recommend(
+            ctx,
+            ["defer"] if too_risky else ["proceed", "defer"],
+            "defer" if too_risky else "proceed",
+        )
+        names = ", ".join(
+            f"{u.get('name') or 'unknown'} L{u.get('level') or '?'}" for u in threats[:3]
+        )
+        reason = f"{tactic.capitalize()} near {names} at current health"
+        self._record(ctx, tactic, reason, target=target, route=route)
+        return reason if tactic == "defer" else None
+
+    def check_target(self, snapshot, action, args):
+        if (
+            action not in ("fight", "engage")
+            or not args.get("target")
+            or active_attackers(snapshot)
+        ):
+            return None
+        target = combat_target(snapshot, args["target"])
+        if target is None or not target.get("position"):
+            return None
+        point = coordinates(target["position"])
+        threats = [target] + [
+            u
+            for u in _hostiles(snapshot)
+            if u["guid"] != target["guid"] and math.dist(coordinates(u["position"]), point) < 14
+        ]
+        return self._approach(snapshot, threats, target["guid"], None)
+
+    def route(self, route, *, escaping=False):
+        snapshot = self.player.snapshot(radius=RADIUS)
+        char = snapshot.get("character") or {}
+        if not char.get("alive") or len(route) < 2:
+            return None
+        self.remember(snapshot)
+        threats = _exposures(snapshot, route)
+        if escaping:
+            attackers = {u["guid"] for u in active_attackers(snapshot)}
+            if any(u["guid"] not in attackers for u in threats):
+                return "Escape detour exposes another hostile."
+            return None
+        if char.get("in_combat"):
+            return None
+        distance = sum(math.dist(a, b) for a, b in zip(route[:-1], route[1:], strict=True))
+        if distance > max(40, 4 * math.dist(route[0], route[-1])):
+            return f"Route requires a {distance:.0f} yard detour. Choose another approach."
+        if threats:
+            return self._approach(snapshot, threats, None, route)
+        return None
+
+    @contextmanager
+    def guarding(self, action):
+        with guard_route(lambda points: self.route(points, escaping=action == "retreat")):
+            yield
+
+    def recovery(self, snapshot, unsafe):
+        threats = _hostiles(snapshot)
+        ctx = self._context(snapshot, "recovery", threats)
+        tactic = self.history.recommend(
+            ctx, ["defer"] if unsafe else ["reclaim", "defer"], "defer" if unsafe else "reclaim"
+        )
+        self._record(
+            ctx,
+            tactic,
+            "Reconsider the corpse" if tactic == "defer" else "Check for a safe reclaim position",
+        )
+        return tactic
+
+    async def defend(self, scheduler, library):
+        if time.monotonic() < self._local_cooldown:
+            return None
+        snapshot = self.player.snapshot(radius=RADIUS)
+        self.remember(snapshot)
+        decision = self.contact(snapshot)
+        if not decision:
+            return None
+        tactic, ctx, target = decision
+        card = library.latest(tactic)
+        if card.trial_status and card.trial_status != "accepted":
+            card = library.starter_card(tactic)
+        args = {"target": target} if tactic == "fight" else {}
+        hp = snapshot["character"].get("health")
+        reason = f"{ctx.threat_count} active attacker(s), health {hp}"
+        self._record(ctx, tactic, reason, target=target)
+        self.publish("local_tactic", action=tactic, revision=card.ref.revision, args=args)
+        with self.guarding(tactic):
+            result = await scheduler.run(card.ref, **args)
+        self.publish("local_result", action=tactic, result=result.reason, status=result.status)
+        if result.status != "done":
+            if tactic == "fight":
+                self._fallback_until = time.monotonic() + 4
+            else:
+                self._local_cooldown = time.monotonic() + 0.5
+        return f"Local {tactic} {result.status}: {result.reason}"
+
+    async def while_pending(self, task, scheduler, library):
+        # Sample during admission as well as inference. Combat actions have exclusive
+        # scheduler ownership and must finish before any strategic reply can dispatch.
+        acted = None
+        while not task.done():
+            acted = await self.defend(scheduler, library) or acted
+            if not task.done():
+                await asyncio.wait((task,), timeout=0.2)
+        return acted

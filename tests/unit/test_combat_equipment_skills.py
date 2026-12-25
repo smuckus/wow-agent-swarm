@@ -90,6 +90,34 @@ def test_explicit_attack_stays_in_basic_melee(spell):
     assert actions.count(("attack", 2)) == 1
 
 
+@pytest.mark.parametrize("died", [True, False])
+def test_late_projectile_kill_is_verified_after_bad_targets(died):
+    enemy = {"name": "Wolf", "guid": "0x02", "type": "creature", "alive": True, "distance": 12}
+    snapshot = {
+        "character": {"guid": "01", "alive": True, "health": 30, "max_health": 60},
+        "nearby": [enemy],
+        "spellbook": [
+            {
+                "id": 133,
+                "direct_damage": True,
+                "max_range_yards": 30,
+                "min_range_yards": 0,
+                "ready": True,
+            }
+        ],
+    }
+
+    async def action(name, *args):
+        if name == "cast":
+            enemy["alive"] = not died
+            return {"result": "failed", "reason": "bad_targets"}
+        return {"result": "sent"}
+
+    ctx = SimpleNamespace(inputs={"target": "Wolf"}, snapshot=lambda **_: snapshot, action=action)
+    result = asyncio.run(QuestSkills({}).fight(ctx))
+    assert (result.status == "done") is died
+
+
 def test_fight_self_heals_and_stops_retrying_a_rejected_weapon_spell():
     async def scenario():
         enemy = {

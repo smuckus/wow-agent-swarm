@@ -267,6 +267,7 @@ def retreat_points(position: dict, attackers: list[dict]) -> list[tuple[float, f
 class QuestSkills:
     def __init__(self, sightings: dict) -> None:
         self.sightings = sightings
+        self.rank_retreat_points = None
         self._search_key: tuple[int, str, str | None] | None = None
         self._search_center: tuple[float, float, float] | None = None
         self._search_index = 0
@@ -590,7 +591,10 @@ class QuestSkills:
             before = character.get("position")
             if not before:
                 break
-            for point in retreat_points(before, attackers)[:8]:
+            options = retreat_points(before, attackers)
+            if self.rank_retreat_points:
+                options = self.rank_retreat_points(snapshot, options)
+            for point in options[:8]:
                 await ctx.action("move_to", *point, max_yards=RETREAT_YARDS)
                 snapshot = ctx.snapshot(radius=RADIUS)
                 character = snapshot.get("character") or {}
@@ -752,6 +756,13 @@ class QuestSkills:
                         cast = await ctx.action("cast", attack_spell, spell_target)
                         reason = cast.get("reason") or ""
                         if reason == "bad_targets":
+                            # A previously launched missile can kill the exact target
+                            # while the next cast is awaiting its server response.
+                            current = visible(ctx.snapshot(radius=RADIUS), target_guid)
+                            if current and current.get("alive") is False:
+                                return SkillResult(
+                                    "done", f"defeated {target.get('name') or target_guid}"
+                                )
                             if melee_started:
                                 await ctx.action("stop_attack")
                             return action_result(cast, "launched")

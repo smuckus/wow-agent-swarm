@@ -6,7 +6,7 @@ import pytest
 import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
-from wowswarm.client.client import HeadlessClient
+from wowswarm.client.client import HeadlessClient, guard_route
 from wowswarm.client.loot import LootResponse
 from wowswarm.client.objects import GAMEOBJECT_TYPE_ID, F, Position, WorldObject
 from wowswarm.client.world import Packet, parse_body
@@ -577,6 +577,34 @@ def test_attack_observation_does_not_interrupt_generic_movement():
         assert client.journal.query(["attack_started"])[-1]["attacker"] == "0x0000000000000063"
         moving.cancel()
         await asyncio.gather(moving, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_route_control_checks_before_dispatch_and_while_moving(monkeypatch):
+    async def scenario():
+        client = client_with_unit()
+        client.map_id = 0
+        sent = []
+        paths = []
+
+        def check(points):
+            paths.append(points)
+            return "new danger" if len(paths) > 1 else None
+
+        async def drain():
+            pass
+
+        client.conn = SimpleNamespace(send=lambda op, body: sent.append(op), drain=drain)
+        monkeypatch.setattr("wowswarm.client.client.HEARTBEAT_INTERVAL_S", 0.05)
+        with guard_route(check):
+            result = await client.move_to(10, 0, 0, pathfind=False)
+            assert result["reason"] == "new danger"
+            assert 0 < paths[1][0][0] < 10
+            assert sent == [packets.MSG_MOVE_START_FORWARD, packets.MSG_MOVE_STOP]
+            assert (await client.move_to(10, 0, 0, pathfind=False))["result"] == "interrupted"
+            assert len(sent) == 2
+        assert (await client.move_to(1, 0, 0, pathfind=False))["result"] == "arrived"
 
     asyncio.run(scenario())
 

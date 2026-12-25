@@ -1,5 +1,6 @@
 """A disposable pair witnesses the same retreat under a starter and a sandbox revision."""
 
+import asyncio
 import json
 import time
 
@@ -20,10 +21,11 @@ pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 
 
 def test_paired_same_name_retreat_revision_collects_comparable_live_evidence(
-    world, query, settings, tmp_path
+    world, query, eventually, settings, tmp_path
 ):
     navigator = Navigator(settings.navigation_url or "http://127.0.0.1:8090")
-    start = navigator.nearest(0, (-9079.0, -201.0, 72.0), search=(8.0, 10.0, 8.0))
+    # A neutral wolf isolates the escape comparison from linked Defias pulls.
+    start = navigator.nearest(0, (-8949.95, -132.49, 83.53), search=(8.0, 10.0, 8.0))
     assert start is not None
     skill = Skill("retreat", QuestSkills({}).retreat)
     library = SkillLibrary(tmp_path / "skills.sqlite", {"retreat": lambda _: skill})
@@ -47,6 +49,7 @@ def test_paired_same_name_retreat_revision_collects_comparable_live_evidence(
     library.publish_workspace(trial.programs, trial.entry, episode="retreat-pair")
 
     def prepare(name):
+        eventually("characters", "SELECT guid FROM characters WHERE name=%s", name)
         query(
             "characters",
             "UPDATE characters SET level=8, health=65535, power1=65535, map=0, "
@@ -71,13 +74,20 @@ def test_paired_same_name_retreat_revision_collects_comparable_live_evidence(
                 current = snapshot()
                 if target_guid is not None:
                     unit = combat_target(current, target_guid)
-                    return unit if unit and not unit["in_combat"] else None
+                    if (
+                        unit
+                        and not unit["in_combat"]
+                        and unit["health"] == unit["max_health"]
+                        and 12 < unit["distance"] < 30
+                    ):
+                        return unit
+                    return None
                 return min(
                     (
                         unit
                         for unit in current["nearby"]
-                        if unit.get("entry") == 38
-                        and unit.get("health", 0) > 50
+                        if unit.get("entry") == 299
+                        and unit.get("health", 0) > 30
                         and unit.get("distance", 0) > 15
                         and not unit.get("in_combat")
                     ),
@@ -107,15 +117,25 @@ def test_paired_same_name_retreat_revision_collects_comparable_live_evidence(
                     result = await player.move_to(*pull_location)
                     assert result["result"] == "arrived", result
 
-                assert await client.wait_until(target, timeout=20)
+                assert await client.wait_until(target, timeout=45)
                 assert not snapshot()["character"]["in_combat"]
-                result = await player.cast(133, target_guid)  # Starting mage's Fireball rank 1.
-                assert result["result"] in {"started", "launched"}, result
-                assert await client.wait_until(
-                    lambda: any(
-                        unit["guid"] == target_guid for unit in active_attackers(snapshot())
-                    )
-                )
+                # A leashing mob can report full health while evading, and Fireball can miss.
+                for _ in range(3):
+                    assert (await player.face(target_guid))["result"] == "sent"
+                    await asyncio.sleep(0.3)
+                    result = await player.cast(133, target_guid)
+                    if result.get("reason") == "unit_not_infront":
+                        continue
+                    assert result["result"] in {"started", "launched"}, result
+                    if await client.wait_until(
+                        lambda: any(
+                            unit["guid"] == target_guid for unit in active_attackers(snapshot())
+                        ),
+                        timeout=5,
+                    ):
+                        break
+                else:
+                    pytest.fail("Fireball did not establish contact with the matched creature")
                 before = snapshot()
                 scheduler = ReactionScheduler(
                     player,
@@ -158,4 +178,4 @@ def test_paired_same_name_retreat_revision_collects_comparable_live_evidence(
             == "rejected"
         )
 
-    world(scenario, timeout=120)
+    world(scenario, timeout=180)

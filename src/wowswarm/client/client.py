@@ -21,6 +21,7 @@ import itertools
 import math
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from pathlib import Path
 
 import wow_world_messages.vanilla as wm
@@ -65,6 +66,20 @@ from wowswarm.roads import (
     RoadContinuation,
     road_progress,
 )
+
+RouteGuard = Callable[[list[tuple[float, float, float]]], str | None]
+_route_guard: ContextVar[RouteGuard | None] = ContextVar("route_guard", default=None)
+
+
+@contextlib.contextmanager
+def guard_route(check: RouteGuard):
+    """Let the calling task inspect and interrupt the actual remaining polyline."""
+    token = _route_guard.set(check)
+    try:
+        yield
+    finally:
+        _route_guard.reset(token)
+
 
 RACES = {m.name.lower(): m.value for m in wm.Race}
 CLASSES = {m.name.lower(): m.value for m in wm.Class}
@@ -614,6 +629,10 @@ class HeadlessClient(
                         wm.UpdateMaskValue.UNIT_POWER1,
                         wm.UpdateMaskValue.UNIT_POWER2,
                         wm.UpdateMaskValue.UNIT_POWER4,
+                        wm.UpdateMaskValue.UNIT_MAXPOWER1,
+                        wm.UpdateMaskValue.UNIT_MAXPOWER2,
+                        wm.UpdateMaskValue.UNIT_MAXPOWER4,
+                        wm.UpdateMaskValue.UNIT_BYTES_0,
                         wm.UpdateMaskValue.UNIT_FLAGS,
                         wm.UpdateMaskValue.UNIT_DYNAMIC_FLAGS,
                         wm.UpdateMaskValue.UNIT_NPC_FLAGS,
@@ -1805,6 +1824,9 @@ class HeadlessClient(
                 ax + (bx - ax) * f, ay + (by - ay) * f, az + (bz - az) * f, legs[max(0, leg)][1]
             )
 
+        guard = _route_guard.get()
+        if guard and (reason := guard(route)):
+            return {"result": "interrupted", "reason": reason, "position": self.position.rounded()}
         self._move_interrupted = False
         self.journal.record(
             "move_started", to=goal.rounded(), distance=round(total, 1), turns=len(legs) - 1
@@ -1813,6 +1835,8 @@ class HeadlessClient(
         self.position = at(0.0)
         began = time.monotonic()
         progress = {"distance": 0.0, "time": began, "speed": self.run_speed}
+        if guard:
+            progress["route_check"] = (guard, starts, route)
         try:
             self.conn.send(packets.MSG_MOVE_START_FORWARD, self._movement(packets.MOVEFLAG_FORWARD))
             await self.conn.drain()
@@ -1898,6 +1922,19 @@ class HeadlessClient(
             else:
                 self.position = at(distance)
                 opcode = packets.MSG_MOVE_HEARTBEAT
+            if check := progress.get("route_check"):
+                guard, starts, route = check
+                here = self.position
+                remaining = [
+                    (here.x, here.y, here.z),
+                    *route[bisect.bisect_right(starts, distance) :],
+                ]
+                if reason := guard(remaining):
+                    self.conn.send(packets.MSG_MOVE_STOP, self._movement(packets.MOVEFLAG_NONE))
+                    await self.conn.drain()
+                    self._sync_area_triggers()
+                    self.journal.record("move_cancelled", position=here.rounded(), reason=reason)
+                    return {"result": "interrupted", "reason": reason, "position": here.rounded()}
             self.conn.send(opcode, self._movement(packets.MOVEFLAG_FORWARD))
             await self.conn.drain()
             self._sync_area_triggers()
