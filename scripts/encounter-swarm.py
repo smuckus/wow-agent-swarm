@@ -109,6 +109,7 @@ def agent_session(player, state, goal, telemetry, admission):
         completion_check=complete,
         telemetry=telemetry,
         survival=True,
+        local_models=LOCAL_MODELS,
         memory_journal=state / "client.jsonl",
         dreaming=False,
         map_search_backend=OpenAICompatibleBackend(
@@ -331,12 +332,18 @@ async def run():
 
 
 def main():
-    global ROOT, TOKENIZER
+    global ROOT, TOKENIZER, LOCAL_MODELS
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("provision", "run"))
     parser.add_argument("directory", type=Path, help="Private state directory outside the checkout")
     parser.add_argument("--tokenizer", type=Path, help="Local Qwen chat tokenizer")
+    parser.add_argument(
+        "--local-models",
+        action="store_true",
+        help="Use private route, combat and progress estimates",
+    )
     args = parser.parse_args()
+    LOCAL_MODELS = args.local_models
     ROOT = args.directory.resolve()
     if ROOT.is_relative_to(Path(__file__).resolve().parents[1]):
         parser.error("Choose a private state directory outside the repository")

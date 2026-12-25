@@ -17,6 +17,7 @@ from wowswarm.runtime.replay_protocol import WAITING_FOR_REWARD
 RADIUS = 130.0
 BASIC_MELEE_SPELL = 6603
 RETREAT_YARDS = 45.0
+RETREAT_PREVIEWS = 8
 EXPLORATION_GROUND_SEARCH = (4.0, 4.0, 10.0)
 EXPLORATION_MAX_PATH_YARDS = 150.0
 WEAPON_SLOTS = ("main_hand", "off_hand", "ranged")
@@ -268,6 +269,8 @@ class QuestSkills:
     def __init__(self, sightings: dict) -> None:
         self.sightings = sightings
         self.rank_retreat_points = None
+        self.route_risk = None
+        self.preview_retreat_routes = None
         self._search_key: tuple[int, str, str | None] | None = None
         self._search_center: tuple[float, float, float] | None = None
         self._search_index = 0
@@ -574,6 +577,42 @@ class QuestSkills:
             return SkillResult("done", result["result"])
         return action_result(result, "launched")
 
+    async def _rank_escape_routes(self, ctx, snapshot, options):
+        start = coordinates(snapshot["character"]["position"])
+
+        def rank(estimate, *, unverified=False):
+            return (
+                estimate["exposed_hostiles"],
+                unverified,
+                estimate["extra_pull"] - estimate["clearance"],
+            )
+
+        # Straight lines only set the preview order. The terrain route may expose
+        # a different enemy or spend its whole movement budget on a switchback.
+        options = sorted(
+            dict.fromkeys(options),
+            key=lambda point: rank(self.route_risk.estimate(snapshot, (start, point))),
+        )
+        if not self.preview_retreat_routes or not options:
+            return options, snapshot
+        short = [point for point in options if math.dist(start, point) < RETREAT_YARDS * 0.75]
+        candidates = list(dict.fromkeys([*short[:2], *options]))[:RETREAT_PREVIEWS]
+        previews = await self.preview_retreat_routes(candidates, max_yards=RETREAT_YARDS)
+        snapshot = ctx.snapshot(radius=RADIUS)
+        if not (snapshot.get("character") or {}).get("position"):
+            return [], snapshot
+        start = coordinates(snapshot["character"]["position"])
+
+        def actual_rank(point):
+            route = previews.get(point, (start, point))
+            return rank(self.route_risk.estimate(snapshot, route), unverified=point not in previews)
+
+        ordered = sorted(
+            (point for point in options if previews.get(point, True) is not None),
+            key=actual_rank,
+        )
+        return ordered, snapshot
+
     async def retreat(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
         if not (snapshot.get("character") or {}).get("in_combat") and not active_attackers(
@@ -594,6 +633,16 @@ class QuestSkills:
             options = retreat_points(before, attackers)
             if self.rank_retreat_points:
                 options = self.rank_retreat_points(snapshot, options)
+            if self.route_risk:
+                options, snapshot = await self._rank_escape_routes(ctx, snapshot, options)
+                character = snapshot.get("character") or {}
+                if not character.get("alive"):
+                    return SkillResult("needs_replan", "character died while retreating")
+                if not character.get("in_combat") and not active_attackers(snapshot):
+                    return SkillResult("done", "out of combat")
+                before = character.get("position")
+                if not before:
+                    break
             for point in options[:8]:
                 await ctx.action("move_to", *point, max_yards=RETREAT_YARDS)
                 snapshot = ctx.snapshot(radius=RADIUS)

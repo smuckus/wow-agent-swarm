@@ -76,7 +76,7 @@ def _encounters(value):
     counters = _fields(
         value,
         counts=("completed", "contexts", "changed_tactics"),
-        flags=("learn", "use_experience"),
+        flags=("learn", "use_experience", "local_models"),
     )
     if not isinstance(value, dict):
         return counters
@@ -88,6 +88,28 @@ def _encounters(value):
     )
     if active:
         counters["active"] = active
+    if (forecasts := value.get("last_forecast")) and isinstance(forecasts, dict):
+        counters["last_forecast"] = {
+            name: {
+                key: v
+                for key, v in forecast.items()
+                if key
+                in {
+                    "survival",
+                    "extra_pull",
+                    "progress",
+                    "ready_seconds",
+                    "kill_seconds",
+                    "health_left",
+                    "support",
+                    "extra_support",
+                }
+                and type(v) in (int, float)
+                and 0 <= v <= 10**6
+            }
+            for name, forecast in forecasts.items()
+            if name in ("fight", "retreat") and isinstance(forecast, dict)
+        }
     comparison = value.get("last_comparison")
     if isinstance(comparison, dict):
         latest = _fields(comparison, (("default", 64), ("selected", 64), ("basis", 48)))

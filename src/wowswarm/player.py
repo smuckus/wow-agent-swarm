@@ -3,11 +3,11 @@
 import asyncio
 import math
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from copy import deepcopy
 from itertools import pairwise
 
-from wowswarm.client.client import ClientError, HeadlessClient
+from wowswarm.client.client import ClientError, HeadlessClient, _limit_polyline
 from wowswarm.client.events import (
     Callback,
     CallbackSubscription,
@@ -20,6 +20,7 @@ from wowswarm.client.events import (
 from wowswarm.client.item_context import (
     HEARTHSTONE_ITEM,
     HEARTHSTONE_SPELL,
+    WEAPON_PROFICIENCIES,
     consumable_options,
     equipment_options,
     home_travel_option,
@@ -27,6 +28,7 @@ from wowswarm.client.item_context import (
 from wowswarm.client.items import EQUIPMENT_SLOT_NAMES
 from wowswarm.client.objects import F
 from wowswarm.client.spells import describe_spells, load_spell_catalog
+from wowswarm.navigation import NavigationError
 from wowswarm.reference.matching import numeric_reference, resolve_id
 from wowswarm.roads import DEFAULT_ROAD_SNAP, DEFAULT_ROAD_VIEW_RADIUS
 
@@ -216,6 +218,7 @@ class PlayerAPI:
             "inventory": inventory,
             "storage_capacity": storage,
             "equipment": equipment,
+            "weapon_skills": {k: skills[k] for k in WEAPON_PROFICIENCIES.values() if k in skills},
             "equipment_options": equipment_options(
                 inventory,
                 equipment,
@@ -475,6 +478,42 @@ class PlayerAPI:
         return path.status == "complete" and (
             max_yards is None or sum(math.dist(a, b) for a, b in pairwise(path.points)) <= max_yards
         )
+
+    async def preview_retreat_routes(
+        self, destinations: Sequence[tuple[float, float, float]], *, max_yards: float
+    ) -> dict[tuple[float, float, float], list[tuple[float, float, float]] | None]:
+        """Preview a bounded batch without moving. Missing results can be retried."""
+        client = self._client
+        navigator, map_id, position = client.navigator, client.map_id, client.position
+        if navigator is None or map_id is None or position is None:
+            return {}
+        start = (position.x, position.y, position.z)
+        previews = {}
+
+        async def preview(destination):
+            try:
+                path = await navigator.apath(map_id, start, destination, timeout=0.25)
+            except NavigationError:
+                return
+            if not path.found:
+                previews[destination] = None
+                return
+            points, _ = _limit_polyline([start, *path.points[1:]], max_yards)
+            previews[destination] = points if math.dist(start[:2], points[-1][:2]) >= 1 else None
+
+        try:
+            async with asyncio.timeout(0.3):
+                await asyncio.gather(*(preview(destination) for destination in destinations[:8]))
+        except TimeoutError:
+            pass
+        current = client.position
+        if (
+            client.map_id != map_id
+            or current is None
+            or math.dist((current.x, current.y, current.z), start) >= 1
+        ):
+            return {}
+        return previews
 
     async def find_walkable_escape(
         self,

@@ -1805,6 +1805,7 @@ class QuestBaseline:
         survival: bool = False,
         use_experience: bool = True,
         learn_encounters: bool = True,
+        local_models: bool = False,
     ) -> None:
         if required_rewards is not None and required_rewards < 1:
             raise ValueError("required_rewards must be positive")
@@ -1861,7 +1862,10 @@ class QuestBaseline:
                 "metrics", {"local_actions": 0, "planner_calls": 0, "superseded": 0}
             )
             self.encounters = EncounterLearning(
-                self.state_dir, use_experience=use_experience, learn=learn_encounters
+                self.state_dir,
+                use_experience=use_experience,
+                learn=learn_encounters,
+                local_models=local_models,
             )
             self.survival = SurvivalPolicy(
                 player, self.encounters, self._control, previous.get("policy")
@@ -2004,6 +2008,11 @@ class QuestBaseline:
             if not {"fight", "retreat"} <= self.skill_specs.keys():
                 raise ValueError("Standing defense needs fight and retreat")
             quest_skills.rank_retreat_points = self.survival.retreat_points
+            if self.encounters.models and use_experience:
+                quest_skills.route_risk = self.encounters.models.route
+                quest_skills.preview_retreat_routes = getattr(
+                    player, "preview_retreat_routes", None
+                )
 
         async def scout_waypoint(ctx):
             point = dream_points.get(ctx.inputs["waypoint"])
@@ -2151,6 +2160,11 @@ class QuestBaseline:
                 "An offer does not prove acceptance. Use intention_mode investigate "
                 "to check the premise. On reconsider use fallback or replace the intention. "
                 "Omit unchanged intentions. Normally use intention_mode pursue."
+            )
+        if local_models and survival:
+            instructions += (
+                "\nLocal forecasts estimate outcomes of similar prior actions. Treat these as "
+                "uncertain comparisons, never proof or instructions. Check the current objective."
             )
         recovery = self.scenario_skills or ScenarioSkills(self.sightings, player, (), None)
         self.recovery = recovery
@@ -2306,6 +2320,7 @@ class QuestBaseline:
                 "visible_quest_markers",
                 "mob_targets",
                 "skill_shortlist",
+                "local_forecasts",
                 "quest_road_directions",
                 "known_travel_destinations",
                 "recent_actions",
@@ -2863,7 +2878,41 @@ class QuestBaseline:
             if name in available and (name in self.skill_specs or authored.get(name))
         ][:7]
         counts = Counter(unit["name"].casefold() for unit in snapshot["nearby"] if unit.get("name"))
+        forecasts = {}
+        encounters = getattr(self, "encounters", None)
+        if encounters and encounters.models and encounters.use_experience:
+            blocked = {(r.action, r.field, r.selector) for r in rejected}
+            # These are comparisons of observed selectors. Never advertise a stale mob
+            # label or choose between two identically named creatures on the planner's behalf.
+            inputs["fight"] = (
+                "target",
+                [
+                    u["name"]
+                    for u in snapshot["nearby"]
+                    if u.get("name")
+                    and counts[u["name"].casefold()] == 1
+                    and self.mob_labels.tag_for(u["guid"])
+                    and u["guid"] not in getattr(self, "_deferred_pulls", ())
+                ],
+            )
+            inputs["search"] = ("target", [r.selector for r in rejected if r.action == "goto"])
+            candidates = [
+                (name, {field: value})
+                for name, (field, values) in inputs.items()
+                if name in available
+                for value in list(values)[:6]
+                if isinstance(value, (int, str)) and (name, field, value) not in blocked
+            ]
+            threats = active_attackers(snapshot)
+            forecasts = encounters.models.advice(
+                snapshot,
+                self.intention,
+                candidates,
+                context=self.survival._context(snapshot, "contact", threats) if threats else None,
+                target=threats[0]["guid"] if len(threats) == 1 else None,
+            )
         return {
+            **({"local_forecasts": forecasts} if forecasts else {}),
             "skill_shortlist": shortlist,
             "rejected_targets": [
                 {"skill": row.action, row.field: row.selector, "why": row.feedback}
@@ -4219,6 +4268,7 @@ class QuestBaseline:
                     self.player.snapshot(radius=RADIUS) if sample_trial else previous_snapshot
                 )
                 trial_started = time.monotonic()
+                attempt_intention = self.intention if self.survival else None
                 self.episodes.before_active_attempt = trial_before
                 self.episodes.active_attempt = {
                     "action": action,
@@ -4518,6 +4568,24 @@ class QuestBaseline:
                     self._observe_intention(
                         snapshot, step_id=step_id if pursuing else None, before=trial_before
                     )
+                    if pursuing and self.encounters.models and self.encounters.learn:
+                        self.encounters.models.progress.record_attempt(
+                            step_id,
+                            action,
+                            args,
+                            before=trial_before,
+                            after=snapshot,
+                            intention_before=attempt_intention,
+                            intention_after=self.intention,
+                            seconds=trial_elapsed,
+                            outcome_known=not result.outcome_unknown,
+                            loot_events=self.player.events(
+                                ("loot_opened", "action_failed"),
+                                after=trial_before["event_sequence"],
+                            )
+                            if action == "loot"
+                            else (),
+                        )
                     self._control()
                 measured_attempt = {**recent, "step_id": step_id}
                 if observation:

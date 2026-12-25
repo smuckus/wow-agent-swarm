@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from wowswarm.client.client import guard_route
 from wowswarm.runtime.encounters import EncounterContext, EncounterLearning
 
-from .quest_skills import RADIUS, active_attackers, combat_target, coordinates
+from .quest_skills import RADIUS, active_attackers, combat_target, coordinates, retreat_points
 
 POLICIES = ("balanced", "cautious", "avoid_combat")
 
@@ -182,14 +182,27 @@ class SurvivalPolicy:
         if fallback:
             default = "retreat"
             options = [default]
+        target = min(attackers, key=lambda u: u.get("distance", 999))["guid"]
+        exits = ()
+        if (
+            self.history.models
+            and self.history.use_experience
+            and len(options) > 1
+            and char.get("position")
+            and not self.history.opening("contact")
+        ):
+            exits = self.retreat_points(snapshot, retreat_points(char["position"], attackers))
         tactic = self.history.recommend(
             ctx,
             options,
             default,
             forced_reason="failed_fight" if fallback else "forced_safety",
             allow_exploration=allow_exploration,
+            snapshot=snapshot,
+            target=target,
+            exits=exits,
         )
-        return tactic, ctx, min(attackers, key=lambda u: u.get("distance", 999))["guid"]
+        return tactic, ctx, target
 
     def disengage(self, snapshot, event=None):
         decision = self.contact(snapshot, allow_exploration=False)
@@ -284,6 +297,7 @@ class SurvivalPolicy:
             attackers = {u["guid"] for u in active_attackers(snapshot)}
             if any(u["guid"] not in attackers for u in threats):
                 return "Escape detour exposes another hostile."
+
             return None
         if char.get("in_combat"):
             return None
@@ -297,7 +311,17 @@ class SurvivalPolicy:
     def guarding(self, action):
         self._route_view = {}
         try:
-            with guard_route(lambda points: self.route(points, escaping=action == "retreat")):
+
+            def record_leg(points):
+                snapshot = self.player.snapshot(radius=RADIUS)
+                self.history.record_retreat_leg(
+                    {**snapshot, "control": self.observations(snapshot)}, points
+                )
+
+            with guard_route(
+                lambda points: self.route(points, escaping=action == "retreat"),
+                on_start=record_leg if action == "retreat" and self.history.models else None,
+            ):
                 yield
         finally:
             self._route_view = {}

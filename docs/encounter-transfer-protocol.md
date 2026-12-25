@@ -21,3 +21,7 @@ Use `python scripts/compare-encounter-transfer.py <artifact-directory> ...` to c
 ## Replication block
 
 Of the two fixed-level starts, one gave a matched win and the other had no change of action. For a final replication block use the next four isolated Scorpid Worker starts in the same deterministic order (pairs 3–6). Run all four regardless of intermediate results, alternating order, without adjusting training, the controller or the decision criteria. Report this extension separately. Keep the requirement of two distinct matched wins overall with no matched regression. End the experiment after this block.
+
+## Separate three-model comparison
+
+After the memory transfer block, run fixed-level pairs 3 and 4 again on disposable characters with `WOWSWARM_COMPARE_LOCAL_MODELS=1`. These are targeted follow-ups to one successful fight and one fatal retreat. They are excluded from the memory experiment. Both controllers now have their own saved training enabled after restart. The reference uses the weighted controller. The treatment uses the additional route, combat and verified progress estimates. Neither learns or explores during scoring. Both use the same starter skills during training. Compare actual XP, deaths, extra attackers, leg geometry and time with a 100-second horizon. Treat different exposure, incomplete training, or unfinished follow-up as descriptive only. An unchanged opening can still produce a different route. This is an engineering comparison on known starts, not a new held-out generalization claim.

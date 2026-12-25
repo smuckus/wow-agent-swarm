@@ -32,7 +32,7 @@ class Navigator:
         self.url = url.rstrip("/")
         self.timeout = timeout
 
-    def _post(self, endpoint: str, body: dict) -> dict:
+    def _post(self, endpoint: str, body: dict, *, timeout: float | None = None) -> dict:
         request = urllib.request.Request(
             f"{self.url}{endpoint}",
             data=json.dumps(body).encode(),
@@ -40,7 +40,9 @@ class Navigator:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with urllib.request.urlopen(
+                request, timeout=self.timeout if timeout is None else timeout
+            ) as response:
                 return json.loads(response.read())
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode(errors="replace")
@@ -54,8 +56,12 @@ class Navigator:
         start: tuple[float, float, float],
         end: tuple[float, float, float],
         step: float = 2.0,
+        *,
+        timeout: float | None = None,
     ) -> Path:
-        data = self._post("/path", {"map": map_id, "start": start, "end": end, "step": step})
+        data = self._post(
+            "/path", {"map": map_id, "start": start, "end": end, "step": step}, timeout=timeout
+        )
         return Path(
             status=data.get("status", "no_path"),
             points=[tuple(p) for p in data.get("points", [])],

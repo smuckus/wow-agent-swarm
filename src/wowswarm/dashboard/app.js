@@ -545,6 +545,24 @@ function renderAgentControl(control) {
     }
     section.append(list);
   }
+  if (encounters.local_models && encounters.last_forecast) {
+    const details = node("details");
+    details.append(node("summary", "Latest opening estimates"));
+    for (const [tactic, forecast] of Object.entries(encounters.last_forecast)) {
+      const values = [];
+      for (const [key, label] of [["survival", "survival"], ["progress", "progress"],
+        ["extra_pull", "extra pull"], ["health_left", "health left"]]) {
+        if (Number.isFinite(forecast[key])) values.push(Math.round(100 * forecast[key]) + "% " + label);
+      }
+      for (const [key, label] of [["kill_seconds", "to kill"], ["ready_seconds", "until ready"]]) {
+        if (Number.isFinite(forecast[key])) values.push(Math.round(forecast[key]) + "s " + label);
+      }
+      if (Number.isFinite(forecast.support)) values.push(forecast.support.toFixed(1) + " weighted survival samples");
+      if (forecast.extra_support === 0) values.push("route estimate from visible surroundings only");
+      details.append(node("p", [lifecycleText(tactic), ...values].join(" · ")));
+    }
+    section.append(details);
+  }
   const recent = encounters.recent?.at(-1);
   const result = recent?.returned_to_work ? "Useful work resumed"
     : recent?.sustained_clearance ? "Combat cleared"

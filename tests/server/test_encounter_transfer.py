@@ -6,10 +6,12 @@ import math
 import os
 import time
 from collections import Counter
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 
+from wowswarm.client.client import guard_route
 from wowswarm.evaluation.quest_baseline import QuestBaseline
 from wowswarm.evaluation.quest_skills import RADIUS, active_attackers, coordinates
 from wowswarm.evaluation.scenario_skills import ScenarioSkills
@@ -354,7 +356,18 @@ async def _collect_personal_history(baseline, client, origin, tactics, *, injure
             encounters.choose(context, assigned, target=target_guid, assigned=True)
             ref = baseline.library.starter_card(assigned).ref
             args = {"target": target_guid} if assigned == "fight" else {}
-            result = await baseline.scheduler.run(ref, **args)
+            # Observe the same unranked starter route in both training arms.
+            # The advisory models and their guards only affect held-out execution.
+            observer = (
+                guard_route(
+                    lambda _: None,
+                    on_start=lambda points: encounters.record_retreat_leg(snapshot(), points),
+                )
+                if assigned == "retreat" and encounters.models
+                else nullcontext()
+            )
+            with observer:
+                result = await baseline.scheduler.run(ref, **args)
             followup = None
             await client.wait_until(lambda: not snapshot()["character"]["in_combat"], timeout=4)
             if snapshot()["character"]["alive"] and not snapshot()["character"]["in_combat"]:
@@ -452,6 +465,7 @@ def test_encounter_history_transfer_on_disposable_pairs(
     held_out, spawn = _held_out_start(query, navigator, case, pair)
     target_spawn = spawn["guid"]
     injured = case in {"cautious", "fixed_level"}
+    compare_models = os.getenv("WOWSWARM_COMPARE_LOCAL_MODELS") == "1"
     repetitions = int(os.getenv("WOWSWARM_ENCOUNTER_TRAINING_REPETITIONS", "4"))
     assert 1 <= repetitions <= 8
     tactics = (("fight", "retreat") if pair % 2 else ("retreat", "fight")) * repetitions
@@ -483,6 +497,8 @@ def test_encounter_history_transfer_on_disposable_pairs(
     async def scenario(new_client):
         async def arm(use_experience):
             label = "experienced" if use_experience else "experience_off"
+            if compare_models:
+                label = "local_models" if use_experience else "weighted"
             path = tmp_path / label
             client = await new_client(
                 # Training is in Northshire. Alliance guards must not become hostile.
@@ -501,6 +517,7 @@ def test_encounter_history_transfer_on_disposable_pairs(
                     survival=True,
                     use_experience=False,
                     learn_encounters=True,
+                    local_models=compare_models,
                 )
                 history = await _collect_personal_history(
                     opening, client, training, tactics, injured=injured
@@ -580,8 +597,9 @@ def test_encounter_history_transfer_on_disposable_pairs(
                     "Recover safely if dead. Otherwise respond to observed danger.",
                     dreaming=False,
                     survival=True,
-                    use_experience=use_experience,
+                    use_experience=compare_models or use_experience,
                     learn_encounters=False,
+                    local_models=compare_models and use_experience,
                     death_budget=3,
                 )
                 policy = baseline.survival
@@ -761,6 +779,8 @@ def test_encounter_history_transfer_on_disposable_pairs(
             and second["tactic"] != comparisons[1]["default"]
             and second["basis"] in {"estimated_advantage", "risk_avoidance"}
         )
+        if compare_models:
+            decision_changed = bool(first and second and first["tactic"] != second["tactic"])
         matched_start = matched_character and matched_threats and matched_context
         made_progress = (
             experienced["after"]["alive"] and bool(experienced["resurrections"])
@@ -783,6 +803,7 @@ def test_encounter_history_transfer_on_disposable_pairs(
         report = {
             "case": case,
             "pair": pair,
+            "comparison": "weighted_vs_local" if compare_models else "memory_off_vs_on",
             "training_repetitions_per_tactic": repetitions,
             "target_spawn": target_spawn,
             "order_experience_enabled": order,
@@ -802,7 +823,9 @@ def test_encounter_history_transfer_on_disposable_pairs(
             "transfer_observed": decision_changed and improved,
         }
         (tmp_path / "held-out-encounter-pair.json").write_text(json.dumps(report, indent=2))
-        assert control["encounters"]["use_experience"] is False
+        assert control["encounters"]["use_experience"] is compare_models
+        assert not control["encounters"]["local_models"]
+        assert experienced["encounters"]["local_models"] is compare_models
         assert experienced["encounters"]["use_experience"] is True
         assert all(not arm["encounters"]["learn"] for arm in arms.values())
         assert control["before"]["guid"] != experienced["before"]["guid"]

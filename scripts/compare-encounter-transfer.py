@@ -13,14 +13,19 @@ def summarize(report):
         for arm in arms
     )
     decisions = report["first_decisions"]
+    comparison = report.get("comparison", "memory_off_vs_on")
+    models = comparison == "weighted_vs_local"
     frozen = all(
-        not arm["encounters"]["learn"] and arm["encounters"]["use_experience"] == bool(index)
+        not arm["encounters"]["learn"]
+        and arm["encounters"]["use_experience"] == (models or bool(index))
+        and arm["encounters"].get("local_models", False) == (models and bool(index))
         for index, arm in enumerate(arms)
     )
     matched = bool(report["matched_start"] and frozen and all(decisions))
     complete = matched and full and not report["followup_censored"]
     delta = report["paired_delta"]
     return {
+        "comparison": comparison,
         "start": f"{report['case']}-{report['pair']}",
         "tactics": [d and d["tactic"] for d in decisions],
         "basis": decisions[1] and decisions[1]["basis"],
@@ -47,6 +52,8 @@ def compare(roots):
         for path in sorted(root.rglob("held-out-encounter-pair.json"))
         if not path.parent.is_symlink()
     ]
+    if len({row["comparison"] for row in attempts}) > 1:
+        raise ValueError("Report memory transfer and controller comparisons separately")
     wins = sorted({row["start"] for row in attempts if row["win"]})
     regressions = sorted({row["start"] for row in attempts if row["regression"]})
     return {"attempts": attempts, "winning_starts": wins, "matched_regressions": regressions}

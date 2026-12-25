@@ -67,14 +67,18 @@ from wowswarm.roads import (
     road_progress,
 )
 
-RouteGuard = Callable[[list[tuple[float, float, float]]], str | None]
-_route_guard: ContextVar[RouteGuard | None] = ContextVar("route_guard", default=None)
+RoutePoints = list[tuple[float, float, float]]
+RouteGuard = Callable[[RoutePoints], str | None]
+RouteStart = Callable[[RoutePoints], None]
+_route_guard: ContextVar[tuple[RouteGuard | None, RouteStart | None]] = ContextVar(
+    "route_guard", default=(None, None)
+)
 
 
 @contextlib.contextmanager
-def guard_route(check: RouteGuard):
-    """Let the calling task inspect and interrupt the actual remaining polyline."""
-    token = _route_guard.set(check)
+def guard_route(check: RouteGuard, *, on_start: RouteStart | None = None):
+    """Inspect remaining movement and observe a leg once the initial check accepts it."""
+    token = _route_guard.set((check, on_start))
     try:
         yield
     finally:
@@ -1824,9 +1828,11 @@ class HeadlessClient(
                 ax + (bx - ax) * f, ay + (by - ay) * f, az + (bz - az) * f, legs[max(0, leg)][1]
             )
 
-        guard = _route_guard.get()
+        guard, on_start = _route_guard.get()
         if guard and (reason := guard(route)):
             return {"result": "interrupted", "reason": reason, "position": self.position.rounded()}
+        if on_start:
+            on_start(route)
         self._move_interrupted = False
         self.journal.record(
             "move_started", to=goal.rounded(), distance=round(total, 1), turns=len(legs) - 1

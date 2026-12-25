@@ -587,6 +587,7 @@ def test_route_control_checks_before_dispatch_and_while_moving(monkeypatch):
         client.map_id = 0
         sent = []
         paths = []
+        started = []
 
         def check(points):
             paths.append(points)
@@ -597,7 +598,7 @@ def test_route_control_checks_before_dispatch_and_while_moving(monkeypatch):
 
         client.conn = SimpleNamespace(send=lambda op, body: sent.append(op), drain=drain)
         monkeypatch.setattr("wowswarm.client.client.HEARTBEAT_INTERVAL_S", 0.05)
-        with guard_route(check):
+        with guard_route(check, on_start=started.append):
             result = await client.move_to(10, 0, 0, pathfind=False)
             assert result["reason"] == "new danger"
             assert 0 < paths[1][0][0] < 10
@@ -605,6 +606,7 @@ def test_route_control_checks_before_dispatch_and_while_moving(monkeypatch):
             assert (await client.move_to(10, 0, 0, pathfind=False))["result"] == "interrupted"
             assert len(sent) == 2
         assert (await client.move_to(1, 0, 0, pathfind=False))["result"] == "arrived"
+        assert started == [paths[0]]
 
     asyncio.run(scenario())
 
