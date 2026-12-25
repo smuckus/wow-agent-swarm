@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import math
 import sqlite3
 import time
 from collections import deque
@@ -16,6 +15,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from wowswarm.client.events import ObservationEvent, ObservationGap
+
+from .tactic_learning import TacticHistory, attributed_choices
 
 _LOG = logging.getLogger(__name__)
 _ATTACK_EVENTS = {"attack_started", "melee", "spell_damage"}
@@ -38,7 +39,6 @@ _WATCH_EVENTS = (
         "unit_changed",
     }
 )
-_MIN_SAMPLES = 4
 _CONTACT_GRACE = 2.0
 _INITIAL_CONTACT_WINDOW = 1.0
 _EPISODE_ATTRIBUTION_SECONDS = 8.0
@@ -78,71 +78,6 @@ class EncounterContext:
             _fraction_band(self.resource_fraction),
             self.exit_kind,
         )
-
-
-@dataclass(slots=True)
-class _TacticOutcomes:
-    opportunities: int = 0
-    resolved: int = 0
-    deaths: int = 0
-    new_pulls: int = 0
-    progress_observations: int = 0
-    safe_progress: int = 0
-    seconds: float = 0.0
-
-    def add(
-        self, survived: bool | None, pulled: bool | None, progress: bool | None, elapsed: float
-    ):
-        self.opportunities += 1
-        if survived is not None:
-            self.resolved += 1
-            self.deaths += not survived
-            self.new_pulls += bool(pulled)
-        if progress is not None:
-            self.progress_observations += 1
-            self.safe_progress += progress
-            self.seconds += elapsed
-
-    @staticmethod
-    def _posterior(hits: int, trials: int, prior: tuple[int, int]) -> tuple[float, float]:
-        successes, failures = prior
-        a, b = successes + hits, failures + trials - hits
-        return a / (a + b), a * b / ((a + b) ** 2 * (a + b + 1))
-
-    def estimate(self) -> tuple[float, float]:
-        progress, progress_variance = self._posterior(
-            self.safe_progress, self.progress_observations, (1, 3)
-        )
-        death, death_variance = self._posterior(self.deaths, self.resolved, (1, 3))
-        pull, pull_variance = self._posterior(self.new_pulls, self.resolved, (1, 3))
-        mean_seconds = (120 + self.seconds) / (4 + self.progress_observations)
-        rate_scale = 30 / max(30, mean_seconds)
-        # Give sustained useful work a positive value. Survival and new pulls have
-        # separate penalties. Scale progress by exposure time to discourage waiting.
-        utility = progress * rate_scale - death - 0.25 * pull
-        variance = progress_variance * rate_scale**2 + death_variance + pull_variance / 16
-        return utility, variance
-
-    def summary(self) -> dict:
-        utility, variance = self.estimate()
-        return {
-            **asdict(self),
-            "evidence": (
-                "untried"
-                if not self.opportunities
-                else "limited"
-                if min(self.resolved, self.progress_observations) < _MIN_SAMPLES
-                else "sampled"
-            ),
-            "seconds": round(self.seconds, 2),
-            "safe_progress_per_minute": (
-                round(60 * self.safe_progress / max(1, self.seconds), 3)
-                if self.progress_observations
-                else None
-            ),
-            "utility": round(utility, 3),
-            "uncertainty": round(1.645 * math.sqrt(variance), 3),
-        }
 
 
 @dataclass(slots=True)
@@ -193,7 +128,7 @@ class EncounterLearning:
         self._alive: bool | None = None
         self._journal_id: str | None = None
         self._event_cursor = 0
-        self._tactics: dict[tuple, dict[str, _TacticOutcomes]] = {}
+        self.history = TacticHistory()
         self._recent: deque[dict] = deque(maxlen=_HISTORY_PREVIEW)
         self._completed = 0
         self._changed = 0
@@ -203,85 +138,59 @@ class EncounterLearning:
         self._storage_lock = asyncio.Lock()
         self._loaded = False
 
-    def recommend(self, context: EncounterContext, options: Sequence[str], default: str) -> str:
-        """Use credible comparisons and try feasible alternatives after repeated failures."""
+    def opening(self, phase: str):
+        if active := self._active:
+            return next(
+                (
+                    row
+                    for row in active.choices
+                    if row["context"]["phase"] == phase
+                    and row["preceding_deaths"] == len(active.deaths)
+                ),
+                None,
+            )
+        return None
+
+    def recommend(
+        self,
+        context: EncounterContext,
+        options: Sequence[str],
+        default: str,
+        *,
+        forced_reason: str = "forced_safety",
+        allow_exploration=True,
+    ) -> str:
+        """Only select among controller-eligible options. A poll never consumes a trial."""
         if default not in options:
             raise ValueError("the default must be one of the offered tactics")
-        stats = self._tactics.get(context.bucket(), {})
-        baseline = stats.get(default)
-        best = default
-        best_advantage = 0.0
-        if (
-            self.use_experience
-            and baseline
-            and min(baseline.resolved, baseline.progress_observations) >= _MIN_SAMPLES
-        ):
-            reference, reference_variance = baseline.estimate()
-            for option in options:
-                candidate = stats.get(option)
-                if (
-                    option == default
-                    or not candidate
-                    or min(candidate.resolved, candidate.progress_observations) < _MIN_SAMPLES
-                    or not candidate.safe_progress
-                ):
-                    continue
-                value, variance = candidate.estimate()
-                advantage = value - reference - 1.645 * math.sqrt(variance + reference_variance)
-                if advantage > best_advantage:
-                    best, best_advantage = option, advantage
-        basis = "estimated_advantage" if best != default else "baseline"
-        if best == default and self.use_experience and self.learn and baseline:
-            trial = self._trial_option(context, options, default, baseline, stats)
-            if trial is not None:
-                best, basis = trial, "exploratory_trial"
+        stats = self.history.estimates(context, options)
+        best, basis = default, "baseline"
+        opening = self.opening(context.phase)
+        if len(options) == 1:
+            basis = forced_reason
+        elif context.phase == "contact" and opening is not None:
+            basis = "continuation"
+            # Keep an initial learned commitment stable during skill callbacks
+            # while the emergency and health gates remain in effect.
+            if (
+                opening["basis"] == "estimated_advantage"
+                and opening["tactic"] == "fight"
+                and "fight" in options
+                and (context.health_fraction or 0) > 0.4
+            ):
+                best = "fight"
+        elif self.use_experience:
+            best, basis = self.history.select(
+                context, stats, default, explore=self.learn and allow_exploration
+            )
         self._last_comparison = {
             "context": asdict(context),
             "default": default,
             "selected": best,
             "basis": basis,
-            "options": {
-                option: stats.get(option, _TacticOutcomes()).summary() for option in options
-            },
+            "options": stats,
         }
         return best
-
-    def _trial_option(
-        self,
-        context: EncounterContext,
-        options: Sequence[str],
-        default: str,
-        baseline: _TacticOutcomes,
-        stats: dict[str, _TacticOutcomes],
-    ) -> str | None:
-        if baseline.deaths >= 0.6 * baseline.resolved:
-            failures = baseline.deaths
-        elif baseline.safe_progress == 0:
-            # The fixed follow-up window is an observable cost even without a death.
-            # Require more completed failures when the problem is lost time alone.
-            failures = max(baseline.new_pulls, baseline.progress_observations - 2)
-        else:
-            return None
-        bucket = context.bucket()
-        trials = [
-            row
-            for row in (self._active.choices if self._active else ())
-            if row["basis"] == "exploratory_trial"
-            and EncounterContext(**row["context"]).bucket() == bucket
-        ]
-        if trials:
-            tactic = trials[-1]["tactic"]
-            return tactic if tactic in options else None
-        for option in options:
-            if option == default:
-                continue
-            evidence = stats.get(option, _TacticOutcomes())
-            if (
-                evidence.opportunities < _MIN_SAMPLES
-                and failures >= _MIN_SAMPLES + 2 * evidence.opportunities
-            ):
-                return option
-        return None
 
     def choose(
         self,
@@ -291,7 +200,8 @@ class EncounterLearning:
         target: str | None = None,
         route: Sequence[Sequence[float]] | None = None,
         now: float | None = None,
-    ) -> None:
+        assigned: bool = False,
+    ) -> str | None:
         """Record a controller decision at dispatch, including the actual target and route."""
         now = time.monotonic() if now is None else now
         self._tick(now)
@@ -312,19 +222,25 @@ class EncounterLearning:
         if active.choices:
             previous = active.choices[-1]
             if (
-                previous["tactic"] == tactic
+                previous["preceding_deaths"] == len(active.deaths)
+                and previous["tactic"] == tactic
                 and previous["target"] == target
                 and EncounterContext(**previous["context"]).bucket() == context.bucket()
             ):
-                return
-        comparison = self._last_comparison
+                return None
+        comparison = None if assigned else self._last_comparison
         basis = (
             comparison["basis"]
             if comparison
             and comparison["selected"] == tactic
             and comparison["context"] == context_data
-            else "dispatched"
+            else "assigned"
         )
+        if opening := self.opening(context.phase):
+            if context.phase == "contact" and opening["tactic"] != tactic:
+                opening["superseded"] = True
+            if basis not in {"failed_fight", "forced_safety"}:
+                basis = "continuation"
         if len(active.choices) < _MAX_CHOICES:
             active.choices.append(
                 {
@@ -334,13 +250,21 @@ class EncounterLearning:
                     "route": path,
                     "at": self._elapsed(active, now),
                     "basis": basis,
+                    "offered": list(comparison["options"])
+                    if comparison and basis != "assigned"
+                    else [],
+                    "damage_taken": 0,
+                    "max_health": self._character.get("max_health"),
                     "known_attackers": list(active.attackers),
                     "preceding_deaths": len(active.deaths),
                 }
             )
-            if basis in {"estimated_advantage", "exploratory_trial"}:
+            if basis in {"estimated_advantage", "exploratory_trial", "risk_avoidance"}:
                 self._changed += 1
+            self._tick(now)
+            return basis
         self._tick(now)
+        return None
 
     def observe(
         self,
@@ -426,6 +350,13 @@ class EncounterLearning:
             ):
                 active = self._contact(now, (attacker,) if target == own else ())
                 active.last_attack_at = now
+                if target == own and (damage := data.get("damage", 0)):
+                    # Keep damage on the opening, even if a later poll logged a
+                    # changed target. Stop charging contact when the tactic switches.
+                    for phase in ("approach", "contact", "recovery"):
+                        choice = self.opening(phase)
+                        if choice and not choice.get("superseded"):
+                            choice["damage_taken"] += damage
                 if active.first_attack is None:
                     active.first_attack = {
                         "at": self._elapsed(active, now),
@@ -521,7 +452,7 @@ class EncounterLearning:
         first_incoming = min(active.attackers.values(), default=now)
         initial_deadline = first_incoming + _INITIAL_CONTACT_WINDOW
         record = {
-            "schema_version": 1,
+            "schema_version": 2,
             "id": active.id,
             "recorded_at": time.time(),
             "duration_seconds": self._elapsed(active, now),
@@ -571,32 +502,8 @@ class EncounterLearning:
         )
         if not record["learnable"]:
             return
-        used: set[tuple] = set()
-        for choice in record["choices"]:
-            context = EncounterContext(**choice["context"])
-            bucket, tactic = context.bucket(), choice["tactic"]
-            if (bucket, tactic) in used:
-                continue
-            used.add((bucket, tactic))
-            at = choice["at"]
-            died = len(record["deaths"]) > choice["preceding_deaths"]
-            survived = False if died else (True if record["survived_clearance"] else None)
-            new_pull = any(
-                seen >= at and guid not in choice["known_attackers"]
-                for guid, seen in record["additional_attackers"].items()
-            )
-            # Known death is a failed safe-progress outcome. Without complete follow-up,
-            # absence of progress is inconclusive, while a verified gain is still evidence.
-            progress = any(row["at"] >= at for row in record["progress"])
-            safe_progress = (
-                False
-                if died
-                else progress
-                if (survived and (progress or record["progress_known"]))
-                else None
-            )
-            stats = self._tactics.setdefault(bucket, {}).setdefault(tactic, _TacticOutcomes())
-            stats.add(survived, new_pull, safe_progress, record["duration_seconds"] - at)
+        for choice, outcome in attributed_choices(record):
+            self.history.add(EncounterContext(**choice["context"]), choice, outcome)
 
     def episode_summary(self, snapshot: Mapping, *, now: float | None = None) -> dict:
         """Attach current encounter evidence to an episode using the same player observation."""
@@ -666,7 +573,7 @@ class EncounterLearning:
             "learn": self.learn,
             "use_experience": self.use_experience,
             "completed": self._completed,
-            "contexts": len(self._tactics),
+            "contexts": len(self.history.contexts),
             "changed_tactics": self._changed,
             "active": (
                 {

@@ -134,7 +134,9 @@ def test_whole_encounter_records_route_pull_death_and_useful_recovery(tmp_path):
 
         learner.recommend(CONTACT, ("fight", "retreat"), "fight")
         stats = learner.summary()["last_comparison"]["options"]
-        assert stats["fight"]["deaths"] == stats["retreat"]["deaths"] == 1
+        assert stats["fight"]["interrupted"] == 1
+        assert stats["fight"]["deaths"] == 0
+        assert stats["retreat"]["opportunities"] == 0
         assert stats["fight"]["safe_progress"] == stats["retreat"]["safe_progress"] == 0
         assert stats["fight"]["new_pulls"] == 1
         assert stats["retreat"]["new_pulls"] == 0
@@ -148,16 +150,15 @@ def test_starter_learns_to_try_and_then_prefer_a_tactic_from_its_own_experience(
     async def scenario():
         directory = tmp_path / "experienced"
         learner = new_learner(directory)
-        assert [run_contact(learner, index) for index in range(4)] == ["fight"] * 4
+        assert [run_contact(learner, index) for index in range(2)] == ["fight"] * 2
         for _ in range(5):
             assert learner.recommend(CONTACT, ("fight", "retreat"), "fight") == "retreat"
         assert learner.summary()["changed_tactics"] == 0
-        assert run_contact(learner, 4) == "retreat"
+        assert run_contact(learner, 2) == "retreat"
         assert learner.summary()["changed_tactics"] == 1
-        assert learner.summary()["last_comparison"]["basis"] == "exploratory_trial"
-        assert run_contact(learner, 5) == "fight"
-        for index in range(6, 15):
-            run_contact(learner, index)
+        assert learner.summary()["last_comparison"]["basis"] == "risk_avoidance"
+        for index in range(3, 15):
+            run_contact(learner, index, "fight" if index % 2 else "retreat")
         await learner.flush()
         assert {row["choices"][0]["target"] for row in saved(learner)} == {
             f"new-entity-{index}" for index in range(15)
@@ -180,7 +181,7 @@ def test_starter_learns_to_try_and_then_prefer_a_tactic_from_its_own_experience(
         assert fresh.recommend(unseen, ("fight", "retreat"), "fight") == "fight"
         assert learned.recommend(unseen, ("fight",), "fight") == "fight"
         assert learned.recommend(
-            replace(unseen, exit_kind="none"), ("fight", "retreat"), "fight"
+            replace(unseen, threat_count=1, level_delta=-4), ("fight", "retreat"), "fight"
         ) == ("fight")
         assert fresh.summary()["contexts"] == 0
 
@@ -221,7 +222,7 @@ def test_avoiding_contact_is_useful_only_when_work_resumes(tmp_path):
     asyncio.run(scenario())
 
 
-def test_a_safe_but_unproductive_option_never_gets_a_supported_preference(tmp_path):
+def test_unproductive_escape_can_reduce_risk_but_never_claim_measured_progress(tmp_path):
     async def scenario():
         learner = new_learner(tmp_path, use_experience=False)
         for index in range(8):
@@ -236,7 +237,8 @@ def test_a_safe_but_unproductive_option_never_gets_a_supported_preference(tmp_pa
 
         frozen = new_learner(tmp_path, learn=False)
         await frozen.load()
-        assert frozen.recommend(CONTACT, ("fight", "retreat"), "fight") == "fight"
+        assert frozen.recommend(CONTACT, ("fight", "retreat"), "fight") == "retreat"
+        assert frozen.summary()["last_comparison"]["basis"] == "risk_avoidance"
         options = frozen.summary()["last_comparison"]["options"]
         assert options["fight"]["deaths"] == 8
         assert options["retreat"]["deaths"] == 0
@@ -289,3 +291,109 @@ def test_watcher_records_between_actions_and_learning_can_be_disabled(tmp_path):
         assert fresh.summary()["completed"] == 1
 
     asyncio.run(scenario())
+
+
+def test_failed_fight_followed_by_forced_retreat_is_not_a_retreat_trial(tmp_path):
+    learner = new_learner(tmp_path)
+    ctx = replace(CONTACT, threat_count=1, health_fraction=0.96)
+    learner.observe(view(combat=True), now=0)
+    learner.recommend(ctx, ["fight", "retreat"], "fight")
+    learner.choose(ctx, "fight", now=1)
+    learner.observe(view(combat=True), [incoming("one", 1)], now=2)
+    learner.recommend(ctx, ["retreat"], "retreat", forced_reason="failed_fight")
+    learner.choose(ctx, "retreat", now=3)
+    learner.observe(view(combat=True), [incoming("two", 2)], now=4)
+    learner.observe(view(), now=7)
+    learner.observe(view(), [{"kind": "xp_gained", "total_exp": 10}], now=10)
+    asyncio.run(learner.flush())
+    [record] = saved(learner)
+    assert [c["basis"] for c in record["choices"]] == ["baseline", "failed_fight"]
+    assert record["choices"][0]["damage_taken"] == 4
+    assert record["choices"][1]["offered"] == ["retreat"]
+    assert learner.summary()["changed_tactics"] == 0
+    for version in (1, 2):
+        replay = new_learner(tmp_path)
+        if version == 1:
+            raw = json.loads(json.dumps(record))
+            raw["schema_version"] = 1
+            raw["choices"][1]["basis"] = "baseline"
+        else:
+            raw = record
+        replay._include(raw)
+        stats = replay.history.estimates(ctx, ["fight", "retreat"])
+        assert stats["fight"]["interrupted"] == 1
+        assert stats["fight"]["safe_progress"] == stats["fight"]["new_pulls"] == 0
+        assert stats["retreat"]["opportunities"] == 0
+
+
+def test_weighted_openings_transfer_smoothly_across_bands_without_crossing_phases(tmp_path):
+    from wowswarm.runtime.tactic_learning import similarity
+
+    sample = replace(CONTACT, threat_count=1, health_fraction=0.59, resource_fraction=0)
+    test = replace(sample, health_fraction=0.58, resource_fraction=0.02)
+    assert sample.bucket() != test.bucket()
+    assert similarity(sample, test) > 0.99
+    assert similarity(sample, replace(test, threat_count=3)) < 0.01
+    assert similarity(sample, replace(test, phase="approach")) == 0
+    assert (
+        similarity(
+            sample,
+            replace(sample, health_fraction=0.64),
+        )
+        > 0.95
+    )
+    learner = new_learner(tmp_path, use_experience=False)
+    for i in range(8):
+        now = 100 * i
+        learner.observe(view(combat=True), now=now)
+        tactic = "retreat" if i % 2 else "fight"
+        learner.choose(sample, tactic, assigned=True, now=now + 1)
+        learner.observe(view(), now=now + 5)
+        if tactic == "fight":
+            learner.observe(view(), [{"kind": "xp_gained", "total_exp": 44}], now=now + 9)
+        learner.observe(view(), now=now + 25)
+    asyncio.run(learner.flush())
+    experienced = new_learner(tmp_path, learn=False)
+    asyncio.run(experienced.load())
+    assert learner.recommend(test, ["fight", "retreat"], "retreat") == "retreat"
+    assert experienced.recommend(test, ["fight", "retreat"], "retreat") == "fight"
+    assert experienced.summary()["last_comparison"]["basis"] == "estimated_advantage"
+    assert (
+        experienced.recommend(replace(test, health_fraction=0.3), ["fight", "retreat"], "retreat")
+        == "retreat"
+    )
+    assert experienced.recommend(test, ["retreat"], "retreat") == "retreat"
+
+
+def test_exploration_is_safe_rate_limited_and_frozen_during_evaluation(tmp_path):
+    sample = replace(CONTACT, threat_count=1, health_fraction=0.98)
+    learner = new_learner(tmp_path)
+    for i in range(8):
+        now = 100 * i
+        learner.observe(view(combat=True), now=now)
+        learner.choose(sample, "fight", assigned=True, now=now + 1)
+        learner.observe(view(), now=now + 3)
+        learner.observe(view(), [{"kind": "xp_gained", "total_exp": 44}], now=now + 8)
+    asyncio.run(learner.flush())
+    frozen = new_learner(tmp_path, learn=False)
+    asyncio.run(frozen.load())
+    options = ["fight", "retreat"]
+    assert frozen.recommend(sample, options, "fight") == "fight"
+    for excluded in (
+        replace(sample, health_fraction=0.65),
+        replace(sample, exit_kind="unknown"),
+        replace(sample, threat_count=2),
+    ):
+        assert learner.recommend(excluded, options, "fight") == "fight"
+    assert learner.recommend(sample, options, "fight", allow_exploration=False) == "fight"
+    for _ in range(3):
+        assert learner.recommend(sample, options, "fight") == "retreat"
+    assert learner.summary()["changed_tactics"] == 0
+    learner.observe(view(combat=True), now=801)
+    assert learner.choose(sample, "retreat", now=802) == "exploratory_trial"
+    learner.observe(view(), now=805)
+    learner.observe(view(), now=830)
+    asyncio.run(learner.flush())
+    restored = new_learner(tmp_path)
+    asyncio.run(restored.load())
+    assert restored.recommend(sample, options, "fight") == "fight"

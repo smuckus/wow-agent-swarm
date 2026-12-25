@@ -140,11 +140,13 @@ class SurvivalPolicy:
         )
 
     def _record(self, context, tactic, reason, *, target=None, route=None):
-        self.history.choose(context, tactic, target=target, route=route)
+        basis = self.history.choose(context, tactic, target=target, route=route)
+        if basis is None:
+            return
         row = dict(
             phase=context.phase,
             tactic=tactic,
-            basis=(self.history.summary().get("last_comparison") or {}).get("basis", "dispatched"),
+            basis=basis,
             reason=reason,
             target=target,
             threat_count=context.threat_count,
@@ -163,7 +165,7 @@ class SurvivalPolicy:
             or (context.health_fraction is not None and context.health_fraction < 0.30)
         )
 
-    def contact(self, snapshot):
+    def contact(self, snapshot, *, allow_exploration=True):
         char = snapshot.get("character") or {}
         attackers = active_attackers(snapshot)
         if not attackers or not char.get("alive"):
@@ -176,20 +178,27 @@ class SurvivalPolicy:
         )
         options = ["retreat"] if emergency else ["fight", "retreat"]
         default = "retreat" if prefer_escape else "fight"
-        if time.monotonic() < self._fallback_until:
+        fallback = time.monotonic() < self._fallback_until
+        if fallback:
             default = "retreat"
             options = [default]
-        tactic = self.history.recommend(ctx, options, default)
+        tactic = self.history.recommend(
+            ctx,
+            options,
+            default,
+            forced_reason="failed_fight" if fallback else "forced_safety",
+            allow_exploration=allow_exploration,
+        )
         return tactic, ctx, min(attackers, key=lambda u: u.get("distance", 999))["guid"]
 
     def disengage(self, snapshot, event=None):
-        decision = self.contact(snapshot)
+        decision = self.contact(snapshot, allow_exploration=False)
         if decision is None:
             return False
         tactic, ctx, target = decision
         if tactic == "retreat":
             return True
-        if self.last.get("phase") != "contact" or self.last.get("target") != target:
+        if not self.history.opening("contact") or self.last.get("target") != target:
             self._record(ctx, tactic, "Continue the active fight", target=target)
         return False
 
