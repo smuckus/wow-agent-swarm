@@ -682,10 +682,6 @@ def test_encounter_history_transfer_on_disposable_pairs(
             assert all(arm["recovery_seed"]["incoming_attackers"] for arm in arms.values()), report
         else:
             assert all(arm["incoming_attackers"] for arm in arms.values()), report
-            assert all(
-                arm["encounters"]["last_comparison"] is not None
-                and arm["encounters"]["last_comparison"]["context"]["phase"] == "contact"
-                for arm in arms.values()
-            ), report
+            assert all(bucket and bucket[0] == "contact" for bucket in first_buckets), report
 
     world(scenario, timeout=2400)
