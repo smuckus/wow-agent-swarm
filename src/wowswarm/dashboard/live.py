@@ -13,7 +13,7 @@ _MEDIA_TYPES = {
     "mp": "video/mp4",
     "ts": "video/mp2t",
 }
-_MAX_ASSET = 2 << 20
+_MAX_ASSET = 4 << 20  # Match hlsSegmentMaxSize in server/viewer-stream.yaml.
 
 
 class LiveStream:

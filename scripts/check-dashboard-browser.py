@@ -22,6 +22,7 @@ from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
 from wowswarm.dashboard.areas import AreaLookup
+from wowswarm.dashboard.live import LiveStream
 from wowswarm.dashboard.server import Dashboard
 
 
@@ -163,6 +164,7 @@ def main():
             bridge_server = await asyncio.start_server(fake_bridge, "127.0.0.1", 0)
             bridge_port = bridge_server.sockets[0].getsockname()[1]
             app.viewer_url = f"http://127.0.0.1:{bridge_port}"
+            app.live = LiveStream("http://127.0.0.1:1")
             app.viewer_token = "browser-test-token"
             server = await asyncio.start_server(app.handle, "127.0.0.1", 0, limit=8192)
             address.append(f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}")
@@ -515,6 +517,11 @@ def run_browser(base, bridge_requests, dream_dir):
                         "completed": 12,
                         "changed_tactics": 1,
                         "use_experience": True,
+                        "local_models": True,
+                        "last_forecast": {
+                            "fight": {"survival": 0.87, "support": 2.5},
+                            "retreat": {"extra_pull": 0.18, "extra_support": 0},
+                        },
                         "last_comparison": {
                             "basis": (
                                 "estimated_advantage" if trial_running else "exploratory_trial"
@@ -710,6 +717,8 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(control).to_contain_text("Exploratory trial")
             expect(control).to_contain_text("Untried")
             expect(control).to_contain_text("2.8 weighted samples")
+            expect(control).to_contain_text("87% survival")
+            expect(control).to_contain_text("18% extra pull")
             expect(control).to_contain_text("1 interrupted")
             expect(control).to_contain_text("1 tactic changed")
             expect(control).to_contain_text("Useful work resumed · 1 death")
@@ -954,6 +963,39 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(attach).to_have_text("Watch in WoW")
             attach.click()
             expect(attach).to_have_text("Watching", timeout=5000)
+            page.route(
+                "**/live/hls.min.js",
+                lambda route: route.fulfill(
+                    content_type="text/javascript",
+                    body="""window.Hls = class {
+                  static isSupported() {return true}
+                  static Events = {ERROR:'error'};
+                  on() {} destroy() {}
+                  loadSource(path) {window.playlist = path}
+                  attachMedia(video) {video.dataset.test = 'attached'}
+                }""",
+                ),
+            )
+            page.set_viewport_size({"width": 390, "height": 844})
+            live = page.get_by_role("button", name="Live stream", exact=True)
+            # Check both native HLS and the JS fallback regardless of Chromium build.
+            video = page.locator("#live-video")
+            video.evaluate("node => {node.canPlayType = () => 'probably'}")
+            page.route("**/live/index.m3u8", lambda route: route.abort())
+            with page.expect_request("**/live/index.m3u8"):
+                live.click()
+            live.click()
+            video.evaluate("node => {node.canPlayType = () => ''}")
+            live.click()
+            expect(video).to_have_attribute("data-test", "attached")
+            assert page.evaluate("window.playlist") == "/live/index.m3u8"
+            page.locator("#live-expand").click()
+            expect(page.locator("#live-panel:modal")).to_be_visible()
+            page.locator("#live-expand").click()
+            expect(page.locator("#live-expand")).to_have_text("Expand video")
+            live.click()
+            expect(page.locator("#live-panel")).to_be_hidden()
+            page.set_viewport_size({"width": 1440, "height": 1000})
             assert any(
                 method == "POST"
                 and path == "/api/view"

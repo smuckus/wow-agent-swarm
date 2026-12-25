@@ -4,16 +4,15 @@ import json
 
 import pytest
 
+from wowswarm.dashboard.live import LiveStream
 from wowswarm.dashboard.server import Dashboard, Store
 
 
 def test_live_stream_routes_allow_only_same_origin_playback(monkeypatch):
     async def request(app, method, path, site="same-origin"):
         reader = asyncio.StreamReader()
-        reader.feed_data(
-            f"{method} {path} HTTP/1.1\r\nHost: localhost\r\nSec-Fetch-Site: {site}\r\n\r\n"
-            .encode()
-        )
+        headers = f"Host: localhost\r\nSec-Fetch-Site: {site}"
+        reader.feed_data(f"{method} {path} HTTP/1.1\r\n{headers}\r\n\r\n".encode())
         return await app.route(reader)
 
     async def scenario():
@@ -35,12 +34,31 @@ def test_live_stream_routes_allow_only_same_origin_playback(monkeypatch):
         assert (await request(app, "GET", "/live/video.mp4?session=id&pass=test"))[0] == 404
         assert not fetched
         assert await request(app, "GET", "/live/index.m3u8") == (
-            200, "application/vnd.apple.mpegurl", b"#EXTM3U"
+            200,
+            "application/vnd.apple.mpegurl",
+            b"#EXTM3U",
         )
         assert (await request(app, "GET", "/live/video.mp4?session=test-id"))[0] == 200
         assert fetched == ["index.m3u8?cookieCheck=1", "video.mp4?session=test-id"]
 
     asyncio.run(scenario())
+
+
+def test_live_segment_size_matches_relay_limit(monkeypatch):
+    from unittest.mock import MagicMock
+
+    connection = MagicMock()
+    response = connection.getresponse.return_value.__enter__.return_value
+    response.status = 200
+    monkeypatch.setattr("http.client.HTTPConnection", lambda *args, **kwargs: connection)
+    stream = LiveStream("http://viewer-stream:8888")
+    limit = 4 << 20
+    response.read.return_value = b"x" * limit
+    assert stream._fetch("segment.mp4") == (200, response.read.return_value)
+    response.read.assert_called_once_with(limit + 1)
+    response.read.return_value += b"x"
+    assert stream._fetch("segment.mp4")[0] == 502
+    assert connection.close.call_count == 2
 
 
 def report(guid="42"):
