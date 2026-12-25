@@ -72,3 +72,22 @@ def test_policy_tracks_power_and_drops_old_exits_after_death(tmp_path):
     policy.remember(snapshot)
     assert not policy.exits(snapshot)
     assert not policy.contact(snapshot)
+
+
+def test_refused_pulls_reopen_when_threats_change_and_never_block_defense(tmp_path):
+    policy, snapshot = world(tmp_path)
+    first, other = snapshot["nearby"]
+    first["guid"], other["guid"] = "0x01", "0x02"
+    first["level"] = 7
+    other["position"]["y"] = 0
+    assert policy.check_target(snapshot, "fight", {"target": "0x01"})
+    assert policy.deferred_targets(snapshot) == {"0x01"}
+    assert policy.check_target(snapshot, "engage", {"target": "0x02"}) is None
+    snapshot["character"]["level"] = 6
+    assert not policy.deferred_targets(snapshot)
+    other["position"]["y"] = 24
+    assert policy.check_target(snapshot, "engage", {"target": "0x01"})
+    assert policy.deferred_targets(snapshot) == {"0x01"}
+    first["target"] = "self"
+    snapshot["character"]["in_combat"] = True
+    assert not policy.deferred_targets(snapshot)

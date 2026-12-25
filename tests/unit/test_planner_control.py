@@ -204,3 +204,51 @@ def test_wait_cannot_reset_identical_inspections_but_new_facts_can(
         assert any(r["kind"] == "invalid_action" for r in audit) != health_changed
 
     asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+@pytest.mark.parametrize("sibling", [False, True])
+def test_deferred_pulls_limit_the_submitted_schema_by_identity(tmp_path, sibling):
+    async def scenario():
+        player, character, _ = make_player()
+        character.update(position=dict(x=0, y=0, z=0), level=2)
+        snapshot = player.snapshot()
+        player.snapshot = lambda **_: snapshot
+        for i in range(1, 2 + int(sibling)):
+            snapshot["nearby"].append(
+                dict(
+                    type="creature",
+                    name="Wolf",
+                    guid=f"0x0{i}",
+                    alive=True,
+                    level=4 if i == 1 else 2,
+                    distance=20 * i,
+                    position=dict(x=20 * i, y=0, z=0),
+                    static_faction_reaction="hostile",
+                )
+            )
+        calls = []
+
+        class Backend:
+            async def complete(self, messages, **_):
+                calls.append(json.loads(messages[1]["content"])["task_observations"])
+                return ModelReply('{"action":"finish"}')
+
+        baseline = QuestBaseline(
+            player, Backend(), lambda _: 1, tmp_path, "Observe", survival=True, dreaming=False
+        )
+        assert baseline.survival.check_target(snapshot, "fight", {"target": "0x01"})
+        await baseline.run(max_decisions=1)
+        assert calls[0]["standing_policy"]["deferred_pulls"] == ["M1"]
+        options = {
+            props["action"]["const"]: props
+            for branch in baseline.response_schema["anyOf"]
+            if (props := branch["properties"])["action"]["const"] in ("fight", "engage")
+        }
+        if sibling:
+            assert "fight" in options
+            for props in options.values():
+                assert props["target"]["enum"] == ["M2"]
+        else:
+            assert not options
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))

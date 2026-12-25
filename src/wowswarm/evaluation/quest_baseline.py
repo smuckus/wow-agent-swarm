@@ -2283,7 +2283,7 @@ class QuestBaseline:
             backend,
             self._audit_model,
             capture_inputs=os.getenv("WOWSWARM_PHASE2_AUDIT") == "1",
-            observe_prompt=self.mob_labels.retain_prompt_tags,
+            observe_prompt=self._bind_prompt_targets,
         )
         self.planner_admitted = asyncio.Event() if inference_admission is not None else None
         self.planner_context = PlannerContext(
@@ -2779,6 +2779,20 @@ class QuestBaseline:
         rows.sort(key=lambda row: row["subject"].casefold() not in task)
         return rows
 
+    def _bind_prompt_targets(self, messages):
+        self.mob_labels.retain_prompt_tags(messages)
+        if not getattr(self, "_deferred_pulls", None):
+            return
+        # The schema was built before token trimming. Use short labels only
+        # for exact identities whose tags actually reached this prompt.
+        for branch in self.response_schema["anyOf"]:
+            props = branch["properties"]
+            if props["action"]["const"] in MOB_TAG_ACTIONS and "target" in props:
+                allowed = props["target"].get("enum", [])
+                props["target"]["enum"] = [
+                    self.mob_labels.tag_for(guid) or guid for guid in allowed
+                ]
+
     def _observed_selectors(self, snapshot):
         inputs = _observed_skill_inputs(
             snapshot, self.sightings, dialog_choices_enabled=DIALOG_OPTION_SKILL in self.skill_specs
@@ -2912,6 +2926,10 @@ class QuestBaseline:
         tagged = {"mob_targets": mob_targets} if mob_targets else {}
         if getattr(self, "survival", None):
             tagged["standing_policy"] = {"stance": self.survival.policy, "last": self.survival.last}
+            if deferred := getattr(self, "_deferred_pulls", None):
+                tagged["standing_policy"]["deferred_pulls"] = [
+                    self.mob_labels.tag_for(guid) or guid for guid in sorted(deferred)[:12]
+                ]
             if self.intention:
                 tagged["current_intention"] = self.intention
         skill_choices = self._skill_choices(snapshot)
@@ -3634,6 +3652,24 @@ class QuestBaseline:
                         key,
                         target_schema_options(target_options(name, snapshot, choices)),
                     )
+                self._deferred_pulls = (
+                    self.survival.deferred_targets(snapshot) if self.survival else None
+                )
+                if self._deferred_pulls:
+                    # Keep same-name siblings selectable by exact identity. Recheck
+                    # the live approach at dispatch even after schema validation.
+                    eligible = [
+                        unit["guid"]
+                        for unit in snapshot["nearby"]
+                        if unit["guid"] not in self._deferred_pulls
+                        and unit.get("alive")
+                        and unit.get("type") in {"creature", "player"}
+                        and unit["guid"] != character["guid"]
+                        and not combat_target_blocker(unit)
+                    ]
+                    for name in MOB_TAG_ACTIONS:
+                        schema_inputs[name] = ("target", eligible)
+                    constrained_pairs |= MOB_TAG_ACTIONS
                 turn_in_quests = sorted(snapshot["quest_log"])
                 quest_names = quest_labels(snapshot)
                 reward_offer = _reward_choice_offer(snapshot)
