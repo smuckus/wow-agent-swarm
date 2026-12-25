@@ -7,7 +7,8 @@ import json
 import logging
 import math
 import time
-from collections import deque
+from collections import Counter, deque
+from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from uuid import uuid4
@@ -20,7 +21,15 @@ _IDLE_ACTIONS = {"wait", "wait_for_transport"}
 
 
 class LearningEpisodes:
-    def __init__(self, player, directory: Path, goal: str, *, idle_seconds: float = 600):
+    def __init__(
+        self,
+        player,
+        directory: Path,
+        goal: str,
+        *,
+        idle_seconds: float = 600,
+        recurring_only: bool = False,
+    ):
         self.player = player
         self.directory = directory
         self.goal = goal
@@ -32,10 +41,12 @@ class LearningEpisodes:
         self._character_guid = None
         self._reported_idle = False
         self._cycles: set[tuple[str, ...]] = set()
-        self._starter_failures: set[tuple[str, str]] = set()
+        self._starter_failures: Counter[tuple[str, str]] = Counter()
+        self._starter_failure_limit = 2 if recurring_only else 1
         self._last_proof: dict | None = None
         self.active_attempt: dict | None = None
         self.before_active_attempt: dict | None = None
+        self.encounter_summary: Callable[[dict], dict | None] | None = None
 
     def record_success(self, snapshot: dict, proof: dict) -> None:
         self._emit("verified_goal", snapshot, goal_proof=proof)
@@ -45,8 +56,8 @@ class LearningEpisodes:
 
     def record_starter_failure(self, snapshot: dict, attempt: dict) -> None:
         identity = (attempt["action"], attempt["revision"])
-        if identity not in self._starter_failures:
-            self._starter_failures.add(identity)
+        if self._starter_failures[identity] < self._starter_failure_limit:
+            self._starter_failures[identity] += 1
             self._emit("starter_failed", snapshot, failed_attempt=attempt)
 
     def verified_progress(self, evidence: dict) -> None:
@@ -156,6 +167,12 @@ class LearningEpisodes:
             break
 
     def _emit(self, kind: str, snapshot: dict, **detail) -> None:
+        if self.encounter_summary is not None:
+            try:
+                if summary := self.encounter_summary(snapshot):
+                    detail["encounter"] = summary
+            except (OSError, KeyError, TypeError, ValueError):
+                _LOG.exception("Could not summarize encounter for %s episode", kind)
         episode = {
             "schema_version": 1,
             "kind": kind,

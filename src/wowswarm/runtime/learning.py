@@ -17,6 +17,8 @@ from wowswarm.inference.admission import AdmissionQueueFull
 from wowswarm.reference.matching import numeric_reference
 
 from .authoring import author_workspace, bind_authored, child_calls
+from .context import quest_labels
+from .encounters import EncounterContext
 from .hypothesis import snapshot_proves_nearby
 from .library import SkillLibrary, validate_skill_inputs
 from .memory import AgentMemory, pending_quest_items
@@ -25,6 +27,7 @@ from .skill_workspace import SkillWorkspace, SkillWorkspaceTrial
 
 _LOG = logging.getLogger(__name__)
 _REPEAT_WINDOW_SECONDS = 600
+_RECURRENCE_HISTORY = 64
 REFLECTION_SCHEMA = {
     "type": "object",
     "properties": {
@@ -39,7 +42,7 @@ REFLECTION_SCHEMA = {
 }
 
 
-def _evidence(episode: dict) -> dict:
+def _evidence(episode: dict, *, include_quest_state: bool = False) -> dict:
     """Keep the relevant client facts available for the two background calls."""
 
     def pick(row: dict, fields: str) -> dict:
@@ -105,6 +108,11 @@ def _evidence(episode: dict) -> dict:
                 ],
                 "professions": snapshot.get("professions", [])[:5],
             }
+            if include_quest_state and "quest_log" in snapshot:
+                log = {int(quest): row for quest, row in snapshot["quest_log"].items()}
+                quests = {int(quest): row for quest, row in snapshot.get("quests", {}).items()}
+                labels = quest_labels({**snapshot, "quest_log": log, "quests": quests})
+                snapshots[key]["active_quest_log"] = [labels[quest] for quest in log][:8]
     events = episode.get("events", [])
     essential = [
         event
@@ -143,6 +151,7 @@ def _evidence(episode: dict) -> dict:
         "trial",
         "combat_baseline",
         "failed_attempt",
+        "encounter",
     )
     return {
         **snapshots,
@@ -217,10 +226,89 @@ def _failure_loop(episode: dict) -> str | None:
     )
 
 
+def _comparable_failure(episode: dict) -> str | None:
+    kind = episode.get("kind")
+    snapshot = episode.get("observations") or {}
+    character = snapshot.get("character") or {}
+    location = character.get("location") or {}
+    region = [character.get("map_id"), location.get("area_id") or location.get("subzone")]
+    if kind == "trial_failed":
+        trial = episode.get("trial") or {}
+        if (
+            trial.get("status") != "rejected"
+            or not trial.get("skill")
+            or not (trial.get("revision") or "").startswith("authored-")
+        ):
+            return None
+        # Bound the feedback loop across successive revisions of the same candidate.
+        return json.dumps([kind, character.get("guid"), trial["skill"]])
+    if kind == "death":
+        encounter = episode.get("encounter") or {}
+        choices = encounter.get("choices") or []
+        choice = next(
+            (row for row in choices if row.get("context", {}).get("phase") == "approach"),
+            choices[0] if choices else {},
+        )
+        if choice.get("tactic") and choice.get("context"):
+            context = EncounterContext(**choice["context"]).bucket()
+            failure = [choice["tactic"], context]
+        else:
+            victim = character.get("guid")
+            attackers = {
+                row.get("attacker") or row.get("caster")
+                for row in episode.get("events", ())
+                if row.get("kind") in {"melee", "spell_damage"}
+                and victim
+                and (row.get("target") or row.get("victim")) == victim
+                and (row.get("damage", 1) or 0) > 0
+            } - {None}
+            if not attackers:
+                return None
+            failure = [
+                min(3, len(attackers)),
+                sorted(
+                    {
+                        row["name"]
+                        for row in snapshot.get("nearby", ())
+                        if row.get("guid") in attackers and row.get("name")
+                    }
+                ),
+            ]
+    elif kind in {"action_cycle", "no_verified_progress", "starter_failed"}:
+        rows = episode.get("cycle") or [_episode_attempt(episode)]
+        actions = sorted(
+            {
+                (row["action"], row.get("revision") or "", row.get("status") or "")
+                for row in rows
+                if row.get("action")
+            }
+        )
+        if not actions:
+            return None
+        failure = [actions, sorted(map(str, snapshot.get("quest_log", {})))]
+    else:
+        return None
+    return json.dumps([kind, character.get("guid"), episode.get("goal"), region, failure])
+
+
 @lru_cache(maxsize=1024)
 def _episode_failure_loop(path: Path) -> str | None:
     # Capture writes episode files once. Cache only the signature, not the snapshot.
     return _failure_loop(json.loads(path.read_text()))
+
+
+@lru_cache(maxsize=1024)
+def _episode_recurrence(path: Path) -> tuple[str | None, float, str | None]:
+    episode = json.loads(path.read_text())
+    identity = (episode.get("encounter") or {}).get("id")
+    snapshot = episode.get("observations") or {}
+    if not identity and episode.get("kind") == "death" and snapshot.get("journal_id"):
+        identity = f"{snapshot['journal_id']}:{snapshot.get('event_sequence')}"
+    return (
+        _comparable_failure(episode),
+        episode.get("recorded_at") or path.stat().st_mtime,
+        identity,
+    )
 
 
 def _write_learning_record(path: Path, record: dict) -> None:
@@ -272,6 +360,12 @@ async def _reflect(
             "rotation that tries a known combat ability under observed conditions. "
             "Use the spellbook and actual fight events, and set author_skill true for the trial. "
             "Only suggest an ability when its observed cost and target requirements permit it."
+        )
+    if evidence.get("death_attribution"):
+        task = evidence["death_attribution"]
+    if "active_quest_log" in evidence.get("observations", {}):
+        task += (
+            " Use active_quest_log to identify accepted quests. Offers do not establish progress."
         )
     messages = [
         {
@@ -502,6 +596,7 @@ class LearningLoop:
         *,
         memory: AgentMemory | None = None,
         prioritize_recent: bool = False,
+        recurring_only: bool = False,
     ):
         self.episodes = episodes
         self.outputs = episodes.parent / "learning"
@@ -510,6 +605,7 @@ class LearningLoop:
         self.author = author
         self.memory = memory
         self.prioritize_recent = prioritize_recent
+        self.recurring_only = recurring_only
         self.workspace = SkillWorkspace(episodes.parent / "skill-workspace.git", library)
         self.latest_reflection = self._load_latest_reflection()
 
@@ -556,15 +652,20 @@ class LearningLoop:
                 continue
             record = json.loads(output.read_text())
             status = record.get("status")
-            if (loop := record.get("failure_loop")) and record.get("processed_at", 0) > (
-                now - _REPEAT_WINDOW_SECONDS
+            if (
+                (loop := record.get("failure_loop"))
+                and record.get("processed_at", 0) > now - _REPEAT_WINDOW_SECONDS
+                and (
+                    not self.recurring_only
+                    or status not in {"awaiting_recurrence", "waiting_for_admission", "recorded"}
+                )
             ):
                 recent_loops[loop] = path.name
             if status == "deferred":
                 latest_deferred = (path, record)
             elif status == "waiting_for_admission" and record["retry_at"] <= now:
                 ready.append((path, record))
-        if self.prioritize_recent:
+        if self.prioritize_recent or self.recurring_only:
             ready = self._coalesce(ready, recent_loops)
             rejected_trials = [
                 row
@@ -584,8 +685,12 @@ class LearningLoop:
                 remaining.append((path, previous))
                 continue
             try:
-                loop = _episode_failure_loop(path)
-            except (OSError, ValueError):
+                loop = (
+                    _episode_recurrence(path)[0]
+                    if self.recurring_only
+                    else _episode_failure_loop(path)
+                )
+            except (OSError, KeyError, TypeError, ValueError):
                 remaining.append((path, previous))
                 continue
             if loop is None:
@@ -627,12 +732,16 @@ class LearningLoop:
             pending = await asyncio.to_thread(self._pending)
             for path, previous_record in pending:
                 await self._process(path, previous_record)
-            if stop.is_set() and (not pending or self.prioritize_recent):
+            if stop.is_set() and (not pending or self.prioritize_recent or self.recurring_only):
                 return
             with suppress(TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=1)
 
     def _previous_revision(self, episode: dict) -> dict:
+        if self.recurring_only and episode.get("kind") == "death":
+            # A death can follow an earlier route or commitment. The current skill,
+            # even if known, supplies timing rather than attribution.
+            return {}
         used = _episode_attempt(episode)
         revision = used.get("revision") or ""
         if not revision.startswith("authored-"):
@@ -877,7 +986,10 @@ class LearningLoop:
         if self.memory is None:
             return []
         self.memory.index_episodes()
-        attempt = episode.get("active_attempt") or (episode.get("attempts") or [{}])[-1]
+        attempt = episode.get("active_attempt")
+        if not attempt and (not self.recurring_only or episode.get("kind") != "death"):
+            attempt = (episode.get("attempts") or [{}])[-1]
+        attempt = attempt or {}
         terms = f"{episode['goal']} {episode.get('kind', '')} {attempt.get('action', '')}"
         _, rows = self.memory.search("episode", terms, automatic=True, limit=3)
         return [
@@ -891,6 +1003,57 @@ class LearningLoop:
             for row in rows
             if row["key"] != path.name
         ][:2]
+
+    def _comparisons(self, path: Path) -> list[Path]:
+        signature, recorded_at, encounter = _episode_recurrence(path)
+        if signature is None:
+            return []
+        matches = []
+        counted = {encounter} if encounter else set()
+        for other in sorted(self.episodes.glob("*.json"), reverse=True)[:_RECURRENCE_HISTORY]:
+            if other == path:
+                continue
+            try:
+                candidate, observed_at, other_encounter = _episode_recurrence(other)
+            except (OSError, KeyError, TypeError, ValueError):
+                continue
+            if (
+                candidate == signature
+                and abs(observed_at - recorded_at) <= _REPEAT_WINDOW_SECONDS
+                and other_encounter not in counted
+            ):
+                matches.append(other)
+                if other_encounter:
+                    counted.add(other_encounter)
+        return matches
+
+    def _select_episode(self, path: Path, episode: dict) -> tuple[str | None, list[Path]]:
+        if not self.recurring_only:
+            return None, []
+        if _episode_recurrence(path)[0] is None:
+            return "recorded", []
+        if episode["kind"] == "trial_failed":
+            return None, []
+        matches = self._comparisons(path)
+        return (None if matches else "awaiting_recurrence"), matches
+
+    @staticmethod
+    def _comparison_evidence(paths: list[Path]) -> list[dict]:
+        rows = []
+        for path in paths[:3]:
+            try:
+                episode = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            comparison = {"episode": path.name, "kind": episode.get("kind")}
+            if encounter := episode.get("encounter"):
+                comparison["encounter"] = encounter
+            if attempt := episode.get("failed_attempt"):
+                comparison["failed_attempt"] = {
+                    key: attempt[key] for key in ("action", "status", "result") if key in attempt
+                }
+            rows.append(comparison)
+        return rows
 
     def _quest_item_context(self, episode: dict) -> list[dict]:
         snapshot = episode.get("observations") or {}
@@ -966,15 +1129,34 @@ class LearningLoop:
         if occurrences:
             record["coalesced_episodes"] = occurrences
         rejected_drafts = []
-        self._report_activity(path.name, "reflecting")
         try:
             episode = json.loads(path.read_text())
             prior = await asyncio.to_thread(self.library.trial_for_episode, path.name)
+            skip, comparisons = await asyncio.to_thread(self._select_episode, path, episode)
+            previous = None
+            if self.recurring_only and episode.get("kind") == "trial_failed" and not skip:
+                previous = await asyncio.to_thread(self._previous_revision, episode)
+                if "previous_authored_revision" not in previous:
+                    skip = "recorded"
             if prior is not None:
                 record.update(status="published", skill=prior.name, revision=prior.revision)
+            elif skip:
+                record.update(status=skip)
             else:
-                evidence = _evidence(episode)
-                if occurrences:
+                self._report_activity(path.name, "reflecting")
+                evidence = _evidence(episode, include_quest_state=self.recurring_only)
+                if self.recurring_only and episode.get("kind") == "death":
+                    evidence["death_attribution"] = (
+                        "Review the approach, initial contact, later attackers, escape and "
+                        "observed outcome. The current or last skill was present in the timeline. "
+                        "Its timing alone does not establish the cause."
+                    )
+                if comparisons:
+                    evidence["same_failure_occurrences"] = len(comparisons) + 1
+                    evidence["comparable_episodes"] = await asyncio.to_thread(
+                        self._comparison_evidence, comparisons
+                    )
+                elif occurrences:
                     evidence["same_failure_occurrences"] = len(occurrences) + 1
                 if episode.get("kind") in {"action_cycle", "no_verified_progress"} and (
                     objectives := await asyncio.to_thread(self._quest_item_context, episode)
@@ -983,7 +1165,8 @@ class LearningLoop:
                 related = await asyncio.to_thread(self._related_episodes, path, episode)
                 if related:
                     evidence["related_episodes"] = related
-                previous = await asyncio.to_thread(self._previous_revision, episode)
+                if previous is None:
+                    previous = await asyncio.to_thread(self._previous_revision, episode)
                 reflection_evidence = {
                     **evidence,
                     **(

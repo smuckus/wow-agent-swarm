@@ -522,7 +522,10 @@ def test_runtime_failure_cancels_learning_without_draining_episodes(tmp_path, mo
     asyncio.run(asyncio.wait_for(scenario(), timeout=3))
 
 
-def test_rejected_noncombat_trial_revises_exact_entry_with_its_recorded_inputs(tmp_path):
+@pytest.mark.parametrize("recurring_only", [False, True])
+def test_rejected_noncombat_trial_revises_exact_entry_with_its_recorded_inputs(
+    tmp_path, recurring_only
+):
     async def scenario():
         player = Player()
 
@@ -618,7 +621,9 @@ def test_rejected_noncombat_trial_revises_exact_entry_with_its_recorded_inputs(t
                 updated = {**program, "description": "Use the item's natural equipment slot."}
                 return ModelReply(json.dumps({"entry_skill": program["name"], "edits": [updated]}))
 
-        loop = LearningLoop(recorder.directory, library, Reflector(), Author())
+        loop = LearningLoop(
+            recorder.directory, library, Reflector(), Author(), recurring_only=recurring_only
+        )
         async with loop.run():
             pass
         [path] = loop.outputs.glob("*.json")
@@ -804,3 +809,119 @@ def test_repeated_deaths_share_work_but_new_progress_and_trial_rejections_do_not
     assert groups[trial] is None
     assert loop._coalesce([(old, None)], {groups[latest]["failure_loop"]: latest.name}) == []
     assert json.loads((loop.outputs / old.name).read_text())["representative"] == latest.name
+
+
+def test_selective_learning_waits_for_comparable_distinct_encounters(tmp_path):
+    async def scenario():
+        player = Player()
+        recorder = LearningEpisodes(player, tmp_path / "episodes", "Explore", recurring_only=True)
+        context = {
+            "phase": "approach",
+            "threat_count": 3,
+            "level_delta": 1,
+            "health_fraction": 0.9,
+            "resource_fraction": 0.8,
+            "exit_kind": "known",
+        }
+        encounter = {
+            "id": "first",
+            "choices": [{"tactic": "direct", "context": context}],
+            "attacker_count": 3,
+            "additional_attacker_count": 2,
+            "deaths": 1,
+        }
+        recorder.encounter_summary = lambda snapshot: encounter if snapshot["character"] else None
+        snapshot = player.snapshot()
+        snapshot["quest_log"] = {}
+        snapshot["quests"] = {7: {"title": "Unaccepted Quest"}}
+        seen = []
+
+        class Reflector:
+            async def complete(self, messages, **_options):
+                payload = json.loads(messages[1]["content"])
+                seen.append(payload["episode"])
+                assert "timing alone does not establish the cause" in messages[0]["content"]
+                return ModelReply(
+                    json.dumps(
+                        {
+                            "observation": "The direct approaches pulled more attackers.",
+                            "strategy": "Inspect the alternative route and exit.",
+                            "event_sequences": [],
+                            "author_skill": False,
+                        }
+                    )
+                )
+
+        library = SkillLibrary(tmp_path / "skills.sqlite", {"retreat": lambda _: None})
+        library.save(SkillRef("retreat", "1"), "retreat")
+        loop = LearningLoop(recorder.directory, library, Reflector(), None, recurring_only=True)
+        loop.outputs.mkdir()
+
+        def emit_death(action, encounter_id):
+            encounter["id"] = encounter_id
+            recorder.record_attempt({"action": action, "revision": "1"}, snapshot)
+            dead = {**snapshot, "character": {**snapshot["character"], "alive": False}}
+            recorder._observe_life(dead)
+
+        def pending_status():
+            [(path, prior)] = loop._pending()
+            return path, prior
+
+        recorder._emit("combat_trial", snapshot)
+        path, prior = pending_status()
+        await loop._process(path, prior)
+        assert json.loads((loop.outputs / path.name).read_text())["status"] == "recorded"
+
+        emit_death("retreat", "first")
+        first, prior = pending_status()
+        await loop._process(first, prior)
+        assert (
+            json.loads((loop.outputs / first.name).read_text())["status"] == "awaiting_recurrence"
+        )
+        assert not seen
+
+        emit_death("retreat", "first")
+        duplicate, prior = pending_status()
+        await loop._process(duplicate, prior)
+        assert (
+            json.loads((loop.outputs / duplicate.name).read_text())["status"]
+            == "awaiting_recurrence"
+        )
+        assert not seen
+
+        emit_death("loot", "second")
+        latest, prior = pending_status()
+        await loop._process(latest, prior)
+        [evidence] = seen
+        assert evidence["same_failure_occurrences"] == 2
+        assert evidence["encounter"]["id"] == "second"
+        [comparison] = evidence["comparable_episodes"]
+        assert comparison["encounter"]["id"] == "first"
+        assert evidence["observations"]["active_quest_log"] == []
+        assert "starter_revision" not in evidence and "previous_authored_revision" not in evidence
+
+        emit_death("loot", "third")
+        assert not loop._pending()
+        assert len(seen) == 1
+
+    asyncio.run(scenario())
+
+
+def test_selective_episode_capture_records_two_starter_failures_before_verified_progress(tmp_path):
+    player = Player()
+    recorder = LearningEpisodes(player, tmp_path / "episodes", "Explore", recurring_only=True)
+    for target in ("first", "second", "third"):
+        recorder.record_starter_failure(
+            player.snapshot(),
+            {
+                "action": "fight",
+                "revision": "1",
+                "step_id": target,
+                "args": {"target": target},
+                "status": "needs_replan",
+            },
+        )
+    assert len(list(recorder.directory.glob("*.json"))) == 2
+    recorder.verified_progress({"kind": "quest_kill"})
+    recorder.record_starter_failure(player.snapshot(), {"action": "fight", "revision": "1"})
+    assert len(list(recorder.directory.glob("*.json"))) == 3
