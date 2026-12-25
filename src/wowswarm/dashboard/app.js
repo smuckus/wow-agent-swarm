@@ -1187,6 +1187,13 @@ async function refreshDreaming() {
     nextDreamPoll = Date.now() + 5000;
     try { dreamTrial = await get("/api/dreaming"); } catch (_) { /* keep last snapshot */ }
   }
+  // Keep sleepers visible during review. An unrelated live fleet can share the
+  // same dashboard after a trial has ended, without inheriting its roster.
+  const live = characters.filter(character => !character.stale);
+  if (dreamTrial?.phase === "complete" && live.length &&
+      !live.some(character => dreamTrial.agents?.[character.guid])) {
+    dreamTrial = null;
+  }
   renderFleetDreaming();
 }
 

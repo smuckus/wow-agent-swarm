@@ -1114,6 +1114,14 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(page.locator("#detail")).to_contain_text("Offline")
             expect(page.locator("#agent-dreaming")).to_be_visible()
             expect(page.locator("#agent-dream-status")).to_have_text("Reviewing")
+            trial["phase"] = "complete"
+            trial["agents"] = {"222": trial["agents"]["222"]}
+            trial_path.write_text(json.dumps(trial))
+            send(99)
+            page.reload()
+            expect(page.locator('#character-list [data-guid="99"]')).to_be_visible()
+            expect(page.locator('#character-list [data-guid="222"]')).to_have_count(0, timeout=9000)
+            expect(page.locator("#fleet-dreaming")).to_be_hidden()
             assert not errors, errors
             print(
                 "Browser checks passed: artwork, map projection, clustering, bounded groups, "
