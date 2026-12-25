@@ -252,3 +252,81 @@ def test_deferred_pulls_limit_the_submitted_schema_by_identity(tmp_path, sibling
             assert not options
 
     asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+@pytest.mark.parametrize("despawn", [False, True])
+def test_planner_loots_exact_corpse_or_rejects_stale_reply(tmp_path, despawn):
+    async def scenario():
+        player, character, _ = make_player()
+        character.update(position=dict(x=0, y=0, z=0), level=1)
+        snapshot = player.snapshot()
+        player.snapshot = lambda **_: snapshot
+        corpse = dict(
+            type="creature",
+            name="Mindless Zombie",
+            guid="0x01",
+            alive=False,
+            lootable=True,
+            distance=3,
+            position=dict(x=3, y=0, z=0),
+        )
+        box = dict(
+            type="gameobject",
+            name="Equipment Boxes",
+            guid="0x03",
+            gameobject_type=3,
+            distance=1,
+            position=dict(x=1, y=0, z=0),
+        )
+        snapshot["nearby"] = [box, dict(box, guid="0x04"), corpse, dict(corpse, guid="0x02")]
+        calls = []
+
+        async def loot(guid):
+            calls.append(("open", guid))
+            return {"result": "opened", "items": [], "gold": 4}
+
+        async def money():
+            calls.append("money")
+            return {"result": "collected"}
+
+        async def release():
+            calls.append("release")
+            return {"result": "closed"}
+
+        async def refresh():
+            return snapshot
+
+        player.refresh_snapshot = refresh
+        player.loot = loot
+        player.loot_money = money
+        player.release_loot = release
+
+        class Backend:
+            async def complete(self, messages, **_):
+                data = json.loads(messages[-1]["content"])["task_observations"]
+                offered = [row["target"] for row in data["loot_targets"]]
+                props = next(
+                    b["properties"]
+                    for b in baseline.response_schema["anyOf"]
+                    if b["properties"]["action"]["const"] == "loot"
+                )
+                assert props["target"]["enum"] == offered
+                assert len(set(offered)) == 4 and all("0x" not in row for row in offered)
+                assert "corpse, Mindless Zombie" in offered[0]
+                if despawn:
+                    snapshot["nearby"].remove(corpse)
+                return ModelReply(
+                    json.dumps({"action": "loot", "target": offered[0], "item": "all"})
+                )
+
+        baseline = QuestBaseline(player, Backend(), lambda _: 1, tmp_path, "Collect the loot")
+        with pytest.raises(RuntimeError, match="planner decision budget exhausted"):
+            await baseline.run(max_decisions=1)
+        audit = [json.loads(line) for line in baseline.audit_path.read_text().splitlines()]
+        assert calls == ([] if despawn else [("open", 1), "money", "release"])
+        if despawn:
+            assert any("stale or unknown" in row.get("reason", "") for row in audit)
+        else:
+            assert [row["args"] for row in audit if row["kind"] == "step"] == [{"target": "0x01"}]
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))

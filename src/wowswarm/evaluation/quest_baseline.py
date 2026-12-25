@@ -2047,6 +2047,9 @@ class QuestBaseline:
             "mob_targets, such as M7. Use the tag for the intended creature, even when "
             "names match. Quest givers and NPC services belong in conversation. "
             "A stale tag requires choosing from fresh observations."
+            "\nFor loot copy the full target from loot_targets. An M tag follows the same "
+            "creature to its corpse. C tags are containers with unknown contents. If the "
+            "corpse is gone, move on. Omit item to take everything including coins."
             "\n"
             "\nConsider skill_shortlist for actions that fit the current state. "
             "For other skills, use inspect_state section skill_library, then describe_skill "
@@ -2319,6 +2322,7 @@ class QuestBaseline:
                 VISIBLE_CREATURES,
                 "visible_quest_markers",
                 "mob_targets",
+                "loot_targets",
                 "skill_shortlist",
                 "local_forecasts",
                 "quest_road_directions",
@@ -2346,6 +2350,7 @@ class QuestBaseline:
                 "current_dialog",
                 "visible_quest_markers",
                 "home_travel",
+                "loot_targets",
                 "mob_targets",
                 "consumables",
                 "interaction_feedback",
@@ -2572,6 +2577,8 @@ class QuestBaseline:
         if schema_ref != ref:
             card = self.library.card(schema_ref)
         inputs = dict(inputs)
+        if ref.name == "loot" and str(inputs.get("item")).strip().casefold() == "all":
+            inputs.pop("item")
         for key, value in inputs.items():
             expected = card.inputs.get(key, {}).get("type")
             if (
@@ -2796,14 +2803,19 @@ class QuestBaseline:
         return rows
 
     def _bind_prompt_targets(self, messages):
-        self.mob_labels.retain_prompt_tags(messages)
-        if not getattr(self, "_deferred_pulls", None):
-            return
-        # The schema was built before token trimming. Use short labels only
-        # for exact identities whose tags actually reached this prompt.
-        for branch in self.response_schema["anyOf"]:
+        loot = self.mob_labels.retain_prompt_tags(messages)
+        # The schema was built before token trimming. Never offer an unseen loot
+        # target, even when only containers remain after a corpse disappears.
+        branches = self.response_schema["anyOf"]
+        for branch in list(branches):
             props = branch["properties"]
-            if props["action"]["const"] in MOB_TAG_ACTIONS and "target" in props:
+            action = props["action"]["const"]
+            if action == "loot":
+                if loot:
+                    props["target"]["enum"] = loot
+                else:
+                    branches.remove(branch)
+            elif self._deferred_pulls and action in MOB_TAG_ACTIONS and "target" in props:
                 allowed = props["target"].get("enum", [])
                 props["target"]["enum"] = [
                     self.mob_labels.tag_for(guid) or guid for guid in allowed
@@ -2974,6 +2986,8 @@ class QuestBaseline:
     def _supplement(self, snapshot):
         mob_targets = self.mob_labels.offer(snapshot)
         tagged = {"mob_targets": mob_targets} if mob_targets else {}
+        if loot_targets := self.mob_labels.offer_loot(snapshot):
+            tagged["loot_targets"] = loot_targets
         if getattr(self, "survival", None):
             tagged["standing_policy"] = {"stance": self.survival.policy, "last": self.survival.last}
             if deferred := getattr(self, "_deferred_pulls", None):
@@ -3990,15 +4004,24 @@ class QuestBaseline:
                     self._audit("invalid_action", reason=feedback, response=reply.content)
                     continue
                 target = args.get("target")
-                tagged_target = (
+                tagged_target = action == "loot" or (
                     action in MOB_TAG_ACTIONS and isinstance(target, str) and is_mob_tag(target)
                 )
                 if tagged_target:
                     fresh = self.player.snapshot(radius=RADIUS)
-                    guid = self.mob_labels.resolve(target, fresh)
-                    self._audit("mob_tag_resolution", action=action, tag=target, guid=guid)
+                    if action == "loot":
+                        guid = self.mob_labels.resolve_loot(target, fresh)
+                        self._audit("loot_tag_resolution", target=target, guid=guid)
+                    else:
+                        guid = self.mob_labels.resolve(target, fresh)
+                        self._audit("mob_tag_resolution", action=action, tag=target, guid=guid)
                     if guid is None:
-                        feedback = f"Mob tag {target!r} is stale or unknown. Choose a current tag."
+                        feedback = (
+                            f"Loot target {target!r} is stale or unknown. Choose a current "
+                            "loot_targets entry or move on if the intended source is gone."
+                            if action == "loot"
+                            else f"Mob tag {target!r} is stale or unknown. Choose a current tag."
+                        )
                         self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                         self._audit("invalid_action", reason=feedback, response=reply.content)
                         continue

@@ -72,3 +72,49 @@ def test_noncombat_npcs_are_neither_offered_nor_resolved(tmp_path):
     assert labels.resolve(original, snapshot) == creature["guid"]
     creature["static_faction_reaction"] = "friendly"
     assert labels.resolve(original, snapshot) is None
+
+
+def test_loot_tags_follow_a_kill_and_bind_only_the_rendered_rows(tmp_path):
+    path = tmp_path / "sequence"
+    labels = MobLabels(path)
+    zombie = dict(
+        type="creature",
+        name="Mindless Zombie",
+        guid="0x10",
+        alive=True,
+        position={"x": 3},
+        distance=3,
+    )
+    box = dict(
+        type="gameobject", name="Equipment Boxes", guid="0x20", gameobject_type=3, distance=1
+    )
+    sibling = dict(box, guid="0x21", distance=2)
+    node = dict(box, guid="0x22", gathering_requirements={"skill": "Mining"})
+    snapshot = {"character": {}, "nearby": [box, sibling, zombie, node]}
+    tag = labels.offer(snapshot)[0]["tag"]
+    zombie.update(alive=False, lootable=True)
+    labels.offer(snapshot)
+    rows = labels.offer_loot(snapshot)
+    corpse, first, second = [row["target"] for row in rows]
+    assert corpse == f"{tag} (corpse, Mindless Zombie)"
+    assert first.startswith("C") and first.endswith("(container, Equipment Boxes)")
+    assert first != second
+    assert labels.resolve(tag, snapshot) is None
+    assert labels.resolve_loot(tag, snapshot) == zombie["guid"]
+    assert labels.resolve_loot(second, snapshot) == sibling["guid"]
+    assert (
+        labels.resolve_loot(corpse.replace("Mindless Zombie", "Equipment Boxes"), snapshot) is None
+    )
+
+    prompt = {"task_observations": {"loot_targets": rows[:2]}}
+    assert labels.retain_prompt_tags([{"content": json.dumps(prompt)}]) == [corpse, first]
+    assert labels.resolve_loot(second, snapshot) is None
+    assert labels.resolve_loot(sibling["guid"], snapshot) is None
+    assert labels.resolve_loot("Equipment Boxes", snapshot) is None
+    snapshot["nearby"].remove(box)
+    assert labels.resolve_loot(first, snapshot) is None
+    zombie["lootable"] = False
+    assert labels.resolve_loot(corpse, snapshot) is None
+    restarted = MobLabels(path)
+    restarted.offer_loot(snapshot)
+    assert restarted.resolve_loot(second, snapshot) is None
