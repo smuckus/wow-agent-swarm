@@ -65,7 +65,7 @@ from wowswarm.runtime.context import (
 )
 from wowswarm.runtime.dream_cycle import dream_proposals, upcoming_sleep
 from wowswarm.runtime.episodes import LearningEpisodes
-from wowswarm.runtime.hypothesis import EVENT_FIELDS, observe_trial
+from wowswarm.runtime.hypothesis import TRIAL_EVENT_KINDS, capture_sustained_escape, observe_trial
 from wowswarm.runtime.learning import REFLECTION_SCHEMA, LearningLoop
 from wowswarm.runtime.memory import MEMORY_SECTIONS, AgentMemory
 from wowswarm.runtime.navigation_recovery import (
@@ -2231,6 +2231,7 @@ class QuestBaseline:
                 "progress_evidence",
                 "reward_confirmations",
                 "quest_progress",
+                "equipment_options",
             ),
             priority_supplement_sections=(
                 "resurrection_options",
@@ -3940,7 +3941,9 @@ class QuestBaseline:
                     "running",
                     revision=ref.revision,
                 )
-                sample_trial = self.learning is not None or card.trial_status == "pending"
+                sample_trial = self.learning is not None or any(
+                    c.ref.name == action and c.trial_status == "pending" for c in [card, *authored]
+                )
                 trial_before = (
                     self.player.snapshot(radius=RADIUS) if sample_trial else previous_snapshot
                 )
@@ -4103,9 +4106,20 @@ class QuestBaseline:
                 # Each installed plan starts with no result. A reconciled step can
                 # complete without executing, and completion resets its attempt counter.
                 executed = skill_result is not None
+                definition = (
+                    self.library.authored_definition(ref)
+                    if card.trial_status == "pending"
+                    else None
+                )
+                hypothesis = definition.get("hypothesis") if definition else None
                 if sample_trial and executed and not interrupted:
+                    escape = None
+                    if action == "retreat" or (
+                        hypothesis and hypothesis["evidence"]["kind"] == "sustained_escape"
+                    ):
+                        escape = await capture_sustained_escape(self.player, trial_before, snapshot)
                     events = self.player.events(
-                        tuple(EVENT_FIELDS),
+                        TRIAL_EVENT_KINDS,
                         after=trial_before.get("event_sequence", 0),
                     )
                     observation = observe_trial(
@@ -4116,7 +4130,12 @@ class QuestBaseline:
                         trial_elapsed,
                         search_target,
                         status=recent["status"],
+                        escape=escape,
                     )
+                    if escape:
+                        snapshot = self.player.snapshot(radius=RADIUS)
+                        latest = snapshot["character"]
+                        self.tracker.observe(snapshot)
                     if card.trial_status != "pending":
                         await asyncio.to_thread(
                             self.library.record_observation,
@@ -4125,14 +4144,10 @@ class QuestBaseline:
                             args,
                             observation,
                         )
-                definition = (
-                    self.library.authored_definition(ref)
-                    if card.trial_status == "pending"
-                    else None
-                )
-                hypothesis = definition.get("hypothesis") if definition else None
                 assessment = None
-                if hypothesis and observation is not None:
+                if hypothesis and observation is None:
+                    evidence = None
+                elif hypothesis:
                     assessment = await asyncio.to_thread(
                         self.library.compare_trial,
                         ref,
@@ -4201,6 +4216,7 @@ class QuestBaseline:
                     measured_attempt["measurement"] = {
                         "metrics": observation["metrics"],
                         "targets": observation["targets"],
+                        **({"escape": observation["escape"]} if observation.get("escape") else {}),
                     }
                 self.episodes.record_attempt(measured_attempt, snapshot)
                 if starter_failure:
@@ -4219,14 +4235,11 @@ class QuestBaseline:
                             after=trial_before.get("event_sequence", 0),
                         )
                     )
+                    died = died or (observation is not None and not observation["alive"])
                     failed = (
-                        (
-                            skill_result is not None
-                            and skill_result.status == "needs_replan"
-                            and self.library.starter_card(action) is not None
-                        )
-                        or assessment is not None
-                        and assessment["verdict"] == "not_improved"
+                        hypothesis is None
+                        and skill_result.status == "needs_replan"
+                        and self.library.starter_card(action) is not None
                     )
                     if assessment is not None and evidence is not None and (died or failed):
                         assessment["verdict"] = "execution_failed"
@@ -4249,12 +4262,13 @@ class QuestBaseline:
                         **({"comparison": assessment} if assessment else {}),
                     }
                     self._audit("skill_trial", **outcome)
-                    if status == "rejected":
+                    if status in {"rejected", "insufficient_evidence"}:
                         # The library blocks this revision. A replacement with the same name
                         # must be selectable with the same inputs.
                         self.stalled_skills -= {action}
                         stalled_revisions.pop(action, None)
                         repeated = [row for row in repeated if row["action"] != action]
+                    if status == "rejected":
                         self.episodes.record_trial_failure(
                             snapshot,
                             {
