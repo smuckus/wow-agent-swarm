@@ -9,3 +9,11 @@ Run the isolated live tests on disposable accounts. Keep the learner, controller
 * For the conditional fleet launch require replicated wins on at least two matched starts with full training, no matched regression in deaths, pulls or XP, and passing runtime checks. A favorable case with different exposure, a successful scripted action or a changed decision alone does not qualify.
 
 Use `pytest -n0 --long-scenarios -v tests/server/test_encounter_transfer.py` with isolated realm settings. Cases share training spawns and must run serially. The fixtures write private JSON records for inspection and delete the test accounts at teardown.
+
+## Fixture corrections and supplemental controls
+
+The first cautious start followed the right GUID far outside its roaming area. The second started one controller before attacker flags arrived. Retain both results and repeat both starts once after guarding the approach and waiting for the attacker's target flag.
+
+The same Vile Familiar GUID can respawn at level 3 or 4. This affected both pack comparisons and one isolated comparison as well as the second cautious start. Before running the corrected pairs, add two separately reported level 6 cautious comparisons against the first two eligible isolated Scorpid Worker spawns. They always spawn at level 3. Hold the training, restart, model hold, observation window and win criteria fixed. These supplemental tests measure an isolated mid-fight decision against a new creature type. They cannot establish pack survival or better recovery.
+
+Use `python scripts/compare-encounter-transfer.py <artifact-directory> ...` to compare the saved reports. Inspect the test log for failed setups without reports. Count each distinct start at most once.

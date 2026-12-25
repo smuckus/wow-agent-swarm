@@ -24,6 +24,7 @@ pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 _TRAINING_POSITION = (-9079.0, -201.0, 72.0)
 _TRAINING_ENTRY = 38  # Defias Thug in Northshire.
 _HELD_OUT_ENTRY = 3101  # Outdoor Vile Familiars in the Valley of Trials.
+_FIXED_LEVEL_ENTRY = 3124  # Scorpid Workers always respawn at level 3.
 _ATTACK_EVENTS = ("attack_started", "melee", "spell_damage")
 _INITIAL_CONTACT_SECONDS = 1
 _SETUP_TIMEOUT = 350
@@ -55,10 +56,10 @@ def _ground_near(navigation, map_id, x, y, z):
 def _held_out_start(query, navigation, case, pair):
     spawns = query(
         "mangos",
-        "SELECT guid, position_x AS x, position_y AS y, position_z AS z, wander_distance "
-        "FROM creature "
+        "SELECT guid, id AS entry, position_x AS x, position_y AS y, position_z AS z, "
+        "wander_distance FROM creature "
         "WHERE map=1 AND id=%s AND position_x < -160 ORDER BY position_x",
-        _HELD_OUT_ENTRY,
+        _FIXED_LEVEL_ENTRY if case == "fixed_level" else _HELD_OUT_ENTRY,
     )
     directions = (180, 270, 90, 0, 210, 150, 240, 120, 300, 60, 330, 30)
     offsets = [
@@ -73,7 +74,7 @@ def _held_out_start(query, navigation, case, pair):
             for other in spawns
             if other["guid"] != spawn["guid"]
         )
-        if (case in {"isolated", "cautious"}) == bool(pack):
+        if (case in {"isolated", "cautious", "fixed_level"}) == bool(pack):
             continue
         for dx, dy in offsets:
             ground = _ground_near(navigation, 1, spawn["x"] + dx, spawn["y"] + dy, spawn["z"])
@@ -427,7 +428,7 @@ def _decision_bucket(decision):
     return EncounterContext(**context).bucket() if context else None
 
 
-@pytest.mark.parametrize("case", ("isolated", "pack", "recovery", "cautious"))
+@pytest.mark.parametrize("case", ("isolated", "pack", "recovery", "cautious", "fixed_level"))
 @pytest.mark.parametrize("pair", (1, 2), ids=("pair-1", "pair-2"))
 def test_encounter_history_transfer_on_disposable_pairs(
     case, pair, world, query, eventually, settings, tmp_path
@@ -437,7 +438,7 @@ def test_encounter_history_transfer_on_disposable_pairs(
     assert training is not None
     held_out, spawn = _held_out_start(query, navigator, case, pair)
     target_spawn = spawn["guid"]
-    injured = case == "cautious"
+    injured = case in {"cautious", "fixed_level"}
     repetitions = int(os.getenv("WOWSWARM_ENCOUNTER_TRAINING_REPETITIONS", "4"))
     assert 1 <= repetitions <= 8
     tactics = (("fight", "retreat") if pair == 1 else ("retreat", "fight")) * repetitions
@@ -516,7 +517,7 @@ def test_encounter_history_transfer_on_disposable_pairs(
                         for row in snapshot()["nearby"]
                         if row.get("type") == "creature"
                         and row.get("alive")
-                        and row.get("entry") == _HELD_OUT_ENTRY
+                        and row.get("entry") == spawn["entry"]
                         and int(row["guid"], 16) & 0xFFFFFF == target_spawn
                         and _near_spawn(row, spawn)
                         and not row.get("in_combat")
