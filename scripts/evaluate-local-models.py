@@ -77,9 +77,58 @@ def evaluate(directory, *, end=None):
     }
 
 
+def replay_transfer(directory):
+    """Would the weighted controller pick the same tactic given this arm's own training?"""
+    rows = []
+    for path in sorted(directory.rglob("held-out-encounter-pair.json")):
+        if path.parent.is_symlink():
+            continue
+        report = json.loads(path.read_text())
+        if report.get("comparison") != "weighted_vs_local":
+            continue
+        for arm, decision in zip(
+            ("weighted", "local_models"), report["first_decisions"], strict=True
+        ):
+            if not decision or not decision.get("comparison"):
+                continue
+            original = decision["comparison"]
+            folder = path.parent / arm
+            model = EncounterLearning(folder, learn=False)
+            database = (folder / "encounters.sqlite").as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(database, uri=True)) as db:
+                for (payload,) in db.execute("SELECT payload FROM encounters ORDER BY rowid"):
+                    record = json.loads(payload)
+                    if not record["learnable"]:
+                        break  # Evaluation begins. Never include outcomes from this point.
+                    model._include(record)
+            replayed = model.recommend(
+                EncounterContext(**original["context"]),
+                list(original["options"]),
+                original["default"],
+            )
+            stats = model.summary()["last_comparison"]["options"]
+            if any(row["weight"] != original["options"][k]["weight"] for k, row in stats.items()):
+                raise ValueError(f"Training support differs for {path.parent.name} {arm}")
+            rows.append(
+                {
+                    "case": report["case"],
+                    "pair": report["pair"],
+                    "arm": arm,
+                    "dispatched": decision["tactic"],
+                    "weighted_on_same_history": replayed,
+                    "different": replayed != decision["tactic"],
+                }
+            )
+    return rows
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--end", type=float, help="Last Unix timestamp to include")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--end", type=float, help="Last Unix timestamp to include")
+    mode.add_argument("--transfer", action="store_true", help="Replay frozen paired test openings")
     args = parser.parse_args()
-    print(json.dumps(evaluate(args.directory.resolve(), end=args.end), indent=2))
+    root = args.directory.resolve()
+    results = replay_transfer(root) if args.transfer else evaluate(root, end=args.end)
+    print(json.dumps(results, indent=2))

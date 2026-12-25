@@ -6,6 +6,8 @@
 
 Level 6 warriors trained on Northshire Defias and restarted against level 3 Scorpid Workers in the Valley of Trials at about 60% health. Each character had four assigned fights and four assigned retreats. Both arms used the same safety limits, frozen updates and no exploration at evaluation. Only the experienced controller consulted its own saved history. The strategic call was held so a new strategic decision could not explain the result. These are disposable live characters on an isolated realm.
 
+**Faction matters here.** The same Human character retains equipment, weapon skill and private history across both zones. Alliance guards are friendly during training. In Durotar the Den Grunts are hostile to that character. Scorpids supplied a repeatable opponent at a fixed level, but running toward guards can be lethal. These outcomes measure escape in hostile territory. For ordinary leveling, hold out a different friendly-faction area with comparable enemies and guard exposure.
+
 The six fixed-level pairs met the matching criteria. The first two were supplemental tests. The final four were the prespecified replication. Each row lists the memory-off arm first, with the memory-on arm second. Fight evidence is the weighted count of safe successes available to the experienced controller when it chose. Elapsed time stops on the fixture's completion condition or at 100 seconds. A death still counts when follow-up ends early.
 
 | Pair | Fight evidence | Opening | XP | Deaths | Extra attackers | Seconds |
@@ -40,6 +42,23 @@ The first three hours of the earlier ten-agent run (`encounter-swarm.SDrzsBbd`) 
 | Three estimates | 0.057537 | 0.000325 | 0.311 ms | 1.085 ms |
 
 These are elapsed times for scoring in one replay, excluding navigation, LLM inference and storage. With the recorded inputs the two probability forecasts scored equally. There was no evidence here about discrimination between safe and fatal fights or the comparative value of retreat.
+
+### Live comparison with saved experience in both arms
+
+The two [follow-up pairs](encounter-transfer-protocol.md#separate-three-model-comparison) used new characters on known starts. Both had matched starts and full training. Both used frozen private experience. The earlier rollout gate remained unmet. The separate fresh ten-character deployment was explicitly requested as an experiment.
+
+| Start | Controller | Opening | XP | Deaths | Extra attackers | Seconds |
+|---|---|---|---:|---:|---:|---:|
+| 3 | Weighted | Retreat | 0 | 1 | 1 | 100 |
+| 3 | Three estimates | Fight | 30 | 0 | 0 | 15.7 |
+| 4 | Weighted | Retreat | 0 | 0 | 0 | 12.8 |
+| 4 | Three estimates | Retreat | 0 | 0 | 1 | 25.3 |
+
+* On start 3 the weighted character pulled a Den Grunt and died. Follow-up ended before recovery. The other character forecast a 15.0-second kill and received kill XP at 15.4 seconds after contact. One close prediction says little about calibration.
+* On start 4 the weighted character headed south and escaped without a new pull. The three-model character headed northeast. A Den Grunt joined about 19 seconds after contact, during the third leg of the escape, and the character reversed course. No damage from the grunt was recorded before observation ended. The 2.3% opening estimate concerned the previewed exit. It cannot be interpreted as the probability of an additional pull over a sequence of four legs.
+* On start 3 the weighted and three-model agents had 1.73 and 2.84 weighted safe fight successes respectively. Replaying the **same character's** training through the weighted controller produced the actual opening in all four cases. The apparent gain in XP and survival cannot be credited to the extra models. The route choice remains a separate source of variation.
+
+Use `uv run python scripts/evaluate-local-models.py --transfer "$artifact_dir"` to check those decisions. The replay stops before evaluation and verifies support against the live decision. It cannot reconstruct alternative route outcomes. To isolate the effect of the model, compare both scores on the same live snapshot and history before dispatch, then evaluate disagreements on new matched characters. Include guard-safe locations and record danger across the entire escape.
 
 ### Real planner integration
 
