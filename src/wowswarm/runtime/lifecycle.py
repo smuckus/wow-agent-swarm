@@ -8,6 +8,8 @@ from collections.abc import Sequence
 from contextlib import closing
 from pathlib import Path
 
+from wowswarm.dashboard.control import control_summary
+
 _TIMELINE_EVENTS = {
     "step": "act",
     "reaction_armed": "act",
@@ -333,6 +335,7 @@ def agent_lifecycle(directory: Path, trace: Sequence[dict] = ()) -> dict:
         "plan": _plan(directory),
         "decision": _decision(records),
         "active_skills": _active_skills(trace),
+        "control": control_summary(_read_json(directory / "control.json")),
         "timeline": _timeline(records),
         "search_map": _read_json(directory / "search-map.json"),
         "episodes": _learning(directory),

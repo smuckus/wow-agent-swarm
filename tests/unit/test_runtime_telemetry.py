@@ -1,5 +1,6 @@
 import asyncio
 import json
+from types import SimpleNamespace
 
 from wowswarm.client.journal import Journal
 from wowswarm.dashboard.server import Dashboard, validate_llm
@@ -121,6 +122,35 @@ def test_runtime_report_publishes_journal_and_llm_to_real_dashboard(monkeypatch,
         for index in range(25):
             library.save(SkillRef(f"skill_{index:02}", "1"), "impl")
         telemetry.track_skills(library)
+        telemetry.track_lifecycle(tmp_path, SimpleNamespace(trace=()))
+        control = {
+            "policy": "balanced",
+            "last_decision": {
+                "phase": "contact",
+                "tactic": "retreat",
+                "reason": "Two attackers closed in.",
+                "private": "unpublished detail",
+            },
+            "metrics": {"local_actions": 4, "superseded": 1, "planner_calls": 2},
+            "encounters": {
+                "use_experience": True,
+                "last_comparison": {
+                    "basis": "exploratory_trial",
+                    "selected": "retreat",
+                    "options": {"fight": {"opportunities": 4, "resolved": 4, "deaths": 4}},
+                },
+            },
+            "intention": {
+                "objective": "Return with a crafted item.",
+                "status": "reconsider",
+                "fallback": "Check the recipe.",
+                "progress": {"verified_count": 0},
+                "prerequisites": [
+                    {"path": ["character", "alive"], "status": "contradicted", "observed": False}
+                ],
+            },
+        }
+        (tmp_path / "control.json").write_text(json.dumps(control))
         base = {
             "guid": "42",
             "name": "Observer",
@@ -146,13 +176,23 @@ def test_runtime_report_publishes_journal_and_llm_to_real_dashboard(monkeypatch,
             url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
             task = asyncio.create_task(telemetry.publish_loop(client, url))
             async with asyncio.timeout(2):
-                while "skill_count" not in (dashboard.store.read("42") or {}):
+                while not {"skill_count", "lifecycle"} <= (dashboard.store.read("42") or {}).keys():
                     await asyncio.sleep(0.01)
             stored = dashboard.store.read("42")
             assert stored["name"] == "Observer"
             assert stored["journal"][0]["kind"] == "quest_accepted"
             assert stored["llm"] == {"active": None, "recent": []}
             assert stored["skill_count"] == 25
+            received = stored["lifecycle"]["control"]
+            assert received["policy"] == control["policy"]
+            assert received["metrics"] == control["metrics"]
+            assert received["encounters"] == control["encounters"]
+            assert received["last_decision"]["tactic"] == "retreat"
+            assert "private" not in received["last_decision"]
+            assert received["intention"]["prerequisites"] == [
+                {"path": "character.alive", "status": "contradicted", "observed": False}
+            ]
+            assert stored["lifecycle"]["control"] == agent_lifecycle(tmp_path)["control"]
             page = dashboard.store.read_skills("42", "skill", False, 12)
             assert len(page["cards"]) == 12 and page["cards"][0]["name"] == "skill_12"
             assert dashboard.store.read_skills("42", "skill_24", False, 0)["matches"] == 1

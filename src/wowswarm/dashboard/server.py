@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 from zipfile import BadZipFile
 
 from wowswarm.dashboard.areas import AreaLookup
+from wowswarm.dashboard.control import control_summary
 from wowswarm.dashboard.player_map import compose_player_map
 
 MAX_BODY = 32768
@@ -587,6 +588,7 @@ def validate_lifecycle(value) -> dict:
         "plan": plan,
         "decision": record(value.get("decision"), "action reason arguments", ("time",)),
         "active_skills": rows("active_skills", 9, "skill revision arguments", ("id", "parent")),
+        "control": control_summary(value.get("control")),
         "timeline": rows("timeline", 8, "kind phase title detail", ("time",)),
         "episodes": episodes,
         "memory": record(value.get("memory"), "", ("world", "episode", "social")),

@@ -493,6 +493,42 @@ def run_browser(base, bridge_requests, dream_dir):
                         "detail": "Out of combat",
                     }
                 ],
+                "control": {
+                    "policy": "balanced",
+                    "last_decision": {
+                        "phase": "contact",
+                        "tactic": "retreat",
+                        "reason": "Two attackers closed in.",
+                    },
+                    "metrics": {"local_actions": 4, "superseded": 1, "planner_calls": 2},
+                    "intention": {
+                        "objective": "Reach the guide at the river",
+                        "status": "reconsider",
+                        "fallback": "Scout the western ford.",
+                        "progress": {
+                            "event": "area_discovered",
+                            "verified_count": 1,
+                            "last_verified": {"sequence": 63},
+                        },
+                    },
+                    "encounters": {
+                        "completed": 12,
+                        "use_experience": True,
+                        "last_comparison": {
+                            "basis": (
+                                "estimated_advantage" if trial_running else "exploratory_trial"
+                            ),
+                            "default": "fight",
+                            "selected": "retreat",
+                            "context": {"phase": "contact", "threat_count": 2},
+                            "options": {
+                                "fight": {"opportunities": 4, "resolved": 4, "deaths": 4},
+                                "retreat": {"opportunities": 0},
+                            },
+                        },
+                        "recent": [{"returned_to_work": True, "deaths": 1}],
+                    },
+                },
                 "episodes": [
                     {
                         "id": "episode-test",
@@ -656,6 +692,17 @@ def run_browser(base, bridge_requests, dream_dir):
             fleet_panel.locator("summary").click()
             expect(fleet_panel).to_contain_text("4 rewards · 210 XP")
             lifecycle = page.locator("#agent-lifecycle")
+            control = lifecycle.locator("#agent-control")
+            expect(control).to_be_visible()
+            expect(control).to_contain_text("Reach the guide at the river")
+            expect(control).to_contain_text("reconsider")
+            expect(control).to_contain_text("area discovered · journal #63")
+            expect(control).to_contain_text("Scout the western ford.")
+            expect(control).to_contain_text("contact · retreat")
+            expect(control).to_contain_text("1 reply superseded")
+            expect(control).to_contain_text("Exploratory trial")
+            expect(control).to_contain_text("Untried")
+            expect(control).to_contain_text("Useful work resumed · 1 death")
             expect(lifecycle).to_contain_text("Deliver the necklace")
             expect(lifecycle).to_contain_text("follow_road → scout")
             expect(lifecycle).to_contain_text("The guide pointed south.")
@@ -674,14 +721,22 @@ def run_browser(base, bridge_requests, dream_dir):
                 "Waiting for a matching action"
             )
             send_lifecycle(trial_running=True)
+            expect(control).to_contain_text("Learned preference")
             expect(page.locator("#agent-trial-phase")).to_contain_text("Running candidate")
             expect(lifecycle.locator("#agent-lifecycle-state")).to_have_text("Plan · Act")
             send_lifecycle()
+            expect(control).to_contain_text("Exploratory trial")
             expect(page.locator("#agent-trial-phase")).to_contain_text(
                 "Waiting for a matching action"
             )
             lifecycle.get_by_text("Recent activity", exact=True).click()
             expect(lifecycle.get_by_text("Out of combat", exact=False)).to_be_visible()
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert control.evaluate(
+                "(panel) => panel.scrollWidth <= panel.clientWidth && "
+                "getComputedStyle(panel).gridTemplateColumns.split(' ').length === 1"
+            ), "control panels should stack without horizontal overflow"
+            page.set_viewport_size({"width": 1440, "height": 1000})
             page.locator("#tab-button-learner").click()
             learner = page.locator("#tab-learner")
             learner.get_by_text("Search map", exact=True).click()
@@ -1061,7 +1116,7 @@ def run_browser(base, bridge_requests, dream_dir):
             print(
                 "Browser checks passed: artwork, map projection, clustering, bounded groups, "
                 "Ctrl+F, off-map search, character list, Agent journal, LLM feed, skill library, "
-                "agent lifecycle, selection, "
+                "agent lifecycle, intention and encounter control, selection, "
                 "character pane, tabs, inventory grid, icons, tooltips, viewer attach, "
                 "zone/subzone, zone map cursor, zoom, mobile, stale state."
             )

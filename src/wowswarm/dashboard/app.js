@@ -417,6 +417,135 @@ function lifecycleText(value) {
   return String(value || "").replaceAll("_", " ");
 }
 
+function controlFact(list, label, value) {
+  if (value === undefined || value === null || value === "") return;
+  const row = node("div");
+  row.append(node("dt", label), node("dd", String(value)));
+  list.append(row);
+}
+
+function renderAgentControl(control) {
+  const panel = $("agent-control");
+  panel.hidden = !Object.keys(control || {}).length;
+  const signature = JSON.stringify(control || {});
+  if (panel.dataset.signature === signature) return;
+  panel.dataset.signature = signature;
+  panel.replaceChildren();
+  if (panel.hidden) return;
+
+  const intention = control.intention;
+  if (intention) {
+    const section = node("section", undefined, "agent-loop-panel");
+    const heading = node("div", undefined, "row");
+    heading.append(node("h4", "Current intention"));
+    if (intention.status) {
+      const badge = node("span", lifecycleText(intention.status), "badge intention-status");
+      badge.dataset.status = intention.status;
+      heading.append(badge);
+    }
+    section.append(heading, node("p", intention.objective, "control-heading"));
+    const facts = node("dl", undefined, "control-facts");
+    const proof = intention.progress?.last_verified;
+    const confirmed = intention.progress?.verified_count;
+    if (proof?.sequence !== undefined) {
+      const label = lifecycleText(proof.event || proof.kind || intention.progress?.event)
+        || proof.path || intention.progress?.path;
+      controlFact(facts, "Latest proof",
+        [label, proof.observed ?? proof.value, `journal #${proof.sequence}`]
+          .filter(value => value !== undefined && value !== null && value !== "").join(" · "));
+    } else if (confirmed === 0) {
+      controlFact(facts, "Progress", "No verified progress yet");
+    }
+    const problem = intention.prerequisites?.find(row => row.status === "contradicted")
+      || intention.prerequisites?.find(row => row.status === "uncertain");
+    const stopping = intention.reconsider_when?.find(row => row.status === "confirmed");
+    if (problem?.path) {
+      controlFact(facts, problem.status === "contradicted" ? "Contradicted premise" : "Check",
+        problem.path.replaceAll(".", " › "));
+    }
+    if (intention.reason === "stopping_condition_observed" && stopping?.path) {
+      controlFact(facts, "Stopping condition observed", stopping.path.replaceAll(".", " › "));
+    } else if (intention.reason === "attempts_without_verified_progress") {
+      controlFact(facts, "Reconsideration", `${intention.unproven_attempts} attempts without proof`);
+    }
+    controlFact(facts, "Fallback", intention.fallback);
+    section.append(facts);
+    panel.append(section);
+  }
+
+  if (control.policy || control.last_decision || control.metrics) {
+    const section = node("section", undefined, "agent-loop-panel");
+    section.append(node("h4", "Standing policy"));
+    if (control.policy) section.append(node("p", control.policy, "control-heading"));
+    const facts = node("dl", undefined, "control-facts");
+    const decision = control.last_decision;
+    if (decision?.tactic) {
+      const source = decision.basis === "exploratory_trial" ? "trial"
+        : decision.basis === "estimated_advantage" ? "from experience" : "";
+      const response = [decision.phase, decision.tactic, source]
+        .filter(Boolean).map(lifecycleText).join(" · ");
+      controlFact(facts, "Latest response", response);
+    }
+    if (facts.childElementCount) section.append(facts);
+    if (decision?.reason) section.append(node("p", decision.reason));
+    const { local_actions, superseded, planner_calls } = control.metrics || {};
+    const counts = [
+      Number.isInteger(local_actions) ? `${local_actions} local ${local_actions === 1 ? "action" : "actions"}` : "",
+      Number.isInteger(planner_calls) ? `${planner_calls} planner ${planner_calls === 1 ? "call" : "calls"}` : "",
+      Number.isInteger(superseded) ? `${superseded} ${superseded === 1 ? "reply" : "replies"} superseded` : "",
+    ].filter(Boolean);
+    if (counts.length) section.append(node("p", counts.join(" · "), "hint"));
+    panel.append(section);
+  }
+
+  const encounters = control.encounters;
+  if (!encounters) return;
+  const section = node("section", undefined, "agent-loop-panel");
+  section.append(node("h4", "Encounter experience"));
+  const comparison = encounters.last_comparison;
+  const basis = comparison?.basis;
+  const mode = encounters.use_experience === false ? "Experience off"
+    : basis === "exploratory_trial" ? "Exploratory trial"
+    : basis === "estimated_advantage" ? "Learned preference"
+    : comparison ? "Baseline tactic" : "Waiting for tactic evidence";
+  const context = comparison?.context;
+  const count = context?.threat_count;
+  const meta = [
+    comparison?.selected && lifecycleText(comparison.selected),
+    context?.phase && lifecycleText(context.phase),
+    Number.isInteger(count) ? `${count >= 3 ? "3+" : count} ${count === 1 ? "threat" : "threats"}` : "",
+  ].filter(Boolean);
+  section.append(node("p", mode, "control-heading"));
+  if (meta.length) section.append(node("p", meta.join(" · ")));
+
+  if (comparison?.options) {
+    const list = node("ul", undefined, "control-tactics");
+    for (const [tactic, data] of Object.entries(comparison.options)) {
+      const row = node("li");
+      const deaths = data.deaths || 0;
+      const results = data.opportunities
+        ? [`${data.resolved || 0} resolved`, `${deaths} ${deaths === 1 ? "death" : "deaths"}`,
+          `${data.safe_progress || 0} with safe progress`].join(" · ")
+        : "Untried";
+      row.append(node("strong", lifecycleText(tactic)), document.createTextNode(results));
+      list.append(row);
+    }
+    section.append(list);
+  }
+  const recent = encounters.recent?.at(-1);
+  const result = recent?.returned_to_work ? "Useful work resumed"
+    : recent?.sustained_clearance ? "Combat cleared"
+    : recent?.deaths ? "" : lifecycleText(recent?.outcome);
+  const counters = [
+    Number.isInteger(encounters.completed) ? `${encounters.completed} recorded` : "",
+    encounters.learn === false ? "Updates off" : "",
+    result,
+    recent?.deaths ? `${recent.deaths} ${recent.deaths === 1 ? "death" : "deaths"}` : "",
+  ].filter(Boolean);
+  if (counters.length) section.append(node("p", counters.join(" · "), "hint"));
+  panel.append(section);
+}
+
 function drawSearchOverlay(data, context, project) {
   if (!data?.view) return;
   const { view, local_map: chart } = data;
@@ -596,6 +725,7 @@ function renderAgentLifecycle(character) {
   worldFacts = { guid, total: data?.memory?.world || 0, rows: factRows };
   renderWorldFacts();
   renderSearchMap(data?.search_map, character);
+  renderAgentControl(data?.control);
   if (!data) {
     loopAngle = null;
     episodeRows = [];

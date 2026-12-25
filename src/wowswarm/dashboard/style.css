@@ -201,6 +201,17 @@ main { display: flex; min-height: 0; flex: 1; position: relative; }
 }
 .agent-loop-panel h4 { color: var(--muted); margin: 0 0 5px; font-size: 12px; }
 .agent-loop-panel p, .agent-episode p { margin: 5px 0; line-height: 1.45; }
+#agent-control { margin-bottom: 14px; }
+#agent-control .row { flex-wrap: wrap; gap: 4px 8px; }
+.control-heading { color: #e0eedb; font-weight: 660; }
+.control-facts { margin: 8px 0 0; font-size: 12px; }
+.control-facts > div { margin: 5px 0; }
+.control-facts dt { color: var(--muted); }
+.control-facts dd { margin: 2px 0 0; }
+.control-tactics { list-style: none; margin: 6px 0 0; padding: 0; font-size: 12px; }
+.control-tactics li { padding: 4px 0; border-top: 1px solid var(--line); }
+.control-tactics strong { margin-inline-end: 6px; }
+.intention-status[data-status="reconsider"] { color: #f5cea0; border-color: #79593a; }
 .agent-lifecycle-fold { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 8px; }
 .agent-lifecycle-fold summary { cursor: pointer; }
 #agent-lifecycle-events, #agent-lifecycle-learning { max-height: 310px; overflow: auto; }
