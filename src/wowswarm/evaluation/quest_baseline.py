@@ -688,7 +688,11 @@ def _planner_response_schema(
                 required.append("intention_mode")
             else:
                 properties["intention_mode"] = {"enum": ["pursue", "investigate", "fallback"]}
-            if need_intention and action not in {"rest", "retreat", "wait", "use"}:
+            if (
+                need_intention
+                and action not in {"rest", "retreat", "use"}
+                and (action != "wait" or reconsider)
+            ):
                 required += ["stance", "intention"]
         if action in INTERRUPTIBLE_ACTIONS:
             properties["reaction"] = REACTION_SCHEMA
@@ -4129,13 +4133,7 @@ class QuestBaseline:
                         feedback = "That revision was replaced. Choose from the current skill list."
                         self.telemetry.record_action_result(reply.call_id, "superseded", feedback)
                         continue
-                state_queries.clear()
-                inspection_blocked = False
-                inspection_rounds = 0
-                inspection_started = None
-                self.inspection_answers.clear()
                 constrained_targets = frozenset()
-                self.state_inspection = None
                 previous_snapshot = snapshot
                 current = self.store.load()
                 assert current is not None
@@ -4300,8 +4298,34 @@ class QuestBaseline:
                             "after": snapshot["character"],
                         }
                     )
-                if _observations_changed(previous_snapshot, snapshot, action):
+                changed = _observations_changed(previous_snapshot, snapshot, action)
+                if changed:
                     self.stalled_skills = frozenset()
+                # A passive wait by itself does not buy another inspection budget.
+                # Re-read the requested pages locally. Keep the prior answers and
+                # their sequence numbers only while the results remain identical.
+                idle_inspection = bool(
+                    self.survival
+                    and action == "wait"
+                    and self.inspection_answers
+                    and not changed
+                    and not interrupted
+                )
+                if idle_inspection:
+                    for old in self.inspection_answers:
+                        current_answer = await self.planner_context.answer_inspection(
+                            snapshot, old.query
+                        )
+                        if current_answer.matches != old.matches or current_answer.rows != old.rows:
+                            idle_inspection = False
+                            break
+                if not idle_inspection:
+                    state_queries.clear()
+                    inspection_blocked = False
+                    inspection_rounds = 0
+                    inspection_started = None
+                    self.inspection_answers.clear()
+                    self.state_inspection = None
                 gameplay_changed = _observations_changed(
                     previous_snapshot, snapshot, action, include_navigation=False
                 )
@@ -4313,7 +4337,10 @@ class QuestBaseline:
                     repeated.append(recent)
                     repeated = repeated[-7:]
                     repeatable_wait = (
-                        action == "wait_for_transport" or action == "wait" and not self.professions
+                        action == "wait_for_transport"
+                        or action == "wait"
+                        and not self.professions
+                        and not idle_inspection
                     )
                     same_failure = (
                         skill_result is not None

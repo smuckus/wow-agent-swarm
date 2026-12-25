@@ -160,3 +160,47 @@ def test_real_attack_interrupts_search_and_binds_only_incoming_attacker(tmp_path
         assert calls == ["mob-2"]
 
     asyncio.run(asyncio.wait_for(scenario(), 3))
+
+
+@pytest.mark.parametrize("health_changed", [False, True])
+def test_wait_cannot_reset_identical_inspections_but_new_facts_can(
+    tmp_path, monkeypatch, health_changed
+):
+    from wowswarm.evaluation.quest_skills import QuestSkills
+
+    async def scenario():
+        player, character, journal = make_player()
+        prompts = []
+
+        async def wait(self, ctx):
+            if health_changed:
+                character["health"] = 102
+                journal.record("unit_changed", guid="agent", health=102)
+            return SkillResult("done", "waited for a new observation")
+
+        async def refresh():
+            return player.snapshot()
+
+        player.refresh_snapshot = refresh
+        monkeypatch.setattr(QuestSkills, "wait", wait)
+
+        class Backend:
+            async def complete(self, messages, **_):
+                prompts.append(json.loads(messages[1]["content"]))
+                if len(prompts) in (1, 3):
+                    return ModelReply('{"action":"inspect_state","section":"character"}')
+                if len(prompts) == 2:
+                    return ModelReply('{"action":"wait"}')
+                return ModelReply('{"action":"finish"}')
+
+        baseline = QuestBaseline(
+            player, Backend(), lambda _: 1, tmp_path, "Observe", survival=True, dreaming=False
+        )
+        await baseline.run(max_decisions=4)
+        audit = [json.loads(line) for line in baseline.audit_path.read_text().splitlines()]
+        assert [r["action"] for r in audit if r["kind"] == "step"] == ["wait"]
+        assert len([r for r in audit if r["kind"] == "state_inspection"]) == 1 + int(health_changed)
+        assert ("inspection_result" in prompts[2]) != health_changed
+        assert any(r["kind"] == "invalid_action" for r in audit) != health_changed
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
