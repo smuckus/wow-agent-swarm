@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from .authoring import IMPLEMENTATION, bind_authored, child_calls, validate_definition
-from .hypothesis import assess_hypothesis, comparable
+from .hypothesis import assess_hypothesis, comparable, has_escape_outcome
 from .replay_protocol import MAX_SOURCE_BYTES, SkillRef, bind_source
 
 if TYPE_CHECKING:
@@ -838,6 +838,16 @@ class SkillLibrary:
             )
 
     def compare_trial(self, ref: SkillRef, hypothesis: dict, inputs: dict, candidate: dict) -> dict:
+        evidence = hypothesis["evidence"]
+        escape = evidence["kind"] == "sustained_escape"
+        combat = ref.name in {"cast", "engage", "fight", "retreat"} or escape
+        target_input = (
+            "target"
+            if combat and "target" in inputs
+            else evidence["input"]
+            if evidence["kind"] == "target_nearby"
+            else None
+        )
         with closing(sqlite3.connect(self._path)) as db:
             row = db.execute(
                 "SELECT baseline_revision FROM skill_trial WHERE name=? AND revision=?",
@@ -845,24 +855,33 @@ class SkillLibrary:
             ).fetchone()
             baseline_revision = row[0] if row else None
             samples = db.execute(
-                "SELECT attempt_id, observation FROM skill_observation "
-                "WHERE name=? AND revision=? AND inputs=? ORDER BY id DESC",
-                (ref.name, baseline_revision, json.dumps(inputs, sort_keys=True)),
+                "SELECT attempt_id, inputs, observation FROM skill_observation "
+                "WHERE name=? AND revision=? ORDER BY id DESC",
+                (ref.name, baseline_revision),
             ).fetchall()
-        target_input = (
-            hypothesis["evidence"]["input"]
-            if hypothesis["evidence"]["kind"] == "target_nearby"
-            else None
-        )
         baseline = None
         baseline_attempt = None
-        for attempt_id, serialized in samples:
+        baseline_inputs = None
+        for attempt_id, args, serialized in samples:
             observation = json.loads(serialized)
-            if comparable(observation, candidate, target_input):
-                baseline, baseline_attempt = observation, attempt_id
+            sample_inputs = json.loads(args)
+            if not comparable(
+                observation,
+                candidate,
+                target_input,
+                starter_inputs=sample_inputs,
+                candidate_inputs=inputs,
+                combat=combat,
+            ):
+                continue
+            if baseline is None or escape and has_escape_outcome(observation):
+                baseline, baseline_attempt, baseline_inputs = observation, attempt_id, sample_inputs
+            if not escape or has_escape_outcome(observation):
                 break
         return {
-            **assess_hypothesis(hypothesis, inputs, candidate, baseline),
+            **assess_hypothesis(
+                hypothesis, inputs, candidate, baseline, baseline_inputs=baseline_inputs
+            ),
             "starter_revision": baseline_revision,
             "starter_attempt": baseline_attempt,
         }
@@ -890,11 +909,17 @@ class SkillLibrary:
         with closing(sqlite3.connect(self._path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                "SELECT status FROM skill_trial WHERE name = ? AND revision = ?",
+                "SELECT status, expiry, baseline_revision FROM skill_trial "
+                "WHERE name = ? AND revision = ?",
                 (ref.name, ref.revision),
             ).fetchone()
             if row is None or row[0] != "pending":
-                return row[0] if row else None
+                return (row[1] or row[0]) if row else None
+            comparative = row[2] is not None or assessment is not None
+            verdict = assessment.get("verdict") if assessment else None
+            if comparative:
+                failed = failed or verdict in {"not_improved", "regressed"}
+                proof = proof if verdict == "improved" and not failed and not died else None
             inserted = db.execute(
                 "INSERT OR IGNORE INTO skill_trial_attempt "
                 "(attempt_id, name, revision, died, evidence, assessment) "
@@ -919,13 +944,20 @@ class SkillLibrary:
                 if died or failed
                 else "accepted"
                 if proof
-                else ("rejected" if count >= 3 else "pending")
+                else "rejected"
+                if count >= 3
+                else "pending"
+            )
+            expiry = (
+                "insufficient_evidence"
+                if comparative and count >= 3 and status == "rejected" and not (died or failed)
+                else None
             )
             db.execute(
-                "UPDATE skill_trial SET status = ? WHERE name = ? AND revision = ?",
-                (status, ref.name, ref.revision),
+                "UPDATE skill_trial SET status = ?, expiry = ? WHERE name = ? AND revision = ?",
+                (status, expiry, ref.name, ref.revision),
             )
-        return status
+        return expiry or status
 
     def authored_cards(self, *, recent: int | None = None) -> list[SkillCard]:
         """Return the latest authored revisions, optionally limited to recent publications."""

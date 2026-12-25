@@ -668,6 +668,7 @@ class LearningLoop:
                 "rejected",
                 "expired_untested",
                 "expired_inconclusive",
+                "insufficient_evidence",
             ):
                 continue
             if child := self.library.authored_definition(ref):
@@ -701,6 +702,12 @@ class LearningLoop:
                     "shipped implementation."
                 ),
             }
+            if name == "retreat":
+                evidence["revision_task"] += (
+                    " Use sustained_escape evidence. Start from the recorded danger and use "
+                    "an observable route or action that could leave combat safely. A live "
+                    "witness checks survival and five seconds clear of combat after return."
+                )
         if revision_entry:
             name = revision_entry["name"]
             evidence = {

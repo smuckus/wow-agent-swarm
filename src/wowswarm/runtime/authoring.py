@@ -9,6 +9,7 @@ import re
 from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING
 
+from wowswarm.client.events import OBSERVATION_KINDS
 from wowswarm.inference import ModelBackend
 
 from .hypothesis import EVENT_FIELDS, METRICS, validate_hypothesis
@@ -96,7 +97,7 @@ _INSTRUCTION_DEFS = {
                                 "type": "array",
                                 "minItems": 1,
                                 "maxItems": 16,
-                                "items": {"type": "string"},
+                                "items": {"enum": sorted(OBSERVATION_KINDS)},
                             },
                             "when": _EXPRESSION_SCHEMA,
                             "then": _BODY_SCHEMA,
@@ -159,6 +160,7 @@ AUTHOR_SCHEMA = {
                 "claim": {"type": "string", "minLength": 1, "maxLength": 240},
                 "evidence": {
                     "oneOf": [
+                        _closed_object({"kind": {"const": "sustained_escape"}}, "kind"),
                         _closed_object(
                             {
                                 "kind": {"const": "target_nearby"},
@@ -349,10 +351,12 @@ async def _propose(
             "To call its shipped implementation from the same name, use a normal child call "
             "to that name. To call any shipped implementation directly, use revision starter. "
             "Other recursive calls are invalid. For a revision, put a hypothesis on the entry "
-            "edit: claim, evidence, metric, and minimum_improvement. Evidence is either "
-            "{kind: target_nearby, input: target, within_yards: N} or "
-            "{kind: event, event: KIND, field: FIELD, input: ARG}. ARG is a public input, "
-            "never a hardcoded target value. Metric completion requires a one-point gain, "
+            "edit: claim, evidence, metric, and minimum_improvement. Use "
+            "{kind: sustained_escape} when the skill should end combat alive and stay clear "
+            "for five seconds after return. It needs no public inputs. Other forms are "
+            "{kind: target_nearby, input: ARG, within_yards: N} and "
+            "{kind: event, event: KIND, field: FIELD, input: ARG}. ARG names a public input. "
+            "Metric completion requires a one-point gain, "
             "meaning only the candidate met the evidence. For elapsed_seconds, "
             "displacement_yards or health_lost both runs must meet the evidence, and a lower "
             "value is better. Use the live observations, not the skill's return text."
@@ -635,6 +639,10 @@ def _validate_body(body, depth=0, *, path):
                         )
                     ):
                         raise ValueError(f"{location}.watch.events requires a nonempty event list")
+                    if unknown := sorted(set(kinds or ()) - OBSERVATION_KINDS):
+                        raise ValueError(
+                            f"{location}.watch.events contains unknown events {unknown}"
+                        )
                     _check_expression(watch["when"])
                     _validate_body(watch["then"], depth + 1, path=f"{location}.watch.then")
             case {"if": condition, "then": yes, **options} if not set(options) - {"else"}:
