@@ -79,13 +79,13 @@ def _pick(row, fields):
     return {key: row[key] for key in fields.split() if key in row and row[key] is not None}
 
 
+def _words(text):
+    return re.findall(r"[^\W_]+", text.casefold())
+
+
 def _tokens(text):
     return list(
-        dict.fromkeys(
-            term
-            for term in re.findall(r"[^\W_]+", text.casefold())
-            if len(term) > 1 and term not in _STOP_WORDS
-        )
+        dict.fromkeys(term for term in _words(text) if len(term) > 1 and term not in _STOP_WORDS)
     )[:18]
 
 
@@ -522,7 +522,11 @@ class AgentMemory:
         with self._connect() as db, db:
             indexed = {
                 name: (episode, reflection)
-                for name, episode, reflection in db.execute("SELECT * FROM episode_index")
+                for name, episode, reflection in db.execute(
+                    "SELECT i.name, i.episode_mtime, i.reflection_mtime FROM episode_index i "
+                    "JOIN memory m ON m.key = i.name AND m.scope = 'episode' "
+                    "WHERE json_type(m.data, '$.conditions') IS NOT NULL"
+                )
             }
             for path in self.episodes.glob("*.json"):
                 try:
@@ -541,10 +545,17 @@ class AgentMemory:
                         continue
                     active = episode.get("active_attempt")
                     attempts = [*episode.get("attempts", [])[-6:], *([active] if active else [])]
+                    before = episode.get("observations_before_action") or snapshot
+                    worn = [
+                        _pick(item, "slot_name name broken durability")
+                        for item in before.get("equipment", ())
+                        if item and item.get("broken")
+                    ]
                     data = {
                         "goal": str(episode["goal"])[:320],
                         "location": _pick(character.get("location") or {}, "zone subzone"),
                         "position": character.get("position"),
+                        "conditions": {"broken_equipment": worn[:4]} if worn else {},
                         "actions": [
                             _pick(row, "action args result status revision") for row in attempts
                         ],
@@ -692,6 +703,44 @@ class AgentMemory:
                 }
                 for kind, key, name, data, first_seen, observed, source, confidence, _score in rows
             ]
+
+    def relevant_episode(self, task: str, situation: str) -> dict | None:
+        """Select one recent episode using whole words from the current task and situation."""
+        task_words = set(_tokens(task))
+        situation_words = set(_tokens(situation))
+        if not task_words and not situation_words:
+            return None
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT kind, key, name, data, source FROM memory WHERE scope='episode' "
+                "ORDER BY observed_at DESC, key LIMIT 256"
+            ).fetchall()
+        # An overarching goal repeated across episodes does not distinguish situations.
+        goal_words = [set(_words(row[2])) for row in rows]
+        shared_goal_words = set.intersection(*goal_words) if len(rows) > 1 else set()
+        best = None
+        best_score = 0
+        for (kind, key, _goal, encoded, source), past_goal in zip(rows, goal_words, strict=True):
+            data = json.loads(encoded)
+            history = json.dumps(
+                _pick(data, "location conditions actions evidence"), ensure_ascii=False
+            )
+            grounded_words = set(_words(f"{kind} {history}"))
+            proposal = data.get("reflection") or {}
+            strategy = proposal.get("strategy")
+            proposal_words = set(_words(strategy)) if isinstance(strategy, str) else set()
+            task_matches = len(task_words & (grounded_words | (past_goal - shared_goal_words)))
+            situation_matches = len(situation_words & grounded_words)
+            proposal_matches = len(situation_words & proposal_words)
+            # A proposal alone needs multiple situational anchors. Generic words such as
+            # "combat" in an unrelated reflection should not earn automatic recall.
+            if not (task_matches or situation_matches or proposal_matches > 1):
+                continue
+            score = 3 * situation_matches + 2 * task_matches + proposal_matches
+            if score > best_score:
+                best_score = score
+                best = {"kind": kind, "key": key, "data": data, "source": json.loads(source)}
+        return best
 
     def quest_item_sources(self, snapshot):
         pending = list(pending_quest_items(snapshot))

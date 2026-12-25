@@ -81,8 +81,7 @@ def quest_text_excerpt(row: Mapping) -> dict:
     return excerpt
 
 
-def quest_labels(snapshot: Mapping) -> dict[int, str]:
-    """Use the observed title, qualifying collisions and unlabeled quests by ID."""
+def _quest_titles(snapshot: Mapping) -> dict[int, str | None]:
     dialog = snapshot.get("dialog") or {}
     titles = {quest: row.get("title") for quest, row in snapshot.get("quests", {}).items()}
     for quest in snapshot.get("quest_log", {}):
@@ -90,6 +89,12 @@ def quest_labels(snapshot: Mapping) -> dict[int, str]:
     for row in [*(dialog.get("quests", dialog.get("quest_items")) or ()), dialog]:
         if type(quest := row.get("quest_id")) is int and not titles.get(quest):
             titles[quest] = row.get("title")
+    return titles
+
+
+def quest_labels(snapshot: Mapping) -> dict[int, str]:
+    """Use the observed title, qualifying collisions and unlabeled quests by ID."""
+    titles = _quest_titles(snapshot)
     counts = Counter(title.casefold() for title in titles.values() if title)
     return {
         quest: (title if counts[title.casefold()] == 1 else f"{title} [#{quest}]")
@@ -97,6 +102,28 @@ def quest_labels(snapshot: Mapping) -> dict[int, str]:
         else f"Quest #{quest}"
         for quest, title in titles.items()
     }
+
+
+def _inactive_quest_titles(snapshot: Mapping, extra: Mapping) -> set[str]:
+    log = snapshot.get("quest_log", {})
+    known = _quest_titles(snapshot)
+    active = {title.casefold() for quest, title in known.items() if title and quest in log}
+    observed_inactive = {
+        title.casefold() for quest, title in known.items() if title and quest not in log
+    }
+    return (
+        observed_inactive
+        | {
+            row["title"].casefold()
+            for row in extra.get("reward_confirmations", ())
+            if row.get("title")
+        }
+    ) - active
+
+
+def _mentions_inactive_quest(text: str, titles: set[str]) -> bool:
+    text = text.casefold()
+    return any(re.search(rf"(?<!\w){re.escape(title)}(?!\w)", text) for title in titles)
 
 
 def _named_quest_fields(value: Any, labels: Mapping[int, str]) -> Any:
@@ -310,6 +337,7 @@ class PlannerContext:
         supplement: Callable[[dict], Mapping[str, Any]] | None = None,
         supplement_row_sections: tuple[str, ...] = (),
         priority_supplement_sections: tuple[str, ...] = (),
+        required_supplement_sections: tuple[str, ...] = (),
         skills: SkillLibrary | None = None,
         skill_limit: int = 12,
         skill_query: str | None = None,
@@ -330,6 +358,7 @@ class PlannerContext:
         self._supplement = supplement
         self._supplement_row_sections = supplement_row_sections
         self._priority_supplement_sections = priority_supplement_sections
+        self._required_supplement_sections = required_supplement_sections
         self._skills = skills
         self._skill_limit = skill_limit
         self._skill_query = skill_query
@@ -452,26 +481,45 @@ class PlannerContext:
     def _recall_memory(self, state, snapshot):
         self._memory.observe_snapshot(snapshot)
         self._memory.index_episodes()
-        if state is None:
-            return {}
-        step = state.current_step
+        step = state.current_step if state else None
         inputs = _public_inputs(step.inputs) if step else {}
-        references = " ".join(sorted(str(value) for value in _references(inputs)))
-        goal = state.plan.goal
-        context = " ".join(
-            (
-                goal,
-                references,
+        refs = _references(inputs)
+        references = " ".join(sorted(str(value) for value in refs))
+        goal = state.plan.goal if state else ""
+        character = snapshot.get("character") or {}
+        location = character.get("location") or {}
+        worn = [item for item in snapshot.get("equipment", ()) if item and item.get("broken")]
+        focused_units = [
+            unit.get("name")
+            for unit in snapshot.get("nearby", ())
+            if unit.get("guid") in refs
+            or (character.get("target") and character["target"] == unit.get("guid"))
+            or (character.get("guid") and character["guid"] == unit.get("target"))
+        ]
+        situation = " ".join(
+            str(value)
+            for value in (
+                "broken gear durability" if worn else "",
+                *(item.get("slot_name") for item in worn[:4]),
+                *(item.get("name") for item in worn[:4]),
+                "combat" if character.get("in_combat") else "",
+                "death recovery" if character.get("ghost") else "",
                 step.skill.name if step else "",
-                str(state.last_result.reason or "") if state.last_result else "",
+                *focused_units[:4],
+                location.get("subzone"),
+                location.get("zone"),
+                references,
+                state.last_result.reason if state and state.last_result else "",
             )
+            if value
         )
         recalled = {}
+        if episode := self._memory.relevant_episode(goal, situation):
+            recalled["episode"] = [episode]
         if sources := self._memory.quest_item_sources(snapshot):
             recalled["confirmed_loot_sources"] = sources
         for scope, limit, text in (
             ("world", 2, f"{goal} {references}"),
-            ("episode", 2, context),
             ("social", 1, f"{goal} {references}"),
         ):
             _, rows = self._memory.search(scope, text, limit=limit, automatic=True)
@@ -540,32 +588,19 @@ class PlannerContext:
             "wakeup": triggers,
         }
         labels = quest_labels(snapshot) if self._named_quests else {}
+        inactive_titles = _inactive_quest_titles(snapshot, extra) if self._named_quests else set()
         if self._named_quests:
             observations["active_quest_log"] = [
                 labels[quest] for quest in snapshot.get("quest_log", {})
             ]
-            quests = snapshot.get("quests", {})
-            active_titles = {
-                title.casefold()
-                for quest in snapshot.get("quest_log", {})
-                if (title := quests.get(quest, {}).get("title"))
-            }
-            claimed_titles = {
-                row["title"].casefold()
-                for row in extra.get("reward_confirmations", ())
-                if row.get("title")
-            } - active_titles
-            if claimed_titles:
-                # Old episode summaries can describe a past quest as if it were still active.
-                authored_updates = [
-                    card
-                    for card in authored_updates
-                    if not any(
-                        title in (card.guidance or {}).get(key, "").casefold()
-                        for title in claimed_titles
-                        for key in ("episode_observation", "when_to_use")
-                    )
-                ]
+        authored_updates = [
+            card
+            for card in authored_updates
+            if not any(
+                _mentions_inactive_quest(text, inactive_titles)
+                for text in (card.guidance or {}).values()
+            )
+        ]
 
         def render() -> tuple[list[dict], int]:
             # Preserve the JSON data while keeping game text from becoming chat delimiters.
@@ -609,10 +644,22 @@ class PlannerContext:
                     + "\n\n"
                     + instructions
                 )
+            if (
+                context.get("recalled_memory", {}).get("episode")
+                or quest_page.get("section") == "episode_memory"
+                or any(
+                    entry["section"] == "episode_memory"
+                    for entry in context.get("inspection_dialogue", ())
+                )
+            ):
+                instructions += (
+                    "\nEpisodes record past events and skill reports. Verify progress from "
+                    "current observations. A reflection is an unverified proposal."
+                )
             if context.get("authored_skill_updates"):
                 instructions += (
-                    "\nConsider authored_skill_updates when relevant. The author summarizes past "
-                    "episode evidence. Check current observations before choosing the skill."
+                    "\nAuthored skill guidance is an unverified proposal. Establish its "
+                    "premises and progress from current observations before choosing the skill."
                 )
                 if any(
                     item.get("trial_status") == "pending"
@@ -714,18 +761,115 @@ class PlannerContext:
             else:
                 del context["inspection_result"]
 
-        for key in self._priority_supplement_sections:
+        for key in self._required_supplement_sections:
             if key in extra:
+                save_supplement(key, extra[key])
+
+        if step is not None:
+            for key, value in (
+                ("inputs", _brief(public_inputs)),
+                ("check", _brief(step.check)),
+                ("fallback", _brief(step.fallback)),
+                (
+                    "previous_result",
+                    _pick(
+                        {"status": state.last_result.status, "reason": state.last_result.reason}
+                        if state.last_result is not None
+                        else None,
+                        "status reason",
+                    ),
+                ),
+            ):
+                if value:
+                    plan["step"][key] = value
+                    if not keep():
+                        del plan["step"][key]
+
+        refs = _references(_brief(public_inputs)) if step is not None else set()
+        for cause in evidence:
+            refs.update(_references(cause.get("event")))
+
+        # A linked fact carries more information than an event kind alone.
+        for cause in evidence[1:]:
+            if cause.get("event") is not None:
+                keep_cause(cause)
+                break
+
+        def keep_rows(group: str, rows: list[dict | None]) -> None:
+            section = observations.setdefault(group, [])
+            for row in rows:
+                section.append(row)
+                if not keep():
+                    section.pop()
+            if not section:
+                del observations[group]
+
+        focused_nearby, quests, equipment_issues, inventory, loose_nearby = (
+            self._extra_observations(snapshot, refs)
+        )
+        keep_rows(*focused_nearby)
+        summarized_quests = {
+            row["quest"] for row in context.get("task_observations", {}).get("quest_progress", ())
+        }
+        keep_rows(quests[0], [row for row in quests[1] if row["quest_id"] not in summarized_quests])
+        keep_rows(*equipment_issues)
+
+        # Give one relevant episode room before bulk observations and catalog metadata.
+        if episodes := recalled.get("episode"):
+            episode = episodes[0]
+            data = episode["data"]
+            attempts = [_pick(row, "action status result") for row in data.get("actions", ())[-2:]]
+            card = _pick(episode, "key kind")
+            card["source"] = _pick(episode["source"], "journal_id sequence")
+            card["data"] = {
+                **_pick(data, "location goal_proof"),
+                **({"conditions": data["conditions"]} if data.get("conditions") else {}),
+                "actions": attempts,
+                "evidence": [
+                    _pick(row, "kind sequence quest_id") for row in data.get("evidence", ())[-2:]
+                ],
+            }
+            context["recalled_memory"] = {"episode": [card]}
+            if not keep():
+                card["data"].pop("evidence")
+                card["data"].pop("conditions", None)
+                card["data"]["actions"] = attempts[-1:]
+                if not keep():
+                    del context["recalled_memory"]
+            if "recalled_memory" in context:
+                proposal = data.get("reflection") or {}
+                strategy = proposal.get("strategy")
+                summary = " ".join(
+                    text
+                    for field in ("observation", "strategy")
+                    if isinstance(text := proposal.get(field), str)
+                )
+                if (
+                    isinstance(strategy, str)
+                    and strategy
+                    and not _mentions_inactive_quest(summary, inactive_titles)
+                ):
+                    card["unverified_reflection"] = _pick(proposal, "strategy event_sequences")
+                    if not keep():
+                        del card["unverified_reflection"]
+
+        for key in self._priority_supplement_sections:
+            if key in extra and key not in self._required_supplement_sections:
                 save_supplement(key, extra[key])
 
         if authored_updates:
             updates = context["authored_skill_updates"] = []
             for card in authored_updates:
+                guidance = (
+                    {"unverified_guidance": card.guidance}
+                    if card.guidance
+                    else {"description": _brief(card.description, text=160)}
+                )
                 updates.append(
                     {
                         "name": card.ref.name,
                         "revision": card.ref.revision,
-                        **(card.guidance or {"description": _brief(card.description, text=160)}),
+                        **guidance,
                         **({"trial_status": card.trial_status} if card.trial_status else {}),
                         "required_inputs": {
                             name: spec["type"]
@@ -773,36 +917,6 @@ class PlannerContext:
                 del context["inspection_dialogue"]
                 keep()
 
-        if step is not None:
-            for key, value in (
-                ("inputs", _brief(public_inputs)),
-                ("check", _brief(step.check)),
-                ("fallback", _brief(step.fallback)),
-                (
-                    "previous_result",
-                    _pick(
-                        {"status": state.last_result.status, "reason": state.last_result.reason}
-                        if state.last_result is not None
-                        else None,
-                        "status reason",
-                    ),
-                ),
-            ):
-                if value:
-                    plan["step"][key] = value
-                    if not keep():
-                        del plan["step"][key]
-
-        refs = _references(_brief(public_inputs)) if step is not None else set()
-        for cause in evidence:
-            refs.update(_references(cause.get("event")))
-
-        # A linked fact carries more information than an event kind alone.
-        for cause in evidence[1:]:
-            if cause.get("event") is not None:
-                keep_cause(cause)
-                break
-
         # Reserve the exact references so the planner can request full metadata
         # even when observed quest state leaves little room for descriptions.
         if skill_cards:
@@ -817,45 +931,33 @@ class PlannerContext:
             if not context["available_skills"]:
                 del context["available_skills"]
 
-        def keep_rows(group: str, rows: list[dict | None]) -> None:
-            section = observations.setdefault(group, [])
-            for row in rows:
-                section.append(row)
-                if not keep():
-                    section.pop()
-            if not section:
-                del observations[group]
-
         if extra:
             for key, value in extra.items():
-                if key not in self._priority_supplement_sections:
+                if (
+                    key not in self._priority_supplement_sections
+                    and key not in self._required_supplement_sections
+                ):
                     save_supplement(key, value)
             if not context["task_observations"]:
                 del context["task_observations"]
                 keep()
 
-        if recalled:
-            memory = context["recalled_memory"] = {}
-            for scope, values in recalled.items():
-                memory[scope] = []
-                for value in values:
-                    memory[scope].append(_brief(value, text=110, depth=5))
-                    if not keep():
-                        memory[scope].pop()
-                        break
-                if not memory[scope]:
-                    del memory[scope]
+        for scope, values in recalled.items():
+            if scope == "episode":
+                continue
+            memory = context.setdefault("recalled_memory", {})
+            memory[scope] = []
+            for value in values:
+                memory[scope].append(_brief(value, text=110, depth=5))
+                if not keep():
+                    memory[scope].pop()
+                    break
+            if not memory[scope]:
+                del memory[scope]
             if not memory:
                 del context["recalled_memory"]
 
-        rows = list(self._extra_observations(snapshot, refs))
-        summarized_quests = {
-            row["quest"] for row in context.get("task_observations", {}).get("quest_progress", ())
-        }
-        for group, items in rows[:-1]:
-            if group == "quests" and summarized_quests:
-                items = [row for row in items if row["quest_id"] not in summarized_quests]
-            keep_rows(group, items)
+        keep_rows(*inventory)
         for index, reference in enumerate(context.get("available_skills", ())):
             card = skill_cards[index]
             context["available_skills"][index] = {
@@ -873,8 +975,8 @@ class PlannerContext:
         for cause in evidence[1:]:
             if cause not in triggers["causes"]:
                 keep_cause(cause)
-        keep_rows(*rows[-1])
 
+        keep_rows(*loose_nearby)
         return PlannerPrompt(messages, tokens, limit, self._budget.output_tokens)
 
     @staticmethod

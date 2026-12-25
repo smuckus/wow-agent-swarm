@@ -652,10 +652,11 @@ def test_recent_authored_skill_carries_episode_guidance_under_budget(tmp_path, c
         {
             "name": revised.name,
             "revision": revised.revision,
-            **guidance,
+            "unverified_guidance": guidance,
             "required_inputs": {"heading": "string", "target": "string"},
         }
     ]
+    assert "unverified proposal" in prompt.messages[0]["content"]
     assert original.revision not in prompt.messages[1]["content"]
     assert "long_game_text" not in payload.get("task_observations", {})
     assert prompt.input_tokens <= 1150
@@ -669,20 +670,40 @@ def test_recent_authored_skill_carries_episode_guidance_under_budget(tmp_path, c
             },
         }
     )
+    snapshot = player.snapshot()
+    snapshot["dialog"] = {
+        "kind": "quest_details",
+        "quest_id": 21,
+        "title": "Investigate Echo Ridge",
+    }
+    snapshot["quest_log"] = {}
+    player.snapshot = lambda: snapshot
+    reward_confirmations = []
     quest_planner = PlannerContext(
         player,
         WorkPlanStore(tmp_path / "quest-plan.sqlite"),
         count,
         skills=reopened,
         named_quests=True,
-        supplement=lambda _: {"reward_confirmations": [{"title": "Investigate Echo Ridge"}]},
+        supplement=lambda _: {"reward_confirmations": reward_confirmations},
     )
     payload = json.loads(asyncio.run(quest_planner(wakeup)).messages[1]["content"])
+    assert payload["observations"]["active_quest_log"] == []
     assert not payload.get("authored_skill_updates")
     assert any(
         row["name"] == old_quest_revision.name and row["revision"] == old_quest_revision.revision
         for row in payload["available_skills"]
     )
+    snapshot["quest_log"][21] = {}
+    payload = json.loads(asyncio.run(quest_planner(wakeup)).messages[1]["content"])
+    assert payload["observations"]["active_quest_log"] == ["Investigate Echo Ridge"]
+    assert payload["authored_skill_updates"][0]["revision"] == old_quest_revision.revision
+
+    del snapshot["quest_log"][21]
+    del snapshot["dialog"]
+    reward_confirmations.append({"title": "Investigate Echo Ridge"})
+    payload = json.loads(asyncio.run(quest_planner(wakeup)).messages[1]["content"])
+    assert not payload.get("authored_skill_updates")
 
 
 def test_inspection_dialogue_keeps_prior_answers_and_marks_the_snapshot(tmp_path):

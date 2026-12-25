@@ -292,3 +292,114 @@ def test_planner_recalls_a_related_episode_and_can_page_memory(tmp_path):
     body = json.loads(asyncio.run(builder(wakeup)).messages[1]["content"])
     assert body["inspection_result"]["matches"] == 2
     assert [row["key"] for row in body["inspection_result"]["rows"]] == ["farley.json"]
+
+
+def test_relevant_episode_survives_bulk_observations_after_current_evidence(tmp_path):
+    memory = _memory(tmp_path)
+    memory.episodes.mkdir()
+    memory.reflections.mkdir()
+    goal = "Explore the region and gain experience"
+    failure = memory.episodes / "broken.json"
+    _episode(failure, goal, 100)
+    _episode(memory.episodes / "newer.json", goal, 200)
+    broken = {"slot_name": "Main Hand", "name": "Cracked Club", "broken": True, "durability": 0}
+    episode = json.loads(failure.read_text())
+    episode.update(
+        kind="death",
+        observations_before_action={"equipment": [broken]},
+        attempts=[{"action": "fight", "status": "needs_replan", "result": "Lost combat"}],
+    )
+    failure.write_text(json.dumps(episode))
+    reflection = memory.reflections / failure.name
+    reflection.write_text(
+        json.dumps(
+            {
+                "reflection": {
+                    "observation": "The equipment was broken before combat.",
+                    "strategy": "Replace broken equipment before going back into combat.",
+                }
+            }
+        )
+    )
+
+    snapshot = _snapshot()
+    snapshot["equipment"] = [broken]
+    snapshot["inventory"] = [{"name": "Intact Club"}]
+    snapshot["character"].update(health=12, in_combat=True)
+    snapshot["nearby"][1]["target"] = OWNER
+
+    class Player:
+        def snapshot(self):
+            return snapshot
+
+    store = WorkPlanStore(tmp_path / "work.sqlite")
+    store.install(
+        OWNER, WorkPlan(goal, (WorkStep("encounter", SkillRef("fight", "1"), "observe"),))
+    )
+
+    def count(messages):
+        body = json.loads(messages[1]["content"])
+        task = body.get("task_observations", {})
+        return (
+            10
+            + 10 * len(body.get("inspection_result", {}).get("rows", ()))
+            + 10 * len(body["observations"].get("equipment_issues", ()))
+            + 10 * sum(row.get("target") == OWNER for row in body["observations"].get("nearby", ()))
+            + 10 * ("combat_situation" in task)
+            + 10 * ("visible_creatures" in task)
+            + 10 * ("episode" in body.get("recalled_memory", {}))
+        )
+
+    def build(limit):
+        builder = PlannerContext(
+            Player(),
+            store,
+            count,
+            budget=PlannerBudget(input_tokens=limit),
+            memory=memory,
+            named_quests=True,
+            inspection=lambda: StateInspection("inventory", ""),
+            supplement=lambda _: {
+                "combat_situation": {"active_attackers": 1},
+                "visible_creatures": ["Wolf", "Bear"],
+            },
+            required_supplement_sections=("combat_situation",),
+            priority_supplement_sections=("visible_creatures",),
+        )
+        return asyncio.run(builder(PlannerWakeup(1, 1, (WakeupCause("step_ready"),))))
+
+    prompt = build(60)
+    body = json.loads(prompt.messages[1]["content"])
+    [past] = body["recalled_memory"]["episode"]
+    assert past["key"] == "broken.json" and past["kind"] == "death"
+    assert past["source"] == {"journal_id": "one", "sequence": 21}
+    assert past["data"]["actions"][0]["result"] == "Lost combat"
+    assert past["unverified_reflection"]["strategy"].startswith("Replace broken")
+    assert "unverified proposal" in prompt.messages[0]["content"]
+
+    for payload in (body, json.loads(build(50).messages[1]["content"])):
+        assert payload["inspection_result"]["rows"] == [{"name": "Intact Club"}]
+        assert payload["observations"]["nearby"][0]["name"] == "Forest Wolf"
+        assert payload["observations"]["equipment_issues"] == [broken]
+        assert payload["task_observations"] == {"combat_situation": {"active_attackers": 1}}
+    assert "episode" not in json.loads(build(50).messages[1]["content"]).get("recalled_memory", {})
+
+    # The player has seen this offer, but the log contains no accepted quest.
+    # A new reflection can be applicable to the gear while its quest premise is false.
+    pending = reflection.with_suffix(".tmp")
+    pending.write_text(
+        json.dumps(
+            {
+                "reflection": {
+                    "observation": "The character is doing Learn to Gather.",
+                    "strategy": "Replace the broken equipment to keep making quest progress.",
+                }
+            }
+        )
+    )
+    pending.replace(reflection)
+    body = json.loads(build(60).messages[1]["content"])
+    [past] = body["recalled_memory"]["episode"]
+    assert body["observations"]["active_quest_log"] == []
+    assert past["key"] == "broken.json"
+    assert "unverified_reflection" not in past
