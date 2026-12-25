@@ -482,7 +482,10 @@ function renderAgentControl(control) {
     const decision = control.last_decision;
     if (decision?.tactic) {
       const source = decision.basis === "exploratory_trial" ? "trial"
-        : decision.basis === "estimated_advantage" ? "from experience" : "";
+        : decision.basis === "estimated_advantage" ? "from experience"
+        : decision.basis === "risk_avoidance" ? "learned risk"
+        : decision.basis === "forced_safety" ? "safety rule"
+        : decision.basis === "failed_fight" ? "failed fight fallback" : "";
       const response = [decision.phase, decision.tactic, source]
         .filter(Boolean).map(lifecycleText).join(" · ");
       controlFact(facts, "Latest response", response);
@@ -508,6 +511,10 @@ function renderAgentControl(control) {
   const mode = encounters.use_experience === false ? "Experience off"
     : basis === "exploratory_trial" ? "Exploratory trial"
     : basis === "estimated_advantage" ? "Learned preference"
+    : basis === "risk_avoidance" ? "Avoiding a learned risk"
+    : basis === "failed_fight" ? "Fallback after unfinished fight"
+    : basis === "forced_safety" ? "Required by safety policy"
+    : basis === "continuation" ? "Continuing an encounter"
     : comparison ? "Baseline tactic" : "Waiting for tactic evidence";
   const context = comparison?.context;
   const count = context?.threat_count;
@@ -526,7 +533,10 @@ function renderAgentControl(control) {
       const deaths = data.deaths || 0;
       const results = data.opportunities
         ? [`${data.resolved || 0} resolved`, `${deaths} ${deaths === 1 ? "death" : "deaths"}`,
-          `${data.safe_progress || 0} with safe progress`].join(" · ")
+          `${data.safe_progress || 0} with safe progress`,
+          data.interrupted ? `${data.interrupted} interrupted` : "",
+          Number.isFinite(data.weight) ? `${data.weight.toFixed(1)} weighted samples` : "",
+        ].filter(Boolean).join(" · ")
         : "Untried";
       row.append(node("strong", lifecycleText(tactic)), document.createTextNode(results));
       list.append(row);

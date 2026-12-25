@@ -457,7 +457,9 @@ class AgentWindow:
             elif kind == "tactic":
                 self._count("tactic_choices." + category(row.get("tactic"), TACTICS))
                 basis = row.get("basis")
-                if basis in {"estimated_advantage", "exploratory_trial"}:
+                if basis in {"forced_safety", "failed_fight", "continuation"}:
+                    self._count("tactic_basis." + basis)
+                if basis in {"estimated_advantage", "exploratory_trial", "risk_avoidance"}:
                     self._count("changed_tactics")
                     self._count("tactic_basis." + basis)
             elif kind == "decision_superseded":

@@ -104,11 +104,20 @@ def _encounters(value):
                         stats = _fields(
                             entry,
                             (("evidence", 24),),
-                            ("resolved", "deaths", "new_pulls", "safe_progress", "opportunities"),
+                            (
+                                "resolved",
+                                "deaths",
+                                "new_pulls",
+                                "safe_progress",
+                                "opportunities",
+                                "interrupted",
+                                "progress_observations",
+                            ),
                         )
-                        rate = entry.get("safe_progress_per_minute")
-                        if type(rate) in (int, float) and 0 <= rate <= 10**6:
-                            stats["safe_progress_per_minute"] = rate
+                        for key in ("safe_progress_per_minute", "weight", "progress_weight"):
+                            value_number = entry.get(key)
+                            if type(value_number) in (int, float) and 0 <= value_number <= 10**6:
+                                stats[key] = value_number
                         latest["options"][label[:64]] = stats
             counters["last_comparison"] = latest
     if isinstance(rows := value.get("recent"), list):

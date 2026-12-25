@@ -523,7 +523,13 @@ def run_browser(base, bridge_requests, dream_dir):
                             "selected": "retreat",
                             "context": {"phase": "contact", "threat_count": 2},
                             "options": {
-                                "fight": {"opportunities": 4, "resolved": 4, "deaths": 4},
+                                "fight": {
+                                    "opportunities": 4,
+                                    "resolved": 3,
+                                    "deaths": 2,
+                                    "weight": 2.8,
+                                    "interrupted": 1,
+                                },
                                 "retreat": {"opportunities": 0},
                             },
                         },
@@ -703,6 +709,8 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(control).to_contain_text("1 reply superseded")
             expect(control).to_contain_text("Exploratory trial")
             expect(control).to_contain_text("Untried")
+            expect(control).to_contain_text("2.8 weighted samples")
+            expect(control).to_contain_text("1 interrupted")
             expect(control).to_contain_text("1 tactic changed")
             expect(control).to_contain_text("Useful work resumed · 1 death")
             expect(lifecycle).to_contain_text("Deliver the necklace")

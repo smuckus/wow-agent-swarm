@@ -82,6 +82,8 @@ def fleet(root, start, *, reference):
                 (8, {"kind": "tactic", "tactic": "retreat", "basis": "exploratory_trial"}),
                 (9, {"kind": "skill_trial", "status": "accepted"}),
                 (10, {"kind": "deferred", "action": "fight"}),
+                (11, {"kind": "tactic", "tactic": "retreat", "basis": "risk_avoidance"}),
+                (12, {"kind": "tactic", "tactic": "retreat", "basis": "failed_fight"}),
             ]
         )
     audit.append((120, {"kind": "planner"}))
@@ -127,7 +129,8 @@ def test_paired_report_uses_elapsed_windows_and_excludes_incomplete_pairs(tmp_pa
     assert baseline["local_actions"] is baseline["prompts_with_episode"] is None
     assert baseline["planner_response_p95_seconds"] == 2.1
     assert treatment["local_actions"] == treatment["prompts_with_episode"] == 1
-    assert treatment["changed_tactics"] == treatment["stance_prompts.cautious"] == 1
+    assert treatment["changed_tactics"] == 2
+    assert treatment["tactic_basis.failed_fight"] == treatment["stance_prompts.cautious"] == 1
     assert treatment["skill_trial_accepted"] == 1
     assert treatment["deferred_pulls"] == 1 and baseline["deferred_pulls"] == 0
     assert treatment["failed_actions"] == baseline["failed_actions"]
