@@ -17,3 +17,7 @@ The first cautious start followed the right GUID far outside its roaming area. T
 The same Vile Familiar GUID can respawn at level 3 or 4. This affected both pack comparisons and one isolated comparison as well as the second cautious start. Before running the corrected pairs, add two separately reported level 6 cautious comparisons against the first two eligible isolated Scorpid Worker spawns. They always spawn at level 3. Hold the training, restart, model hold, observation window and win criteria fixed. These supplemental tests measure an isolated mid-fight decision against a new creature type. They cannot establish pack survival or better recovery.
 
 Use `python scripts/compare-encounter-transfer.py <artifact-directory> ...` to compare the saved reports. Inspect the test log for failed setups without reports. Count each distinct start at most once.
+
+## Replication block
+
+Of the two fixed-level starts, one gave a matched win and the other had no change of action. For a final replication block use the next four isolated Scorpid Worker starts in the same deterministic order (pairs 3–6). Run all four regardless of intermediate results, alternating order, without adjusting training, the controller or the decision criteria. Report this extension separately. Keep the requirement of two distinct matched wins overall with no matched regression. End the experiment after this block.

@@ -435,8 +435,14 @@ def _decision_bucket(decision):
     return EncounterContext(**context).bucket() if context else None
 
 
-@pytest.mark.parametrize("case", ("isolated", "pack", "recovery", "cautious", "fixed_level"))
-@pytest.mark.parametrize("pair", (1, 2), ids=("pair-1", "pair-2"))
+@pytest.mark.parametrize(
+    "pair,case",
+    [
+        pytest.param(pair, case, id=f"pair-{pair}-{case}")
+        for case in ("isolated", "pack", "recovery", "cautious", "fixed_level")
+        for pair in range(1, 7 if case == "fixed_level" else 3)
+    ],
+)
 def test_encounter_history_transfer_on_disposable_pairs(
     case, pair, world, query, eventually, settings, tmp_path
 ):
@@ -448,7 +454,7 @@ def test_encounter_history_transfer_on_disposable_pairs(
     injured = case in {"cautious", "fixed_level"}
     repetitions = int(os.getenv("WOWSWARM_ENCOUNTER_TRAINING_REPETITIONS", "4"))
     assert 1 <= repetitions <= 8
-    tactics = (("fight", "retreat") if pair == 1 else ("retreat", "fight")) * repetitions
+    tactics = (("fight", "retreat") if pair % 2 else ("retreat", "fight")) * repetitions
 
     def place(name, map_id, position, *, level=None, health=65535):
         eventually(
@@ -698,7 +704,7 @@ def test_encounter_history_transfer_on_disposable_pairs(
                     await asyncio.gather(task, return_exceptions=True)
                 await client.close()
 
-        experienced_first = (case == "pack") == (pair == 1)
+        experienced_first = (case == "pack") == (pair % 2 == 1)
         order = (True, False) if experienced_first else (False, True)
         arms = {}
         for experienced in order:
