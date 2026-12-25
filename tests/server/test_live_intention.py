@@ -16,8 +16,9 @@ from wowswarm.runtime.intentions import IntentionStore
 pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 
 
+@pytest.mark.parametrize("local_models", [False, True], ids=["baseline", "forecasts"])
 def test_real_planner_revisits_an_unsupported_intention(
-    world, eventually, saveall, tmp_path, monkeypatch
+    world, eventually, saveall, tmp_path, monkeypatch, local_models
 ):
     tokenizer = os.environ.get("WOWSWARM_BENCHMARK_TOKENIZER")
     if not tokenizer:
@@ -55,8 +56,9 @@ def test_real_planner_revisits_an_unsupported_intention(
             state,
             "Make progress on Kobold Camp Cleanup.",
             survival=True,
-            learn_encounters=False,
-            use_experience=False,
+            local_models=local_models,
+            learn_encounters=local_models,
+            use_experience=local_models,
             dreaming=False,
             completion_check=lambda: "Observed acceptance" if 7 in client.quest_log else None,
         )

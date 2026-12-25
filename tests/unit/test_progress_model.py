@@ -70,6 +70,10 @@ def test_verified_progress_failure_and_time_persist_without_other_character_data
     assert missed["seconds"] > verified["seconds"]
     assert untried["support"] == 0 and untried["seconds_to_progress"] is None
     assert model.shortlist(after, intention, candidates, limit=1) == [verified]
+    # A similar action alone must not suggest an unrelated visible target.
+    other = ("fight", {"target": "white stallion"})
+    assert model.alternatives(after, intention, [other])[0]["support"] > 0
+    assert model.shortlist(after, intention, [detour, other]) == []
     other_goal = {**intention, "objective": "Make a living"}
     assert model.alternatives(after, other_goal, candidates)[1] == verified
     another = {**after, "character": {**after["character"], "guid": "someone-else"}}

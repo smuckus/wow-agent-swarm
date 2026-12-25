@@ -436,11 +436,29 @@ class ProgressModel:
 
     def shortlist(self, snapshot, intention, candidates, *, limit=3):
         """Offer only sampled alternatives, ordered by expected progress per minute."""
-        sampled = [
-            row
-            for row in self.alternatives(snapshot, intention, candidates)
-            if row["progress_per_minute"] is not None
-        ]
+        # A weak similarity to a different NPC can inform a time estimate. It
+        # must not put an arbitrary visible NPC ahead of the current objective.
+        if not intention or intention["status"] != "ready":
+            return []
+        successful = {
+            (
+                s.context.owner,
+                s.context.action,
+                s.context.milestone,
+                s.context.target,
+                s.context.item,
+                s.context.item_eligible,
+            )
+            for s in self.work
+            if s.progress
+        }
+        sampled = []
+        for row in self.alternatives(snapshot, intention, candidates):
+            if row["support"] < 1 or row["progress_per_minute"] is None:
+                continue
+            q = _work_context(snapshot, intention, row["action"], row["args"])
+            if (q.owner, q.action, q.milestone, q.target, q.item, q.item_eligible) in successful:
+                sampled.append(row)
         sampled.sort(key=lambda row: (row["progress_per_minute"], row["support"]), reverse=True)
         return sampled[: max(0, limit)]
 

@@ -949,10 +949,11 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(page.locator("#tab-character .character-sheet .item-slot.empty")).to_have_count(
                 18
             )
-            expect(page.locator(".watch-button")).to_be_visible()
-            expect(page.locator(".watch-button")).to_have_text("Watch in WoW")
-            page.locator(".watch-button").click()
-            expect(page.locator(".watch-button")).to_have_text("Watching", timeout=5000)
+            attach = page.locator("#detail .watch-button:not([aria-controls])")
+            expect(attach).to_be_visible()
+            expect(attach).to_have_text("Watch in WoW")
+            attach.click()
+            expect(attach).to_have_text("Watching", timeout=5000)
             assert any(
                 method == "POST"
                 and path == "/api/view"
