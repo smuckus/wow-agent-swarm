@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Literal
 
 from wowswarm.client.client import ClientError, HeadlessClient
+from wowswarm.client.events import OBSERVATION_KINDS
 from wowswarm.client.factions import combat_target_blocker
 from wowswarm.client.objects import UNIT_NPC_FLAG_QUESTGIVER
 from wowswarm.client.quests import observed_quest_level
@@ -478,6 +479,8 @@ REACTION_INSTRUCTIONS = """On movement, engage, or wait, you can add one reactio
 run a skill locally on the first matching event during that action. Its fields
 are events (player-visible event kinds), match (exact event fields), skill, and
 inputs (the skill's arguments). It expires with the current action.
+For an incoming attack use events ["attack_started"], match {"target":"$self"}.
+With fight use inputs {"target":"$attacker"} to bind the attacker on contact.
 Choose the skill as your action when it should run now. A reaction waits for an
 independent event, so it cannot start the action that would cause its own trigger.
 """
@@ -495,7 +498,7 @@ REACTION_SCHEMA = {
             "type": "array",
             "minItems": 1,
             "maxItems": 4,
-            "items": {"type": "string", "minLength": 1, "maxLength": 64},
+            "items": {"type": "string", "enum": sorted(OBSERVATION_KINDS)},
         },
         "match": {
             "type": "object",
@@ -2185,10 +2188,11 @@ class QuestBaseline:
             {"observe": self._check},
             on_result=self._record_authored_result,
         )
-        self.replies: asyncio.Queue[tuple[PlannerWakeup, ModelReply]] = asyncio.Queue(maxsize=1)
+        self._decision_id = 0
+        self._pending_reply: asyncio.Future[tuple[PlannerWakeup, ModelReply]] | None = None
         self.backend = AuditedBackend(
             backend,
-            self._audit,
+            self._audit_model,
             capture_inputs=os.getenv("WOWSWARM_PHASE2_AUDIT") == "1",
             observe_prompt=self.mob_labels.retain_prompt_tags,
         )
@@ -2217,6 +2221,16 @@ class QuestBaseline:
                 "recent_actions",
                 "rejected_targets",
                 "same_name_targets",
+            ),
+            required_supplement_sections=(
+                "resurrection_options",
+                "combat_situation",
+                "current_dialog",
+                "visible_quest_markers",
+                "interaction_feedback",
+                "progress_evidence",
+                "reward_confirmations",
+                "quest_progress",
             ),
             priority_supplement_sections=(
                 "resurrection_options",
@@ -2263,6 +2277,7 @@ class QuestBaseline:
             admission=inference_admission,
             agent=self.character,
             on_admitted=self._planner_admitted if inference_admission is not None else None,
+            decision_trigger="step_ready",
         )
 
         if self.search_map is not None and self.search_map.learning is not None:
@@ -2279,7 +2294,7 @@ class QuestBaseline:
         )
 
     def _planner_admitted(self, queue_seconds: float) -> None:
-        self._audit("inference_admitted", role="planner", queue_seconds=queue_seconds)
+        self._audit_model("inference_admitted", role="planner", queue_seconds=queue_seconds)
         self.planner_admitted.set()
 
     def _audit(self, kind: str, **data) -> None:
@@ -2406,17 +2421,36 @@ class QuestBaseline:
         return self.library.validate_inputs(schema_ref, inputs)
 
     def _reaction(self, request: PlannerReaction, quest_names: Mapping[int, str]) -> Reaction:
+        unknown = set(request.events) - OBSERVATION_KINDS
+        if unknown:
+            raise ValueError(
+                f"Unknown reaction events {sorted(unknown)}. Use attack_started for combat."
+            )
         card = self._skill_card(request.skill)
         ref = card.ref
         inputs = self._planner_skill_inputs(card, request.inputs, quest_names)
         skill, inputs = self.library.resolve(ref, inputs)
+        attack = request.events == ("attack_started",)
+        bind_attacker = inputs.get("target") == "$attacker"
+        if bind_attacker and (not attack or ref.name != "fight"):
+            raise ValueError("$attacker requires fight on attack_started")
+        if attack and set(request.match) - {"target", "attacker"}:
+            raise ValueError("attack_started has attacker and target GUID fields")
 
-        def matches_event(event, _snapshot):
-            if not all(
-                type(event.data.get(key)) is type(value) and event.data[key] == value
-                for key, value in request.match.items()
+        def matches_event(event, current):
+            me = (current.get("character") or {}).get("guid")
+            if bind_attacker and (
+                not me
+                or event.data.get("target") != me
+                or not event.data.get("attacker")
+                or event.data["attacker"] == me
             ):
                 return False
+            for key, value in request.match.items():
+                expected = me if value == "$self" else value
+                actual = event.data.get(key)
+                if expected is None or type(actual) is not type(expected) or actual != expected:
+                    return False
             if ref.name != "turn_in":
                 return True
             snapshot = self.player.snapshot(radius=RADIUS)
@@ -2431,6 +2465,9 @@ class QuestBaseline:
             matches_event,
             replace(skill, timeout=skill.timeout or 45.0),
             inputs=inputs,
+            bind_inputs=(lambda event: {"target": event.data["attacker"]})
+            if bind_attacker
+            else None,
         )
 
     async def _interrupting_accept(self, guid: int, quest: int) -> dict:
@@ -3057,8 +3094,72 @@ class QuestBaseline:
             "previously_seen_names": sorted(self.sightings)[-48:],
         }
 
+    def _audit_model(self, kind: str, **data) -> None:
+        self._audit(kind, run=self.run_number, decision_id=self._decision_id, **data)
+
     async def _reply(self, wakeup: PlannerWakeup, reply: ModelReply) -> None:
-        self.replies.put_nowait((wakeup, reply))
+        pending = self._pending_reply
+        ticket = next((c for c in wakeup.causes if c.kind == "step_ready"), None)
+        if (
+            pending is None
+            or pending.done()
+            or ticket is None
+            or ticket.evidence.get("decision_id") != self._decision_id
+        ):
+            self.telemetry.record_action_result(reply.call_id, "superseded", "Expired decision")
+            self._audit("reply_discarded", wakeup=wakeup.id, call_id=reply.call_id)
+            return
+        pending.set_result((wakeup, reply))
+
+    async def _decide(self, feedback: str, version: int) -> ModelReply | None:
+        self._decision_id += 1
+        self._pending_reply = asyncio.get_running_loop().create_future()
+        if self.planner_admitted is not None:
+            self.planner_admitted.clear()
+        self.wakeups.request(
+            WakeupCause(
+                "step_ready",
+                feedback[:250],
+                {
+                    "decision_id": self._decision_id,
+                    "plan_version": version,
+                },
+            )
+        )
+        try:
+            if self.planner_admitted is not None:
+                await asyncio.wait_for(self.planner_admitted.wait(), self.planner_reply_timeout)
+            wakeup, reply = await asyncio.wait_for(self._pending_reply, self.planner_reply_timeout)
+        except TimeoutError:
+            self._audit_model("planner_reply_timeout", trace=self.wakeups.trace[-4:])
+            await self.wakeups.restart_request_worker()
+            return None
+        finally:
+            self._pending_reply = None
+        self._audit_model(
+            "planner",
+            wakeup=wakeup.id,
+            call_id=reply.call_id,
+            model=reply.model,
+            usage=reply.usage,
+            response=reply.content,
+        )
+        return reply
+
+    def _stale_decision(self, before: dict, current: dict, version: int) -> str | None:
+        if self.store.load().version != version:
+            return "Work plan changed during inference."
+        if before.get("journal_id") != current.get("journal_id"):
+            return "The client reconnected."
+        old = before.get("character") or {}
+        new = current.get("character") or {}
+        if any(old.get(k) != new.get(k) for k in ("guid", "alive", "ghost", "map_id")):
+            return "Character, life or map changed during inference."
+        if current.get("event_sequence") != before.get("event_sequence") and self.player.events(
+            ("resurrected", "spirit_released", "entered_world"), after=before.get("event_sequence")
+        ):
+            return "Life or session changed during inference."
+        return None
 
     def _skill_card(self, ref: SkillRef):
         card = self.library.latest(ref.name) if ref.revision == "latest" else self.library.card(ref)
@@ -3401,30 +3502,21 @@ class QuestBaseline:
                     reward_choice_quest=reward_choice_quest,
                     quest_names=quest_names,
                 )
-                if self.planner_admitted is not None:
-                    self.planner_admitted.clear()
-                self.wakeups.request(WakeupCause("step_ready", feedback[:250]))
-                if self.planner_admitted is not None:
-                    await self.planner_admitted.wait()
-                try:
-                    _wakeup, reply = await asyncio.wait_for(
-                        self.replies.get(),
-                        timeout=self.planner_reply_timeout,
-                    )
-                except TimeoutError:
-                    self._audit("planner_reply_timeout", trace=self.wakeups.trace[-4:])
-                    await self.wakeups.restart_request_worker()
-                    while not self.replies.empty():
-                        _, expired_reply = self.replies.get_nowait()
-                        self.telemetry.record_action_result(
-                            expired_reply.call_id,
-                            "superseded",
-                            "Planner reply arrived after its deadline",
-                        )
+                version = self.store.load().version
+                reply = await self._decide(feedback, version)
+                if reply is None:
                     feedback = "Planner request expired. Choose from fresh observations."
                     continue
                 decision_completed = True
-                self._audit("planner", model=reply.model, usage=reply.usage, response=reply.content)
+                fresh = self.player.snapshot(radius=RADIUS)
+                if stale := self._stale_decision(snapshot, fresh, version):
+                    self.telemetry.record_action_result(reply.call_id, "superseded", stale)
+                    self._audit_model("decision_superseded", reason=stale)
+                    feedback = stale
+                    continue
+                snapshot = fresh
+                observed_inputs = self._observed_selectors(snapshot)
+                turn_in_quests = sorted(snapshot["quest_log"])
                 if self._finish_if_satisfied():
                     self.telemetry.record_action_result(
                         reply.call_id, "superseded", "Goal verified while the planner was pending"
@@ -3916,7 +4008,7 @@ class QuestBaseline:
                         )
                         reaction_effect = {
                             "skill": reaction.skill.name,
-                            "inputs": dict(reaction.inputs),
+                            "inputs": completed["inputs"],
                             "status": reaction_status,
                             "succeeded": reaction_status == "done",
                             "reason": outcome.get("reason") if outcome else None,

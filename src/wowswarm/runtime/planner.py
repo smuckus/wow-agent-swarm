@@ -73,6 +73,7 @@ class PlannerWakeups:
         admission: InferenceAdmission | None = None,
         agent: str = "",
         on_admitted: Callable[[float], None] | None = None,
+        decision_trigger: str | None = None,
     ) -> None:
         timings = (coalesce_for, min_interval, retry_after)
         if any(not math.isfinite(value) or value < 0 for value in timings) or retry_after == 0:
@@ -105,6 +106,7 @@ class PlannerWakeups:
         self._admission = admission
         self._agent = agent
         self._on_admitted = on_admitted
+        self._decision_trigger = decision_trigger
 
     @property
     def trace(self) -> list[dict]:
@@ -118,7 +120,10 @@ class PlannerWakeups:
         self._count += 1
         self._remember(cause)
         self._trace.append({"kind": record, "cause": cause.kind, "count": self._count})
-        self._ready.set()
+        # A single-step consumer needs the result of its foreground action first.
+        # Keep notifications as evidence until that consumer requests a decision.
+        if self._decision_trigger is None or cause.kind == self._decision_trigger:
+            self._ready.set()
 
     def _remember(self, cause: WakeupCause) -> None:
         if cause.kind in self._causes:
@@ -129,7 +134,10 @@ class PlannerWakeups:
             )
             if observation is None and cause.kind.startswith("observation:"):
                 return
-            del self._causes[observation or next(iter(self._causes))]
+            replaceable = next((k for k in self._causes if k != self._decision_trigger), None)
+            if replaceable is None:
+                return
+            del self._causes[observation or replaceable]
         self._causes[cause.kind] = cause
 
     async def __aenter__(self) -> PlannerWakeups:

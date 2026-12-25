@@ -1,0 +1,162 @@
+"""Decision ordering, life transitions and real journal subscriptions."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from wowswarm.client.journal import Journal
+from wowswarm.evaluation.quest_baseline import (
+    SEARCH_COMBAT_STOP,
+    SKILL_SPECS,
+    PlannerReaction,
+    QuestBaseline,
+    _search_in_danger,
+)
+from wowswarm.inference import ModelReply
+from wowswarm.inference.admission import InferenceAdmission
+from wowswarm.player import PlayerAPI
+from wowswarm.runtime import (
+    ReactionScheduler,
+    Skill,
+    SkillLibrary,
+    SkillRef,
+    SkillResult,
+    WakeupCause,
+)
+from wowswarm.runtime.scheduler import SkillStop
+
+
+def make_player():
+    journal = Journal()
+    player = PlayerAPI(SimpleNamespace(journal=journal))
+    character = {
+        "guid": "agent",
+        "alive": True,
+        "map_id": 0,
+        "health": 128,
+        "max_health": 128,
+        "in_combat": False,
+        "position": None,
+    }
+    player.snapshot = lambda **_: {
+        "journal_id": journal.id,
+        "state_version": journal.state_version,
+        "event_sequence": journal.sequence,
+        "character": dict(character),
+        "quest_log": {},
+        "quests": {},
+        "nearby": [],
+        "spellbook": [],
+        "inventory": [],
+        "dialog": None,
+    }
+    return player, character, journal
+
+
+def test_waypoint_during_work_cannot_shift_later_replies_by_one_turn(tmp_path, monkeypatch):
+    async def scenario():
+        player, _, _ = make_player()
+        prompts = []
+
+        class Backend:
+            async def complete(self, messages, **_):
+                prompts.append(json.loads(messages[1]["content"]))
+                if len(prompts) == 1:
+                    baseline.wakeups.request(WakeupCause("map_search_learning", "waypoint ready"))
+                    return ModelReply('{"action":"inspect_state","section":"character"}')
+                return ModelReply('{"action":"finish"}')
+
+        baseline = QuestBaseline(
+            player,
+            Backend(),
+            lambda _: 1,
+            tmp_path,
+            "Observe",
+            inference_admission=InferenceAdmission(slots=1),
+        )
+        await baseline.run(max_decisions=2)
+        assert len(prompts) == 2
+        assert {c["kind"] for c in prompts[1]["wakeup"]["causes"]} == {
+            "map_search_learning",
+            "step_ready",
+        }
+        assert prompts[1]["inspection_result"]["section"] == "character"
+        audit = [json.loads(line) for line in baseline.audit_path.read_text().splitlines()]
+        for kind in ("planner_input", "model_call", "planner", "inference_admitted"):
+            assert [r["decision_id"] for r in audit if r["kind"] == kind] == [1, 2]
+
+    monkeypatch.setenv("WOWSWARM_PHASE2_AUDIT", "1")
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+@pytest.mark.parametrize("transition", ["death", "resurrect", "life_cycle", "plan_changed"])
+def test_discard_decision_when_life_or_plan_changes(transition, tmp_path):
+    player, character, journal = make_player()
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.player = player
+    baseline.store = SimpleNamespace(
+        load=lambda: SimpleNamespace(version=2 if transition == "plan_changed" else 1)
+    )
+    if transition == "resurrect":
+        character.update(alive=False, ghost=True)
+    before = player.snapshot()
+    if transition == "death":
+        character.update(alive=False)
+    elif transition in ("resurrect", "life_cycle"):
+        character.update(alive=True, ghost=False)
+        journal.record("resurrected", source="corpse")
+    assert baseline._stale_decision(before, player.snapshot(), 1)
+
+
+def test_real_attack_interrupts_search_and_binds_only_incoming_attacker(tmp_path):
+    async def scenario():
+        player, character, journal = make_player()
+        baseline = QuestBaseline.__new__(QuestBaseline)
+        baseline.player = player
+        calls = []
+        moved = asyncio.Event()
+
+        async def defend(ctx):
+            calls.append(ctx.inputs["target"])
+            character["in_combat"] = False
+            return SkillResult("done")
+
+        async def search(ctx):
+            if not moved.is_set():
+                moved.set()
+                await asyncio.Future()
+            return SkillResult("done")
+
+        ref = SkillRef("fight", "46")
+        baseline.library = SkillLibrary(
+            tmp_path / "skills.sqlite", {"fight": lambda _: Skill("fight", defend)}
+        )
+        baseline.library.save(ref, "fight", input_schema=SKILL_SPECS["fight"]["input_schema"])
+        with pytest.raises(ValueError, match="combat_start"):
+            baseline._reaction(
+                PlannerReaction(("combat_start",), {}, ref, {"target": "$attacker"}), {}
+            )
+        callback = baseline._reaction(
+            PlannerReaction(("attack_started",), {"target": "$self"}, ref, {"target": "$attacker"}),
+            {},
+        )
+        scheduler = ReactionScheduler(
+            player,
+            {},
+            stops={"search": SkillStop(("attack_started",), _search_in_danger, SEARCH_COMBAT_STOP)},
+        )
+        with scheduler.armed(callback):
+            task = asyncio.create_task(
+                scheduler.run(
+                    Skill("search", search, interruptible=True, restart_on_interrupt=True)
+                )
+            )
+            await moved.wait()
+            journal.record("attack_started", target="someone", attacker="wrong")
+            journal.record("attack_started", target="agent", attacker="mob-2")
+            assert (await task).status == "done"
+        assert calls == ["mob-2"]
+
+    asyncio.run(asyncio.wait_for(scenario(), 3))

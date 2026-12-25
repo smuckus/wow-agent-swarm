@@ -53,6 +53,7 @@ class Reaction:
     priority: int = 1
     cooldown: float = 0.0
     inputs: Mapping[str, Any] = field(default_factory=dict)
+    bind_inputs: Callable[[ObservationEvent], dict[str, Any]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -751,23 +752,31 @@ class ReactionScheduler:
                     if pending_event.done():
                         event = pending_event.result()
                         pending_event = asyncio.create_task(anext(events))
-                        if reason := self._stop_reason(active.invocation.skill, event):
-                            await self._interrupt(active, reason, trigger_sequence=event.sequence)
-                            return SkillResult("needs_replan", reason)
                         match = self._select(event, active.invocation)
                         if match is None:
+                            if reason := self._stop_reason(active.invocation.skill, event):
+                                await self._interrupt(
+                                    active, reason, trigger_sequence=event.sequence
+                                )
+                                return SkillResult("needs_replan", reason)
                             continue
                         reaction, state_version = match
                         if reaction is self._temporary_reaction:
                             self._temporary_reaction = None
                         previous, active = active, None
+                        bound = (
+                            reaction.bind_inputs(event)
+                            if reaction.bind_inputs
+                            else dict(reaction.inputs)
+                        )
                         invocation = self._new_invocation(
-                            reaction.skill, reaction.priority, event, inputs=dict(reaction.inputs)
+                            reaction.skill, reaction.priority, event, inputs=bound
                         )
                         self._record_skill(
                             "reaction_selected",
                             invocation,
                             reaction=reaction.name,
+                            inputs=bound,
                             state_version=state_version,
                             preempts=previous.invocation.id,
                         )
