@@ -242,7 +242,6 @@ class EncounterLearning:
                 option: stats.get(option, _TacticOutcomes()).summary() for option in options
             },
         }
-        self._changed += best != default
         return best
 
     def _trial_option(
@@ -337,6 +336,8 @@ class EncounterLearning:
                     "preceding_deaths": len(active.deaths),
                 }
             )
+            if basis in {"estimated_advantage", "exploratory_trial"}:
+                self._changed += 1
         self._tick(now)
 
     def observe(
@@ -443,8 +444,12 @@ class EncounterLearning:
             "health": self._character.get("health"),
             "max_health": self._character.get("max_health"),
             "mana": self._character.get("mana"),
+            "max_mana": self._character.get("max_mana"),
             "rage": self._character.get("rage"),
+            "max_rage": self._character.get("max_rage"),
             "energy": self._character.get("energy"),
+            "max_energy": self._character.get("max_energy"),
+            "power_type": self._character.get("power_type"),
         }
 
     def _start(self, now: float) -> _Encounter:
@@ -596,7 +601,7 @@ class EncounterLearning:
             "use_experience": self.use_experience,
             "completed": self._completed,
             "contexts": len(self._tactics),
-            "changed_recommendations": self._changed,
+            "changed_tactics": self._changed,
             "active": (
                 {
                     "contact": active.first_contact_at is not None,

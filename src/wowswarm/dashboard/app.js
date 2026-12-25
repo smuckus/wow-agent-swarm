@@ -538,6 +538,7 @@ function renderAgentControl(control) {
     : recent?.deaths ? "" : lifecycleText(recent?.outcome);
   const counters = [
     Number.isInteger(encounters.completed) ? `${encounters.completed} recorded` : "",
+    encounters.changed_tactics > 0 ? `${encounters.changed_tactics} ${encounters.changed_tactics === 1 ? "tactic" : "tactics"} changed` : "",
     encounters.learn === false ? "Updates off" : "",
     result,
     recent?.deaths ? `${recent.deaths} ${recent.deaths === 1 ? "death" : "deaths"}` : "",

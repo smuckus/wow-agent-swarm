@@ -131,7 +131,11 @@ def test_starter_learns_to_try_and_then_prefer_a_tactic_from_its_own_experience(
         directory = tmp_path / "experienced"
         learner = new_learner(directory)
         assert [run_contact(learner, index) for index in range(4)] == ["fight"] * 4
+        for _ in range(5):
+            assert learner.recommend(CONTACT, ("fight", "retreat"), "fight") == "retreat"
+        assert learner.summary()["changed_tactics"] == 0
         assert run_contact(learner, 4) == "retreat"
+        assert learner.summary()["changed_tactics"] == 1
         assert learner.summary()["last_comparison"]["basis"] == "exploratory_trial"
         assert run_contact(learner, 5) == "fight"
         for index in range(6, 15):
@@ -150,6 +154,10 @@ def test_starter_learns_to_try_and_then_prefer_a_tactic_from_its_own_experience(
             alternative.observe(view(combat=True, attackers=["unseen"], x=300_000), now=2500)
         assert learned.recommend(unseen, ("fight", "retreat"), "fight") == "retreat"
         assert learned.summary()["last_comparison"]["basis"] == "estimated_advantage"
+        assert learned.summary()["changed_tactics"] == 0
+        for _ in range(5):
+            learned.choose(unseen, "retreat", target="unseen", now=2501)
+        assert learned.summary()["changed_tactics"] == 1
         assert control.recommend(unseen, ("fight", "retreat"), "fight") == "fight"
         assert fresh.recommend(unseen, ("fight", "retreat"), "fight") == "fight"
         assert learned.recommend(unseen, ("fight",), "fight") == "fight"

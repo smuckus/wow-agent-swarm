@@ -1,6 +1,8 @@
 import struct
 from types import SimpleNamespace
 
+import wow_world_messages.vanilla as wm
+
 from wowswarm.client.client import HeadlessClient
 from wowswarm.client.items import PLAYER_INVENTORY_FIELD
 from wowswarm.client.objects import PLAYER_FLAGS_GHOST, F, Position, WorldObject
@@ -58,6 +60,33 @@ def test_player_snapshot_and_events_are_detached_from_client_state():
     assert player.snapshot()["auction"]["house"] == "stormwind"
     assert player.snapshot()["flight"]["current_node"] == 2
     assert player.events(("dialog",))[0]["dialog"]["quests"] == [{"quest_id": 783}]
+
+
+def test_snapshot_reports_only_observed_power_maxima_and_current_power_type():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.guid = 1
+    client.objects.objects[1] = WorldObject(1, "player", {F.UNIT_HEALTH: 100})
+    player = PlayerAPI(client)
+    initial = player.snapshot()["character"]
+    assert {"max_mana", "max_rage", "max_energy", "power_type"}.isdisjoint(initial)
+    identity = wm.Race.NIGHT_ELF.value | wm.Class.DRUID.value << 8 | wm.Power.ENERGY.value << 24
+    values = {
+        F.UNIT_BYTES_0: identity,
+        F.UNIT_POWER4: 40,
+        F.UNIT_MAXPOWER1: 220,
+        F.UNIT_MAXPOWER2: 1000,
+        F.UNIT_MAXPOWER4: 100,
+    }
+    update = SimpleNamespace(
+        update_type=wm.UpdateType.VALUES, guid1=1, mask1=SimpleNamespace(fields=values)
+    )
+    client._on_SMSG_UPDATE_OBJECT(SimpleNamespace(objects=[update]))
+    observed = player.snapshot()["character"]
+    assert observed["power_type"] == "energy"
+    assert observed["energy"] == 40
+    assert observed["max_energy"] == 100
+    assert observed["max_mana"] == 220
+    assert observed["max_rage"] == 1000
 
 
 def test_quest_snapshot_labels_only_observed_ids_and_keeps_progress_sources_separate():

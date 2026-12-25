@@ -513,6 +513,7 @@ def run_browser(base, bridge_requests, dream_dir):
                     },
                     "encounters": {
                         "completed": 12,
+                        "changed_tactics": 1,
                         "use_experience": True,
                         "last_comparison": {
                             "basis": (
@@ -702,6 +703,7 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(control).to_contain_text("1 reply superseded")
             expect(control).to_contain_text("Exploratory trial")
             expect(control).to_contain_text("Untried")
+            expect(control).to_contain_text("1 tactic changed")
             expect(control).to_contain_text("Useful work resumed · 1 death")
             expect(lifecycle).to_contain_text("Deliver the necklace")
             expect(lifecycle).to_contain_text("follow_road → scout")

@@ -74,7 +74,7 @@ def _intention(value):
 def _encounters(value):
     counters = _fields(
         value,
-        counts=("completed", "contexts", "changed_recommendations"),
+        counts=("completed", "contexts", "changed_tactics"),
         flags=("learn", "use_experience"),
     )
     if not isinstance(value, dict):

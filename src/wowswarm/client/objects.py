@@ -26,6 +26,11 @@ GAMEOBJECT_TYPE_ID = 0x15  # 1.12 update field, missing from the generated mask 
 PLAYER_FLAGS_GHOST = 0x10
 PLAYER_FLAGS_RESTING = 0x20
 UNIT_FLAG_IN_COMBAT = 0x00080000
+POWER_MAX_FIELDS = {
+    "max_mana": F.UNIT_MAXPOWER1,
+    "max_rage": F.UNIT_MAXPOWER2,
+    "max_energy": F.UNIT_MAXPOWER4,
+}
 REST_STATES = {1: "rested", 2: "normal", 3: "tired", 4: "very_tired", 5: "exhausted"}
 UNIT_DYNFLAG_LOOTABLE = 0x01
 UNIT_NPC_FLAG_QUESTGIVER = 0x02
@@ -124,6 +129,7 @@ class WorldObject:
             "flags": f.get(F.UNIT_FLAGS, 0),
             "dynamic_flags": f.get(F.UNIT_DYNAMIC_FLAGS, 0),
             "npc_flags": f.get(F.UNIT_NPC_FLAGS, 0),
+            **{name: f[key] for name, key in POWER_MAX_FIELDS.items() if key in f},
         }
 
     def character_sheet(self) -> dict:
@@ -192,6 +198,9 @@ class WorldObject:
                 info["race"] = race.name.lower()
             if class_type := classes.get((identity >> 8) & 0xFF):
                 info["class"] = class_type.name.lower()
+            power_type = wm.Power._value2member_map_.get((identity >> 24) & 0xFF)
+            if power_type is not None:
+                info["power_type"] = power_type.name.lower()
         if self.gameobject_type is not None:
             info["gameobject_type"] = self.gameobject_type
         return info
