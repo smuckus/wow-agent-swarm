@@ -81,7 +81,7 @@ class SkillContext:
             self._invocation.capture.add(operation, *values)
 
     def snapshot(self, **options: Any) -> dict:
-        snapshot = self._scheduler._player.snapshot(**options)
+        snapshot = self._scheduler._skill_snapshot(**options)
         self._capture("snapshot", options, snapshot)
         return snapshot
 
@@ -218,6 +218,7 @@ class ReactionScheduler:
         library: SkillLibrary | None = None,
         wakeups: PlannerWakeups | None = None,
         stops: Mapping[str, SkillStop] | None = None,
+        skill_observations: Callable[[dict], dict] | None = None,
         max_nesting: int = 8,
         max_pending: int = 256,
         trace_limit: int = 1024,
@@ -229,6 +230,7 @@ class ReactionScheduler:
         self._library = library
         self._wakeups = wakeups
         self._stops = dict(stops or {})
+        self._skill_observations = skill_observations
         self._max_nesting = max_nesting
         self._reactions = sorted(reactions, key=lambda reaction: -reaction.priority)
         names = {reaction.name for reaction in self._reactions}
@@ -264,6 +266,12 @@ class ReactionScheduler:
     @property
     def trace(self) -> list[dict]:
         return deepcopy(list(self._trace))
+
+    def _skill_snapshot(self, **options):
+        state = self._player.snapshot(**options)
+        if self._skill_observations:
+            return {**state, "control": self._skill_observations(state)}
+        return state
 
     async def refresh_snapshot(self) -> dict:
         return await self._player.refresh_snapshot()
@@ -471,7 +479,7 @@ class ReactionScheduler:
             skill, parent.priority, parent.cause, inputs=arguments, parent=parent
         )
         snapshot = (
-            self._player.snapshot(radius=None) if watch is not None else self._player.snapshot()
+            self._skill_snapshot(radius=None) if watch is not None else self._player.snapshot()
         )
         if watch is not None and watch(snapshot, None):
             self._record_skill(
@@ -553,7 +561,7 @@ class ReactionScheduler:
                         await self._interrupt(child, reason, trigger_sequence=event.sequence)
                         return SkillResult("needs_replan", reason)
                     if watch is not None and (watch_kinds is None or event.kind in watch_kinds):
-                        full = self._player.snapshot(radius=None)
+                        full = self._skill_snapshot(radius=None)
                         if watch(full, event):
                             self._record_skill(
                                 "child_watch_matched",

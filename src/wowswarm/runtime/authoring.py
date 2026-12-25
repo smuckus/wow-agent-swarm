@@ -281,6 +281,9 @@ The snapshot contains the complete player-observable view, including individual
 nearby rows with guid, type, level, alive, position, distance, target,
 in_combat, faction_template, bearing, and static_faction_reaction when known.
 Static reaction comes from client faction data and does not guarantee aggro.
+When enabled, snapshot.control includes stance, recent_safe_positions (x,y,z),
+and route details during movement (remaining_yards, direct_yards, exposed_to
+creature GUIDs). Check current observations before relying on a past exit.
 Event is null before any event and otherwise contains kind, sequence,
 state_version, source, t, journal_id, and data. The attack_started event carries
 data.target and data.attacker. Child skills are the only way to act.

@@ -66,10 +66,12 @@ class SurvivalPolicy:
         self.player = player
         self.history = history
         self.publish = publish
+        self.trials = None
         self.policy = policy if policy in POLICIES else "balanced"
         self.last = {}
         self.safe = deque(maxlen=24)
         self._last_map = None
+        self._route_view = {}
         self._fallback_until = 0.0
         self._local_cooldown = 0.0
 
@@ -85,6 +87,17 @@ class SurvivalPolicy:
             return
         if not self.safe or math.dist(here, self.safe[-1][1]) >= 6:
             self.safe.append((time.monotonic(), here))
+
+    def observations(self, snapshot):
+        if not (snapshot.get("character") or {}).get("alive"):
+            return {"stance": self.policy}
+        return {
+            "stance": self.policy,
+            "recent_safe_positions": [
+                dict(zip("xyz", p, strict=True)) for p in self.exits(snapshot)[-5:]
+            ],
+            "route": dict(self._route_view),
+        }
 
     def exits(self, snapshot):
         char = snapshot["character"]
@@ -222,6 +235,12 @@ class SurvivalPolicy:
             return None
         self.remember(snapshot)
         threats = _exposures(snapshot, route)
+        distance = sum(math.dist(a, b) for a, b in zip(route[:-1], route[1:], strict=True))
+        self._route_view = {
+            "remaining_yards": round(distance, 1),
+            "direct_yards": round(math.dist(route[0], route[-1]), 1),
+            "exposed_to": [u["guid"] for u in threats],
+        }
         if escaping:
             attackers = {u["guid"] for u in active_attackers(snapshot)}
             if any(u["guid"] not in attackers for u in threats):
@@ -229,7 +248,6 @@ class SurvivalPolicy:
             return None
         if char.get("in_combat"):
             return None
-        distance = sum(math.dist(a, b) for a, b in zip(route[:-1], route[1:], strict=True))
         if distance > max(40, 4 * math.dist(route[0], route[-1])):
             return f"Route requires a {distance:.0f} yard detour. Choose another approach."
         if threats:
@@ -238,8 +256,12 @@ class SurvivalPolicy:
 
     @contextmanager
     def guarding(self, action):
-        with guard_route(lambda points: self.route(points, escaping=action == "retreat")):
-            yield
+        self._route_view = {}
+        try:
+            with guard_route(lambda points: self.route(points, escaping=action == "retreat")):
+                yield
+        finally:
+            self._route_view = {}
 
     def recovery(self, snapshot, unsafe):
         threats = _hostiles(snapshot)
@@ -263,17 +285,24 @@ class SurvivalPolicy:
         if not decision:
             return None
         tactic, ctx, target = decision
-        card = library.latest(tactic)
-        if card.trial_status and card.trial_status != "accepted":
-            card = library.starter_card(tactic)
         args = {"target": target} if tactic == "fight" else {}
         hp = snapshot["character"].get("health")
         reason = f"{ctx.threat_count} active attacker(s), health {hp}"
         self._record(ctx, tactic, reason, target=target)
-        self.publish("local_tactic", action=tactic, revision=card.ref.revision, args=args)
         with self.guarding(tactic):
-            result = await scheduler.run(card.ref, **args)
-        self.publish("local_result", action=tactic, result=result.reason, status=result.status)
+            if self.trials:
+                result = await self.trials.run(
+                    scheduler, tactic, args, allow_trial=not self._must_escape(ctx)
+                )
+            else:
+                card = library.latest(tactic)
+                if card.trial_status and card.trial_status != "accepted":
+                    card = library.starter_card(tactic)
+                self.publish("local_tactic", action=tactic, revision=card.ref.revision, args=args)
+                result = await scheduler.run(card.ref, **args)
+                self.publish(
+                    "local_result", action=tactic, result=result.reason, status=result.status
+                )
         if result.status != "done":
             if tactic == "fight":
                 self._fallback_until = time.monotonic() + 4

@@ -21,7 +21,7 @@ pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 
 _TRAINING_POSITION = (-9079.0, -201.0, 72.0)
 _TRAINING_ENTRY = 38  # Defias Thug in Northshire.
-_HELD_OUT_ENTRY = 3102  # Felstalker in the Valley of Trials.
+_HELD_OUT_ENTRY = 3101  # Outdoor Vile Familiars in the Valley of Trials.
 
 
 def _nearest_creature(snapshot, entry):
@@ -44,7 +44,7 @@ def _held_out_start(query, navigation, case):
     spawns = query(
         "mangos",
         "SELECT guid, position_x AS x, position_y AS y, position_z AS z FROM creature "
-        "WHERE map=1 AND id=%s ORDER BY guid",
+        "WHERE map=1 AND id=%s AND position_x < -160 ORDER BY position_x",
         _HELD_OUT_ENTRY,
     )
     for spawn in spawns:
@@ -55,11 +55,15 @@ def _held_out_start(query, navigation, case):
         )
         if (case == "isolated") == bool(pack):
             continue
-        for dx, dy in ((29, 0), (-29, 0), (0, 29), (0, -29)):
+        for dx, dy in ((-29, 0), (0, -29), (0, 29), (29, 0)):
             ground = _ground_near(navigation, 1, spawn["x"] + dx, spawn["y"] + dy, spawn["z"])
-            if ground and 24 <= math.dist(ground, coordinates(spawn)) <= 34:
+            if (
+                ground
+                and 24 <= math.dist(ground, coordinates(spawn)) <= 34
+                and all(math.dist(ground, coordinates(other)) > 23 for other in spawns)
+            ):
                 return ground, spawn["guid"]
-    pytest.fail(f"no walkable {case} start at a Felstalker spawn")
+    pytest.fail(f"no walkable {case} start at a Vile Familiar spawn")
 
 
 def _projected_outcome(player, start, cursor):
@@ -109,6 +113,8 @@ class HeldOutPlanner:
     async def complete(self, _messages, **_):
         self.started.set()
         await self.release.wait()
+        if "resurrection_options" in _messages[-1]["content"]:
+            return ModelReply('{"action":"spirit_heal"}')
         return ModelReply('{"action":"finish"}')
 
 
@@ -233,7 +239,8 @@ def test_encounter_history_transfer_on_disposable_pairs(
             label = "experienced" if use_experience else "experience_off"
             path = tmp_path / label
             client = await new_client(
-                race="orc",
+                # Training is in Northshire. Alliance guards must not become hostile.
+                race="human",
                 class_="warrior",
                 before_login=lambda name: place(name, 0, training, level=4),
             )
@@ -282,11 +289,15 @@ def test_encounter_history_transfer_on_disposable_pairs(
 
             task = None
             try:
-                assert await client.wait_until(target, timeout=30)
+                assert not client.dead, "Training character died before the held-out start"
+                # A prior paired kill may have started the creature's respawn timer.
+                assert await client.wait_until(target, timeout=350)
                 selected = target()
                 assert selected is not None
                 if case == "recovery":
                     await player.move_to(*coordinates(selected["position"]))
+                    if not client.dead:
+                        await player.attack(selected["guid"])
                     assert await client.wait_until(lambda: client.dead, timeout=50)
                 beginning = snapshot()
                 planner = HeldOutPlanner()
@@ -312,9 +323,13 @@ def test_encounter_history_transfer_on_disposable_pairs(
                     await asyncio.wait_for(planner.started.wait(), timeout=10)
                     movement = await player.move_to(
                         *coordinates(selected["position"]),
-                        max_yards=max(1, selected["distance"] - 7),
+                        max_yards=max(1, selected["distance"] - 2),
                     )
                     assert movement["result"] in {"arrived", "partial", "interrupted"}, movement
+                    if not active_attackers(snapshot()) and not client.dead:
+                        await player.face(selected["guid"])
+                        await asyncio.sleep(0.3)
+                        await player.attack(selected["guid"])
                     acted = await client.wait_until(
                         lambda: _control(path).get("metrics", {}).get("local_actions", 0) > 0,
                         timeout=12,
