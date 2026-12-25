@@ -28,6 +28,7 @@ EVENT_FIELDS = {
     "quest_rewarded": ("quest_id",),
     "spell_damage": ("spell", "target"),
     "spell_learned": ("spell",),
+    "target_defeated": ("target",),
 }
 METRICS = ("completion", "elapsed_seconds", "displacement_yards", "health_lost")
 ESCAPE_WINDOW_SECONDS = 5.0
@@ -40,7 +41,16 @@ _ESCAPE_EVENTS = (
     "unit_changed",
     "unit_target_changed",
 )
-TRIAL_EVENT_KINDS = tuple(dict.fromkeys((*EVENT_FIELDS, *_ESCAPE_EVENTS)))
+# target_defeated is derived by the witness, never an event supplied by a skill.
+TRIAL_EVENT_KINDS = tuple(
+    dict.fromkeys(
+        [
+            *(kind for kind in EVENT_FIELDS if kind != "target_defeated"),
+            *_ESCAPE_EVENTS,
+            "xp_gained",
+        ]
+    )
+)
 
 
 def validate_hypothesis(value: Any, inputs: dict) -> None:
@@ -265,6 +275,40 @@ def _combat_context(snapshot: dict) -> dict:
     }
 
 
+def _defeat_witness(before: dict, after: dict, target: dict, events: list[dict]) -> dict | None:
+    """Require the exact opponent and the character's own kill credit or participation."""
+    guid = target["guid"]
+    own = before["character"]["guid"]
+    if before.get("journal_id") != after.get("journal_id") or not any(
+        u.get("guid") == guid and u.get("alive") and u.get("type") == "creature"
+        for u in before.get("nearby", ())
+    ):
+        return None
+    contributed = False
+    for row in events:
+        if not row.get("event_source", "").startswith("SMSG_"):
+            continue
+        if row["kind"] in {"melee", "spell_damage"}:
+            if (
+                row.get("attacker") == own
+                and row.get("target") == guid
+                and row.get("damage", 0) > 0
+            ):
+                contributed = True
+        elif row["kind"] == "xp_gained" and row.get("exp_type") == "kill":
+            victim = row.get("target")
+            if victim == guid or type(victim) is int and f"0x{victim:016X}" == guid:
+                return {"kind": "target_defeated", "target": guid, "sequence": row.get("sequence")}
+        elif (
+            row["kind"] == "unit_changed"
+            and row.get("guid") == guid
+            and row.get("health") == 0
+            and contributed
+        ):
+            return {"kind": "target_defeated", "target": guid, "sequence": row.get("sequence")}
+    return None
+
+
 def observe_trial(
     before: dict,
     after: dict,
@@ -289,7 +333,15 @@ def observe_trial(
             if target is not None:
                 targets.setdefault(name, {})[state] = _target_record(target)
 
+    # Keep an inconclusive disappearance distinct from an observed live opponent.
+    target = targets.get("target", {}).get("before")
+    defeat = _defeat_witness(before, after, target, events) if target else None
+    live_target = bool(
+        target
+        and any(u.get("guid") == target["guid"] and u.get("alive") for u in after.get("nearby", ()))
+    )
     return {
+        "defeat_known": bool(defeat or live_target),
         "map": start.get("map_id"),
         "end_map": end.get("map_id"),
         "level": start.get("level"),
@@ -324,8 +376,10 @@ def observe_trial(
             }
             for event in events
             if event["kind"] in EVENT_FIELDS
+            and event["kind"] != "target_defeated"
             and (event["kind"] != "spell_damage" or event.get("attacker") == start.get("guid"))
-        ],
+        ]
+        + ([defeat] if defeat else []),
     }
 
 

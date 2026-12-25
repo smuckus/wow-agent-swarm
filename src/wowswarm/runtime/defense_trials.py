@@ -253,7 +253,6 @@ class DefenseTrials:
         ref = SkillRef(tactic, attempt["revision"])
         after = self.player.snapshot(radius=_RADIUS)
         observation = None
-        target_fell = False
         if after.get("character"):
             escape = None
             if not interrupted and (starter or hypothesis) and observe_escape:
@@ -262,15 +261,6 @@ class DefenseTrials:
             observation = observe_trial(
                 before, after, args, events, elapsed, _target, status=result.status, escape=escape
             )
-            if hypothesis and tactic == "fight":
-                target = _target(after, args["target"], alive=False)
-                target_fell = bool(target and target.get("alive") is False) or any(
-                    event["kind"] == "unit_changed"
-                    and event.get("guid", "").casefold() == args["target"].casefold()
-                    and event.get("health") == 0
-                    and event.get("event_source", "").startswith("SMSG_")
-                    for event in events
-                )
             if escape:
                 after = self.player.snapshot(radius=_RADIUS)
         measured = {
@@ -302,13 +292,6 @@ class DefenseTrials:
             )
             if failed or died:
                 comparison["verdict"] = "execution_failed"
-            elif (
-                comparison["verdict"] == "improved"
-                and tactic == "fight"
-                and hypothesis["evidence"]["kind"] != "sustained_escape"
-                and not target_fell
-            ):
-                comparison["verdict"] = "fight_outcome_unverified"
             proof = (
                 {"kind": "hypothesis_verified", **comparison}
                 if comparison["verdict"] == "improved"

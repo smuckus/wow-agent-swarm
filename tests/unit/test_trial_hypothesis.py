@@ -443,3 +443,91 @@ def test_author_rejects_watch_for_an_unknown_event():
         validate_definition(draft)
     draft["body"][0]["watch"]["events"] = ["attack_started"]
     validate_definition(draft)
+
+
+def _fight_pair(tmp_path):
+    library = SkillLibrary(tmp_path / "skills.sqlite", {"fight": lambda _: Skill("fight", None)})
+    starter = SkillRef("fight", "46")
+    library.save(starter, "fight", input_schema={"target": {"type": "string", "required": True}})
+    definition = {
+        "name": "fight",
+        "description": "Finish the current enemy.",
+        "input_schema": {},
+        "hypothesis": {**HYPOTHESIS, "metric": "completion", "minimum_improvement": 1},
+        "body": [{"call": {"skill": "fight", "inputs": {"target": {"get": ["inputs", "target"]}}}}],
+    }
+    workspace = SkillWorkspace(tmp_path / "skills.git", library)
+    with pytest.raises(ValueError, match="target_defeated"):
+        workspace.prepare([definition], "fight", "fight-test")
+    hypothesis = definition["hypothesis"]
+    hypothesis["evidence"] = {
+        "kind": "event",
+        "input": "target",
+        "event": "target_defeated",
+        "field": "target",
+    }
+    trial = workspace.prepare([definition], "fight", "fight-test")
+    library.publish_workspace(trial.programs, trial.entry, episode="fight-test")
+    args = {"target": "0x01"}
+    starter_sample = combat_measurement(combat_snapshot(), escape="in_combat", args=args)
+    library.record_observation(starter, "live", args, starter_sample)
+    library.record_observation(
+        starter, "unobserved", args, {**starter_sample, "defeat_known": False}
+    )
+    return library, trial.entry, hypothesis
+
+
+def test_fight_requires_exact_opponent_defeat_even_if_spell_hits(tmp_path):
+    library, ref, hypothesis = _fight_pair(tmp_path)
+    args = {"target": "0x02"}
+    hit = {
+        "kind": "spell_damage",
+        "target": "0x02",
+        "damage": 16,
+        "attacker": "0xAA",
+        "event_source": "SMSG_SPELLNONMELEEDAMAGELOG",
+    }
+    death = {
+        "kind": "unit_changed",
+        "guid": "0x02",
+        "health": 0,
+        "event_source": "SMSG_UPDATE_OBJECT",
+        "sequence": 19,
+    }
+    cast = {**hypothesis, "evidence": {**hypothesis["evidence"], "event": "spell_damage"}}
+
+    def evaluate(events, proof=hypothesis):
+        measurement = combat_measurement(
+            combat_snapshot("0x02"), escape="in_combat", args=args, events=events
+        )
+        return library.compare_trial(ref, proof, args, measurement)
+
+    assert evaluate([hit], cast)["verdict"] == "fight_outcome_unverified"
+    for events in (
+        [hit],
+        [hit, {**death, "guid": "0x01"}],
+        [death],
+        [{**hit, "attacker": "0xAB"}, death],
+        [hit, {**death, "event_source": "client"}],
+        [{"kind": "target_defeated", "target": "0x02"}],
+    ):
+        result = evaluate(events)
+        assert result["verdict"] == "missing_candidate_evidence"
+    won = evaluate([hit, death])
+    assert won["verdict"] == "improved" and won["starter_attempt"] == "live"
+    assert won["candidate_defeat"] == {"kind": "target_defeated", "target": "0x02", "sequence": 19}
+    assert evaluate([hit, death], cast)["verdict"] == "improved"
+
+
+def test_reopen_preserves_legacy_fight_trace_but_retires_proximity_only_promotion(tmp_path):
+    library, ref, _ = _fight_pair(tmp_path)
+    comparison = {"verdict": "improved", "candidate_evidence": {"distance": 0.2, "guid": "0x02"}}
+    proof = {"kind": "hypothesis_verified", **comparison}
+    assert (
+        library.assess_trial(ref, "legacy", died=False, proof=proof, assessment=comparison)
+        == "accepted"
+    )
+    restored = SkillLibrary(tmp_path / "skills.sqlite", {"fight": lambda _: Skill("fight", None)})
+    assert restored.trial_status(ref) == "insufficient_evidence"
+    assert restored.latest_assessment(ref) == comparison
+    assert restored.latest("fight").ref.revision == "46"

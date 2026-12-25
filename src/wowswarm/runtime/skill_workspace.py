@@ -109,6 +109,12 @@ class SkillWorkspace:
             programs[edit["name"]] = edit
         if entry_name not in programs:
             raise ValueError("the workspace trial entry skill is missing")
+        proof = programs[entry_name].get("hypothesis", {}).get("evidence", {})
+        if entry_name == "fight" and proof.get("kind") == "target_nearby":
+            raise ValueError(
+                "fight.hypothesis.evidence cannot use proximity. Use kind event, "
+                "event target_defeated, field target, input target."
+            )
 
         builtins = {}
         graph = {}

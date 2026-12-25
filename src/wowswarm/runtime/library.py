@@ -314,6 +314,19 @@ class SkillLibrary:
                 row[1] for row in db.execute("PRAGMA table_info(skill_trial_attempt)")
             }:
                 db.execute("ALTER TABLE skill_trial_attempt ADD COLUMN assessment TEXT")
+            # Retire legacy fight promotions whose only proof was proximity.
+            # Keep the authored source, attempts and original assessment for replay.
+            db.execute("""
+                UPDATE skill_trial SET status='rejected', expiry='insufficient_evidence'
+                WHERE name='fight' AND status='accepted' AND EXISTS (
+                    SELECT 1 FROM skill_trial_attempt a
+                    WHERE a.name=skill_trial.name AND a.revision=skill_trial.revision
+                    AND json_valid(a.evidence)
+                    AND json_extract(a.evidence, '$.kind')='hypothesis_verified'
+                    AND json_type(a.evidence, '$.candidate_evidence.distance') IS NOT NULL
+                    AND json_type(a.evidence, '$.candidate_defeat') IS NULL
+                )
+            """)
             if "started_at" not in trial_columns:
                 db.execute("""
                     UPDATE skill_trial SET started_at=published_at
@@ -865,6 +878,8 @@ class SkillLibrary:
         for attempt_id, args, serialized in samples:
             observation = json.loads(serialized)
             sample_inputs = json.loads(args)
+            if evidence.get("event") == "target_defeated" and not observation.get("defeat_known"):
+                continue
             if not comparable(
                 observation,
                 candidate,
@@ -878,10 +893,26 @@ class SkillLibrary:
                 baseline, baseline_attempt, baseline_inputs = observation, attempt_id, sample_inputs
             if not escape or has_escape_outcome(observation):
                 break
+        assessment = assess_hypothesis(
+            hypothesis, inputs, candidate, baseline, baseline_inputs=baseline_inputs
+        )
+        if ref.name == "fight" and not escape:
+            defeat = next(
+                (
+                    event
+                    for event in candidate["events"]
+                    if event["kind"] == "target_defeated"
+                    and event["target"] == inputs.get("target")
+                ),
+                None,
+            )
+            assessment["candidate_defeat"] = defeat
+            if assessment["verdict"] == "improved" and (
+                not defeat or evidence["kind"] == "target_nearby"
+            ):
+                assessment["verdict"] = "fight_outcome_unverified"
         return {
-            **assess_hypothesis(
-                hypothesis, inputs, candidate, baseline, baseline_inputs=baseline_inputs
-            ),
+            **assessment,
             "starter_revision": baseline_revision,
             "starter_attempt": baseline_attempt,
         }
