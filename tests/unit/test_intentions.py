@@ -88,6 +88,27 @@ def test_quest_offer_xp_and_completed_fights_do_not_establish_intention_progress
     }
 
 
+def test_rewording_fallback_and_changing_proof_do_not_zero_failed_attempts(tmp_path):
+    store = IntentionStore(tmp_path / "intention.sqlite", OWNER)
+    data = {"quests": {7: {"title": QUEST}}, "quest_log": {7: {"counts": [0], "complete": False}}}
+    spec = quest_intention()
+    store.replace(spec, observation(**data))
+    store.record_attempt(observation(2, **data))
+    store.record_attempt(observation(3, **data))
+    revised = dict(spec, fallback="Inspect a different page.", prerequisites=[])
+    assert store.replace(revised, observation(4, **data))["unproven_attempts"] == 2
+    revised["progress"] = {"op": "increase", "path": ["character", "xp"]}
+    view = store.replace(revised, observation(5, **data))
+    assert view["reason"] == "attempts_without_verified_progress"
+    assert view["progress"]["verified_count"] == 0
+    assert (
+        store.replace(dict(revised, objective="Explore"), observation(6, **data))[
+            "unproven_attempts"
+        ]
+        == 0
+    )
+
+
 def test_crafting_observed_inventory_change_survives_death_and_restart(tmp_path):
     path = tmp_path / "intention.sqlite"
     store = IntentionStore(path, OWNER)

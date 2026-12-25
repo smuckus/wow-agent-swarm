@@ -439,11 +439,18 @@ class IntentionStore:
         with self._connect() as db, db:
             db.execute("BEGIN IMMEDIATE")
             state = self._load(db)
-            if state is None or state["spec"] != spec:
+            same_objective = state is not None and (
+                state["spec"]["objective"].casefold() == spec["objective"].casefold()
+            )
+            if same_objective and state["spec"]["progress"] == spec["progress"]:
+                state["spec"] = spec
+            else:
+                # Changing how to measure the same objective starts a fresh baseline,
+                # but does not erase the unsuccessful attempts that triggered review.
                 state = {
                     "spec": spec,
                     "verified_count": 0,
-                    "unproven_attempts": 0,
+                    "unproven_attempts": state["unproven_attempts"] if same_objective else 0,
                     "receipt_cursor": [snapshot["journal_id"], snapshot["event_sequence"]],
                 }
             # Only a planner proposal acknowledges observed progress. A restart,
