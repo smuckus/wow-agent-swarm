@@ -41,6 +41,7 @@ _WATCH_EVENTS = (
 _MIN_SAMPLES = 4
 _CONTACT_GRACE = 2.0
 _INITIAL_CONTACT_WINDOW = 1.0
+_EPISODE_ATTRIBUTION_SECONDS = 8.0
 _HISTORY_PREVIEW = 6
 _MAX_CHOICES = 32
 _MAX_PROGRESS = 32
@@ -187,6 +188,7 @@ class EncounterLearning:
         self.followup_seconds = followup_seconds
         self.encounter_seconds = encounter_seconds
         self._active: _Encounter | None = None
+        self._last_ended: tuple[_Encounter, float, str] | None = None
         self._character: dict = {}
         self._alive: bool | None = None
         self._journal_id: str | None = None
@@ -351,6 +353,7 @@ class EncounterLearning:
         character = snapshot.get("character") or {}
         if character.get("guid") != self._character.get("guid") and self._character:
             self._finish(now, "character_changed", censored=True)
+            self._last_ended = None
             self._alive = None
         self._character = dict(character)
         for event in events:
@@ -511,6 +514,7 @@ class EncounterLearning:
         active, self._active = self._active, None
         if active is None:
             return
+        self._last_ended = (active, now, reason)
         cleared = self._cleared(active, now)
         survival = self._alive is True and cleared
         contact = active.first_contact_at
@@ -593,6 +597,68 @@ class EncounterLearning:
             )
             stats = self._tactics.setdefault(bucket, {}).setdefault(tactic, _TacticOutcomes())
             stats.add(survived, new_pull, safe_progress, record["duration_seconds"] - at)
+
+    def episode_summary(self, snapshot: Mapping, *, now: float | None = None) -> dict:
+        """Attach current encounter evidence to an episode using the same player observation."""
+        character = snapshot.get("character") or {}
+        if not character.get("guid") or character["guid"] != self._character.get("guid"):
+            return {}
+        if self._journal_id is not None and snapshot.get("journal_id") != self._journal_id:
+            return {}
+        if character.get("map_id") != self._character.get("map_id"):
+            return {}
+        now = time.monotonic() if now is None else now
+        active, outcome = self._active, None
+        alive = character.get("alive")
+        if active is None:
+            if self._last_ended is None:
+                return {}
+            active, ended, outcome = self._last_ended
+            if not 0 <= now - ended <= _EPISODE_ATTRIBUTION_SECONDS:
+                return {}
+            if alive is False and (
+                not active.deaths
+                or now - active.started - active.deaths[-1]["at"] > _EPISODE_ATTRIBUTION_SECONDS
+                or (active.resurrections and active.resurrections[-1] >= active.deaths[-1]["at"])
+            ):
+                return {}
+        incoming = set(active.attackers)
+        incoming.update(
+            row["guid"]
+            for row in snapshot.get("nearby", ())
+            if row.get("guid")
+            and row.get("alive")
+            and row.get("target") == character["guid"]
+            and (row.get("in_combat") or character.get("in_combat"))
+        )
+        first_incoming = min(active.attackers.values(), default=now)
+        choices = active.choices
+        choices = [choices[0], *choices[-5:]] if len(choices) > 6 else choices
+        return {
+            "id": active.id,
+            "contact_at": (
+                self._elapsed(active, active.first_contact_at)
+                if active.first_contact_at is not None
+                else None
+            ),
+            "choices": [
+                {key: row[key] for key in ("tactic", "target", "at", "basis")}
+                | {"context": dict(row["context"])}
+                for row in choices
+            ],
+            "attacker_count": len(incoming),
+            "additional_attacker_count": sum(
+                seen > first_incoming + _INITIAL_CONTACT_WINDOW
+                for seen in active.attackers.values()
+            ),
+            "deaths": len(active.deaths) + (alive is False and self._alive is True),
+            "resurrections": len(active.resurrections),
+            "progress": [
+                {"kind": row["kind"], "at": row["at"], "evidence": dict(row["evidence"])}
+                for row in active.progress[-4:]
+            ],
+            **({"outcome": outcome} if outcome is not None else {}),
+        }
 
     def summary(self) -> dict:
         active = self._active

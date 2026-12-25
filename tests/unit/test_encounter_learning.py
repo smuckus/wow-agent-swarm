@@ -81,7 +81,14 @@ def test_whole_encounter_records_route_pull_death_and_useful_recovery(tmp_path):
         )
         learner.choose(CONTACT, "retreat", route=[[15, 5, 3]], now=5)
         death = {"kind": "unit_changed", "guid": "player", "health": 0, "sequence": 3}
+        premature = learner.episode_summary(view(alive=False), now=6)
+        assert premature["deaths"] == 1
+        assert premature["attacker_count"] == 2
+        assert premature["additional_attacker_count"] == 1
+        assert premature["choices"][0]["context"]["phase"] == "approach"
+        assert premature["choices"][-1]["tactic"] == "retreat"
         learner.observe(view(alive=False), [death, death], now=6)
+        assert learner.episode_summary(view(alive=False), now=6)["id"] == premature["id"]
         learner.observe(
             view(alive=False),
             [{"kind": "unit_changed", "guid": "player", "health": 1, "sequence": 4}],
@@ -91,6 +98,17 @@ def test_whole_encounter_records_route_pull_death_and_useful_recovery(tmp_path):
         learner.observe(view(), [{"kind": "resurrected", "sequence": 5}], now=12)
         receipt = {"kind": "crafted", "recipe": 7, "sequence": 6}
         learner.observe(view(), [receipt, receipt], now=16)
+
+        contextual = learner.episode_summary(view(), now=17)
+        assert contextual["outcome"] == "returned_to_work"
+        assert contextual["progress"][0]["kind"] == "crafted"
+        assert contextual["id"] == premature["id"]
+        assert learner.episode_summary(view(), now=30) == {}
+        assert learner.episode_summary(view(alive=False), now=17) == {}
+        newcomer = view()
+        newcomer["character"]["guid"] = "different-player"
+        learner.observe(newcomer, now=18)
+        assert learner.episode_summary(newcomer, now=18) == {}
 
         await learner.flush()
         [record] = saved(learner)
