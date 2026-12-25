@@ -5,6 +5,7 @@ import json
 import math
 import os
 import time
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -16,20 +17,29 @@ from wowswarm.inference import ModelReply
 from wowswarm.navigation import Navigator
 from wowswarm.player import PlayerAPI
 from wowswarm.runtime import Skill
+from wowswarm.runtime.encounters import EncounterContext
 
 pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 
 _TRAINING_POSITION = (-9079.0, -201.0, 72.0)
 _TRAINING_ENTRY = 38  # Defias Thug in Northshire.
 _HELD_OUT_ENTRY = 3101  # Outdoor Vile Familiars in the Valley of Trials.
+_ATTACK_EVENTS = ("attack_started", "melee", "spell_damage")
+_INITIAL_CONTACT_SECONDS = 1
+_SETUP_TIMEOUT = 350
+_RECOVERY_PLANNER_TIMEOUT = 260
 
 
-def _nearest_creature(snapshot, entry):
+def _nearest_creature(snapshot, entry, excluded=()):
     return min(
         (
             unit
             for unit in snapshot["nearby"]
-            if unit.get("entry") == entry and unit.get("alive") and not unit.get("in_combat")
+            if unit.get("entry") == entry
+            and unit.get("alive")
+            and unit.get("health") == unit.get("max_health")
+            and not unit.get("in_combat")
+            and unit["guid"] not in excluded
         ),
         key=lambda unit: unit["distance"],
         default=None,
@@ -40,13 +50,20 @@ def _ground_near(navigation, map_id, x, y, z):
     return navigation.nearest(map_id, (x, y, z), search=(8.0, 10.0, 12.0))
 
 
-def _held_out_start(query, navigation, case):
+def _held_out_start(query, navigation, case, pair):
     spawns = query(
         "mangos",
         "SELECT guid, position_x AS x, position_y AS y, position_z AS z FROM creature "
         "WHERE map=1 AND id=%s AND position_x < -160 ORDER BY position_x",
         _HELD_OUT_ENTRY,
     )
+    directions = (180, 270, 90, 0, 210, 150, 240, 120, 300, 60, 330, 30)
+    offsets = [
+        (radius * math.cos(math.radians(angle)), radius * math.sin(math.radians(angle)))
+        for radius in (29, 34, 38)
+        for angle in directions
+    ]
+    starts = []
     for spawn in spawns:
         pack = sum(
             math.dist(coordinates(spawn), coordinates(other)) < 16
@@ -55,15 +72,89 @@ def _held_out_start(query, navigation, case):
         )
         if (case == "isolated") == bool(pack):
             continue
-        for dx, dy in ((-29, 0), (0, -29), (0, 29), (29, 0)):
+        for dx, dy in offsets:
             ground = _ground_near(navigation, 1, spawn["x"] + dx, spawn["y"] + dy, spawn["z"])
             if (
                 ground
-                and 24 <= math.dist(ground, coordinates(spawn)) <= 34
+                and 24 <= math.dist(ground, coordinates(spawn)) <= 42
                 and all(math.dist(ground, coordinates(other)) > 23 for other in spawns)
             ):
-                return ground, spawn["guid"]
-    pytest.fail(f"no walkable {case} start at a Vile Familiar spawn")
+                starts.append((ground, spawn["guid"]))
+                break
+        if len(starts) >= pair:
+            return starts[pair - 1]
+    pytest.fail(f"only {len(starts)} walkable {case} starts for pair {pair}")
+
+
+def _selected_unit(snapshot, guid):
+    return next(
+        (row for row in snapshot["nearby"] if row.get("guid") == guid and row.get("alive")),
+        None,
+    )
+
+
+def _attack_receipts(player, guid, cursor):
+    return [
+        event
+        for event in player.events(_ATTACK_EVENTS, after=cursor)
+        if event.get("target") == guid
+        and event.get("attacker") != guid
+        and event.get("event_source", "").startswith("SMSG_")
+    ]
+
+
+async def _make_contact(player, client, snapshot, guid, cursor):
+    """Approach the live position of one exact spawn and verify incoming contact."""
+    receipts = []
+
+    def contact():
+        current = snapshot()
+        return bool(active_attackers(current)) or bool(
+            _attack_receipts(player, current["character"]["guid"], cursor)
+        )
+
+    for _ in range(3):
+        if contact() or client.dead:
+            break
+        target = _selected_unit(snapshot(), guid)
+        if target is None:
+            break
+        if target["distance"] > 2.5:
+            movement = await player.move_to(
+                *coordinates(target["position"]),
+                max_yards=min(65, target["distance"] + 8),
+            )
+            receipts.append(movement)
+            if contact() or client.dead:
+                break
+        target = _selected_unit(snapshot(), guid)
+        if target is None:
+            break
+        if target["distance"] > 4:
+            continue
+        faced = await player.face(guid)
+        receipts.append(faced)
+        await asyncio.sleep(0.3)
+        if contact() or client.dead:
+            break
+        receipts.append(await player.attack(guid))
+        if await client.wait_until(contact, timeout=3):
+            break
+    return receipts
+
+
+def _threats(snapshot, target):
+    return [
+        {key: row.get(key) for key in ("guid", "entry", "name", "level", "distance")}
+        for row in snapshot["nearby"]
+        if row.get("alive")
+        and row.get("position")
+        and (
+            row["guid"] == target["guid"]
+            or row.get("static_faction_reaction") == "hostile"
+            and math.dist(coordinates(row["position"]), coordinates(target["position"])) < 14
+        )
+    ]
 
 
 def _projected_outcome(player, start, cursor):
@@ -73,14 +164,16 @@ def _projected_outcome(player, start, cursor):
         after=cursor,
     )
     guid = after["guid"]
-    attacks = [
-        event
-        for event in events
-        if event["kind"] in {"attack_started", "melee", "spell_damage"}
-        and event.get("target") == guid
-        and event.get("attacker") != guid
+    attacks = _attack_receipts(player, guid, cursor)
+    first_contact = {}
+    for attack in attacks:
+        first_contact.setdefault(attack["attacker"], attack)
+    first_t = attacks[0]["t"] if attacks else None
+    initial = [
+        attacker
+        for attacker, event in first_contact.items()
+        if event["t"] <= first_t + _INITIAL_CONTACT_SECONDS
     ]
-    attackers = list(dict.fromkeys(event["attacker"] for event in attacks))
     deaths, alive = 0, start["alive"]
     for event in events:
         if event["kind"] == "resurrected":
@@ -97,8 +190,13 @@ def _projected_outcome(player, start, cursor):
         "before": start,
         "after": after,
         "deaths": deaths,
-        "incoming_attackers": attackers,
-        "additional_attackers": max(0, len(attackers) - 1),
+        "incoming_attackers": list(first_contact),
+        "initial_attackers": initial,
+        "additional_attackers": len(first_contact) - len(initial),
+        "attack_receipts": [
+            {key: row[key] for key in ("kind", "sequence", "attacker", "target", "t")}
+            for row in first_contact.values()
+        ],
         "xp": sum(event.get("total_exp", 0) for event in events if event["kind"] == "xp_gained"),
         "resurrections": [event for event in events if event["kind"] == "resurrected"],
         "first_attack_sequence": attacks[0]["sequence"] if attacks else None,
@@ -124,17 +222,20 @@ def _control(path: Path):
 
 
 async def _collect_personal_history(baseline, client, origin, tactics):
-    """Assign tactics in turn during training and let live receipts determine the outcomes."""
+    """Train on real contacts and see whether the character returns to useful work."""
     player = baseline.player
     encounters = baseline.encounters
     survival = baseline.survival
-    measurements = []
+    measurements, opportunities = [], []
+    remaining = list(tactics)
+    excluded = set()
 
     def snapshot():
         return player.snapshot(radius=RADIUS)
 
     async with encounters.watch(player, snapshot=snapshot):
-        for assigned in tactics:
+        while remaining and len(opportunities) < len(tactics) * 3:
+            assigned = remaining[0]
             if not snapshot()["character"]["alive"]:
                 recovery = ScenarioSkills({}, player, (), None)
                 result = await baseline.scheduler.run(
@@ -155,10 +256,19 @@ async def _collect_personal_history(baseline, client, origin, tactics):
             if character["health"] < 0.8 * character["max_health"]:
                 await baseline.scheduler.run(baseline.library.starter_card("rest").ref)
             origin_state = snapshot()
-            unit = _nearest_creature(origin_state, _TRAINING_ENTRY)
+            unit = _nearest_creature(origin_state, _TRAINING_ENTRY, excluded)
             if unit is None:
-                continue
+                excluded.clear()
+                if not await client.wait_until(
+                    lambda: _nearest_creature(snapshot(), _TRAINING_ENTRY), timeout=20
+                ):
+                    break
+                unit = _nearest_creature(snapshot(), _TRAINING_ENTRY)
+                if unit is None:
+                    break
+                origin_state = snapshot()
             cursor = origin_state["event_sequence"]
+            target_guid = unit["guid"]
             route = [
                 coordinates(origin_state["character"]["position"]),
                 coordinates(unit["position"]),
@@ -166,54 +276,109 @@ async def _collect_personal_history(baseline, client, origin, tactics):
             encounters.choose(
                 survival._context(origin_state, "approach", [unit]),
                 "proceed",
-                target=unit["guid"],
+                target=target_guid,
                 route=route,
             )
-            movement = await player.move_to(*route[-1], max_yards=max(1, unit["distance"] - 3))
-            if movement["result"] not in {"arrived", "partial"}:
-                continue
-            if not active_attackers(snapshot()):
-                await player.face(unit["guid"])
-                await asyncio.sleep(0.3)
-                await player.attack(unit["guid"])
-            if not await client.wait_until(lambda: bool(active_attackers(snapshot())), timeout=8):
-                continue
+            receipt = await _make_contact(player, client, snapshot, target_guid, cursor)
+            await client.wait_until(
+                lambda guid=target_guid: (
+                    client.dead or any(row["guid"] == guid for row in active_attackers(snapshot()))
+                ),
+                timeout=2,
+            )
             opening = snapshot()
             character = opening["character"]
             attackers = active_attackers(opening)
-            target = min(attackers, key=lambda row: row["distance"])
+            contact = target_guid in {row["guid"] for row in attackers}
+            opportunities.append(
+                {"assigned": assigned, "target": target_guid, "contact": contact, "setup": receipt}
+            )
+            if not character["alive"] or not contact:
+                excluded.add(target_guid)
+                continue
+
+            remaining.pop(0)
             context = survival._context(opening, "contact", attackers)
             encounters.observe(opening)
-            encounters.choose(context, assigned, target=target["guid"])
+            encounters.choose(context, assigned, target=target_guid)
             ref = baseline.library.starter_card(assigned).ref
-            args = {"target": target["guid"]} if assigned == "fight" else {}
+            args = {"target": target_guid} if assigned == "fight" else {}
             result = await baseline.scheduler.run(ref, **args)
-            # Allow genuine clearance, but cap time spent waiting for censored follow-up.
+            followup = None
             await client.wait_until(lambda: not snapshot()["character"]["in_combat"], timeout=4)
+            if snapshot()["character"]["alive"] and not snapshot()["character"]["in_combat"]:
+                completed = encounters.summary()["completed"]
+                await asyncio.sleep(encounters.clearance_seconds + 1)
+                current = snapshot()
+                encounters.observe(current)
+                if assigned == "retreat" and not current["character"]["in_combat"]:
+                    next_target = _nearest_creature(current, _TRAINING_ENTRY, {target_guid})
+                    if (
+                        next_target
+                        and next_target["distance"] <= 25
+                        and len(_threats(current, next_target)) == 1
+                        and current["character"]["health"]
+                        > 0.65 * current["character"]["max_health"]
+                    ):
+                        with survival.guarding("fight"):
+                            resumed = await baseline.scheduler.run(
+                                baseline.library.starter_card("fight").ref,
+                                target=next_target["guid"],
+                            )
+                        followup = {"target": next_target["guid"], "status": resumed.status}
+                if assigned == "retreat" and not snapshot()["character"]["in_combat"]:
+                    # A completed quiet follow-up is a measured no-progress outcome.
+                    await client.wait_until(
+                        lambda threshold=completed: encounters.summary()["completed"] > threshold,
+                        timeout=encounters.followup_seconds + encounters.clearance_seconds + 4,
+                    )
             measurements.append(
                 {
                     "tactic": assigned,
+                    "target": target_guid,
+                    "context": context.bucket(),
+                    "opening_attackers": [row["guid"] for row in attackers],
                     "result": result.status,
+                    "followup": followup,
                     **_projected_outcome(player, character, cursor),
                 }
             )
-            if snapshot()["character"]["alive"] and not snapshot()["character"]["in_combat"]:
-                await asyncio.sleep(encounters.clearance_seconds + 1)
-                encounters.observe(snapshot())
-    return {"trials": measurements, "summary": encounters.summary()}
+        if not snapshot()["character"]["alive"]:
+            recovery = ScenarioSkills({}, player, (), None)
+            await baseline.scheduler.run(Skill("recover_corpse", recovery.recover_corpse))
+    records = await asyncio.to_thread(encounters._read)
+    return {
+        "trials": measurements,
+        "opportunities": opportunities,
+        "unfilled_assignments": remaining,
+        "observed_tactics": dict(Counter(row["tactic"] for row in measurements)),
+        "summary": encounters.summary(),
+        "records": records,
+    }
+
+
+def _threat_signature(threats):
+    return sorted((str(row.get("entry")), str(row.get("level"))) for row in threats)
+
+
+def _decision_bucket(decision):
+    comparison = (decision or {}).get("comparison") or {}
+    context = comparison.get("context")
+    return EncounterContext(**context).bucket() if context else None
 
 
 @pytest.mark.parametrize("case", ("isolated", "pack", "recovery"))
+@pytest.mark.parametrize("pair", (1, 2), ids=("pair-1", "pair-2"))
 def test_encounter_history_transfer_on_disposable_pairs(
-    case, world, query, eventually, settings, tmp_path
+    case, pair, world, query, eventually, settings, tmp_path
 ):
     navigator = Navigator(settings.navigation_url or "http://127.0.0.1:8090")
     training = _ground_near(navigator, 0, *_TRAINING_POSITION)
     assert training is not None
-    held_out, target_spawn = _held_out_start(query, navigator, case)
+    held_out, target_spawn = _held_out_start(query, navigator, case, pair)
     repetitions = int(os.getenv("WOWSWARM_ENCOUNTER_TRAINING_REPETITIONS", "4"))
     assert 1 <= repetitions <= 8
-    tactics = ("fight", "retreat") * repetitions
+    tactics = (("fight", "retreat") if pair == 1 else ("retreat", "fight")) * repetitions
 
     def place(name, map_id, position, *, level=None, health=65535):
         eventually(
@@ -223,11 +388,16 @@ def test_encounter_history_transfer_on_disposable_pairs(
             check=lambda rows: bool(rows) and rows[0]["online"] == 0,
         )
         if level is not None:
-            query("characters", "UPDATE characters SET level=%s WHERE name=%s", level, name)
+            query(
+                "characters",
+                "UPDATE characters SET level=%s WHERE name=%s AND online=0",
+                level,
+                name,
+            )
         query(
             "characters",
             "UPDATE characters SET health=%s, map=%s, "
-            "position_x=%s, position_y=%s, position_z=%s, orientation=0 WHERE name=%s",
+            "position_x=%s, position_y=%s, position_z=%s, orientation=0 WHERE name=%s AND online=0",
             health,
             map_id,
             *position,
@@ -257,6 +427,7 @@ def test_encounter_history_transfer_on_disposable_pairs(
                     learn_encounters=True,
                 )
                 history = await _collect_personal_history(opening, client, training, tactics)
+                (path / "training.json").write_text(json.dumps(history, indent=2))
                 name, account = client.character.name, client.account
             finally:
                 await client.close()
@@ -290,15 +461,25 @@ def test_encounter_history_transfer_on_disposable_pairs(
             task = None
             try:
                 assert not client.dead, "Training character died before the held-out start"
-                # A prior paired kill may have started the creature's respawn timer.
-                assert await client.wait_until(target, timeout=350)
+                # A prior paired kill may have started the creature's normal respawn timer.
+                assert await client.wait_until(
+                    lambda: (unit := target()) and unit["health"] == unit["max_health"],
+                    timeout=_SETUP_TIMEOUT,
+                ), {"spawn": target_spawn}
                 selected = target()
                 assert selected is not None
+                staged = snapshot()
+                route_threats = _threats(staged, selected)
+                recovery_seed = None
+                setup = []
                 if case == "recovery":
-                    await player.move_to(*coordinates(selected["position"]))
-                    if not client.dead:
-                        await player.attack(selected["guid"])
-                    assert await client.wait_until(lambda: client.dead, timeout=50)
+                    setup = await _make_contact(
+                        player, client, snapshot, selected["guid"], staged["event_sequence"]
+                    )
+                    assert await client.wait_until(lambda: client.dead, timeout=50), setup
+                    recovery_seed = _projected_outcome(
+                        player, staged["character"], staged["event_sequence"]
+                    )
                 beginning = snapshot()
                 planner = HeldOutPlanner()
                 baseline = QuestBaseline(
@@ -313,35 +494,60 @@ def test_encounter_history_transfer_on_disposable_pairs(
                     learn_encounters=False,
                     death_budget=3,
                 )
-                baseline.survival.remember(beginning)
+                policy = baseline.survival
+                policy.remember(beginning)
+                decisions = []
+                publish = policy.publish
+
+                def observe_tactic(kind, **data):
+                    if kind == "tactic" and data["phase"] in {"contact", "recovery"}:
+                        current = snapshot()
+                        attackers = active_attackers(current)
+                        decisions.append(
+                            {
+                                **data,
+                                "attackers": [
+                                    {key: row.get(key) for key in ("guid", "entry", "level")}
+                                    for row in attackers
+                                ],
+                                "health": current["character"]["health"],
+                                "comparison": baseline.encounters.summary()["last_comparison"],
+                            }
+                        )
+                    publish(kind, **data)
+
+                policy.publish = observe_tactic
                 started = time.monotonic()
                 task = asyncio.create_task(baseline.run(max_decisions=10))
                 if case == "recovery":
                     # The recovery control runs before the strategic call.
-                    await asyncio.wait_for(planner.started.wait(), timeout=120)
+                    await asyncio.wait_for(
+                        planner.started.wait(), timeout=_RECOVERY_PLANNER_TIMEOUT
+                    )
                 else:
                     await asyncio.wait_for(planner.started.wait(), timeout=10)
-                    movement = await player.move_to(
-                        *coordinates(selected["position"]),
-                        max_yards=max(1, selected["distance"] - 2),
+                    setup = await _make_contact(
+                        player, client, snapshot, selected["guid"], beginning["event_sequence"]
                     )
-                    assert movement["result"] in {"arrived", "partial", "interrupted"}, movement
-                    if not active_attackers(snapshot()) and not client.dead:
-                        await player.face(selected["guid"])
-                        await asyncio.sleep(0.3)
-                        await player.attack(selected["guid"])
                     acted = await client.wait_until(
                         lambda: _control(path).get("metrics", {}).get("local_actions", 0) > 0,
                         timeout=12,
                     )
-                    assert acted, player.events(after=beginning["event_sequence"])
+                    assert acted, {"setup": setup, "decisions": decisions, "spawn": target_spawn}
                 planner.release.set()
-                await asyncio.wait_for(task, timeout=80)
-                return {
+                await asyncio.wait_for(task, timeout=160 if case == "recovery" else 100)
+                result = {
                     "history": history,
                     "elapsed_seconds": round(time.monotonic() - started, 3),
                     "encounters": baseline.encounters.summary(),
+                    "decisions": decisions,
                     "control": _control(path),
+                    "setup": setup,
+                    "target": {
+                        key: selected[key] for key in ("guid", "entry", "level", "distance")
+                    },
+                    "route_threats": route_threats,
+                    "recovery_seed": recovery_seed,
                     "opening_equipment": [
                         [item["entry"], item.get("broken", False)] if item else None
                         for item in beginning.get("equipment", ())
@@ -350,13 +556,16 @@ def test_encounter_history_transfer_on_disposable_pairs(
                         player, beginning["character"], beginning["event_sequence"]
                     ),
                 }
+                (path / "held-out.json").write_text(json.dumps(result, indent=2))
+                return result
             finally:
                 if task is not None and not task.done():
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
                 await client.close()
 
-        order = (True, False) if case == "pack" else (False, True)
+        experienced_first = (case == "pack") == (pair == 1)
+        order = (True, False) if experienced_first else (False, True)
         arms = {}
         for experienced in order:
             arms[experienced] = await arm(experienced)
@@ -367,12 +576,29 @@ def test_encounter_history_transfer_on_disposable_pairs(
             for name in ("deaths", "additional_attackers", "xp", "elapsed_seconds")
         }
         opening, comparison = control["before"], experienced["before"]
-        matched_start = (
+        matched_character = (
             all(opening[key] == comparison[key] for key in ("map_id", "level", "health", "alive"))
             and control["opening_equipment"] == experienced["opening_equipment"]
             and math.dist(coordinates(opening["position"]), coordinates(comparison["position"]))
             <= 6
         )
+        phase = "recovery" if case == "recovery" else "contact"
+        first_decisions = [
+            next((decision for decision in arm["decisions"] if decision["phase"] == phase), None)
+            for arm in (control, experienced)
+        ]
+        matched_threats = (
+            tuple(control["target"][key] for key in ("guid", "entry", "level"))
+            == tuple(experienced["target"][key] for key in ("guid", "entry", "level"))
+            and _threat_signature(control["route_threats"])
+            == _threat_signature(experienced["route_threats"])
+            and all(first_decisions)
+            and _threat_signature(first_decisions[0]["attackers"])
+            == _threat_signature(first_decisions[1]["attackers"])
+        )
+        first_buckets = [_decision_bucket(decision) for decision in first_decisions]
+        matched_context = first_buckets[0] is not None and first_buckets[0] == first_buckets[1]
+        matched_start = matched_character and matched_threats and matched_context
         made_progress = (
             experienced["after"]["alive"] and bool(experienced["resurrections"])
             if case == "recovery"
@@ -392,11 +618,19 @@ def test_encounter_history_transfer_on_disposable_pairs(
         )
         report = {
             "case": case,
+            "pair": pair,
+            "training_repetitions_per_tactic": repetitions,
+            "target_spawn": target_spawn,
             "order_experience_enabled": order,
             "control": control,
             "experienced": experienced,
             "paired_delta": paired_delta,
             "matched_start": matched_start,
+            "matched_character": matched_character,
+            "matched_threats": matched_threats,
+            "matched_context": matched_context,
+            "first_decisions": first_decisions,
+            "first_decision_buckets": first_buckets,
             "decision_changed": decision_changed,
             "improved": improved,
             "transfer_observed": decision_changed and improved,
@@ -410,6 +644,8 @@ def test_encounter_history_transfer_on_disposable_pairs(
         assert all(arm["history"]["trials"] for arm in arms.values()), report
         if case == "recovery":
             assert all(arm["resurrections"] for arm in arms.values()), report
+            assert all(arm["recovery_seed"]["deaths"] == 1 for arm in arms.values()), report
+            assert all(arm["recovery_seed"]["incoming_attackers"] for arm in arms.values()), report
         else:
             assert all(arm["incoming_attackers"] for arm in arms.values()), report
             assert all(
@@ -418,4 +654,4 @@ def test_encounter_history_transfer_on_disposable_pairs(
                 for arm in arms.values()
             ), report
 
-    world(scenario, timeout=1200)
+    world(scenario, timeout=2100)
