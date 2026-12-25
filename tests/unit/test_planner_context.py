@@ -87,6 +87,48 @@ def test_active_quest_log_is_explicitly_empty_with_an_open_offer(tmp_path):
     observations = json.loads(prompt.messages[1]["content"])["observations"]
     assert observations["active_quest_log"] == []
     assert observations["dialog"]["quest"] == "Skirmish at Echo Ridge"
+    assert observations["dialog"]["accepted"] is False
+
+
+@pytest.mark.parametrize(
+    "distance,expected",
+    [(3, "in range"), (9, "out of range"), (None, "last seen, source no longer visible")],
+)
+def test_details_packet_does_not_imply_quest_acceptance_or_interaction_range(
+    tmp_path, distance, expected
+):
+    player = PlayerAPI(SimpleNamespace(journal=Journal()))
+    snapshot = {
+        "journal_id": "live",
+        "event_sequence": 1,
+        "state_version": 1,
+        "character": {"guid": GUID},
+        "quest_log": {},
+        "nearby": [] if distance is None else [{"guid": "0x0F", "distance": distance}],
+        "dialog": {
+            "kind": "quest_details",
+            "quest_id": 21,
+            "guid": 15,
+            "title": "An offer",
+            "auto_finish": True,
+            "text": "Bring me ten.",
+        },
+    }
+    player.snapshot = lambda: snapshot
+    context = PlannerContext(
+        player, WorkPlanStore(tmp_path / "plan.sqlite"), lambda _: 10, named_quests=True
+    )
+    for accepted in [False, True]:
+        if accepted:
+            snapshot["quest_log"][21] = {"complete": False}
+        prompt = asyncio.run(context(PlannerWakeup(1, 1, (WakeupCause("step_ready"),))))
+        dialog = json.loads(prompt.messages[1]["content"])["observations"]["dialog"]
+        assert dialog["accepted"] is accepted and dialog["source_status"] == expected
+        assert "auto_finish" not in dialog
+        inspected = asyncio.run(context.answer_inspection(snapshot, StateInspection("dialog")))
+        assert {"key": "accepted", "value": accepted} in inspected.rows
+        assert {"key": "source_status", "value": expected} in inspected.rows
+    assert snapshot["dialog"]["auto_finish"] is True
 
 
 def test_quest_text_offsets_cover_the_exact_unread_text(tmp_path):

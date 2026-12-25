@@ -271,6 +271,36 @@ def _pick(row: Mapping | None, keys: str) -> dict | None:
     return {key: _brief(row[key]) for key in keys.split() if key in row and row[key] is not None}
 
 
+def observed_dialog(snapshot: dict) -> dict | None:
+    """Keep offer status next to the text even if the longer quest rows are trimmed."""
+    dialog = snapshot.get("dialog")
+    if not dialog or dialog.get("kind") != "quest_details":
+        return dialog
+    # The last details packet can survive walking away. Its auto_finish bit
+    # cannot confirm acceptance, completion, or that the giver is in reach.
+    view = {}
+    quest = dialog.get("quest_id")
+    if isinstance(quest, int) and "quest_log" in snapshot:
+        view["accepted"] = quest in snapshot["quest_log"]
+    if isinstance(dialog.get("guid"), int) and "nearby" in snapshot:
+        for unit in snapshot["nearby"]:
+            try:
+                guid = int(unit["guid"], 16)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if guid == dialog["guid"]:
+                view["source_status"] = (
+                    "in range" if unit.get("distance", 999) <= 6 else "out of range"
+                )
+                break
+        else:
+            view["source_status"] = "last seen, source no longer visible"
+    for key, value in dialog.items():
+        if key != "auto_finish":
+            view.setdefault(key, value)
+    return view
+
+
 def learned_directions(snapshot: dict) -> list[dict]:
     directions = []
     for place in (snapshot.get("travel") or {}).get("places", ()):
@@ -470,6 +500,8 @@ class PlannerContext:
                         for quest, row in snapshot.get(query.section, {}).items()
                     ]
                 )
+            elif query.section == "dialog":
+                rows = query.rows(observed_dialog(snapshot))
             elif query.section in INSPECTABLE_SECTIONS:
                 rows = query.rows(snapshot.get(query.section))
             else:
@@ -569,7 +601,9 @@ class PlannerContext:
                 "guid name level class health max_health mana energy rage alive ghost in_combat "
                 "target map_id location position money xp next_level_xp",
             ),
-            "dialog": _pick(snapshot.get("dialog"), "kind guid quest_id title text"),
+            "dialog": _pick(
+                observed_dialog(snapshot), "kind guid quest_id title accepted source_status text"
+            ),
             **({"active_cast": snapshot["active_cast"]} if snapshot.get("active_cast") else {}),
             **({"channel": snapshot["channel"]} if snapshot.get("channel") else {}),
             "invitation": _pick((snapshot.get("party") or {}).get("invitation"), "name inviter"),

@@ -60,6 +60,7 @@ from wowswarm.runtime.context import (
     InspectionAnswer,
     StateInspection,
     learned_directions,
+    observed_dialog,
     quest_labels,
     quest_text_excerpt,
 )
@@ -2744,7 +2745,7 @@ class QuestBaseline:
         for quest in log if active_only else dict.fromkeys([*log, *quests]):
             observed = quests.get(quest, {})
             if quest not in log:
-                yield {"quest": quest, **observed}
+                yield {"quest": quest, **observed, "accepted": False}
                 continue
             row = _quest_progress_row(snapshot, quest, observed)
             yield {
@@ -3049,7 +3050,7 @@ class QuestBaseline:
                 "temporarily_stalled_skills": sorted(self.stalled_skills),
             }
 
-        dialog = snapshot["dialog"] or {}
+        dialog = observed_dialog(snapshot) or {}
         if dialog.get("kind") == "gossip":
             dialog = active_gossip(snapshot) or {}
         display_dialog = {
@@ -3061,7 +3062,8 @@ class QuestBaseline:
                 "title",
                 "text",
                 "objectives",
-                "auto_finish",
+                "accepted",
+                "source_status",
                 "completable",
                 "choice_item_rewards",
                 "item_rewards",
