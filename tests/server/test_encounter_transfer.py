@@ -55,7 +55,8 @@ def _ground_near(navigation, map_id, x, y, z):
 def _held_out_start(query, navigation, case, pair):
     spawns = query(
         "mangos",
-        "SELECT guid, position_x AS x, position_y AS y, position_z AS z FROM creature "
+        "SELECT guid, position_x AS x, position_y AS y, position_z AS z, wander_distance "
+        "FROM creature "
         "WHERE map=1 AND id=%s AND position_x < -160 ORDER BY position_x",
         _HELD_OUT_ENTRY,
     )
@@ -81,7 +82,7 @@ def _held_out_start(query, navigation, case, pair):
                 and 24 <= math.dist(ground, coordinates(spawn)) <= 42
                 and all(math.dist(ground, coordinates(other)) > 23 for other in spawns)
             ):
-                starts.append((ground, spawn["guid"]))
+                starts.append((ground, spawn))
                 break
         if len(starts) >= pair:
             return starts[pair - 1]
@@ -105,7 +106,18 @@ def _attack_receipts(player, guid, cursor):
     ]
 
 
-async def _make_contact(player, client, snapshot, guid, cursor):
+def _near_spawn(target, spawn):
+    # A previous pull can displace this exact GUID into a different encounter.
+    # Use the configured horizontal roam radius plus a small position tolerance.
+    position = target.get("position")
+    return (
+        bool(position)
+        and math.hypot(position["x"] - spawn["x"], position["y"] - spawn["y"])
+        <= spawn["wander_distance"] + 2
+    )
+
+
+async def _make_contact(player, client, snapshot, guid, cursor, *, spawn=None):
     """Approach the live position of one exact spawn and verify incoming contact."""
     receipts = []
 
@@ -121,6 +133,8 @@ async def _make_contact(player, client, snapshot, guid, cursor):
         target = _selected_unit(snapshot(), guid)
         if target is None:
             break
+        if spawn is not None and not _near_spawn(target, spawn):
+            pytest.fail(f"Target {guid} left its staging area before contact")
         if target["distance"] > 2.5:
             movement = await player.move_to(
                 *coordinates(target["position"]),
@@ -421,7 +435,8 @@ def test_encounter_history_transfer_on_disposable_pairs(
     navigator = Navigator(settings.navigation_url or "http://127.0.0.1:8090")
     training = _ground_near(navigator, 0, *_TRAINING_POSITION)
     assert training is not None
-    held_out, target_spawn = _held_out_start(query, navigator, case, pair)
+    held_out, spawn = _held_out_start(query, navigator, case, pair)
+    target_spawn = spawn["guid"]
     injured = case == "cautious"
     repetitions = int(os.getenv("WOWSWARM_ENCOUNTER_TRAINING_REPETITIONS", "4"))
     assert 1 <= repetitions <= 8
@@ -501,7 +516,9 @@ def test_encounter_history_transfer_on_disposable_pairs(
                         for row in snapshot()["nearby"]
                         if row.get("type") == "creature"
                         and row.get("alive")
+                        and row.get("entry") == _HELD_OUT_ENTRY
                         and int(row["guid"], 16) & 0xFFFFFF == target_spawn
+                        and _near_spawn(row, spawn)
                         and not row.get("in_combat")
                     ),
                     None,
@@ -528,7 +545,12 @@ def test_encounter_history_transfer_on_disposable_pairs(
                 setup = []
                 if case == "recovery":
                     setup = await _make_contact(
-                        player, client, snapshot, selected["guid"], arrival["event_sequence"]
+                        player,
+                        client,
+                        snapshot,
+                        selected["guid"],
+                        arrival["event_sequence"],
+                        spawn=spawn,
                     )
                     assert await client.wait_until(lambda: client.dead, timeout=50), setup
                     recovery_seed = _projected_outcome(
@@ -574,7 +596,12 @@ def test_encounter_history_transfer_on_disposable_pairs(
                 if injured:
                     policy.policy = "cautious"
                     setup = await _make_contact(
-                        player, client, snapshot, selected["guid"], beginning["event_sequence"]
+                        player,
+                        client,
+                        snapshot,
+                        selected["guid"],
+                        beginning["event_sequence"],
+                        spawn=spawn,
                     )
                     if not client.dead and active_attackers(snapshot()):
                         await _wait_for_injury(player, client, snapshot)
@@ -588,7 +615,12 @@ def test_encounter_history_transfer_on_disposable_pairs(
                 elif not injured:
                     await asyncio.wait_for(planner.started.wait(), timeout=10)
                     setup = await _make_contact(
-                        player, client, snapshot, selected["guid"], beginning["event_sequence"]
+                        player,
+                        client,
+                        snapshot,
+                        selected["guid"],
+                        beginning["event_sequence"],
+                        spawn=spawn,
                     )
                     acted = await client.wait_until(
                         lambda: _control(path).get("metrics", {}).get("local_actions", 0) > 0,
