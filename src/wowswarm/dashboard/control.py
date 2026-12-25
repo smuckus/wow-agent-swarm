@@ -48,6 +48,7 @@ def _intention(value):
         value,
         (("objective", 320), ("status", 32), ("reason", 72), ("fallback", 240)),
         ("unproven_attempts", "max_unproven_attempts"),
+        ("review_due",),
     )
     if not intention.get("objective"):
         return None

@@ -15,7 +15,8 @@ class IntentionOptions:
         self._condition("in combat", ["character", "in_combat"], value=True)
         self._condition("dead", ["character", "alive"], value=False)
         self._condition("dialog open", ["dialog"])
-        self._proof("dialog opened or closed", ["dialog"], "change")
+        if not snapshot.get("dialog"):
+            self._proof("dialog opened", ["dialog"], "change")
         self._proof("level increased", ["character", "level"])
         self._proof("XP gained", ["character", "xp"])
         self._proof("area changed", ["character", "location", "area_id"], "change")
@@ -41,7 +42,8 @@ class IntentionOptions:
                 ("quest_complete", "complete"),
                 ("quest_rewarded", "reward"),
             ):
-                self._receipt(f"{verb} {label}", event, quest_id=quest)
+                if (verb == "accept") == (quest not in active):
+                    self._receipt(f"{verb} {label}", event, quest_id=quest)
         for recipe in snapshot.get("recipes", [])[:20]:
             if recipe.get("recipe") and recipe.get("name"):
                 self._condition(

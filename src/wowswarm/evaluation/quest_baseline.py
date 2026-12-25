@@ -2137,10 +2137,12 @@ class QuestBaseline:
                 "\nSet stance before travel or combat. balanced fights isolated opponents, "
                 "cautious disengages earlier, avoid_combat escapes. Your stance persists during "
                 "inference. If a route was deferred, choose another approach or safer work."
-                "\nKeep one intention across actions. Set it for a new objective. "
+                "\nKeep one intention across actions until the next measurable milestone. "
+                "When review_due or blocked, choose a new milestone or explicitly renew it. "
                 "Give observable prerequisites, progress proof, reconsider_when conditions and a "
                 "fallback. Prerequisites must already hold. Use [] for no conditions. "
-                "Progress is the specific change you want to see. "
+                "Progress must prove that milestone. Opening a dialog only proves conversation. "
+                "Use a specific receipt for acceptance, credit, reward or crafting. "
                 "An offer does not prove acceptance. Use intention_mode investigate "
                 "to check the premise. On reconsider use fallback or replace the intention. "
                 "Omit unchanged intentions. Normally use intention_mode pursue."
@@ -3696,8 +3698,12 @@ class QuestBaseline:
                     quest_names=quest_names,
                     control=options,
                     need_intention=self.survival is not None
-                    and not self.intention
-                    and not ghost_choice,
+                    and not ghost_choice
+                    and (
+                        not self.intention
+                        or self.intention.get("review_due")
+                        or self.intention["status"] != "ready"
+                    ),
                     reconsider=bool(self.intention and self.intention["status"] != "ready"),
                 )
                 version = self.store.load().version

@@ -383,6 +383,7 @@ def _view(state, snapshot, prerequisites, stops):
             "verified_count": state["verified_count"],
             **({"last_verified": state["last_verified"]} if state.get("last_verified") else {}),
         },
+        "review_due": state["verified_count"] > state.get("reviewed_count", 0),
         "unproven_attempts": state["unproven_attempts"],
         "evidence": _evidence(snapshot),
     }
@@ -445,6 +446,9 @@ class IntentionStore:
                     "unproven_attempts": 0,
                     "receipt_cursor": [snapshot["journal_id"], snapshot["event_sequence"]],
                 }
+            # Only a planner proposal acknowledges observed progress. A restart,
+            # inspection or unrelated action must not dismiss an outstanding review.
+            state["reviewed_count"] = state["verified_count"]
             return self._update(db, state, snapshot, None)
 
     def clear(self):

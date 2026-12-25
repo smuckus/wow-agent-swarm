@@ -40,7 +40,9 @@ def test_assess_the_actual_route_then_recheck_for_new_hostiles(tmp_path):
     route = [(0, 0, 0), (60, 0, 0)]
     assert policy.route(route) is None
     assert "Defer" in policy.route([route[0], (30, 23, 0), route[1]])
-    assert "detour" in policy.route([route[0], (30, 30, 0), (4, 0, 0)])
+    assert "Defer" in policy.route([route[0], (30, 30, 0), (4, 0, 0)])
+    assert policy.route([route[0], (0, -42, 0), (4, 0, 0)]) is None
+    assert policy.observations(snapshot)["route"]["remaining_yards"] > 84
     snapshot["nearby"][0]["level"] = 9
     snapshot["nearby"][0]["position"]["y"] = 1
     assert "Defer" in policy.route(route)

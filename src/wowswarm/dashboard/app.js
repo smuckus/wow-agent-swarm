@@ -447,6 +447,7 @@ function renderAgentControl(control) {
     const facts = node("dl", undefined, "control-facts");
     const proof = intention.progress?.last_verified;
     const confirmed = intention.progress?.verified_count;
+    if (intention.review_due) controlFact(facts, "Next decision", "Review progress and renew the intention");
     if (proof?.sequence !== undefined) {
       const label = lifecycleText(proof.event || proof.kind || intention.progress?.event)
         || proof.path || intention.progress?.path;

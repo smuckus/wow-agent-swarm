@@ -74,6 +74,12 @@ def test_quest_offer_xp_and_completed_fights_do_not_establish_intention_progress
     verified = store.observe(observation(6, quest_log=log, **data))
     assert verified["status"] == "ready"
     assert verified["unproven_attempts"] == 0
+    assert verified["review_due"]
+    resumed = IntentionStore(tmp_path / "intention.sqlite", OWNER)
+    assert resumed.observe(observation(7, quest_log=log, **data))["review_due"]
+    renewed = resumed.replace(proposal, observation(8, quest_log=log, **data))
+    assert not renewed["review_due"]
+    assert renewed["progress"]["verified_count"] == 1
     assert verified["progress"]["last_verified"] == {
         "journal_id": "one",
         "sequence": 6,

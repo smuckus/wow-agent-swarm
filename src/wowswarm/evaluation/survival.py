@@ -248,8 +248,8 @@ class SurvivalPolicy:
             return None
         if char.get("in_combat"):
             return None
-        if distance > max(40, 4 * math.dist(route[0], route[-1])):
-            return f"Route requires a {distance:.0f} yard detour. Choose another approach."
+        # Switchbacks and exits from buildings can be much longer than their
+        # straight-line displacement. Only observed risk warrants a veto.
         if threats:
             return self._approach(snapshot, threats, None, route)
         return None

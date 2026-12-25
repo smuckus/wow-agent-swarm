@@ -22,6 +22,9 @@ def test_quest_selectors_freeze_observed_identity_even_if_titles_collide():
         "dialog": {"quest_id": 13, "title": "Orders"},
     }
     options = IntentionOptions(snapshot)
+    assert "accept Orders [#21]" not in options.proofs
+    assert "credit Orders [#21]" in options.proofs
+    assert "dialog opened" not in options.proofs
     snapshot["dialog"]["quest_id"] = 21
     with pytest.raises(ValueError, match="this turn"):
         options.resolve(proposal(progress="accept Orders"))
