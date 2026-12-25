@@ -287,8 +287,15 @@ async def _collect_personal_history(baseline, client, origin, tactics, *, injure
                     break
             if snapshot()["character"]["in_combat"]:
                 await baseline.scheduler.run(baseline.library.starter_card("retreat").ref)
-                if snapshot()["character"]["in_combat"]:
+                # An unassigned approach can pull a different guard. Its combat flag
+                # may outlast the retreat movement while the attacker leashes home.
+                if not await client.wait_until(
+                    lambda: client.dead or not snapshot()["character"]["in_combat"],
+                    timeout=12,
+                ):
                     break
+                if client.dead:
+                    continue
             movement = await player.move_to(*origin)
             if movement["result"] != "arrived":
                 break
