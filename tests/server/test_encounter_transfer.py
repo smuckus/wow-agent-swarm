@@ -603,7 +603,19 @@ def test_encounter_history_transfer_on_disposable_pairs(
                         beginning["event_sequence"],
                         spawn=spawn,
                     )
-                    if not client.dead and active_attackers(snapshot()):
+                    # An incoming swing can arrive before the target and combat flags.
+                    # Wait for the same live attacker view used during training.
+                    assert await client.wait_until(
+                        lambda: (
+                            client.dead
+                            or any(
+                                row["guid"] == selected["guid"]
+                                for row in active_attackers(snapshot())
+                            )
+                        ),
+                        timeout=3,
+                    ), setup
+                    if not client.dead:
                         await _wait_for_injury(player, client, snapshot)
                 started = time.monotonic()
                 task = asyncio.create_task(baseline.run(max_decisions=10))
