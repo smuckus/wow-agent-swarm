@@ -7,3 +7,10 @@
 - Never let artificial test value reach persistent characters, change their
   balances, or change global economic settings such as drop rates or prices
   for test convenience. Use the existing temporary-account cleanup fixtures.
+
+## Agent development reference
+
+For work on planning, survival, memory or skill learning, see the
+[swarm learning review and proposed experiments](docs/swarm-learning-review.md).
+It records previous approaches, observed failure modes and how to test whether
+saved experience improves play.
