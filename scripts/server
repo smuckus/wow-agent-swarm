@@ -14,6 +14,7 @@
 #   scripts/server update-images  pull upstream images and refresh the checked-in lock
 #   scripts/server compose ... any other docker compose command
 #   scripts/server viewer ...  run Compose with the graphical viewer bridge overlay
+#   scripts/server stream ...  run Compose with the graphical viewer and private stream relay
 #   scripts/server all ...     run Compose with the graphical viewer bridge overlay
 set -euo pipefail
 
@@ -139,6 +140,7 @@ case "$cmd" in
   update-images) update_images ;;
   compose) compose "$@" ;;
   viewer)  compose -f "$repo/server/compose.viewer.yaml" "$@" ;;
+  stream)  compose -f "$repo/server/compose.viewer.yaml" -f "$repo/server/compose.stream.yaml" "$@" ;;
   all)     compose -f "$repo/server/compose.viewer.yaml" "$@" ;;
   *)
     sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'

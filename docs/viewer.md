@@ -14,7 +14,7 @@ Dashboard proxy -> viewer-bridge container -> private in-game channel
                                                    |  WSV1:VIEW:<seq>:<agent>
                                                    v
                                           WoW.exe + WowSwarmViewer addon
-                                                   |  .gm visible off
+                                                   |  reset camera to viewer
                                                    |  .goname <agent>
                                                    |  TargetByName(agent)
                                                    |  .gm setview
@@ -31,6 +31,8 @@ viewer can still use `.goname` to enter an agent's dungeon instance.
 - The game server and dashboard from `scripts/server up`.
 - A private WoW 1.12.1 client directory mounted read-only into the bridge for the
   login integrity proof.
+- A separate graphical WoW client window for the viewer. Keep it signed in on a
+  host that will not sleep or lock the desktop while you are watching.
 - Two dedicated GM level 2 accounts: one for the graphical viewer character and
   one for the headless bridge. Do not use the SOAP administrator account.
 
@@ -66,8 +68,12 @@ The addon:
 - joins the configured private channel (`WowSwarmViewer` by default);
 - sends `.gm visible off` after login;
 - accepts `WSV1:VIEW:<seq>:<agent>` messages from the bridge;
-- runs `.goname <agent>`, waits for `TargetByName(agent, true)`, then runs
-  `.gm setview`;
+- announces itself after login, `/reload` and channel changes;
+- resets the camera to the viewer before running `.goname <agent>`, retries the
+  teleport while the agent is changing maps, waits for
+  `TargetByName(agent, true)`, then runs `.gm setview`;
+- verifies the selected target every five seconds and restores `.gm setview` or
+  reacquires the agent if the camera was dropped;
 - sends acknowledgement and heartbeat messages back to the bridge;
 - suppresses the private control lines in the viewer's chat frame.
 
@@ -82,11 +88,20 @@ Useful in-client commands:
 
 | Command | Effect |
 |---|---|
-| `/wsv` | Show command help |
+| `/wsv` or `/wsv list` | Open the connected-agent list |
+| `/wsv help` | Show command help |
 | `/wsv view <agent>` | Manually attach the camera to an agent |
+| `/wsv detach` | Return to your own camera and clear the dashboard's active watch request |
+| `/wsv orbit` | Pause heading follow so you can rotate the spectator camera freely |
+| `/wsv behind` | Resume heading follow using the current camera angle as the starting angle |
 | `/wsv channel <name>` | Switch the private control channel |
 | `/wsv init` or `/wsv hide` | Submit `.gm visible off` |
 | `/wsv status` | Show the joined channel and current attach state |
+
+The list shows agents currently reporting to the dashboard. It refreshes while
+open. Click an agent to attach, use **Previous** and **Next** to change pages,
+or use **Detach** to return to your own camera. A watch started from the list
+also appears on the dashboard. The list requires the updated addon and viewer bridge.
 
 ## Configure and run
 
@@ -119,11 +134,114 @@ character and use **Watch in WoW**. The button shows **Attaching…** until the
 addon acknowledges `.gm setview`, then **Watching** while the camera follows that
 agent. A different selected character can be attached with the same button.
 
+The bridge sends changes to the watched agent's heading to the addon. The addon
+rotates the camera by the same amount from its starting angle. To align it behind
+the agent, use `/wsv orbit`, rotate the camera behind the agent, and use
+`/wsv behind`. A new attachment starts from the camera angle at that attachment.
+
+On the viewer host, open the dashboard at `http://127.0.0.1:8091`, choose
+**Watch in WoW**, and use the orbit, tilt, and zoom buttons. Orbit pauses heading
+follow while you adjust the angle. **Recenter** resumes heading follow from the
+current angle. The LAN gateway continues to serve the video to other devices.
+For a custom bridge character, run `/wsv bridge <name>` once in the viewer client.
+
+### Windows session helper
+
+Start the helper and reconnect monitor from WSL, then approve one Windows prompt
+for the interactive session.
+
+```bash
+python3 scripts/solocraft-reconnect.py --start-helper
+```
+
+Use `scripts/solocraft-viewer-helper.ps1` with `-Action status`, `-Action enter-world`,
+`-Action reload-ui`, or `-Action stop` for manual requests. The helper accepts those actions from the
+same Windows user and session over a local-only named pipe. Before an input action,
+it checks the foreground window against the exact SoloCraft executable path. For
+`enter-world`, first verify Gammy is selected on the character screen. The helper
+checks the selection highlight and button before clicking. Keep the SoloCraft window
+in the foreground for automatic recovery and keepalive. Camera adjustments still use
+the local dashboard.
+
+The helper refuses startup while Battle.net is open, checks before sending input,
+and exits when its 250 ms Windows process check detects Battle.net. The reconnect
+monitor also exits when the helper ends. Windows process detection can briefly lag
+behind the launch of Battle.net. Start a new helper session to resume recovery.
+
+The monitor sends the foreground keepalive while the bridge sees the viewer in
+world. It reenters Gammy from the verified character selection or signs in from
+the verified login form using the dedicated credentials in `.env`. It pauses the
+LAN relay before sending a password and restores playback when sign-in returns.
+Run one reconnect monitor per WSL user.
+
+The `login` action reads the graphical viewer’s password from standard input and
+accepts it only on the SoloCraft login screen. Pause the LAN relay before invoking
+it. It submits the dedicated viewer login and waits for the expected character
+selection before clicking **Enter World**. Pass the password through standard input
+so it stays out of the command line and terminal output.
+
 The bridge follows the selected agent across map and instance changes by
-watching the dashboard roster. It reattaches automatically when the viewer
-rejoins the channel or the agent returns after a disconnect. The bridge accepts
-only character names present in the current non-stale dashboard roster and
-rejects arbitrary commands.
+watching the dashboard roster. It waits through long loading screens and retries
+a transient attachment timeout with a fresh request. When a watched agent stops
+reporting, the camera returns to the viewer. It reattaches when the agent reports
+again or when the viewer rejoins the channel while the agent is online. The
+bridge accepts only character names present in the current non-stale dashboard
+roster and rejects arbitrary commands.
+
+## Keep the dedicated client active
+
+WoW 1.12.1 decides whether the viewer is AFK and when to idle-log it out from
+local client input. Chat-channel traffic keeps the connection busy but does not
+reset those timers. Leave the graphical viewer window in the foreground and
+disable sleep and automatic screen locking on its host.
+
+The Windows viewer setup can use the checked-in helper to send an otherwise
+unused F15 key every 45 seconds. It checks the full path of the foreground
+executable. The default is `Downloads\SoloCraft\SoloCraft 1.12.1\WoW.exe`
+under the Windows user profile. Pass `-ClientPath` for a different installation.
+Pass `-Check` to verify focus without sending input.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/keep-viewer-active.ps1
+```
+
+From WSL, translate the script path for Windows PowerShell:
+
+```bash
+powershell.exe -NoProfile -ExecutionPolicy Bypass \
+  -File "$(wslpath -w scripts/keep-viewer-active.ps1)"
+```
+
+Run the helper at the same privilege level as `WoW.exe`; Windows will not let a
+normal process send input to an elevated game window. On a Linux desktop, use
+the equivalent native input-idle prevention for the focused WoW window.
+
+## Live video on the LAN
+
+The optional stream relay ingests OBS over loopback and serves one HLS stream through
+the dashboard. Keep the dashboard and its administrative port bound to loopback.
+Serve it to other devices through a gateway bound to the LAN interface with an explicit
+source subnet allowlist. Proxy `/live/` through the same gateway as the dashboard so
+both share an origin. The relay's playback port is internal to Docker. Leave router
+port forwarding and public tunnels disabled for the dashboard and the relay.
+
+Set `WOWSWARM_STREAM_PUBLISH_PASSWORD` in `.env` to a long random hex value and run:
+
+```bash
+scripts/server stream up -d --no-deps viewer-stream
+scripts/server stream up -d --no-deps --build --wait dashboard
+```
+
+On the Windows viewer host, open OBS with a dedicated scene containing only the
+SoloCraft WoW window. Select **Capture specific window**, disable desktop and microphone
+audio, and use H.264 at 720p/30 fps and about 2 Mbps with a two-second keyframe interval.
+Under **Settings → Stream**, select **Custom** and set the server to
+`rtmp://127.0.0.1:1935/solocraft?user=obs&pass=<publish-password>`. Leave the stream
+key empty. Start streaming once the spectator is in the world. Stop streaming before
+entering credentials. Select a character in the dashboard and open **Live stream**
+beside **Watch in WoW**. The stream carries the shared spectator camera and provides
+browser playback controls only. Tap **Expand video** to fill the screen and
+**Minimize video** to return to the dashboard while playback continues.
 
 ## Watch live tests
 
@@ -220,9 +338,20 @@ scripts/server viewer logs -f viewer-bridge
   start it through `scripts/server viewer`.
 - **Viewer offline:** the bridge container is not reachable. Check the bridge log
   and its health status (`scripts/server viewer ps`).
+- **Viewer becomes AFK or logs out:** keep the graphical client in the foreground
+  and run `scripts/keep-viewer-active.ps1`; confirm the host is not sleeping or
+  locking the desktop.
 - **Request stays Attaching…:** check `/wsv status` in the game client, confirm
   both characters are in the same faction, and confirm the bridge and addon use
   the same channel name.
+- **Could not find `<agent>` after teleporting:** the addon retries `.goname` for
+  30 seconds and the bridge retries a transient timeout with a new request. If
+  the message persists, check that the agent is still online, has finished its
+  loading screen, and that the bridge and viewer characters are in the same
+  faction.
+- **Camera stops following:** the addon revalidates the target every five
+  seconds and reacquires it when it disappears. Check `/wsv status` and the
+  bridge log if the camera does not return to the selected agent.
 - **Bridge log says GM level 2 is required:** run
   `scripts/server gm account set gmlevel VIEWERBRIDGE 2` and restart the overlay.
 
@@ -230,4 +359,5 @@ Local checks:
 
 ```bash
 uv run pytest tests/unit/test_viewer_bridge.py tests/unit/test_dashboard.py -n 0
+uv run pytest tests/unit/test_viewer_deployment.py -n 0
 ```

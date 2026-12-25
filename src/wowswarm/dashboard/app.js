@@ -1,5 +1,7 @@
 import { WORLD, CONTINENTS, project, cluster, useClientArt } from "/map.js";
 import { ZoneMap } from "/zonemap.js";
+import { closeLive, liveButton } from "/live.js";
+import { setCameraTarget } from "/camera.js";
 
 const $ = id => document.getElementById(id);
 const show = value => value === null || value === undefined ? "—" : String(value);
@@ -1267,6 +1269,8 @@ function select(character) {
   refreshDetail();
 }
 function deselect() {
+  closeLive();
+  setCameraTarget({}, null);
   selected = null;
   currentCharacter = null;
   autoSelect = false;
@@ -1934,6 +1938,7 @@ async function refreshViewerStatus() {
   } catch (_) {
     viewerStatus = { configured: false, reachable: false };
   }
+  setCameraTarget(viewerStatus, selected);
 }
 
 async function requestWatch(character) {
@@ -1988,11 +1993,13 @@ function preserveInspectorPosition() {
 }
 
 function renderCharacterHeading(character) {
+  setCameraTarget(viewerStatus, character.guid);
   const detail = $("detail");
   const age = (character.stale ? "Stale · " : "") + character.age_seconds.toFixed(1) + "s since receipt";
   const watch = viewerStatus.configured ? watchButton(character) : null;
+  const live = viewerStatus.live_stream ? liveButton() : null;
   const identity = [character.guid, character.name, character.level, character.race,
-    character.class, character.gender, character.stale, viewerError, watch?.outerHTML];
+    character.class, character.gender, character.stale, viewerError, watch?.outerHTML, Boolean(live)];
   const signature = JSON.stringify(identity);
   const badge = detail.querySelector(".badge");
   if (badge && detail.dataset.signature === signature) {
@@ -2004,6 +2011,7 @@ function renderCharacterHeading(character) {
   const titleRow = node("div", undefined, "row character-title-row");
   titleRow.append(node("h2", character.name, "character-name"));
   if (watch) titleRow.append(watch);
+  if (live) titleRow.append(live);
   heading.append(titleRow, node("span", age, character.stale ? "badge stale" : "badge"));
   detail.replaceChildren(heading, node("p",
     "Level " + show(character.level) + " · " + character.race + " " + character.class

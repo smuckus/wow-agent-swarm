@@ -1,0 +1,20 @@
+# Opt-in relay and dashboard playback. The dashboard must stay behind the LAN gateway.
+services:
+  dashboard:
+    environment:
+      WOWSWARM_LIVE_URL: http://viewer-stream:8888
+
+  viewer-stream:
+    image: bluenviron/mediamtx:1.23.0@sha256:f4834aaaae8fc4ddd120c19e2355d970a3d261202a9050c4fa69e56c55ef8b4a
+    command: ["/etc/mediamtx/mediamtx.yml"]
+    restart: unless-stopped
+    environment:
+      MTX_AUTHINTERNALUSERS_0_PASS: ${WOWSWARM_STREAM_PUBLISH_PASSWORD:?set a private stream publishing password}
+    volumes:
+      - ${WOWSWARM_STREAM_CONFIG:-./viewer-stream.yaml}:/etc/mediamtx/mediamtx.yml:ro
+    ports:
+      - "127.0.0.1:${WOWSWARM_STREAM_RTMP_PORT:-1935}:1935"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m

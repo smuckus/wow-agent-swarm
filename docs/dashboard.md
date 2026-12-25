@@ -10,6 +10,13 @@ To build/start only this service without touching a running WoW server:
 scripts/server compose up -d --build --no-deps dashboard
 ```
 
+If the viewer bridge is already running, use the viewer overlay for the
+dashboard-only redeploy so **Watch in WoW** stays available:
+
+```bash
+scripts/server viewer up -d --build --no-deps --wait dashboard
+```
+
 The dashboard lists **reporting headless clients**, not every account or character
 in the game database. An agent runtime publishes telemetry explicitly through
 `wowswarm.runtime.AgentTelemetry`; entering the world does not start background

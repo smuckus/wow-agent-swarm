@@ -22,6 +22,7 @@ from zipfile import BadZipFile
 
 from wowswarm.dashboard.areas import AreaLookup
 from wowswarm.dashboard.control import control_summary
+from wowswarm.dashboard.live import LiveStream
 from wowswarm.dashboard.player_map import compose_player_map
 
 MAX_BODY = 32768
@@ -923,6 +924,8 @@ class Dashboard:
         self.dream_dir = Path(data_dir) / "dreams" if data_dir else None
         self.viewer_url = os.environ.get("WOWSWARM_VIEWER_URL") or None
         self.viewer_token = os.environ.get("WOWSWARM_VIEWER_TOKEN") or ""
+        live_url = os.environ.get("WOWSWARM_LIVE_URL")
+        self.live = LiveStream(live_url) if live_url else None
         icon_dir = os.environ.get("WOWSWARM_DASHBOARD_ICON_DIR")
         if not icon_dir and data_dir:
             icon_dir = str(Path(data_dir) / "item-icons")
@@ -934,6 +937,8 @@ class Dashboard:
             "/": ("text/html; charset=utf-8", (root / "index.html").read_bytes()),
             "/map.js": ("text/javascript; charset=utf-8", (root / "map.js").read_bytes()),
             "/app.js": ("text/javascript; charset=utf-8", (root / "app.js").read_bytes()),
+            "/camera.js": ("text/javascript; charset=utf-8", (root / "camera.js").read_bytes()),
+            "/live.js": ("text/javascript; charset=utf-8", (root / "live.js").read_bytes()),
             "/zonemap.js": ("text/javascript; charset=utf-8", (root / "zonemap.js").read_bytes()),
             "/style.css": ("text/css; charset=utf-8", (root / "style.css").read_bytes()),
         }
@@ -974,7 +979,7 @@ class Dashboard:
                         f"Content-Length: {len(body)}\r\nConnection: close\r\n"
                         f"Cache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\n"
                         "Content-Security-Policy: default-src 'self'; "
-                        "frame-ancestors 'none'\r\n\r\n"
+                        "media-src 'self' blob:; frame-ancestors 'none'\r\n\r\n"
                     ).encode()
                     + body
                 )
@@ -1005,6 +1010,8 @@ class Dashboard:
             raise ValueError("chunked requests are unsupported")
         if method == "POST" and path == "/api/viewer/attach":
             return await self._viewer_attach(reader, headers)
+        if method == "POST" and path == "/api/viewer/camera":
+            return await self._viewer_camera(reader, headers)
         endpoints = {"/api/telemetry", "/api/skill-catalog", "/api/agent-lifecycle"}
         if method == "POST" and path in endpoints:
             # Only clients publish; browser cross-origin ingestion is unnecessary.
@@ -1061,6 +1068,10 @@ class Dashboard:
                     if data and data.startswith(b"\x89PNG\r\n\x1a\n"):
                         return 200, "image/png", data, "private, max-age=60"
                 return 404, "text/plain", b"Dream map unavailable"
+            if self.live and path.startswith("/live/"):
+                return await self.live.read(
+                    target.removeprefix("/live/"), headers.get("sec-fetch-site")
+                )
             if path == "/api/characters":
                 return 200, "application/json", json.dumps(self.store.read()).encode()
             if path.startswith("/api/zones/") and self.store.areas:
@@ -1149,13 +1160,17 @@ class Dashboard:
                     return 200, "application/json", json.dumps(data).encode()
         return 404, "text/plain", b"Not found"
 
-    async def _viewer_upstream(self, method: str, payload: dict | None = None) -> tuple[int, bytes]:
+    async def _viewer_upstream(
+        self, method: str, payload: dict | None = None, *, camera: bool = False
+    ) -> tuple[int, bytes]:
         if not self.viewer_url:
             raise OSError("viewer URL is not configured")
         endpoint = urlsplit(self.viewer_url)
         if endpoint.scheme != "http" or not endpoint.hostname or endpoint.username:
             raise OSError("viewer URL must be an http:// host without credentials")
         path = (endpoint.path.rstrip("/") + "/api/view") or "/api/view"
+        if camera:
+            path += "/camera"
         body = (
             b""
             if payload is None
@@ -1205,7 +1220,54 @@ class Dashboard:
                 with contextlib.suppress(OSError):
                     await writer.wait_closed()
 
+    async def _viewer_camera(
+        self, reader: asyncio.StreamReader, headers: dict[str, str]
+    ) -> tuple[int, str, bytes]:
+        def error(status: int, text: str) -> tuple[int, str, bytes]:
+            return status, "application/json", json.dumps({"error": text}).encode()
+
+        host = headers.get("host", "")
+        authority = urlsplit("//" + host)
+        if (
+            authority.hostname not in {"127.0.0.1", "localhost", "::1"}
+            or authority.netloc != host
+            or authority.username is not None
+        ):
+            return error(403, "Camera controls require the local dashboard")
+        origin = urlsplit(headers.get("origin", ""))
+        if (
+            headers.get("sec-fetch-site") not in (None, "same-origin")
+            or headers.get("origin")
+            and (origin.scheme not in ("http", "https") or origin.netloc != host)
+        ):
+            return error(403, "Cross-origin camera request rejected")
+        if not self.viewer_url or not self.viewer_token:
+            return error(503, "Camera control requires a configured viewer token")
+        if headers.get("content-type") != "application/json":
+            return error(415, "Expected application/json")
+        length = headers.get("content-length", "")
+        if not length.isascii() or not length.isdigit() or len(length) > 4:
+            return error(400, "Invalid content length")
+        if not 0 < int(length) <= MAX_VIEWER_BODY:
+            return error(413, "Camera request is empty or too large")
+        payload = json.loads(await reader.readexactly(int(length)))
+        if not isinstance(payload, dict) or set(payload) != {"guid", "sequence", "action"}:
+            return error(400, "Expected guid, sequence, and camera action")
+        try:
+            status, body = await self._viewer_upstream("POST", payload, camera=True)
+        except (OSError, ValueError, TimeoutError):
+            return error(503, "Viewer bridge is unavailable")
+        if status in (202, 400, 409, 503):
+            return status, "application/json", body
+        return error(502, "Viewer bridge rejected the camera request")
+
     async def _viewer_status(self) -> tuple[int, str, bytes]:
+        status, mime, body = await self._viewer_bridge_status()
+        if self.live:
+            body = json.dumps(json.loads(body) | {"live_stream": True}).encode()
+        return status, mime, body
+
+    async def _viewer_bridge_status(self) -> tuple[int, str, bytes]:
         if not self.viewer_url:
             body = json.dumps({"configured": False, "reachable": False}).encode()
             return 200, "application/json", body
@@ -1229,14 +1291,22 @@ class Dashboard:
 
         if not self.viewer_url:
             return error(503, "viewer is not configured")
+        fetch_site = headers.get("sec-fetch-site")
+        if fetch_site is not None and fetch_site != "same-origin":
+            return error(403, "Cross-origin viewer request rejected")
         origin = headers.get("origin")
         if origin:
             parsed_origin = urlsplit(origin)
+            # A reverse proxy can rewrite Host after the browser checks the origin.
             if (
                 parsed_origin.scheme not in ("http", "https")
-                or parsed_origin.netloc.lower() != headers.get("host", "").lower()
+                or not parsed_origin.netloc
+                or (
+                    fetch_site is None
+                    and parsed_origin.netloc.lower() != headers.get("host", "").lower()
+                )
             ):
-                return 403, "text/plain", b"Cross-origin viewer request rejected"
+                return error(403, "Cross-origin viewer request rejected")
         if headers.get("content-type") != "application/json":
             return 415, "text/plain", b"Expected application/json"
         length_text = headers.get("content-length", "")

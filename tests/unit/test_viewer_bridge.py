@@ -15,6 +15,7 @@ from wowswarm.viewer.bridge import (
     ViewerSettings,
     _AgentNotFound,
     _AgentUnavailable,
+    _HTTPError,
     _RosterUnavailable,
     fetch_roster,
 )
@@ -123,6 +124,8 @@ def test_bridge_tracks_attach_map_changes_reconnect_and_timeouts():
 
     viewer.observe_roster(roster(map_id=389, stale=True), now=103.0)
     assert viewer.status(103.0)["status"] == "agent_offline"
+    assert viewer.next_command(103.0) == "OFFLINE:2:Alice"
+    viewer.observe_chat(channel_event("WSV1:ACK:2:OFFLINE"), now=103.1)
     assert viewer.next_command(103.0) is None
     viewer.observe_roster(roster(map_id=389), now=104.0)
     assert viewer.next_command(104.0) == "VIEW:3:Alice"
@@ -137,6 +140,89 @@ def test_bridge_tracks_attach_map_changes_reconnect_and_timeouts():
     assert viewer.status()["status"] == "waiting_for_viewer"
     viewer.observe_chat(channel_event("WSV1:HEARTBEAT"), now=136.0)
     assert viewer.next_command(136.0) == "VIEW:5:Alice"
+
+
+def test_bridge_sends_latest_heading_only_to_a_capable_attached_viewer():
+    viewer = bridge()
+    viewer._bridge_connected = True
+    alice = roster()[0]
+    alice["position"] = {"o": 0}
+    viewer.observe_roster([alice])
+    viewer.observe_chat(channel_event("WSV1:HELLO"))
+    viewer.request_view("Alice")
+    assert viewer.next_command() == "VIEW:1:Alice"
+    viewer.observe_chat(channel_event("WSV1:ACK:1:OK"))
+    assert viewer.next_command() is None
+    viewer.observe_chat(channel_event("WSV1:ACK:1:OK:HEADING"))
+    assert viewer.next_command(100.0) == "HEADING:1:0"
+    viewer.observe_chat(channel_event("WSV1:ACK:1:HEADING"))
+    assert viewer.status()["heading_received"]
+
+    alice["position"] = {"o": -1.5707963267948966}
+    viewer.observe_roster([alice], now=100.5)
+    assert viewer.next_command(100.5) is None
+    assert viewer.next_command(101.0) == "HEADING:1:270"
+    assert viewer.next_command(102.0) is None
+
+    alice["map"] = 1
+    alice["position"] = {"o": float("inf")}
+    viewer.observe_roster([alice], now=102.0)
+    assert viewer.next_command(102.0) == "VIEW:2:Alice"
+    viewer.observe_chat(channel_event("WSV1:ACK:2:OK:HEADING"), now=102.1)
+    assert viewer.next_command(102.1) is None
+    assert not viewer.status(102.1)["heading_received"]
+
+
+def test_camera_is_bound_to_the_attached_view_and_sends_each_adjustment_once():
+    viewer = bridge()
+    viewer._bridge_connected = True
+    viewer.observe_roster(roster())
+    viewer.observe_chat(channel_event("WSV1:HELLO"))
+    viewer.request_view("Alice")
+    assert viewer.next_command() == "VIEW:1:Alice"
+    request = {"guid": "42", "sequence": 1, "action": "orbit_right"}
+    with pytest.raises(_HTTPError, match="no longer attached"):
+        viewer.request_camera(request)
+    viewer.observe_chat(channel_event("WSV1:ACK:1:OK:CAMERA"))
+    with pytest.raises(_HTTPError, match="invalid camera request"):
+        viewer.request_camera(request | {"action": "/run custom"})
+    assert viewer.request_camera(request) == {"id": 1}
+    assert viewer.next_command() == "CAMERA:1:1:orbit_right"
+    assert viewer.next_command() is None
+    with pytest.raises(_HTTPError, match="still pending"):
+        viewer.request_camera(request)
+    viewer.observe_chat(channel_event("WSV1:ACK:1:CAMERA:9:OK"))
+    assert viewer.status()["camera_command"]["state"] == "sent"
+    viewer.observe_chat(channel_event("WSV1:ACK:1:CAMERA:1:OK"))
+    assert viewer.status()["camera_command"] == {"id": 1, "state": "applied"}
+    viewer.request_camera(request | {"action": "tilt_down"})
+    viewer.observe_roster(roster(map_id=1))
+    assert viewer.next_command() == "VIEW:2:Alice"
+    assert viewer.status()["camera_command"] is None
+
+
+def test_bridge_retries_offline_detach_until_acknowledged():
+    viewer = bridge()
+    viewer._bridge_connected = True
+    viewer.observe_roster(roster())
+    viewer.observe_chat(channel_event("WSV1:HELLO"))
+    viewer.request_view("Alice")
+    assert viewer.next_command() == "VIEW:1:Alice"
+
+    viewer.observe_roster([])
+    assert viewer.next_command() == "OFFLINE:1:Alice"
+    viewer.observe_chat(channel_event("WSV1:HELLO"), now=101.0)
+    viewer.observe_chat(channel_event("WSV1:ACK:1:ERR:timeout"), now=102.0)
+    assert viewer.next_command(103.0) is None
+    assert viewer.next_command(104.0) == "OFFLINE:1:Alice"
+    viewer.observe_chat(channel_event("WSV1:ACK:1:OFFLINE"), now=104.1)
+    assert viewer.next_command(109.0) is None
+
+    viewer.observe_roster(roster(map_id=389), now=110.0)
+    assert viewer.next_command(110.0) == "VIEW:2:Alice"
+    viewer.observe_chat(channel_event("WSV1:ACK:1:OFFLINE"), now=110.1)
+    viewer.observe_chat(channel_event("WSV1:ACK:2:OK"), now=110.2)
+    assert viewer.status(110.2)["status"] == "attached"
 
 
 def test_bridge_retries_and_reports_missing_acknowledgement():
@@ -154,6 +240,89 @@ def test_bridge_retries_and_reports_missing_acknowledgement():
     assert viewer.next_command(212.0) is None
     assert viewer.status(212.0)["status"] == "failed"
     assert viewer.status(212.0)["error"] == "viewer did not acknowledge"
+
+
+@pytest.mark.parametrize("detach", ["DETACH", "ACK:1:DETACHED"])
+def test_client_detach_cancels_tracking_until_a_new_watch_request(detach):
+    viewer = bridge()
+    viewer._bridge_connected = True
+    viewer.observe_roster(roster())
+    viewer.observe_chat(channel_event("WSV1:HELLO"))
+    viewer.request_view("Alice")
+    assert viewer.next_command() == "VIEW:1:Alice"
+    viewer.observe_chat(channel_event("WSV1:ACK:1:OK"))
+
+    viewer.observe_chat(channel_event(f"WSV1:{detach}"))
+    viewer.observe_roster(roster(map_id=389))
+    viewer.observe_chat(channel_event("WSV1:HELLO"))
+    assert viewer.status()["status"] == "idle"
+    assert viewer.next_command() is None
+
+    viewer.request_view("Alice")
+    assert viewer.next_command() == "VIEW:2:Alice"
+    viewer.observe_chat(channel_event("WSV1:ACK:1:DETACHED"))
+    viewer.observe_chat(channel_event("WSV1:ACK:2:OK"))
+    assert viewer.status()["status"] == "attached"
+
+
+def test_bridge_allows_a_long_loading_screen_after_the_addon_acknowledges():
+    clock = Clock(100.0)
+    viewer = bridge(clock)
+    viewer._bridge_connected = True
+    viewer.observe_roster(roster())
+    viewer.request_view("Alice", "42")
+    viewer.observe_chat(channel_event("WSV1:HELLO"), now=100.0)
+    assert viewer.next_command(100.0) == "VIEW:1:Alice"
+    viewer.observe_chat(channel_event("WSV1:ACK:1:START"), now=100.1)
+
+    assert viewer.next_command(120.0) is None
+    viewer.observe_chat(channel_event("WSV1:HEARTBEAT"), now=140.0)
+    assert (viewer.status(140.0)["status"], viewer.status(140.0)["sequence"]) == (
+        "attaching",
+        1,
+    )
+    viewer.observe_chat(channel_event("WSV1:ACK:1:OK"), now=140.5)
+    assert viewer.status(140.5)["status"] == "attached"
+
+
+def test_bridge_times_out_an_acknowledged_attach_that_never_finishes():
+    clock = Clock(100.0)
+    viewer = bridge(clock)
+    viewer._bridge_connected = True
+    viewer.observe_roster(roster())
+    viewer.request_view("Alice", "42")
+    viewer.observe_chat(channel_event("WSV1:HELLO"), now=100.0)
+    assert viewer.next_command(100.0) == "VIEW:1:Alice"
+    viewer.observe_chat(channel_event("WSV1:ACK:1:START"), now=100.1)
+    viewer.observe_chat(channel_event("WSV1:HEARTBEAT"), now=120.0)
+    viewer.observe_chat(channel_event("WSV1:HEARTBEAT"), now=140.0)
+
+    assert viewer.next_command(145.2) is None
+    assert viewer.status(145.2)["status"] == "failed"
+    assert viewer.status(145.2)["error"] == "viewer timed out while attaching"
+
+
+def test_bridge_retries_a_recoverable_viewer_timeout_with_a_new_sequence():
+    clock = Clock(100.0)
+    viewer = bridge(clock)
+    viewer._bridge_connected = True
+    viewer.observe_roster(roster())
+    viewer.request_view("Alice", "42")
+    viewer.observe_chat(channel_event("WSV1:HELLO"), now=100.0)
+    assert viewer.next_command(100.0) == "VIEW:1:Alice"
+    viewer.observe_chat(channel_event("WSV1:ACK:1:START"), now=100.1)
+    viewer.observe_chat(channel_event("WSV1:ACK:1:ERR:timeout"), now=130.1)
+
+    state = viewer.status(130.1)
+    assert (state["status"], state["sequence"], state["error"]) == (
+        "queued",
+        2,
+        "timeout",
+    )
+    assert viewer.next_command(131.5) is None
+    assert viewer.next_command(132.1) == "VIEW:2:Alice"
+    viewer.observe_chat(channel_event("WSV1:ACK:2:OK"), now=132.2)
+    assert viewer.status(132.2)["status"] == "attached"
 
 
 def test_bridge_accepts_only_fresh_roster_names_and_matching_guids():
@@ -175,6 +344,25 @@ def test_bridge_accepts_only_fresh_roster_names_and_matching_guids():
     clock.value = 111.0
     with pytest.raises(_RosterUnavailable):
         viewer.request_view("Alice")
+
+
+def test_bridge_lists_only_connected_agents_in_chat_sized_pages():
+    viewer = bridge()
+    names = ["LongerAgent" + letter for letter in "ABCDEFGHIJKLM"]
+    rows = [roster(name, str(index))[0] for index, name in enumerate(names, 1)]
+    viewer.observe_roster(list(reversed(rows)) + roster("Away", stale=True))
+
+    viewer.observe_chat(channel_event("WSV1:LIST:10:1"))
+    assert viewer._roster_reply == "ROSTER:10:1:2:" + ",".join(names[:12])
+    assert len("WSV1:" + viewer._roster_reply) < 255
+    viewer.observe_chat(channel_event("WSV1:LIST:11:4"))
+    assert viewer._roster_reply == "ROSTER:11:2:2:" + names[-1]
+
+    viewer.observe_roster(roster(stale=True))
+    viewer.observe_chat(channel_event("WSV1:LIST:12:1"))
+    assert viewer._roster_reply == "ROSTER:12:1:1:"
+    viewer.observe_chat(channel_event("WSV1:LIST:13:1"), now=111.0)
+    assert viewer._roster_reply == "ROSTER:13:0:0:"
 
 
 class PrepareClient:

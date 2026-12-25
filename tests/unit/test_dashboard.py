@@ -7,6 +7,42 @@ import pytest
 from wowswarm.dashboard.server import Dashboard, Store
 
 
+def test_live_stream_routes_allow_only_same_origin_playback(monkeypatch):
+    async def request(app, method, path, site="same-origin"):
+        reader = asyncio.StreamReader()
+        reader.feed_data(
+            f"{method} {path} HTTP/1.1\r\nHost: localhost\r\nSec-Fetch-Site: {site}\r\n\r\n"
+            .encode()
+        )
+        return await app.route(reader)
+
+    async def scenario():
+        monkeypatch.delenv("WOWSWARM_LIVE_URL", raising=False)
+        assert (await request(Dashboard(), "GET", "/live/index.m3u8"))[0] == 404
+        monkeypatch.setenv("WOWSWARM_LIVE_URL", "http://viewer-stream:8888")
+        app = Dashboard()
+        fetched = []
+
+        def fetch(asset):
+            fetched.append(asset)
+            return 200, b"#EXTM3U"
+
+        monkeypatch.setattr(app.live, "_fetch", fetch)
+        assert json.loads((await request(app, "GET", "/api/viewer"))[2])["live_stream"]
+        assert (await request(app, "POST", "/live/index.m3u8"))[0] == 404
+        assert (await request(app, "GET", "/live/../index.m3u8"))[0] == 404
+        assert (await request(app, "GET", "/live/index.m3u8", "cross-site"))[0] == 403
+        assert (await request(app, "GET", "/live/video.mp4?session=id&pass=test"))[0] == 404
+        assert not fetched
+        assert await request(app, "GET", "/live/index.m3u8") == (
+            200, "application/vnd.apple.mpegurl", b"#EXTM3U"
+        )
+        assert (await request(app, "GET", "/live/video.mp4?session=test-id"))[0] == 200
+        assert fetched == ["index.m3u8?cookieCheck=1", "video.mp4?session=test-id"]
+
+    asyncio.run(scenario())
+
+
 def report(guid="42"):
     return {
         "guid": guid,
@@ -584,8 +620,24 @@ def test_dashboard_proxies_viewer_status_and_attach_requests():
                 "POST", "/api/viewer/attach", {"guid": "42"}, ("Origin: http://localhost",)
             )
             assert code == 202 and len(upstream) == before + 1
+            code, body = await request(
+                "POST",
+                "/api/viewer/attach",
+                {"guid": "42"},
+                ("Origin: https://dashboard.example", "Sec-Fetch-Site: same-origin"),
+            )
+            assert code == 202 and json.loads(body)["agent"] == "Observer"
+            before = len(upstream)
+            for fetch_site in ("same-site", "cross-site"):
+                code, body = await request(
+                    "POST",
+                    "/api/viewer/attach",
+                    {"guid": "42"},
+                    ("Origin: http://localhost", f"Sec-Fetch-Site: {fetch_site}"),
+                )
+                assert code == 403 and json.loads(body)["error"]
             code, _ = await request("POST", "/api/viewer/attach", {"guid": "99"})
-            assert code == 404 and len(upstream) == before + 1
+            assert code == 404 and len(upstream) == before
             code, _ = await request(
                 "POST", "/api/viewer/attach", {"agent": "Observer", "guid": "99"}
             )

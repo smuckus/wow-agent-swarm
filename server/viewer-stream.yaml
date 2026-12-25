@@ -1,0 +1,26 @@
+logLevel: error
+api: false
+metrics: false
+pprof: false
+playback: false
+rtsp: false
+rtmp: true
+hls: true
+webrtc: false
+srt: false
+moq: false
+hlsAlwaysRemux: true
+hlsVariant: fmp4
+hlsSegmentMaxSize: 4M
+authInternalUsers:
+  - user: obs
+    permissions:
+      - action: publish
+        path: solocraft
+  - user: any
+    permissions:
+      - action: read
+        path: solocraft
+paths:
+  solocraft:
+    record: false

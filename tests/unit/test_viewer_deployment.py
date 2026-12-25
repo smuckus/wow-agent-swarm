@@ -48,10 +48,25 @@ def test_viewer_addon_is_checked_in_with_the_gm_camera_sequence():
         "Reapply it after every loading screen",
         'gm_command(".goname " .. name)',
         'gm_command(".gm setview")',
+        "local ATTACH_TIMEOUT = 30",
+        "local GONAME_RETRY = 4",
+        "local CAMERA_REFRESH = 5",
+        'channel_send("HELLO")',
+        "recover_target(now)",
         'string.find(body, "^VIEW:(%d+):([%a]+)$")',
         "ChatFrame_OnEvent",
     ):
         assert expected in lua
+
+
+def test_viewer_keepalive_only_taps_the_dedicated_game_window():
+    script = (ROOT / "scripts" / "keep-viewer-active.ps1").read_text()
+
+    assert "GetForegroundWindow() != expectedWindow" in script
+    assert "scanF15 = 0x66" in script
+    assert "QueryFullProcessImageName(process" in script
+    assert "String.Equals(path.ToString(), expectedPath" in script
+    assert "SendInput" in script
 
 
 def test_viewer_examples_keep_bridge_values_as_placeholders():

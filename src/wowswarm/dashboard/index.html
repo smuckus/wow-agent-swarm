@@ -65,6 +65,25 @@
           <p id="minimap-status" class="hint" hidden></p>
         </figure>
       </div>
+      <section id="viewer-camera" aria-label="Camera controls" hidden>
+        <div class="camera-actions">
+          <button class="watch-button" type="button" data-camera-action="orbit_left">Orbit left</button>
+          <button class="watch-button" type="button" data-camera-action="orbit_right">Orbit right</button>
+          <button class="watch-button" type="button" data-camera-action="tilt_up">Tilt up</button>
+          <button class="watch-button" type="button" data-camera-action="tilt_down">Tilt down</button>
+          <button class="watch-button" type="button" data-camera-action="zoom_in">Zoom in</button>
+          <button class="watch-button" type="button" data-camera-action="zoom_out">Zoom out</button>
+          <button class="watch-button" type="button" data-camera-action="recenter">Recenter</button>
+        </div>
+        <p id="camera-notice" class="hint" role="status"></p>
+      </section>
+      <dialog id="live-panel" aria-label="Live WoW stream" hidden>
+        <div class="live-controls">
+          <button id="live-expand" class="watch-button" type="button">Expand video</button>
+        </div>
+        <video id="live-video" aria-label="WoW spectator camera" autoplay muted playsinline controls></video>
+        <p id="live-status" class="hint" role="status"></p>
+      </dialog>
       <div class="workspace-navigation">
         <nav id="inspector-tabs" class="inspector-tabs" aria-label="Character workspace">
           <button id="tab-button-agent" class="workspace-section" type="button" aria-pressed="true" aria-controls="tab-agent" data-section="agent">Agent</button>
