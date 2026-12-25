@@ -76,7 +76,7 @@ Shorter runs with one training repetition exercised the fixture changes separate
 * An unchanged inspection followed by a passive wait no longer grants a fresh inspection budget. A change to an objective's proof or fallback preserves the number of unsuccessful attempts on that objective. A new proof starts a separate measurement.
 * The details packet for Galgar's offer was still present long after the giver disappeared. The serialized case at Gokamimi decision 405 in run 2 had an empty active log and `auto_finish` on the cached offer. The replay places acceptance and source visibility next to both copies of the text. It fit in 5,968 of 6,000 tokens. This tests information delivery. The planner remains responsible for checking the premise.
 
-These changes were tested separately. The fleet comparison above cannot establish their impact.
+These changes were tested separately. The fleet comparison above cannot establish their impact. On the integrated revision, 692 unit tests and the dashboard browser check passed. Three focused disposable server checks also passed. During the 30-second delay the controller's first movement receipt arrived 148 ms after contact and it ended at 157 of 157 health. The control was still fighting at 109. Both retreat attempts stayed clear for five seconds and the comparison rejected the claimed improvement. The real 9B planner accepted Kobold Camp Cleanup on decision four, verified by the character database.
 
 ## What to test next
 
