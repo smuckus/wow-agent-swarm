@@ -2,6 +2,8 @@
 
 This is the implementation companion to the [swarm learning review](swarm-learning-review.md). The autonomous launcher enables `survival=True`. Existing experiments using `QuestBaseline` retain their controller settings unless they opt in. Reply correlation, observation fixes and trial matching also apply outside the new launcher.
 
+The [first fleet results](encounter-learning-results.md) include the matched ten-character comparison, disposable trials and the corrections made after measurement.
+
 ## Ownership
 
 * **Planner** chooses a milestone, observed prerequisites, evidence of progress, a fallback, stopping conditions and stance. The schema offers selectors from that character's observation. The runtime resolves their identities against the frozen request, including distinct quests with identical titles. The planner still chooses objectives, actions and targets.
