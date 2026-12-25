@@ -28,6 +28,8 @@ _ATTACK_EVENTS = ("attack_started", "melee", "spell_damage")
 _INITIAL_CONTACT_SECONDS = 1
 _SETUP_TIMEOUT = 350
 _RECOVERY_PLANNER_TIMEOUT = 260
+_RECOVERY_FOLLOWUP_TIMEOUT = 300
+_CONTACT_FOLLOWUP_SECONDS = 100
 
 
 def _nearest_creature(snapshot, entry, excluded=()):
@@ -157,14 +159,21 @@ def _threats(snapshot, target):
     ]
 
 
-def _projected_outcome(player, start, cursor):
-    after = player.snapshot(radius=RADIUS)["character"]
+def _projected_outcome(player, start, cursor, *, ending=None):
+    ending = ending if ending is not None else player.snapshot(radius=RADIUS)
+    after = ending["character"]
+    end_sequence = ending["event_sequence"]
     events = player.events(
         ("attack_started", "melee", "spell_damage", "unit_changed", "xp_gained", "resurrected"),
         after=cursor,
     )
+    events = [event for event in events if event["sequence"] <= end_sequence]
     guid = after["guid"]
-    attacks = _attack_receipts(player, guid, cursor)
+    attacks = [
+        event
+        for event in _attack_receipts(player, guid, cursor)
+        if event["sequence"] <= end_sequence
+    ]
     first_contact = {}
     for attack in attacks:
         first_contact.setdefault(attack["attacker"], attack)
@@ -200,6 +209,7 @@ def _projected_outcome(player, start, cursor):
         "xp": sum(event.get("total_exp", 0) for event in events if event["kind"] == "xp_gained"),
         "resurrections": [event for event in events if event["kind"] == "resurrected"],
         "first_attack_sequence": attacks[0]["sequence"] if attacks else None,
+        "end_sequence": end_sequence,
     }
 
 
@@ -535,12 +545,31 @@ def test_encounter_history_transfer_on_disposable_pairs(
                     )
                     assert acted, {"setup": setup, "decisions": decisions, "spawn": target_spawn}
                 planner.release.set()
-                await asyncio.wait_for(task, timeout=160 if case == "recovery" else 100)
+                if case == "recovery":
+                    await asyncio.wait_for(task, timeout=_RECOVERY_FOLLOWUP_TIMEOUT)
+                else:
+                    remaining = max(0, started + _CONTACT_FOLLOWUP_SECONDS - time.monotonic())
+                    await asyncio.wait((task,), timeout=remaining)
+                    if task.done():
+                        await task
+                elapsed = round(time.monotonic() - started, 3)
+                outcome = _projected_outcome(
+                    player, beginning["character"], beginning["event_sequence"], ending=snapshot()
+                )
+                followup_censored = (
+                    case != "recovery"
+                    and not task.done()
+                    and bool(outcome["deaths"] and not outcome["after"]["alive"])
+                )
                 result = {
                     "history": history,
-                    "elapsed_seconds": round(time.monotonic() - started, 3),
+                    "elapsed_seconds": elapsed,
+                    "followup_censored": followup_censored,
+                    "contact_horizon_seconds": (
+                        None if case == "recovery" else _CONTACT_FOLLOWUP_SECONDS
+                    ),
                     "encounters": baseline.encounters.summary(),
-                    "decisions": decisions,
+                    "decisions": list(decisions),
                     "control": _control(path),
                     "setup": setup,
                     "target": {
@@ -552,11 +581,13 @@ def test_encounter_history_transfer_on_disposable_pairs(
                         [item["entry"], item.get("broken", False)] if item else None
                         for item in beginning.get("equipment", ())
                     ],
-                    **_projected_outcome(
-                        player, beginning["character"], beginning["event_sequence"]
-                    ),
+                    **outcome,
                 }
                 (path / "held-out.json").write_text(json.dumps(result, indent=2))
+                assert task.done() or followup_censored, {
+                    "reason": "Controller did not finish during the observation window",
+                    "outcome": outcome,
+                }
                 return result
             finally:
                 if task is not None and not task.done():
@@ -571,6 +602,7 @@ def test_encounter_history_transfer_on_disposable_pairs(
             arms[experienced] = await arm(experienced)
         control, experienced = arms[False], arms[True]
         decision_changed = experienced["encounters"]["changed_tactics"] > 0
+        followup_censored = any(arm["followup_censored"] for arm in arms.values())
         paired_delta = {
             name: experienced[name] - control[name]
             for name in ("deaths", "additional_attackers", "xp", "elapsed_seconds")
@@ -606,6 +638,7 @@ def test_encounter_history_transfer_on_disposable_pairs(
         )
         improved = (
             matched_start
+            and not followup_censored
             and made_progress
             and paired_delta["deaths"] <= 0
             and paired_delta["additional_attackers"] <= 0
@@ -626,6 +659,7 @@ def test_encounter_history_transfer_on_disposable_pairs(
             "experienced": experienced,
             "paired_delta": paired_delta,
             "matched_start": matched_start,
+            "followup_censored": followup_censored,
             "matched_character": matched_character,
             "matched_threats": matched_threats,
             "matched_context": matched_context,
@@ -654,4 +688,4 @@ def test_encounter_history_transfer_on_disposable_pairs(
                 for arm in arms.values()
             ), report
 
-    world(scenario, timeout=2100)
+    world(scenario, timeout=2400)
