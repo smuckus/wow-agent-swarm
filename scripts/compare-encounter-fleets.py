@@ -76,6 +76,7 @@ BASE_COUNTS = (
     "planner_replies",
     "planner_calls",
     "planner_errors",
+    "deferred_pulls",
     "failed_actions",
     "recurring_failures",
     "wait_steps",
@@ -461,6 +462,8 @@ class AgentWindow:
                     self._count("tactic_basis." + basis)
             elif kind == "decision_superseded":
                 self._count("superseded_replies")
+        elif kind == "deferred":
+            self._count("deferred_pulls")
         elif kind == "intention_blocked":
             self._count("intention_blocked")
         elif kind == "skill_trial":
@@ -732,6 +735,7 @@ def report(roots, metadata_rows, offset, duration, tolerance, seed):
             "inference": "measured calls can overlap, and token samples show coverage",
             "death": "first player zero-health update per life, 50 yd/15 min for repeats",
             "multiattacker": "two or more positive damage sources in the last 15s of this life",
+            "deferred_pulls": "requested pulls declined by local policy before dispatch",
             "recurring_failures": "same failed action and status within previous five minutes",
         },
     }
