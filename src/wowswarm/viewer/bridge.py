@@ -32,6 +32,7 @@ MAX_REQUEST_BODY = 4096
 MAX_ROSTER_BYTES = 1 << 20
 ROSTER_TTL = 10.0
 ROSTER_REFRESH = 0.5
+TELEMETRY_GRACE = 8.0
 HEADING_INTERVAL = 1.0
 CAMERA_TIMEOUT = 4.0
 CAMERA_ACTIONS = frozenset(
@@ -192,6 +193,7 @@ class _ViewState:
     attempts: int = 0
     retries: int = 0
     retry_at: float | None = None
+    telemetry_missing_at: float | None = None
     offline_sent_at: float | None = None
     offline_acknowledged: bool = False
     heading_supported: bool = False
@@ -358,8 +360,13 @@ class ViewerBridge:
             return
         row = roster.get(view.agent.lower())
         if row is None or row["stale"]:
-            view.online = False
+            if view.status == "attached" and view.online:
+                if view.telemetry_missing_at is None:
+                    view.telemetry_missing_at = now
+            else:
+                view.online = False
             return
+        view.telemetry_missing_at = None
         view.guid = row["guid"]
         returning = not view.online or row["map"] != view.map
         view.map = row["map"]
@@ -432,7 +439,10 @@ class ViewerBridge:
             row = self._fresh_roster(now).get(view.agent.lower())
         except _RosterUnavailable as exc:
             raise _HTTPError(503, str(exc)) from exc
-        if row is None or row["stale"]:
+        if (row is None or row["stale"]) and not (
+            view.telemetry_missing_at is not None
+            and now - view.telemetry_missing_at < TELEMETRY_GRACE
+        ):
             raise _HTTPError(409, "agent is not reporting")
         if not view.camera_supported:
             raise _HTTPError(409, "reload the viewer addon to enable camera controls")
@@ -545,6 +555,11 @@ class ViewerBridge:
             return None
         if view is None:
             return None
+        if (
+            view.telemetry_missing_at is not None
+            and now - view.telemetry_missing_at >= TELEMETRY_GRACE
+        ):
+            view.online = False
         if not view.online:
             if not view.offline_acknowledged and (
                 view.offline_sent_at is None or now - view.offline_sent_at >= ACK_TIMEOUT
@@ -633,11 +648,9 @@ class ViewerBridge:
                 "bridge_connected": self._bridge_connected,
                 "viewer_connected": viewer_connected,
             }
-        row = self._roster.get(view.agent.lower()) if self._roster is not None else None
-        online = row is not None and not row["stale"]
         if not self._bridge_connected:
             status = "bridge_offline"
-        elif not online:
+        elif not view.online:
             status = "agent_offline"
         elif not viewer_connected:
             status = "waiting_for_viewer"
@@ -672,6 +685,7 @@ class ViewerBridge:
         view.attempts = 0
         view.retries = 0
         view.retry_at = None
+        view.telemetry_missing_at = None
         view.offline_sent_at = None
         view.offline_acknowledged = False
         view.heading_supported = False

@@ -37,7 +37,7 @@ async function cameraCommand(action) {
     if (action.startsWith("orbit_")) orbitPaused = true;
     if (action === "recenter") orbitPaused = false;
     notice.textContent = orbitPaused
-      ? "Heading follow paused. Recenter to resume from this angle."
+      ? "Heading follow paused. Recenter to return behind the agent."
       : "Camera adjusted.";
   } catch (error) {
     if (target === requested) notice.textContent = error.message;

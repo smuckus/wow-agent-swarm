@@ -141,8 +141,10 @@ the agent, use `/wsv orbit`, rotate the camera behind the agent, and use
 
 On the viewer host, open the dashboard at `http://127.0.0.1:8091`, choose
 **Watch in WoW**, and use the orbit, tilt, and zoom buttons. Orbit pauses heading
-follow while you adjust the angle. **Recenter** resumes heading follow from the
-current angle. The LAN gateway continues to serve the video to other devices.
+follow while you adjust the angle. **Recenter** restores the standard third-person
+view, aligns it behind the agent, and resumes heading follow. The camera stays
+attached through telemetry gaps shorter than eight seconds. The LAN gateway
+continues to serve the video to other devices.
 For a custom bridge character, run `/wsv bridge <name>` once in the viewer client.
 
 ### Windows session helper

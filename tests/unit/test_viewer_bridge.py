@@ -9,6 +9,7 @@ from wowswarm.client.objects import F, WorldObject
 from wowswarm.config import ServerSettings
 from wowswarm.viewer.bridge import (
     DEFAULT_CHANNEL,
+    TELEMETRY_GRACE,
     ViewerBridge,
     ViewerConfigError,
     ViewerError,
@@ -123,23 +124,41 @@ def test_bridge_tracks_attach_map_changes_reconnect_and_timeouts():
     viewer.observe_chat(channel_event("WSV1:ACK:2:OK"), now=102.1)
 
     viewer.observe_roster(roster(map_id=389, stale=True), now=103.0)
-    assert viewer.status(103.0)["status"] == "agent_offline"
-    assert viewer.next_command(103.0) == "OFFLINE:2:Alice"
-    viewer.observe_chat(channel_event("WSV1:ACK:2:OFFLINE"), now=103.1)
-    assert viewer.next_command(103.0) is None
-    viewer.observe_roster(roster(map_id=389), now=104.0)
-    assert viewer.next_command(104.0) == "VIEW:3:Alice"
-    viewer.observe_chat(channel_event("WSV1:ACK:3:OK"), now=104.1)
+    assert viewer.status(103.0)["status"] == "attached"
+    assert viewer.next_command(104.0) is None
+    viewer.observe_roster(roster(map_id=389), now=104.1)
+    assert viewer.status(104.1)["sequence"] == 2
+    assert viewer.next_command(104.1) is None
 
     viewer.observe_chat(channel_event("WSV1:HELLO"), now=105.0)
-    assert viewer.next_command(105.0) == "VIEW:4:Alice"
-    viewer.observe_chat(channel_event("WSV1:ACK:4:OK"), now=105.1)
+    assert viewer.next_command(105.0) == "VIEW:3:Alice"
+    viewer.observe_chat(channel_event("WSV1:ACK:3:OK"), now=105.1)
 
     clock.value = 136.0
     assert not viewer.viewer_connected()
     assert viewer.status()["status"] == "waiting_for_viewer"
     viewer.observe_chat(channel_event("WSV1:HEARTBEAT"), now=136.0)
-    assert viewer.next_command(136.0) == "VIEW:5:Alice"
+    assert viewer.next_command(136.0) == "VIEW:4:Alice"
+
+
+def test_attached_camera_detaches_after_sustained_telemetry_loss():
+    viewer = bridge()
+    viewer._bridge_connected = True
+    viewer.observe_roster(roster())
+    viewer.observe_chat(channel_event("WSV1:HELLO"))
+    viewer.request_view("Alice")
+    assert viewer.next_command() == "VIEW:1:Alice"
+    viewer.observe_chat(channel_event("WSV1:ACK:1:OK:CAMERA"))
+
+    viewer.observe_roster([], now=101.0)
+    deadline = 101.0 + TELEMETRY_GRACE
+    viewer.observe_roster(roster(stale=True), now=deadline - 1.0)
+    assert viewer.next_command(deadline - 1.0) is None
+    assert viewer.next_command(deadline) == "OFFLINE:1:Alice"
+    assert viewer.status(deadline)["status"] == "agent_offline"
+
+    viewer.observe_roster(roster(), now=deadline + 1.0)
+    assert viewer.next_command(deadline + 1.0) == "VIEW:2:Alice"
 
 
 def test_bridge_sends_latest_heading_only_to_a_capable_attached_viewer():

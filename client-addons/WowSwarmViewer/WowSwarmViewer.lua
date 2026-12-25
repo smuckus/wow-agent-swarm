@@ -14,8 +14,11 @@ local GONAME_RETRY = 4
 local TARGET_POLL = 0.25
 local SELECTION_DELAY = 0.25
 local CAMERA_REFRESH = 5
+local TARGET_GRACE = 3
 local CAMERA_TURN_SPEED = 120
 local CAMERA_DEADBAND = 3
+local THIRD_PERSON_VIEW = 2
+local RECENTER_TIMEOUT = 2.5
 local JOIN_RETRY = 5
 local HEARTBEAT_INTERVAL = 10
 local UPDATE_INTERVAL = 0.1
@@ -41,6 +44,7 @@ local next_check = 0
 local next_goname = 0
 local settle_after = 0
 local camera_check_after = 0
+local target_missing_at = nil
 local reset_view_after = nil
 local current_ack = "ERR:idle"
 local next_update = 0
@@ -77,13 +81,16 @@ function chase.reset()
   chase.estimate = nil
   chase.last_update = nil
   chase.command_id = nil
+  chase.recenter_at = nil
+  chase.recenter_deadline = nil
+  chase.recenter_aligning = false
 end
 
 function chase.update(now)
   if chase.pulse_stop and (now >= chase.pulse_until or state ~= "attached" or pending_hide) then
     chase.stop_pulse()
   end
-  if state ~= "attached" or pending_hide or not chase.enabled or not chase.heading then
+  if state ~= "attached" or pending_hide or chase.recenter_deadline or not chase.enabled or not chase.heading then
     chase.stop()
     return
   end
@@ -119,7 +126,7 @@ function chase.supports_controls()
     and MoveViewDownStop and CameraZoomIn and CameraZoomOut
 end
 
-function chase.recenter()
+function chase.resume()
   if not chase.heading then return false end
   chase.stop()
   chase.estimate = chase.heading
@@ -129,9 +136,7 @@ end
 
 function chase.command(action, now)
   if pending_hide or chase.pulse_stop or not chase.supports_controls() then return false end
-  if action == "recenter" then
-    return chase.recenter()
-  elseif action == "zoom_in" then
+  if action == "zoom_in" then
     CameraZoomIn(2)
   elseif action == "zoom_out" then
     CameraZoomOut(2)
@@ -212,8 +217,60 @@ local function gm_command(command)
   SendChatMessage(command, "SAY")
 end
 
+function chase.begin_recenter(now)
+  if pending_hide or chase.pulse_stop or not chase.heading or not ResetView or not SetView then
+    return false
+  end
+  chase.stop()
+  -- The stock view is relative to the viewer's facing, which vanilla Lua cannot read.
+  -- Select ourselves for the server's read-only GPS query without resetting farsight.
+  TargetUnit("player")
+  chase.recenter_at = now + SELECTION_DELAY
+  chase.recenter_deadline = now + RECENTER_TIMEOUT
+  return true
+end
+
+function chase.finish_recenter(result, facing)
+  chase.recenter_at = nil
+  chase.recenter_deadline = nil
+  if result == "OK" then
+    ResetView(THIRD_PERSON_VIEW)
+    SetView(THIRD_PERSON_VIEW)
+    chase.estimate = facing
+    chase.last_update = GetTime()
+    chase.enabled = true
+    chase.recenter_aligning = true
+    return
+  end
+  chase.command_result = result
+  send_ack(request_seq, "CAMERA:" .. chase.command_id .. ":" .. result)
+end
+
+function chase.confirm_recenter()
+  if not chase.recenter_aligning or chase.direction then return end
+  local delta = chase.heading - chase.estimate
+  delta = delta - 360 * math.floor((delta + 180) / 360)
+  if math.abs(delta) <= CAMERA_DEADBAND then
+    chase.recenter_aligning = false
+    chase.command_result = "OK"
+    send_ack(request_seq, "CAMERA:" .. chase.command_id .. ":OK")
+  end
+end
+
+function chase.gps(message)
+  if not chase.recenter_deadline or chase.recenter_at or state ~= "attached" then
+    return
+  end
+  local _, _, orientation = string.find(message, "[Oo]rientation:%s*([%+%-]?%d+%.?%d*)")
+  local facing = tonumber(orientation)
+  if facing then
+    chase.finish_recenter("OK", math.deg(facing))
+  end
+end
+
 local function reset_camera()
   chase.reset()
+  target_missing_at = nil
   -- VMaNGOS returns the camera to its owner when the owner is selected.
   -- Give the selection packet time to reach the server before sending chat.
   TargetUnit("player")
@@ -440,9 +497,13 @@ local function on_addon_message(payload, sender)
       local id = tonumber(id_text)
       if not chase.command_id or id > chase.command_id then
         chase.command_id = id
-        chase.command_result = chase.command(action, GetTime()) and "OK" or "ERR"
+        if action == "recenter" and chase.begin_recenter(GetTime()) then
+          chase.command_result = nil
+        else
+          chase.command_result = chase.command(action, GetTime()) and "OK" or "ERR"
+        end
       end
-      if id == chase.command_id then
+      if id == chase.command_id and chase.command_result then
         send_ack(request_seq, "CAMERA:" .. id_text .. ":" .. chase.command_result)
       end
     end
@@ -502,6 +563,39 @@ local function on_addon_message(payload, sender)
     return
   end
   begin_view(name, seq, sender)
+end
+
+local function check_attached_target(now, defer)
+  camera_check_after = now + CAMERA_REFRESH
+  if defer then return end
+  if target_by_name(request_name) then
+    target_missing_at = nil
+    -- SetView is a no-op while the server still has the same camera source,
+    -- and restores the camera when a load screen or visibility change reset it.
+    gm_command(".gm setview")
+  elseif target_missing_at and now - target_missing_at >= TARGET_GRACE then
+    recover_target(now)
+  else
+    target_missing_at = target_missing_at or now
+    camera_check_after = now + TARGET_POLL
+  end
+end
+
+function chase.check_gps(now)
+  if chase.recenter_deadline then
+    if now >= chase.recenter_deadline then
+      target_by_name(request_name)
+      chase.finish_recenter("ERR")
+    elseif chase.recenter_at and now >= chase.recenter_at then
+      chase.recenter_at = nil
+      if UnitName("target") == UnitName("player") then
+        gm_command(".gps")
+      else
+        chase.finish_recenter("ERR")
+      end
+      target_by_name(request_name)
+    end
+  end
 end
 
 local function on_update()
@@ -568,21 +662,14 @@ local function on_update()
         state = "attached"
         current_ack = "OK"
         send_ack(request_seq, current_ack)
-        camera_check_after = now + CAMERA_REFRESH
+        check_attached_target(now, true)
         message("Viewing " .. request_name .. ".")
       else
         recover_target(now)
       end
     end
   elseif state == "attached" and now >= camera_check_after and not pending_hide then
-    camera_check_after = now + CAMERA_REFRESH
-    if target_by_name(request_name) then
-      -- SetView is a no-op while the server still has the same camera source,
-      -- and restores the camera when a load screen or visibility change reset it.
-      gm_command(".gm setview")
-    else
-      recover_target(now)
-    end
+    check_attached_target(now)
   end
 end
 
@@ -604,7 +691,7 @@ local function handle_slash(text)
   elseif command == "detach" then
     detach_view()
   elseif command == "behind" then
-    if chase.recenter() then
+    if chase.resume() then
       message("Heading follow uses the current camera angle.")
     else
       message("Watch an agent with a live heading first.")
@@ -663,6 +750,7 @@ SlashCmdList["WOWSWARMVIEWER"] = handle_slash
 frame:RegisterEvent("ADDON_LOADED")
 frame:RegisterEvent("PLAYER_ENTERING_WORLD")
 frame:RegisterEvent("CHAT_MSG_CHANNEL")
+frame:RegisterEvent("CHAT_MSG_SYSTEM")
 frame:SetScript("OnEvent", function()
   if event == "ADDON_LOADED" then
     if arg1 == "WowSwarmViewer" then
@@ -699,12 +787,16 @@ frame:SetScript("OnEvent", function()
     hide_after = GetTime() + 0.5
   elseif event == "CHAT_MSG_CHANNEL" and lower(arg9) == lower(channel) and arg1 then
     on_addon_message(arg1, arg2)
+  elseif event == "CHAT_MSG_SYSTEM" and arg1 then
+    chase.gps(arg1)
   end
 end)
 
 frame:SetScript("OnUpdate", function()
   local now = GetTime()
   chase.update(now)
+  chase.check_gps(now)
+  chase.confirm_recenter()
   if now < next_update then
     return
   end
