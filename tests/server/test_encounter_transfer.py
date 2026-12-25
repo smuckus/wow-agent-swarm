@@ -209,6 +209,7 @@ def _projected_outcome(player, start, cursor, *, ending=None):
         "xp": sum(event.get("total_exp", 0) for event in events if event["kind"] == "xp_gained"),
         "resurrections": [event for event in events if event["kind"] == "resurrected"],
         "first_attack_sequence": attacks[0]["sequence"] if attacks else None,
+        "start_sequence": cursor,
         "end_sequence": end_sequence,
     }
 
@@ -470,7 +471,12 @@ def test_encounter_history_transfer_on_disposable_pairs(
 
             task = None
             try:
-                assert not client.dead, "Training character died before the held-out start"
+                arrival = snapshot()
+                assert arrival["character"]["alive"], (
+                    "Training character died before the held-out start"
+                )
+                # Record contact from arrival because a hostile can reach this start
+                # before the intended target becomes observable.
                 # A prior paired kill may have started the creature's normal respawn timer.
                 assert await client.wait_until(
                     lambda: (unit := target()) and unit["health"] == unit["max_health"],
@@ -484,11 +490,11 @@ def test_encounter_history_transfer_on_disposable_pairs(
                 setup = []
                 if case == "recovery":
                     setup = await _make_contact(
-                        player, client, snapshot, selected["guid"], staged["event_sequence"]
+                        player, client, snapshot, selected["guid"], arrival["event_sequence"]
                     )
                     assert await client.wait_until(lambda: client.dead, timeout=50), setup
                     recovery_seed = _projected_outcome(
-                        player, staged["character"], staged["event_sequence"]
+                        player, arrival["character"], arrival["event_sequence"]
                     )
                 beginning = snapshot()
                 planner = HeldOutPlanner()
@@ -628,6 +634,11 @@ def test_encounter_history_transfer_on_disposable_pairs(
             and _threat_signature(first_decisions[0]["attackers"])
             == _threat_signature(first_decisions[1]["attackers"])
         )
+        if case == "recovery":
+            matched_threats = matched_threats and (
+                set(control["recovery_seed"]["incoming_attackers"])
+                == set(experienced["recovery_seed"]["incoming_attackers"])
+            )
         first_buckets = [_decision_bucket(decision) for decision in first_decisions]
         matched_context = first_buckets[0] is not None and first_buckets[0] == first_buckets[1]
         matched_start = matched_character and matched_threats and matched_context
