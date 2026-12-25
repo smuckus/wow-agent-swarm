@@ -116,6 +116,7 @@ from .quest_skills import (
 )
 from .scenario_skills import (
     CORPSE_DANGER,
+    CORPSE_WATER_DANGER,
     RECOVERY_SKILLS,
     SCENARIO_ACTIONS,
     SCENARIO_SKILLS,
@@ -2010,6 +2011,7 @@ class QuestBaseline:
             quest_skills.rank_retreat_points = self.survival.retreat_points
             if self.encounters.models and use_experience:
                 quest_skills.route_risk = self.encounters.models.route
+                quest_skills.audit_escape = self._audit
                 quest_skills.preview_retreat_routes = getattr(
                     player, "preview_retreat_routes", None
                 )
@@ -2989,6 +2991,14 @@ class QuestBaseline:
         if loot_targets := self.mob_labels.offer_loot(snapshot):
             tagged["loot_targets"] = loot_targets
         if getattr(self, "survival", None):
+            for unit in mob_targets:
+                guid = self.mob_labels.resolve(unit["tag"], snapshot)
+                estimate = self.survival.pull_forecasts.get(guid)
+                if estimate and estimate["enemy_support"]:
+                    unit["pull"] = "avoid" if estimate["avoid"] else "eligible"
+                    unit["risk_of_forced_exit_or_death"] = round(
+                        estimate["unsustainable_probability"], 2
+                    )
             tagged["standing_policy"] = {"stance": self.survival.policy, "last": self.survival.last}
             if deferred := getattr(self, "_deferred_pulls", None):
                 tagged["standing_policy"]["deferred_pulls"] = [
@@ -3637,7 +3647,10 @@ class QuestBaseline:
                         self.tracker.observe(snapshot)
                         character = snapshot["character"]
                         if not character["alive"]:
-                            recovery_choice = recovery.reason == CORPSE_DANGER
+                            recovery_choice = recovery.reason in (
+                                CORPSE_DANGER,
+                                CORPSE_WATER_DANGER,
+                            )
                             if not recovery_choice:
                                 continue
                 ghost_choice = not character["alive"] and recovery_choice

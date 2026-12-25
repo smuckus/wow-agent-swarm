@@ -13,6 +13,7 @@ from wowswarm.roads import DEFAULT_ROAD_SNAP
 from wowswarm.runtime import SkillResult
 from wowswarm.runtime.context import learned_directions
 from wowswarm.runtime.replay_protocol import WAITING_FOR_REWARD
+from wowswarm.runtime.route_risk import RouteRisk
 
 RADIUS = 130.0
 BASIC_MELEE_SPELL = 6603
@@ -270,6 +271,7 @@ class QuestSkills:
         self.sightings = sightings
         self.rank_retreat_points = None
         self.route_risk = None
+        self.audit_escape = None
         self.preview_retreat_routes = None
         self._search_key: tuple[int, str, str | None] | None = None
         self._search_center: tuple[float, float, float] | None = None
@@ -587,30 +589,49 @@ class QuestSkills:
                 estimate["extra_pull"] - estimate["clearance"],
             )
 
-        # Straight lines only set the preview order. The terrain route may expose
-        # a different enemy or spend its whole movement budget on a switchback.
-        options = sorted(
-            dict.fromkeys(options),
-            key=lambda point: rank(self.route_risk.estimate(snapshot, (start, point))),
-        )
-        if not self.preview_retreat_routes or not options:
-            return options, snapshot
-        short = [point for point in options if math.dist(start, point) < RETREAT_YARDS * 0.75]
-        candidates = list(dict.fromkeys([*short[:2], *options]))[:RETREAT_PREVIEWS]
-        previews = await self.preview_retreat_routes(candidates, max_yards=RETREAT_YARDS)
-        snapshot = ctx.snapshot(radius=RADIUS)
-        if not (snapshot.get("character") or {}).get("position"):
+        # Use the same preview evidence and tie order in both comparisons.
+        original = list(dict.fromkeys(options))
+        if not original:
             return [], snapshot
-        start = coordinates(snapshot["character"]["position"])
-
-        def actual_rank(point):
-            route = previews.get(point, (start, point))
-            return rank(self.route_risk.estimate(snapshot, route), unverified=point not in previews)
-
-        ordered = sorted(
-            (point for point in options if previews.get(point, True) is not None),
-            key=actual_rank,
+        prior = RouteRisk()
+        candidates = sorted(
+            original, key=lambda p: rank(self.route_risk.estimate(snapshot, (start, p)))
         )
+        baseline = sorted(original, key=lambda p: rank(prior.estimate(snapshot, (start, p))))
+        previews = {}
+        if self.preview_retreat_routes:
+            short = [p for p in candidates if math.dist(start, p) < RETREAT_YARDS * 0.75]
+            shortlist = list(dict.fromkeys([candidates[0], baseline[0], *short[:2], *candidates]))[
+                :RETREAT_PREVIEWS
+            ]
+            previews = await self.preview_retreat_routes(shortlist, max_yards=RETREAT_YARDS)
+            snapshot = ctx.snapshot(radius=RADIUS)
+            if not (snapshot.get("character") or {}).get("position"):
+                return [], snapshot
+            start = coordinates(snapshot["character"]["position"])
+        rows = {}
+        for point in original:
+            route = previews.get(point, (start, point))
+            if route is not None:
+                rows[point] = {
+                    "point": point,
+                    "verified": point in previews,
+                    "estimate": self.route_risk.estimate(snapshot, route),
+                    "prior": prior.estimate(snapshot, route),
+                }
+
+        def ranked(key):
+            return sorted(rows, key=lambda p: rank(rows[p][key], unverified=p not in previews))
+
+        ordered = ranked("estimate")
+        if self.audit_escape:
+            self.audit_escape(
+                "escape_ranking",
+                options=list(rows.values()),
+                blocked=[p for p in original if p not in rows],
+                selected=ordered[0] if ordered else None,
+                without_experience=ranked("prior")[0] if ordered else None,
+            )
         return ordered, snapshot
 
     async def retreat(self, ctx) -> SkillResult:

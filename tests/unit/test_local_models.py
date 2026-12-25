@@ -95,3 +95,100 @@ def test_accepted_leg_captures_prior_attackers_and_updates_after_clearance(tmp_p
     assert len(record["retreat_legs"]) == 1
     assert record["retreat_legs"][0]["known_attackers"] == ["0x02"]
     assert history.models.route.estimate(state, route)["clearance_support"] == 1
+
+
+def opponent(guid="0x02", *, combat=False, hp=100, entry=7):
+    shot = scene(combat, hp)
+    shot["nearby"][0].update(
+        guid=guid,
+        entry=entry,
+        level=7,
+        name="Guard",
+        static_faction_reaction="hostile",
+        distance=32,
+        position={"x": 32, "y": 0, "z": 0},
+    )
+    return shot
+
+
+def test_interventions_change_later_pulls_and_routes_after_reload(tmp_path, monkeypatch):
+    learner, policy = controller(tmp_path)
+    now = 0
+    with monkeypatch.context() as patch:
+        patch.setattr(time, "monotonic", lambda: now)
+        for i in range(2):
+            now = i * 100
+            initial = opponent(combat=True)
+            learner.observe(initial)
+            policy.disengage(initial)
+            opening = learner.opening("contact")
+            assert opening["tactic"] == "fight"
+            for _ in range(2):
+                now += 2
+                learner.observe(
+                    initial,
+                    [
+                        dict(kind="melee", attacker="0x01", target="0x02", damage=10),
+                        dict(kind="melee", attacker="0x02", target="0x01", damage=31),
+                    ],
+                )
+            now += 1
+            assert policy.disengage(opponent(combat=True, hp=38))
+            assert opening["health_at_handoff"] == 38
+            now += 1
+            learner.observe(initial, [dict(kind="melee", attacker="0x02", target="0x01", damage=8)])
+            assert (opening["damage_taken"], opening["damage_dealt"]) == (62, 20)
+            assert opening["last_hit_at"] - opening["first_hit_at"] == 2
+            learner.record_progress("xp_gained", evidence={"target": "0x02", "total_exp": 10})
+            now += 6
+            learner.observe(opponent())
+            now += 55
+            learner.observe(opponent())
+    asyncio.run(learner.flush())
+    loaded, policy = controller(tmp_path, learn=False)
+    asyncio.run(loaded.load())
+    new = opponent("0x03")
+    other = opponent("0x04", entry=8)["nearby"][0]
+    other["position"]["x"] = -32
+    new["nearby"].append(other)
+    policy.player = type("Player", (), {"snapshot": lambda self, **kwargs: new})()
+    assert policy.deferred_targets(new) == {"0x03"}
+    assert policy.check_target(new, "fight", {"target": "0x03"})
+    assert "repeated unsafe" in policy.route([(0, 0, 0), (24, 0, 0)])
+    assert policy.check_target(new, "fight", {"target": "0x04"}) is None
+    assert policy.route([(0, 0, 0), (-24, 0, 0)]) is None
+    blocked = loaded.opening("approach")
+    assert blocked["basis"] == "risk_avoidance" and blocked["without_experience"] == "proceed"
+    assert blocked["alternatives"]["proceed"]["forecast"]["avoid"]
+    assert (
+        loaded.models.combat.enemy_difficulty(
+            policy._context(new, "contact", [new["nearby"][0]]),
+            loaded.models.combat.features(new, "0x03"),
+        )["seconds_between_hits"]
+        == 2
+    )
+    active = opponent("0x03", combat=True)
+    assert not policy.deferred_targets(active)
+    assert not policy.check_target(active, "fight", {"target": "0x03"})
+    assert policy.contact(active)[0] == "retreat"
+    _, fresh = controller(tmp_path, use_experience=False)
+    assert not fresh.deferred_targets(new)
+    assert fresh.check_target(new, "fight", {"target": "0x03"}) is None
+
+
+def test_escape_receipt_can_arrive_without_work_progress(tmp_path):
+    learner, policy = controller(tmp_path)
+    shot = opponent(combat=True)
+    _, ctx, target = policy.contact(shot)
+    for i in range(3):
+        now = i * 100
+        learner.observe(shot, now=now)
+        learner.choose(ctx, "retreat", target=target, assigned=True, now=now)
+        learner.observe(opponent(), now=now + 5)
+        learner.observe(opponent(), now=now + 12)
+        learner._finish(now + 12, "next_approach")
+    policy.contact(shot, allow_exploration=False)
+    row = learner.summary()["last_comparison"]["options"]["retreat"]
+    assert row["escape_weight"] == 3 and row["escape_seconds"] == 5
+    assert row["progress_weight"] == row["success_weight"] == 0
+    assert row["forecast"]["escape_probability"] > 0.75

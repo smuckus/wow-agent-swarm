@@ -24,6 +24,28 @@ class LocalModels:
         self.combat.update(record)
         self.progress.update(record)
 
+    def pull(self, context, snapshot, target):
+        """A lone opponent must have repeatedly overmatched this character."""
+        features = self.combat.features(snapshot, target)
+        risk = self.combat.enemy_difficulty(context, features)
+        return {
+            **_compact(
+                risk,
+                (
+                    "enemy_support",
+                    "enemy_observations",
+                    "unsustainable_probability",
+                    "damage_fraction",
+                    "enemy_damage_fraction",
+                    "handoff_health_left",
+                    "damage_taken_per_second",
+                    "damage_dealt_per_second",
+                    "seconds_between_hits",
+                ),
+            ),
+            "avoid": risk["enemy_support"] >= 1.5 and risk["unsustainable_probability"] >= 0.60,
+        }
+
     def score(self, stats, context, snapshot, target, exits):
         """Estimate utility for an eligible contact. Keep the existing support and safety checks.
 
@@ -42,6 +64,7 @@ class LocalModels:
             default={},
         )
         features = self.combat.features(snapshot, target)
+        opponent = self.pull(context, snapshot, target)
         for tactic, row in stats.items():
             cost = self.combat.estimate(context, tactic, features)
             work = self.progress.estimate(context, tactic)
@@ -56,6 +79,8 @@ class LocalModels:
             harm = row["expected_damage_fraction"]
             if cost["health_left"] is not None and context.health_fraction is not None:
                 harm = max(0, context.health_fraction - cost["health_left"])
+            if tactic == "fight" and opponent["enemy_support"]:
+                harm = max(harm, opponent.get("damage_fraction", 0))
             pull = risk.get("extra_pull", (row["new_pulls"] + 0.2) / (row["opportunities"] + 2))
             abort = (row["interrupted"] + 0.2) / (row["opportunities"] + 2)
             # Clearance covers disengagement within a leg. It is separate from death.
@@ -67,6 +92,15 @@ class LocalModels:
                 - 0.20 * harm
                 - 0.1 * delayed
             )
+            # A clean escape preserves an opportunity to work elsewhere. Value
+            # that option in proportion to the risk of committing here. It is
+            # never counted as XP, a kill or a verified work outcome.
+            hazard = opponent["unsustainable_probability"] if opponent["enemy_support"] else abort
+            if tactic == "retreat":
+                escape_pace = min(1, 30 / max(row["escape_seconds"] or 0, ready or 0, 1))
+                utility += hazard * row["escape_probability"] * escape_pace * (1 - harm)
+            elif opponent["enemy_support"]:
+                utility -= max(0, hazard - abort) * work["progress"] * pace
             uncertainty = math.sqrt(
                 (work["uncertainty"] * pace) ** 2
                 + death * (1 - death) / (support + 3)
@@ -88,6 +122,13 @@ class LocalModels:
                             "ready_probability",
                             "support",
                         ),
+                    ),
+                    **(
+                        opponent
+                        if tactic == "fight"
+                        else _compact(
+                            row, ("escape_weight", "escape_probability", "escape_seconds")
+                        )
                     ),
                     **_compact(work, ("progress", "seconds")),
                     **_compact(risk, ("clearance", "extra_pull", "extra_support")),

@@ -66,6 +66,7 @@ from wowswarm.roads import (
     RoadContinuation,
     road_progress,
 )
+from wowswarm.terrain_water import DEEP_WATER_ROUTE, TerrainWater
 
 RoutePoints = list[tuple[float, float, float]]
 RouteGuard = Callable[[RoutePoints], str | None]
@@ -217,6 +218,11 @@ class HeadlessClient(
         self.journal = Journal(journal_path)
         self._init_travel_graph(travel_knowledge_path)
         self.navigator = Navigator(settings.navigation_url) if settings.navigation_url else None
+        self.terrain_water = (
+            TerrainWater(settings.data_dir)
+            if settings.avoid_deep_water and settings.data_dir
+            else None
+        )
         self.road_book = RoadBook(settings.data_dir)
         self._road_continuation: RoadContinuation | None = None
         self._blocked_road: tuple[int, float, Position, int | None] | None = None
@@ -862,6 +868,7 @@ class HeadlessClient(
             self._auras[self.guid] = own_auras
         self._clear_visible_party_observations()
         self._reset_trade()
+        self._reset_environment_observations()
         assert self.conn is not None
         self.conn.send(packets.MSG_MOVE_WORLDPORT_ACK)
         teleported = {"map": self.map_id, "position": self.position.rounded()}
@@ -1800,6 +1807,19 @@ class HeadlessClient(
                 route.append(p)
         if len(route) < 2:
             return {"result": "arrived", "position": self.position.rounded()}
+        if self.terrain_water and self.map_id is not None and not self.ghost:
+            start, map_id = self.position, self.map_id
+            blocked = await asyncio.to_thread(self.terrain_water.blocks_route, map_id, route)
+            if (
+                self.map_id != map_id
+                or self.position is None
+                or self.position.distance_to(start) > 1
+            ):
+                return self._move_failed(goal, "interrupted", "position changed before movement")
+            if self.dead:
+                return self._move_failed(goal, "failed", "dead")
+            if blocked:
+                return self._move_failed(goal, "no_path", DEEP_WATER_ROUTE)
 
         starts = [0.0]  # ground distance at which each segment starts
         for a, b in itertools.pairwise(route):

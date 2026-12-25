@@ -101,6 +101,22 @@ class _Encounter:
     ready_at: float | None = None
 
 
+def record_hit(choice, own, event, elapsed):
+    """Attribute exchanges with this opponent only, until control changes hands."""
+    damage = event.get("damage") or 0
+    enemy = choice.get("target")
+    if not enemy or damage <= 0 or choice.get("superseded"):
+        return
+    if event.get("target") == own and event.get("attacker") == enemy:
+        choice["hits_taken"] = choice.get("hits_taken", 0) + 1
+        choice.setdefault("first_hit_at", elapsed)
+        choice["last_hit_at"] = elapsed
+        choice["enemy_damage"] = choice.get("enemy_damage", 0) + damage
+    elif event.get("attacker") == own and event.get("target") == enemy:
+        choice["hits_dealt"] = choice.get("hits_dealt", 0) + 1
+        choice["damage_dealt"] = choice.get("damage_dealt", 0) + damage
+
+
 class EncounterLearning:
     """Collect results of dispatched tactics with per-character storage.
 
@@ -173,10 +189,13 @@ class EncounterLearning:
         snapshot=None,
         target=None,
         exits=(),
+        exposure=None,
     ) -> str:
         """Only select among controller-eligible options. A poll never consumes a trial."""
         if default not in options:
             raise ValueError("the default must be one of the offered tactics")
+        if self.models and snapshot:
+            self._snapshot = snapshot
         stats = self.history.estimates(context, options)
         best, basis = default, "baseline"
         opening = self.opening(context.phase)
@@ -191,6 +210,8 @@ class EncounterLearning:
             self.models.score(stats, context, snapshot, target, exits)
             if stats["retreat"]["route"].get("exposed_hostiles"):
                 allow_exploration = False
+        if exposure and "proceed" in stats:
+            stats["proceed"]["forecast"] = exposure
         if len(options) == 1:
             basis = forced_reason
         elif context.phase == "contact" and opening is not None:
@@ -204,6 +225,10 @@ class EncounterLearning:
                 and (context.health_fraction or 0) > 0.4
             ):
                 best = "fight"
+            if opening["tactic"] == "fight" and best == "retreat":
+                basis = "forced_safety"
+        elif self.use_experience and exposure and exposure["avoid"] and "defer" in options:
+            best, basis = "defer", "risk_avoidance"
         elif self.use_experience:
             best, basis = self.history.select(
                 context, stats, default, explore=self.learn and allow_exploration
@@ -262,9 +287,17 @@ class EncounterLearning:
             else "assigned"
         )
         if opening := self.opening(context.phase):
-            if context.phase == "contact" and opening["tactic"] != tactic:
+            if (
+                context.phase == "contact"
+                and opening["tactic"] != tactic
+                and not opening.get("superseded")
+            ):
                 opening["superseded"] = True
-            if basis not in {"failed_fight", "forced_safety"}:
+                if context.health_fraction is not None and opening.get("max_health"):
+                    opening["health_at_handoff"] = round(
+                        context.health_fraction * opening["max_health"]
+                    )
+            if basis not in {"failed_fight", "forced_safety", "risk_avoidance"}:
                 basis = "continuation"
         if len(active.choices) < _MAX_CHOICES:
             active.choices.append(
@@ -279,13 +312,34 @@ class EncounterLearning:
                     if comparison and basis != "assigned"
                     else [],
                     "damage_taken": 0,
-                    "max_health": self._character.get("max_health"),
+                    "max_health": (self._snapshot.get("character") or self._character).get(
+                        "max_health"
+                    ),
                     "known_attackers": list(active.attackers),
                     "preceding_deaths": len(active.deaths),
                 }
             )
+            choice = active.choices[-1]
+            if self.models and comparison and basis != "assigned":
+                choice["without_experience"] = comparison["default"]
+                choice["alternatives"] = {
+                    name: {
+                        key: row[key]
+                        for key in (
+                            "utility",
+                            "uncertainty",
+                            "progress_probability",
+                            "death_probability",
+                            "weight",
+                            "escape_weight",
+                            "forecast",
+                        )
+                        if key in row
+                    }
+                    for name, row in comparison["options"].items()
+                }
             if self.models and context.phase == "contact" and not opening:
-                choice = active.choices[-1]
+                choice.update(hits_taken=0, hits_dealt=0, enemy_damage=0, damage_dealt=0)
                 choice["combat_features"] = self.models.combat.features(self._snapshot, target)
                 if comparison and basis != "assigned":
                     self._last_forecast = choice["predictions"] = {
@@ -407,6 +461,8 @@ class EncounterLearning:
             ):
                 active = self._contact(now, (attacker,) if target == own else ())
                 active.last_attack_at = now
+                if self.models and (contact := self.opening("contact")):
+                    record_hit(contact, own, data, self._elapsed(active, now))
                 if target == own and (damage := data.get("damage", 0)):
                     # Keep damage on the opening, even if a later poll logged a
                     # changed target. Stop charging contact when the tactic switches.

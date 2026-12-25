@@ -44,6 +44,8 @@ class Outcome:
     interrupted: bool
     seconds: float
     damage_fraction: float | None
+    escape: bool | None = None
+    escape_seconds: float | None = None
 
 
 def attributed_choices(record):
@@ -102,10 +104,20 @@ def attributed_choices(record):
         damage = None
         if "damage_taken" in choice and choice.get("max_health"):
             damage = min(1.0, choice["damage_taken"] / choice["max_health"])
+        escape = escape_seconds = None
+        if phase == "contact" and choice["tactic"] == "retreat":
+            clearance = record.get("clearance_at")
+            if interrupted or extra or survived is False:
+                escape = False
+            elif survived and clearance is not None and start <= clearance <= end:
+                escape = True
+                escape_seconds = clearance - start
         yield (
             choice,
             dict(
                 survived=survived,
+                escape=escape,
+                escape_seconds=escape_seconds,
                 progress=useful,
                 additional_pull=extra,
                 interrupted=interrupted,
@@ -126,6 +138,7 @@ def _estimate(samples, context):
     opportunities = resolved = deaths = pulls = progress = successes = interrupted = 0
     weight = survival_mass = death_mass = pull_mass = attempts = wins = failures = 0.0
     seconds = damage = damage_mass = 0.0
+    escapes = escape_trials = elapsed = 0.0
     for sample in samples:
         w = similarity(sample.context, context)
         if w < 0.1:
@@ -137,6 +150,11 @@ def _estimate(samples, context):
             deaths += not sample.survived
             survival_mass += w
             death_mass += w * (not sample.survived)
+        if sample.escape is not None:
+            escape_trials += w
+            if sample.escape:
+                escapes += w
+                elapsed += w * sample.escape_seconds
         interrupted += sample.interrupted
         failures += w * sample.interrupted
         pulls += sample.additional_pull
@@ -161,6 +179,9 @@ def _estimate(samples, context):
     uncertainty = math.sqrt(vs * scale**2 + vm + (vp + va) / 16)
     return dict(
         opportunities=opportunities,
+        escape_weight=round(escapes, 3),
+        escape_probability=round(_posterior(escapes, escape_trials, 0.5)[0], 3),
+        escape_seconds=round(elapsed / escapes, 2) if escapes else None,
         resolved=resolved,
         deaths=deaths,
         new_pulls=pulls,
@@ -210,6 +231,10 @@ class TacticHistory:
                 continue
             # Unilateral evidence of danger is enough to back away. Never
             # interpret missing data as evidence that taking a risk is safe.
+            if name == "retreat" and candidate.get("route", {}).get("exposed_hostiles"):
+                continue
+            if name == "retreat" and base.get("forecast", {}).get("avoid"):
+                return name, "risk_avoidance"
             if (
                 name in {"retreat", "defer"}
                 and candidate["success_weight"] < 1.5
@@ -217,11 +242,19 @@ class TacticHistory:
                 and base["death_probability"] > max(0.45, candidate["death_probability"] + 0.2)
             ):
                 return name, "risk_avoidance"
-            if name == "fight" and (context.health_fraction or 0) <= 0.4:
+            if name == "fight" and (
+                (context.health_fraction or 0) <= 0.4 or candidate.get("forecast", {}).get("avoid")
+            ):
                 continue
             margin = math.hypot(candidate["uncertainty"], base["uncertainty"])
             if (
-                candidate["success_weight"] >= 1.5
+                max(
+                    candidate["success_weight"],
+                    candidate.get("escape_weight", 0)
+                    if name == "retreat" and "forecast" in candidate
+                    else 0,
+                )
+                >= 1.5
                 and base["progress_weight"] >= 1
                 and candidate["utility"] - base["utility"] > margin
             ):

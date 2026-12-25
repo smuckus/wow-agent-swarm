@@ -62,6 +62,7 @@ class ServerSettings:
     navigation_url: str | None = "http://127.0.0.1:8090"
     dashboard_url: str | None = "http://127.0.0.1:8091"
     world_host: str | None = None
+    avoid_deep_water: bool = False
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> ServerSettings:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections import Counter, defaultdict, deque
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from wowswarm.client.item_context import STAT_NAMES, WEAPON_PROFICIENCIES
@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from .encounters import EncounterContext
 
 _HISTORY = 512
+_ENEMY_PRIOR_WEIGHT = 1.25
 _WEAPON_SLOTS = ("main_hand", "off_hand", "ranged")
 _ATTRIBUTES = ("strength", "agility", "stamina", "intellect", "spirit")
 _METRICS = (
@@ -28,9 +29,19 @@ _METRICS = (
     "ready_seconds",
     "recovery_seconds",
     "interrupt_probability",
+    "unsustainable_probability",
+    "damage_fraction",
+    "enemy_damage_fraction",
+    "handoff_health_left",
+    "damage_taken_per_second",
+    "damage_dealt_per_second",
+    "seconds_between_hits",
 )
 _NUMERIC_WIDTHS = {
     "level": (3, 0),
+    "max_health": (20, 0.25),
+    "max_power": (20, 0.25),
+    "target_level": (2, 0),
     "target_health": (15, 0.5),
     "armor": (15, 0.35),
     **{name: (4, 0.3) for name in _ATTRIBUTES},
@@ -50,6 +61,7 @@ _CENSORED_OUTCOMES = {
     "observation_gap",
     "session_ended",
 }
+_EMERGENCY_HANDOFFS = {"failed_fight", "forced_safety"}
 
 
 def _number(value):
@@ -158,6 +170,108 @@ def _feature_weight(actual, expected):
     return math.exp(-0.5 * (cost + min(1.6, missing)))
 
 
+def _same_enemy(actual, expected):
+    """Creature entries persist across respawns. Use an observed name if one is missing."""
+    entry = actual.get("target_entry")
+    other_entry = expected.get("target_entry")
+    if entry and other_entry:
+        return entry == other_entry
+    name = actual.get("target_name")
+    return bool(name and name == expected.get("target_name"))
+
+
+def _combat_receipts(opening, features, start, stop):
+    """Measure the observed opening window, including fights that had to be abandoned."""
+    values = {}
+    max_health = _number(opening.get("max_health")) or features.get("max_health")
+    taken = _number(opening.get("damage_taken"))
+    if max_health and taken is not None:
+        values["damage_fraction"] = taken / max_health
+    enemy_damage = _number(opening.get("enemy_damage"))
+    if max_health and enemy_damage is not None:
+        values["enemy_damage_fraction"] = enemy_damage / max_health
+    health = _number(opening.get("health_at_handoff"))
+    if max_health and health is not None:
+        values["handoff_health_left"] = min(1, health / max_health)
+    seconds = stop - start
+    hits = _number(opening.get("hits_taken"))
+    if seconds >= 1:
+        incoming = enemy_damage if enemy_damage is not None else taken
+        outgoing = _number(opening.get("damage_dealt"))
+        for direction, damage in (("taken", incoming), ("dealt", outgoing)):
+            count = _number(opening.get(f"hits_{direction}"))
+            if count == 0:
+                values[f"damage_{direction}_per_second"] = 0
+            elif count is not None and damage is not None:
+                values[f"damage_{direction}_per_second"] = damage / seconds
+    first = _number(opening.get("first_hit_at"))
+    last = _number(opening.get("last_hit_at"))
+    if (
+        hits
+        and hits > 1
+        and first is not None
+        and last is not None
+        and start <= first < last <= stop
+    ):
+        values["seconds_between_hits"] = (last - first) / (hits - 1)
+    return values
+
+
+def _fight_values(record, choices, features, handoff, death_at, clearance):
+    opening = choices[0]
+    target = _guid(opening.get("target"))
+    start = max(opening["at"], record["contact_at"])
+    handoff_unlogged = handoff is None and opening.get("superseded")
+    target_switch = next(
+        (
+            choice["at"]
+            for choice in choices[1:]
+            if target is not None and choice.get("target") and _guid(choice["target"]) != target
+        ),
+        None,
+    )
+    stop = min(
+        at
+        for at in (
+            record["duration_seconds"],
+            death_at,
+            clearance,
+            handoff["at"] if handoff else None,
+            target_switch,
+        )
+        if at is not None
+    )
+    kill = _kill_time(record, target, start, stop) if not handoff_unlogged else None
+    if kill is not None:
+        stop = start + kill
+    values = _combat_receipts(opening, features, start, start if handoff_unlogged else stop)
+    if kill is not None:
+        values.update(kill_seconds=kill + start - opening["at"], kill_probability=1)
+    elif (
+        target is not None
+        and not handoff_unlogged
+        and (
+            death_at is not None
+            or handoff is not None
+            or target_switch is not None
+            or (clearance is not None and record.get("outcome") not in _CENSORED_OUTCOMES)
+        )
+    ):
+        values["kill_probability"] = 0
+
+    handoff_in_scope = target_switch is None or (handoff and handoff["at"] <= target_switch)
+    death_in_scope = death_at is not None and (target_switch is None or death_at <= target_switch)
+    if not handoff_in_scope:
+        values.pop("handoff_health_left", None)
+    low_health = values.get("handoff_health_left", 1) <= 0.35
+    emergency = handoff_in_scope and handoff and handoff.get("basis") in _EMERGENCY_HANDOFFS
+    if emergency or low_health or (death_in_scope and not handoff_unlogged):
+        values["unsustainable_probability"] = 1
+    elif clearance is not None and kill is not None:
+        values["unsustainable_probability"] = 0
+    return values
+
+
 @dataclass(frozen=True, slots=True)
 class _Contact:
     context: EncounterContext
@@ -171,6 +285,8 @@ class CombatCost:
     Health and resource outcomes include zero usable bars on death. Kill and
     readiness times are conditional on seeing those receipts. Their probabilities
     and individual evidence weights report how often timings could be observed.
+    Fatal and emergency-interrupted openings can establish enemy difficulty
+    before there is enough evidence to estimate a time to kill.
     """
 
     def __init__(self):
@@ -211,14 +327,22 @@ class CombatCost:
             key: value
             for key, raw in {
                 "level": character.get("level"),
+                "max_health": character.get("max_health"),
+                "target_level": enemy.get("level"),
                 "target_health": enemy.get("health"),
                 "armor": sheet.get("armor"),
                 **{name: attributes.get(name) for name in _ATTRIBUTES},
             }.items()
             if (value := _number(raw)) is not None
         }
+        if entry := _number(enemy.get("entry")):
+            result["target_entry"] = entry
+        if isinstance(name := enemy.get("name"), str) and name.strip():
+            result["target_name"] = " ".join(name.casefold().split())[:64]
         if (power := character.get("power_type")) in {"mana", "rage", "energy"}:
             result["power_type"] = power
+            if maximum := _number(character.get(f"max_{power}")):
+                result["max_power"] = maximum
         if snapshot.get("active_cast") or snapshot.get("channel"):
             result["style"] = "spell"
         elif self._styles:
@@ -259,7 +383,8 @@ class CombatCost:
         outcome = record.get("outcome")
         start = opening["at"]
         end = record["duration_seconds"]
-        handoff = next((row["at"] for row in choices[1:] if row["tactic"] != tactic), None)
+        handoff_choice = next((row for row in choices[1:] if row["tactic"] != tactic), None)
+        handoff = handoff_choice["at"] if handoff_choice else None
         deaths = record.get("deaths") or ()
         death_at = deaths[0]["at"] if deaths else None
         if death_at is not None and death_at < start:
@@ -307,32 +432,21 @@ class CombatCost:
         if handoff is None and opening.get("superseded"):
             # A saturated choices log can omit the transition's timestamp.
             values = {"interrupt_probability": 1}
-        elif tactic == "fight" and target is not None:
-            target_switch = next(
-                (
-                    row["at"]
-                    for row in choices[1:]
-                    if row.get("target") and _guid(row["target"]) != target
-                ),
-                None,
+        if tactic == "fight":
+            values.update(
+                _fight_values(
+                    record,
+                    choices,
+                    features,
+                    handoff_choice,
+                    death_at,
+                    clearance if cleared else None,
+                )
             )
-            stop = min(
-                at
-                for at in (end, death_at, clearance if cleared else None, handoff, target_switch)
-                if at is not None
-            )
-            if (seconds := _kill_time(record, target, max(start, contact_at), stop)) is not None:
-                values.update(kill_seconds=seconds + max(0, contact_at - start), kill_probability=1)
-            elif (
-                death_at is not None
-                or handoff is not None
-                or target_switch is not None
-                or (cleared and outcome not in _CENSORED_OUTCOMES)
-            ):
-                values["kill_probability"] = 0
-        self._contacts[tactic].append(
-            _Contact(EncounterContext(**opening["context"]), features, values)
-        )
+        context = EncounterContext(**opening["context"])
+        if tactic == "fight":
+            context = replace(context, exit_kind="unknown")
+        self._contacts[tactic].append(_Contact(context, features, values))
         first_attack = record.get("first_observed_attack") or {}
         if (
             tactic == "fight"
@@ -346,10 +460,23 @@ class CombatCost:
         """Return fractions and seconds with separately weighted support for each metric."""
         return self._estimate(context, tactic, features)
 
+    def enemy_difficulty(self, context: EncounterContext, features: Mapping) -> dict:
+        """Forecast committing to this opponent before approach, pull, or contact."""
+        contact = replace(context, phase="contact", threat_count=max(1, context.threat_count))
+        estimate = self._estimate(contact, "fight", features)
+        return estimate | {"support": estimate["metric_support"]["unsustainable_probability"]}
+
     def _estimate(self, context, tactic, features, *, required=None):
-        totals = defaultdict(float)
-        weights = defaultdict(float)
-        opportunities = censored = 0
+        if tactic == "fight":
+            context = replace(context, exit_kind="unknown")
+        other_totals = defaultdict(float)
+        other_weights = defaultdict(float)
+        enemy_totals = defaultdict(float)
+        enemy_weights = defaultdict(float)
+        opportunities = censored = enemy_observations = 0
+        known_enemy = tactic == "fight" and (
+            features.get("target_entry") or features.get("target_name")
+        )
         for row in self._contacts.get(tactic, ()):
             if required and any(row.features.get(key) != features.get(key) for key in required):
                 continue
@@ -358,6 +485,10 @@ class CombatCost:
                 continue
             opportunities += 1
             censored += "survival" not in row.values
+            same_enemy = known_enemy and _same_enemy(row.features, features)
+            enemy_observations += bool(same_enemy)
+            totals = enemy_totals if same_enemy else other_totals
+            weights = enemy_weights if same_enemy else other_weights
             for key, value in row.values.items():
                 if key == "resource_left" and row.features.get("power_type") != features.get(
                     "power_type"
@@ -365,16 +496,35 @@ class CombatCost:
                     continue
                 totals[key] += weight * value
                 weights[key] += weight
-        result = {
-            key: round(totals[key] / weights[key], 3) if weights[key] else None for key in _METRICS
-        }
+        result = {}
+        support = {}
+        enemy_support = enemy_weights["unsustainable_probability"]
+        for key in _METRICS:
+            local_weight = enemy_weights[key]
+            prior_weight = other_weights[key]
+            if known_enemy:
+                # General fights provide a small prior. Repeated opponent-specific
+                # results with no observed timings leave those timings unknown.
+                prior_weight = min(prior_weight, _ENEMY_PRIOR_WEIGHT)
+                if not local_weight and enemy_support >= 2:
+                    prior_weight = 0
+            combined = local_weight + prior_weight
+            prior_total = (
+                other_totals[key] * prior_weight / other_weights[key] if prior_weight else 0
+            )
+            result[key] = (
+                round((enemy_totals[key] + prior_total) / combined, 3) if combined else None
+            )
+            support[key] = round(combined, 3)
         survival = result["survival"]
         return result | {
             "death_probability": round(1 - survival, 3) if survival is not None else None,
-            "support": round(weights["survival"], 3),
-            "metric_support": {key: round(weights[key], 3) for key in _METRICS},
+            "support": support["survival"],
+            "metric_support": support,
             "observations": opportunities,
             "censored": censored,
+            "enemy_support": round(enemy_support, 3),
+            "enemy_observations": enemy_observations,
         }
 
     def gear_options(

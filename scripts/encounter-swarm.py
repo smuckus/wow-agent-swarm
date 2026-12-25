@@ -35,7 +35,7 @@ from wowswarm.runtime.learning import REFLECTION_SCHEMA
 from wowswarm.runtime.search_learning import VISION_WAYPOINT_SCHEMA
 
 ROOT: Path
-SETTINGS = ServerSettings.from_env()
+SETTINGS = replace(ServerSettings.from_env(), avoid_deep_water=True)
 TOKENIZER: QwenChatTokens
 OLLAMA = os.environ.get("WOWSWARM_PLANNER_HOST", "http://127.0.0.1:11439")
 MODEL = "qwen3.5:9b-q4_K_M"

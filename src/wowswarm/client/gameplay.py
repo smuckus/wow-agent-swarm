@@ -10,13 +10,14 @@ import asyncio
 import copy
 import math
 import time
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, replace
 
 import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
 from wowswarm.client.factions import combat_target_blocker
 from wowswarm.client.objects import PLAYER_FLAGS_GHOST, UNIT_FLAG_IN_COMBAT, F, Position
+from wowswarm.terrain_water import SUBMERGED_RECLAIM
 
 
 def guid_text(guid: int) -> str:
@@ -25,6 +26,36 @@ def guid_text(guid: int) -> str:
 
 def reason_name(reason) -> str:
     return getattr(reason, "name", str(reason)).lower()
+
+
+def _signed_word(raw: int) -> int:
+    # The generated vanilla parser reads these signed fields as unsigned words.
+    return raw - (1 << 32) if raw >= 1 << 31 else raw
+
+
+@dataclass(frozen=True, slots=True)
+class _BreathTimer:
+    remaining: float
+    duration: float
+    scale: int
+    paused: bool
+    observed_at: float
+
+    def remaining_at(self, now: float) -> float:
+        elapsed = max(0.0, now - self.observed_at)
+        remaining = self.remaining if self.paused else self.remaining + elapsed * self.scale
+        return min(self.duration, max(0.0, remaining))
+
+    def summary(self, now: float) -> dict:
+        remaining = self.remaining_at(now)
+        draining = self.scale < 0 and not self.paused
+        return {
+            "remaining_seconds": round(remaining, 3),
+            "duration_seconds": self.duration,
+            "scale": self.scale,
+            "paused": self.paused,
+            "seconds_to_empty": round(remaining / -self.scale, 3) if draining else None,
+        }
 
 
 class GameplayMixin:
@@ -38,6 +69,7 @@ class GameplayMixin:
         self._active_cast: tuple[int, float] | None = None
         self._channel: tuple[int, float] | None = None
         self._actions = asyncio.Lock()
+        self._reset_environment_observations()
 
     def _reset_gameplay_observations(self) -> None:
         self.spells.clear()
@@ -48,6 +80,23 @@ class GameplayMixin:
         self.attacking = None
         self._active_cast = None
         self._channel = None
+        self._reset_environment_observations()
+
+    def _reset_environment_observations(self) -> None:
+        self._breath_timer: _BreathTimer | None = None
+        self._environmental_damage: tuple[float, dict] | None = None
+
+    def environment_observations(self) -> dict:
+        """Expose an estimated timer and the most recent own server damage receipt."""
+        now = time.monotonic()
+        damage = None
+        if self._environmental_damage is not None:
+            observed_at, fields = self._environmental_damage
+            damage = {**fields, "age_seconds": round(now - observed_at, 3)}
+        return {
+            "breath": self._breath_timer.summary(now) if self._breath_timer else None,
+            "environmental_damage": damage,
+        }
 
     @property
     def ghost(self) -> bool:
@@ -201,6 +250,7 @@ class GameplayMixin:
             self._corpse_query_requested = False
             self.corpse = None
             return
+        self._breath_timer = None
         if not self.ghost or self._corpse_query_requested:
             return
         if self.conn is None or self.closed.is_set():
@@ -232,6 +282,10 @@ class GameplayMixin:
                     return delay
             if self.conn is None or self.closed.is_set():
                 return self._failure("reclaim_corpse", "not_connected")
+            if self.terrain_water and self.map_id is not None and self.position is not None:
+                p = self.position
+                if self.terrain_water.submerged(self.map_id, (p.x, p.y, p.z)):
+                    return self._failure("reclaim_corpse", SUBMERGED_RECLAIM)
             self.conn.send(packets.CMSG_RECLAIM_CORPSE, packets.guid_body(self.guid))
             await self.conn.drain()
             self.journal.record("corpse_reclaim_requested")
@@ -729,6 +783,48 @@ class GameplayMixin:
     def _on_SMSG_CORPSE_RECLAIM_DELAY(self, m):
         self.corpse_reclaim_ready_at = time.monotonic() + max(0, m.delay) / 1000.0
         self.journal.record("corpse_reclaim_delay", delay=m.delay)
+
+    def _on_SMSG_START_MIRROR_TIMER(self, m):
+        if m.timer != wm.TimerType.BREATH:
+            return
+        now = time.monotonic()
+        self._breath_timer = _BreathTimer(
+            m.time_remaining / 1000, m.duration / 1000, _signed_word(m.scale), m.is_frozen, now
+        )
+        self.journal.record("breath_started", **self._breath_timer.summary(now))
+
+    def _on_SMSG_PAUSE_MIRROR_TIMER(self, m):
+        if m.timer != wm.TimerType.BREATH or self._breath_timer is None:
+            return
+        now = time.monotonic()
+        self._breath_timer = replace(
+            self._breath_timer,
+            remaining=self._breath_timer.remaining_at(now),
+            paused=m.is_frozen,
+            observed_at=now,
+        )
+        kind = "breath_paused" if m.is_frozen else "breath_resumed"
+        self.journal.record(kind, **self._breath_timer.summary(now))
+
+    def _on_SMSG_STOP_MIRROR_TIMER(self, m):
+        if m.timer == wm.TimerType.BREATH:
+            self._breath_timer = None
+            self.journal.record("breath_stopped")
+
+    def _on_SMSG_ENVIRONMENTAL_DAMAGE_LOG(self, m):
+        fields = {
+            "target": guid_text(m.guid),
+            "damage_type": reason_name(m.damage_type),
+            "damage": m.damage,
+            "absorbed": m.absorb,
+            "resisted": _signed_word(m.resist),
+        }
+        event = self.journal.record("environmental_damage", **fields)
+        if m.guid == self.guid:
+            self._environmental_damage = (
+                time.monotonic(),
+                {**fields, "sequence": event["sequence"]},
+            )
 
     def _on_SMSG_SPIRIT_HEALER_CONFIRM(self, m):
         self.journal.record("spirit_healer_confirm", guid=m.guid)

@@ -592,6 +592,7 @@ class PlannerContext:
                 },
             }
         character = snapshot["character"]
+        environmental_damage = snapshot.get("environmental_damage")
         observations = {
             "journal_id": snapshot["journal_id"],
             "sequence": snapshot["event_sequence"],
@@ -606,6 +607,12 @@ class PlannerContext:
             ),
             **({"active_cast": snapshot["active_cast"]} if snapshot.get("active_cast") else {}),
             **({"channel": snapshot["channel"]} if snapshot.get("channel") else {}),
+            **({"breath": snapshot["breath"]} if snapshot.get("breath") else {}),
+            **(
+                {"recent_environmental_damage": environmental_damage}
+                if environmental_damage and environmental_damage["age_seconds"] <= 10
+                else {}
+            ),
             "invitation": _pick((snapshot.get("party") or {}).get("invitation"), "name inviter"),
         }
         triggers = {

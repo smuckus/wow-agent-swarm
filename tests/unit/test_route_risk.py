@@ -139,6 +139,8 @@ def test_retreat_chooses_a_safe_reachable_leg_over_a_detour_past_the_grunt():
         skill = QuestSkills({})
         skill.rank_retreat_points = lambda *_: [blocked, detour, escape]
         skill.route_risk = RouteRisk()
+        decisions = []
+        skill.audit_escape = lambda kind, **data: decisions.append((kind, data))
         moves = []
 
         async def preview(options, *, max_yards):
@@ -161,6 +163,11 @@ def test_retreat_chooses_a_safe_reachable_leg_over_a_detour_past_the_grunt():
         ctx = SimpleNamespace(snapshot=lambda **_: snapshot, action=action)
         assert (await skill.retreat(ctx)).status == "done"
         assert moves == [escape]
+        kind, audit = decisions[0]
+        assert kind == "escape_ranking"
+        assert audit["blocked"] == [blocked]
+        assert audit["selected"] == audit["without_experience"] == escape
+        assert all(option["estimate"] == option["prior"] for option in audit["options"])
 
     asyncio.run(scenario())
 

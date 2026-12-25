@@ -141,3 +141,27 @@ Start with one disposable pair and a delayed planner for control tests. Then use
 ## Hardware allocation
 
 Keep the same 9B planner for the first comparison. Aim for one strategic call per 60–120 seconds per agent plus exceptional replans. For ten agents that is 300–600 routine calls per hour versus about 1,494 inputs per hour in the current seven-hour trace. Run local decisions and outcome updates on CPU. Pause open-ended authoring during the initial tests, then admit the resident 14B learner only for selected recurring failures. Retain 3B vision for map questions when needed. Reserve a larger model for offline investigation. The earlier ten-agent 9B test reached 23,494 MiB on a 24,564 MiB card with median GPU utilization of 99%. Test a shared 14B planner separately once the request rate falls. Hardware measurements `planner-7b-vs-9b.Uhdf1q/report.json`
+
+## Replaying pull decisions after the combat redesign
+
+The three local estimates now distinguish opponent difficulty, escape quality and verified work. A forced break from a fight is evidence against committing at comparable strength. A retreat can clear combat without another pull even when the next work result is unknown. Reaching safety alone supplies no quest, XP or item evidence. The controller checks a lone opponent before offering a pull, at dispatch and along an approach route. It still handles active attackers. The initial deferral threshold is 1.5 effective same-opponent observations and an estimated 60% chance of death or forced withdrawal. This is a policy setting to evaluate in live trials.
+
+Run the replay from the project root with the private client data directory set in WOWSWARM_DATA_DIR.
+
+```sh
+run="$HOME/.local/share/wowswarm/benchmarks/three-local-loot.TmIOGONe"
+.venv/bin/python scripts/replay-pull-decisions.py "$run/Goloravu" --end 1798238752.1261876
+```
+
+The first three hours contained 87 recorded decisions to proceed before contact. The replay reconstructs visible creatures from the client journal, carries the last earlier observed loadout forward, and uses the recorded escape-path status. It freezes learning at the first changed decision. Subsequent rows probe the saved policy at historical positions. They cannot establish which positions a live agent would have visited.
+
+| Encounter | Previous Tunneler fights | Estimated risk | Without experience | With experience |
+|---|---:|---:|---|---|
+| 88 | 0 | 7.6% | Proceed | Proceed |
+| 92 | 1 | 45.5% | Proceed | Proceed |
+| 96 | 2 | 64.3% | Proceed | Defer movement 6.57 seconds before contact |
+| 104 | 2 | 64.3% | Proceed | Defer the target 6.83 seconds before contact |
+
+The two earlier fights were against one spawn. Encounter 96 involved a different spawn. The experienced controller deferred all 16 subsequent Tunneler approaches across five spawns, including repeated decisions within a single encounter. It allowed the other 69 approaches. Encounter 100 was a stationary attack after an already refused approach and had no voluntary pull to replay. Measure unsolicited contact and actual deaths separately in the next live run.
+
+For new runs, use the private decisions journal for pull forecasts and escape rankings. Each ranked escape compares the same candidate routes with and without learned evidence. The encounter archive includes alternatives and the default decision for dispatched tactics. The launcher also enables outdoor terrain-water checks. These rely on installed map tiles and cannot classify missing tiles or water that exists only in building geometry.

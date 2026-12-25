@@ -199,6 +199,7 @@ class PlayerAPI:
             "spellbook": self.spellbook(),
             "active_cast": client.cast_state(),
             "channel": client.channel_state(),
+            **client.environment_observations(),
             "nearby": client.nearby(entity_radius),
             "dialog": client.quest_dialog_snapshot(),
             "readable": deepcopy(client.readable),
@@ -467,17 +468,78 @@ class PlayerAPI:
         self, destination: tuple[float, float, float], *, max_yards: float | None = None
     ) -> bool:
         client = self._client
-        position = client.position
-        if client.navigator is None or client.map_id is None or position is None:
+        navigator, map_id, position = client.navigator, client.map_id, client.position
+        if navigator is None or map_id is None or position is None:
             return False
-        path = await client.navigator.apath(
-            client.map_id,
-            (position.x, position.y, position.z),
-            destination,
+        start = (position.x, position.y, position.z)
+        path = await navigator.apath(map_id, start, destination)
+        if path.status != "complete" or (
+            max_yards is not None
+            and sum(math.dist(a, b) for a, b in pairwise(path.points)) > max_yards
+        ):
+            return False
+        water = client.terrain_water
+        return (
+            not water
+            or client.ghost
+            or not await asyncio.to_thread(water.blocks_route, map_id, [start, *path.points[1:]])
         )
-        return path.status == "complete" and (
-            max_yards is None or sum(math.dist(a, b) for a, b in pairwise(path.points)) <= max_yards
-        )
+
+    def unsafe_water_position(self, map_id: int, point: tuple[float, float, float]) -> bool:
+        """True when the next living position would be submerged in known terrain water."""
+        water = self._client.terrain_water
+        return water is not None and water.submerged(map_id, point)
+
+    def dry_shore_points(
+        self, map_id: int, center: tuple[float, float, float], radius: float
+    ) -> list[tuple[float, float, float]]:
+        """Sample local dry terrain. The caller still checks the navigation mesh."""
+        water = self._client.terrain_water
+        return water.shore_points(map_id, center, radius) if water else []
+
+    async def find_dry_escape(self) -> tuple[float, float, float] | None:
+        """Find a short mesh route to dry ground from a known underwater position."""
+        client = self._client
+        navigator, map_id, position = client.navigator, client.map_id, client.position
+        water = client.terrain_water
+        if water is None or navigator is None or map_id is None or position is None:
+            return None
+        start = (position.x, position.y, position.z)
+        if not water.submerged(map_id, start):
+            return None
+        candidates = await asyncio.to_thread(water.shore_points, map_id, start, 45)
+        routes = []
+
+        async def check(candidate):
+            try:
+                path = await navigator.apath(map_id, start, candidate, timeout=0.35)
+            except NavigationError:
+                return
+            if path.status != "complete" or not path.found:
+                return
+            route = [start, *path.points[1:]]
+            distance = sum(math.dist(a[:2], b[:2]) for a, b in pairwise(route))
+            depth = water.depth(map_id, route[-1])
+            if (
+                1 <= distance <= 45
+                and (depth is None or depth <= 0)
+                and not water.blocks_route(map_id, route)
+            ):
+                routes.append((distance, route[-1]))
+
+        try:
+            async with asyncio.timeout(0.5):
+                await asyncio.gather(*(check(candidate) for candidate in candidates[:8]))
+        except TimeoutError:
+            pass
+        if (
+            not routes
+            or client.map_id != map_id
+            or client.position is None
+            or client.position.distance_to(position) > 1
+        ):
+            return None
+        return min(routes)[1]
 
     async def preview_retreat_routes(
         self, destinations: Sequence[tuple[float, float, float]], *, max_yards: float
@@ -489,6 +551,7 @@ class PlayerAPI:
             return {}
         start = (position.x, position.y, position.z)
         previews = {}
+        water = getattr(client, "terrain_water", None)
 
         async def preview(destination):
             try:
@@ -499,7 +562,10 @@ class PlayerAPI:
                 previews[destination] = None
                 return
             points, _ = _limit_polyline([start, *path.points[1:]], max_yards)
-            previews[destination] = points if math.dist(start[:2], points[-1][:2]) >= 1 else None
+            blocked = water and not client.ghost and water.blocks_route(map_id, points)
+            previews[destination] = (
+                points if not blocked and math.dist(start[:2], points[-1][:2]) >= 1 else None
+            )
 
         try:
             async with asyncio.timeout(0.3):

@@ -7,10 +7,12 @@ from wowswarm.client.factions import combat_target_blocker
 from wowswarm.client.mail import MAILBOX
 from wowswarm.client.objects import UNIT_NPC_FLAG_SPIRITHEALER
 from wowswarm.client.transports import TRANSPORT_DOCK_VIEW_YARDS, TRANSPORT_PASSENGER_RANGE
+from wowswarm.navigation import NavigationError
 from wowswarm.reference import load_manual
 from wowswarm.reference.matching import numeric_reference, ranked_name_matches
 from wowswarm.runtime import SkillResult
 from wowswarm.runtime.context import learned_directions
+from wowswarm.terrain_water import CORPSE_WATER_DANGER
 
 from .profession_skills import PROFESSION_SKILLS, ProfessionSkills
 from .quest_skills import (
@@ -392,6 +394,37 @@ class ScenarioSkills(ProfessionSkills):
             <= CORPSE_RECLAIM_SAFE_RANGE + CORPSE_THREAT_RADIUS
         ]
 
+    def _reclaim_underwater(self, snapshot, point):
+        check = getattr(self.player, "unsafe_water_position", None)
+        return check is not None and check(snapshot["character"]["map_id"], point)
+
+    async def _dry_reclaim_position(self, ctx, snapshot, corpse):
+        center = coordinates(corpse)
+        map_id = snapshot["character"]["map_id"]
+        candidates = self.player.dry_shore_points(map_id, center, CORPSE_RECLAIM_SAFE_RANGE)
+        threats = self._reclaim_threats(snapshot, corpse)
+        position = snapshot["character"].get("position")
+        current = coordinates(position) if position else center
+        candidates.sort(
+            key=lambda point: (
+                sum(math.dist(point[:2], enemy[:2]) < CORPSE_THREAT_RADIUS for enemy in threats),
+                math.dist(point, current),
+            )
+        )
+        for candidate in candidates[:8]:
+            try:
+                ground = await ctx.action("project_walkable", *candidate, search=(3, 3, 5))
+                if (
+                    ground is not None
+                    and math.dist(ground, center) <= CORPSE_RECLAIM_SAFE_RANGE
+                    and not self.player.unsafe_water_position(map_id, ground)
+                    and await ctx.action("can_route_to", ground)
+                ):
+                    return ground
+            except NavigationError:
+                return None
+        return None
+
     async def _safer_reclaim_position(self, ctx, snapshot, corpse):
         position = snapshot["character"].get("position")
         if not position:
@@ -419,6 +452,8 @@ class ScenarioSkills(ProfessionSkills):
         for candidate in sorted(candidates, key=risk)[:8]:
             ground = await ctx.action("project_walkable", *candidate, search=(3, 3, 6))
             if ground is None or math.dist(ground, origin) > CORPSE_RECLAIM_SAFE_RANGE:
+                continue
+            if self._reclaim_underwater(snapshot, ground):
                 continue
             ground_risk = risk(ground)
             # Avoid moving for a negligible difference in clearance.
@@ -466,7 +501,29 @@ class ScenarioSkills(ProfessionSkills):
             return SkillResult("needs_replan", "server did not provide a corpse marker")
         if corpse.get("map") != snapshot["character"]["map_id"]:
             return SkillResult("needs_replan", "corpse marker is on a different map")
-        if corpse.get("distance_yards", math.inf) > CORPSE_RECLAIM_SAFE_RANGE:
+        within_range = corpse.get("distance_yards", math.inf) <= CORPSE_RECLAIM_SAFE_RANGE
+        position = snapshot["character"].get("position")
+        underwater = position and self._reclaim_underwater(snapshot, coordinates(position))
+        if underwater or (
+            not within_range and self._reclaim_underwater(snapshot, coordinates(corpse))
+        ):
+            shore = await self._dry_reclaim_position(ctx, snapshot, corpse)
+            if shore is None:
+                return SkillResult("needs_replan", CORPSE_WATER_DANGER)
+            moved = await ctx.action("move_to", *shore)
+            snapshot = ctx.snapshot()
+            corpse = snapshot.get("corpse") or {}
+            position = snapshot["character"].get("position")
+            if (
+                moved["result"] not in {"arrived", "partial"}
+                or corpse.get("map") != snapshot["character"]["map_id"]
+                or corpse.get("distance_yards", math.inf) > CORPSE_RECLAIM_SAFE_RANGE
+                or not position
+                or self._reclaim_underwater(snapshot, coordinates(position))
+            ):
+                return SkillResult("needs_replan", CORPSE_WATER_DANGER)
+            ctx.log("Reached shore within corpse reclaim range.")
+        elif not within_range:
             moved = await self.return_to_corpse(ctx)
             snapshot = ctx.snapshot()
             corpse = snapshot.get("corpse") or {}
