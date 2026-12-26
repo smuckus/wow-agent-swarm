@@ -183,13 +183,18 @@ def test_bridge_sends_latest_heading_only_to_a_capable_attached_viewer():
     assert viewer.next_command(101.0) == "HEADING:1:270"
     assert viewer.next_command(102.0) is None
 
+    viewer.observe_chat(channel_event("WSV1:ACK:1:START"), now=102.0)
+    assert not viewer.status(102.0)["heading_received"]
+    viewer.observe_chat(channel_event("WSV1:ACK:1:OK:HEADING"), now=102.1)
+    assert viewer.next_command(102.1) == "HEADING:1:270"
+
     alice["map"] = 1
     alice["position"] = {"o": float("inf")}
-    viewer.observe_roster([alice], now=102.0)
-    assert viewer.next_command(102.0) == "VIEW:2:Alice"
-    viewer.observe_chat(channel_event("WSV1:ACK:2:OK:HEADING"), now=102.1)
-    assert viewer.next_command(102.1) is None
-    assert not viewer.status(102.1)["heading_received"]
+    viewer.observe_roster([alice], now=103.0)
+    assert viewer.next_command(103.0) == "VIEW:2:Alice"
+    viewer.observe_chat(channel_event("WSV1:ACK:2:OK:HEADING"), now=103.1)
+    assert viewer.next_command(103.1) is None
+    assert not viewer.status(103.1)["heading_received"]
 
 
 def test_camera_is_bound_to_the_attached_view_and_sends_each_adjustment_once():

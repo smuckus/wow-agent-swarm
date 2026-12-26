@@ -74,6 +74,28 @@ function chase.stop_pulse()
   end
 end
 
+function chase.suspend_native_follow()
+  if not GetCVar or not SetCVar then return end
+  local style = GetCVar("cameraSmoothStyle")
+  if style and style ~= "0" then
+    chase.original_style = style
+    SetCVar("cameraSmoothStyle", "0")
+  end
+end
+
+function chase.restore_native_follow()
+  if chase.original_style then
+    if GetCVar("cameraSmoothStyle") == "0" then
+      SetCVar("cameraSmoothStyle", chase.original_style)
+    end
+    chase.original_style = nil
+  end
+end
+
+function chase.queue_recenter()
+  chase.auto_recenter = chase.enabled and chase.heading and ResetView and SetView and true or nil
+end
+
 function chase.reset()
   chase.stop()
   chase.stop_pulse()
@@ -81,12 +103,17 @@ function chase.reset()
   chase.estimate = nil
   chase.last_update = nil
   chase.command_id = nil
+  chase.recenter_id = nil
+  chase.auto_recenter = nil
   chase.recenter_at = nil
   chase.recenter_deadline = nil
   chase.recenter_aligning = false
 end
 
 function chase.update(now)
+  if state == "idle" or state == "offline" or state == "detached" then
+    chase.restore_native_follow()
+  end
   if chase.pulse_stop and (now >= chase.pulse_until or state ~= "attached" or pending_hide) then
     chase.stop_pulse()
   end
@@ -135,7 +162,8 @@ function chase.resume()
 end
 
 function chase.command(action, now)
-  if pending_hide or chase.pulse_stop or not chase.supports_controls() then return false end
+  if pending_hide or chase.pulse_stop or chase.recenter_deadline
+      or chase.recenter_aligning or not chase.supports_controls() then return false end
   if action == "zoom_in" then
     CameraZoomIn(2)
   elseif action == "zoom_out" then
@@ -222,12 +250,23 @@ function chase.begin_recenter(now)
     return false
   end
   chase.stop()
+  chase.suspend_native_follow()
+  chase.auto_recenter = nil
   -- The stock view is relative to the viewer's facing, which vanilla Lua cannot read.
   -- Select ourselves for the server's read-only GPS query without resetting farsight.
   TargetUnit("player")
   chase.recenter_at = now + SELECTION_DELAY
   chase.recenter_deadline = now + RECENTER_TIMEOUT
   return true
+end
+
+function chase.ack_recenter(result)
+  local id = chase.recenter_id
+  chase.recenter_id = nil
+  if id then
+    if id == chase.command_id then chase.command_result = result end
+    send_ack(request_seq, "CAMERA:" .. id .. ":" .. result)
+  end
 end
 
 function chase.finish_recenter(result, facing)
@@ -242,8 +281,7 @@ function chase.finish_recenter(result, facing)
     chase.recenter_aligning = true
     return
   end
-  chase.command_result = result
-  send_ack(request_seq, "CAMERA:" .. chase.command_id .. ":" .. result)
+  chase.ack_recenter(result)
 end
 
 function chase.confirm_recenter()
@@ -252,8 +290,7 @@ function chase.confirm_recenter()
   delta = delta - 360 * math.floor((delta + 180) / 360)
   if math.abs(delta) <= CAMERA_DEADBAND then
     chase.recenter_aligning = false
-    chase.command_result = "OK"
-    send_ack(request_seq, "CAMERA:" .. chase.command_id .. ":OK")
+    chase.ack_recenter("OK")
   end
 end
 
@@ -497,7 +534,9 @@ local function on_addon_message(payload, sender)
       local id = tonumber(id_text)
       if not chase.command_id or id > chase.command_id then
         chase.command_id = id
-        if action == "recenter" and chase.begin_recenter(GetTime()) then
+        if action == "recenter"
+            and (chase.recenter_deadline or chase.recenter_aligning or chase.begin_recenter(GetTime())) then
+          chase.recenter_id = id
           chase.command_result = nil
         else
           chase.command_result = chase.command(action, GetTime()) and "OK" or "ERR"
@@ -514,12 +553,14 @@ local function on_addon_message(payload, sender)
     local heading = tonumber(heading_text)
     if state == "attached" and tonumber(heading_seq) == request_seq
         and chase.sender and lower(sender) == chase.sender and heading < 360 then
-      if not chase.heading then
-        -- The 1.12 client exposes relative rotation. Use the current view as the baseline.
+      local first_heading = not chase.heading
+      chase.heading = heading
+      if first_heading then
+        -- Seed relative tracking, then obtain an absolute baseline for this attachment.
         chase.estimate = heading
+        chase.queue_recenter()
         send_ack(request_seq, "HEADING")
       end
-      chase.heading = heading
     end
     return
   end
@@ -568,6 +609,10 @@ end
 local function check_attached_target(now, defer)
   camera_check_after = now + CAMERA_REFRESH
   if defer then return end
+  if chase.recenter_at then
+    camera_check_after = now + TARGET_POLL
+    return
+  end
   if target_by_name(request_name) then
     target_missing_at = nil
     -- SetView is a no-op while the server still has the same camera source,
@@ -582,6 +627,10 @@ local function check_attached_target(now, defer)
 end
 
 function chase.check_gps(now)
+  if chase.auto_recenter and state == "attached" and not chase.recenter_deadline
+      and not chase.recenter_aligning then
+    chase.begin_recenter(now)
+  end
   if chase.recenter_deadline then
     if now >= chase.recenter_deadline then
       target_by_name(request_name)
@@ -589,6 +638,7 @@ function chase.check_gps(now)
     elseif chase.recenter_at and now >= chase.recenter_at then
       chase.recenter_at = nil
       if UnitName("target") == UnitName("player") then
+        chase.gps_quiet_until = now + RECENTER_TIMEOUT
         gm_command(".gps")
       else
         chase.finish_recenter("ERR")
@@ -749,6 +799,7 @@ SlashCmdList["WOWSWARMVIEWER"] = handle_slash
 
 frame:RegisterEvent("ADDON_LOADED")
 frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+frame:RegisterEvent("PLAYER_LOGOUT")
 frame:RegisterEvent("CHAT_MSG_CHANNEL")
 frame:RegisterEvent("CHAT_MSG_SYSTEM")
 frame:SetScript("OnEvent", function()
@@ -780,6 +831,7 @@ frame:SetScript("OnEvent", function()
     end
     if state == "attached" then
       camera_check_after = GetTime()
+      chase.queue_recenter()
     end
     -- Far teleports strip the GM invisibility aura when leaving the world.
     -- Reapply it after every loading screen, including .goname map changes.
@@ -787,6 +839,8 @@ frame:SetScript("OnEvent", function()
     hide_after = GetTime() + 0.5
   elseif event == "CHAT_MSG_CHANNEL" and lower(arg9) == lower(channel) and arg1 then
     on_addon_message(arg1, arg2)
+  elseif event == "PLAYER_LOGOUT" then
+    chase.restore_native_follow()
   elseif event == "CHAT_MSG_SYSTEM" and arg1 then
     chase.gps(arg1)
   end
@@ -811,6 +865,17 @@ end)
 local original_chat_frame_on_event = ChatFrame_OnEvent
 ChatFrame_OnEvent = function(event, a2, a3, a4, a5, a6, a7, a8, a9, a10)
   if event == "CHAT_MSG_CHANNEL" and arg1 and string.sub(arg1, 1, string.len(MARKER)) == MARKER then
+    return
+  end
+  if event == "CHAT_MSG_SYSTEM" and arg1 and chase.gps_quiet_until
+      and GetTime() < chase.gps_quiet_until
+      and (string.find(arg1, "^You are %u+door%.?$")
+        or string.find(arg1, "^Map: .+ Zone:")
+        or string.find(arg1, "^X: .+ Orientation:")
+        or string.find(arg1, "^grid%[")
+        or string.find(arg1, "^%s*ZoneX:")
+        or string.find(arg1, "^GroundZ:")
+        or string.find(arg1, "^Transport coords:")) then
     return
   end
   return original_chat_frame_on_event(event, a2, a3, a4, a5, a6, a7, a8, a9, a10)

@@ -134,10 +134,12 @@ character and use **Watch in WoW**. The button shows **Attaching…** until the
 addon acknowledges `.gm setview`, then **Watching** while the camera follows that
 agent. A different selected character can be attached with the same button.
 
-The bridge sends changes to the watched agent's heading to the addon. The addon
-rotates the camera by the same amount from its starting angle. To align it behind
-the agent, use `/wsv orbit`, rotate the camera behind the agent, and use
-`/wsv behind`. A new attachment starts from the camera angle at that attachment.
+The bridge sends the watched agent's heading to the addon. With heading follow
+enabled, the addon aligns the camera after attaching or reacquiring the agent.
+During a watch it disables SoloCraft's native camera following so both controls
+do not steer the same view. The client preference is restored when the camera
+detaches. To use a custom offset, use `/wsv orbit`, adjust the view, then use
+`/wsv behind` to resume following from that angle.
 
 On the viewer host, open the dashboard at `http://127.0.0.1:8091`, choose
 **Watch in WoW**, and use the orbit, tilt, and zoom buttons. Orbit pauses heading
