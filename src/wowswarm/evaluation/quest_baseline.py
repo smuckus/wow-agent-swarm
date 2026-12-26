@@ -75,6 +75,7 @@ from wowswarm.runtime.intentions import IntentionStore
 from wowswarm.runtime.learning import REFLECTION_SCHEMA, LearningLoop
 from wowswarm.runtime.memory import MEMORY_SECTIONS, AgentMemory
 from wowswarm.runtime.navigation_recovery import (
+    LOCAL_EXIT_ONLY,
     blocked_routes,
     recover_geometry,
     repeats_blocked_route,
@@ -3956,11 +3957,15 @@ class QuestBaseline:
                         status=recovery.status,
                         result=feedback,
                         before=position,
-                        after=snapshot["character"]["position"],
+                        after=(snapshot.get("character") or {}).get("position"),
                     )
                     next_geometry_at = time.monotonic() + (180 if recovery.status == "done" else 90)
                     if recovery.status == "done":
-                        bypassed_routes = blocked if destination is None else []
+                        bypassed_routes = (
+                            blocked
+                            if destination is None or recovery.reason == LOCAL_EXIT_ONLY
+                            else []
+                        )
                         blocked = []
                         targets = sorted(
                             {

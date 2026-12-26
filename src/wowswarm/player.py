@@ -454,15 +454,24 @@ class PlayerAPI:
             return {"result": "failed", "reason": "Unstuck requires a living, out-of-combat player"}
         if client._transport is not None:
             return {"result": "failed", "reason": "Unstuck is unavailable on transport"}
+        stuck_spell = 7355
+        if client.cooldown(stuck_spell).get("remaining_ms", 0) > 0:
+            return {"result": "failed", "reason": "Unstuck is on cooldown."}
         after = client.journal.sequence
-        # VMaNGOS exposes the normal Stuck spell to players through .start.
-        # The separate .unstuck command has a level requirement and other effects.
+
+        # .start casts the player Stuck spell. A server rejection can arrive
+        # before a cooldown is available locally.
+        def result():
+            for e in client.journal.query(("teleported", "action_failed"), after=after):
+                if e["kind"] == "teleported":
+                    return {"result": "teleported", "position": e["position"]}
+                if e.get("spell") == stuck_spell:
+                    return {"result": "failed", "reason": e.get("reason") or "Unstuck failed."}
+            return None
+
         await client.say(".start")
-        if await client.wait_until(
-            lambda: bool(self.events(("teleported",), after=after)),
-            timeout=15,
-        ):
-            return {"result": "teleported", "position": self.snapshot()["character"]["position"]}
+        if await client.wait_until(lambda: result() is not None, timeout=15):
+            return result()
         return {"result": "failed", "reason": "Server did not confirm an Unstuck relocation"}
 
     async def can_route_to(
@@ -627,15 +636,17 @@ class PlayerAPI:
             ground = await navigator.anearest(map_id, wanted, search=(3, 3, 7))
             if ground is None or math.dist(start[:2], ground[:2]) < 12:
                 return None
-            route = await navigator.apath(map_id, start, ground)
-            if route.status == "complete" and route.found and route.length <= 45:
-                if destination is not None:
-                    onward = await navigator.apath(map_id, ground, destination)
-                    if onward.status != "complete":
-                        return None
-                return ground
-            return None
+            route = await self.walkable_route(ground, max_yards=45)
+            if not route or len(route) < 2:
+                return None
+            if destination is not None:
+                onward = await navigator.apath(map_id, ground, destination)
+                return ground, onward.status == "complete"
+            return ground, True
 
+        # A bad destination can be unreachable from every local exit. Do not
+        # burn a Hearthstone just because the onward route is disconnected.
+        fallback = None
         for radius in (18, 30):
             for offset in (0, 4):
                 points = await asyncio.gather(
@@ -649,9 +660,15 @@ class PlayerAPI:
                 current = (client.position.x, client.position.y, client.position.z)
                 if math.dist(start, current) > 1:
                     return None
-                if point := next((point for point in points if point is not None), None):
-                    return point
-        return None
+                for result in points:
+                    if result is None:
+                        continue
+                    point, connected = result
+                    if connected:
+                        return point
+                    if fallback is None:
+                        fallback = point
+        return fallback
 
     def nearby_roads(self, radius: float = DEFAULT_ROAD_VIEW_RADIUS) -> dict:
         return self._client.nearby_roads(radius)

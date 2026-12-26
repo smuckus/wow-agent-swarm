@@ -1,5 +1,8 @@
 import asyncio
+from types import SimpleNamespace
 
+from wowswarm.client.journal import Journal
+from wowswarm.player import PlayerAPI
 from wowswarm.runtime.navigation_recovery import (
     blocked_routes,
     recover_geometry,
@@ -117,3 +120,93 @@ def test_geometry_recovery_checks_that_relocation_reconnects_the_goal():
     result = asyncio.run(recover_geometry(Context()))
     assert result.status == "needs_replan"
     assert "route remains blocked" in result.reason
+
+
+def test_missing_player_during_home_teleport_is_transient(monkeypatch):
+    async def scenario():
+        states = iter(
+            [
+                dict(
+                    character=dict(map_id=0, alive=True, position=dict(x=0, y=0, z=0)),
+                    inventory=[dict(entry=6948, guid="stone")],
+                ),
+                dict(character=None),
+                dict(character=dict(map_id=0, alive=True, position=None)),
+                dict(character=dict(map_id=0, alive=True, position=dict(x=85, y=0, z=0))),
+            ]
+        )
+
+        async def action(name, *args):
+            assert name in {"find_walkable_escape", "item_cooldowns", "use_item"}
+            return {"item_cooldowns": {}, "use_item": {"result": "started"}}.get(name)
+
+        async def delay(_):
+            pass
+
+        monkeypatch.setattr(asyncio, "sleep", delay)
+        result = await recover_geometry(
+            SimpleNamespace(snapshot=lambda: next(states), action=action)
+        )
+        assert result.status == "done" and "Hearthstone" in result.reason
+
+    asyncio.run(scenario())
+
+
+def test_unreachable_destination_does_not_discard_a_walkable_exit():
+    class Nav:
+        async def anearest(self, map_id, wanted, search):
+            return wanted
+
+        async def apath(self, map_id, start, end):
+            return SimpleNamespace(
+                status="partial" if end == destination else "complete", points=[start, end]
+            )
+
+    destination = (90, 0, 0)
+    pos = SimpleNamespace(x=0, y=0, z=0, orientation=0)
+    client = SimpleNamespace(map_id=1, position=pos, navigator=Nav(), terrain_water=None)
+    api = PlayerAPI(client)
+    api.events = lambda *a: []
+
+    def snapshot():
+        return dict(character=dict(map_id=1, alive=True, position=vars(pos)), inventory=[])
+
+    async def action(name, *args, **kw):
+        if name == "move_to":
+            pos.x, pos.y, pos.z = args
+            return {"result": "arrived"}
+        assert name in ("find_walkable_escape", "can_route_to")
+        return await getattr(api, name)(*args)
+
+    ctx = SimpleNamespace(inputs=dict(destination=destination), snapshot=snapshot, action=action)
+    result = asyncio.run(recover_geometry(ctx))
+    assert result.status == "done" and "onward route" in result.reason
+    assert abs(pos.x) >= 12
+
+
+def test_unstuck_cooldown_and_rejection_are_distinct_from_a_timeout():
+    journal = Journal()
+    sent = []
+
+    async def say(message):
+        sent.append(message)
+        journal.record("action_failed", spell=7355, reason="not_ready")
+
+    async def wait_until(done, timeout):
+        assert done()
+        return True
+
+    client = SimpleNamespace(
+        journal=journal,
+        say=say,
+        wait_until=wait_until,
+        _transport=None,
+        cooldown=lambda spell: {"remaining_ms": 200},
+    )
+    api = PlayerAPI(client)
+    api.snapshot = lambda: dict(character={"alive": True})
+    assert "cooldown" in asyncio.run(api.unstuck())["reason"]
+    assert not sent
+    client.cooldown = lambda spell: {}
+    assert asyncio.run(api.unstuck())["reason"] == "not_ready"
+    assert sent == [".start"]
