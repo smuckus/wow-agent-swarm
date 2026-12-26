@@ -6,6 +6,7 @@ import json
 import sqlite3
 from collections.abc import Sequence
 from contextlib import closing
+from functools import lru_cache
 from pathlib import Path
 
 from wowswarm.dashboard.control import control_summary
@@ -204,21 +205,57 @@ def _active_skills(trace):
     return list(active.values())[:9]
 
 
+def _file_version(path):
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return info.st_ino, info.st_mtime_ns, info.st_size
+
+
+@lru_cache(maxsize=512)
+def _episode_summary(path, episode_version, result_version):
+    # Keep only small display fields. Raw recordings can be megabytes each.
+    directory = path.parent.parent
+    entry = _read_json(path)
+    if not isinstance(entry, dict) or not entry.get("kind"):
+        return None
+    result = _read_json(directory / "learning" / path.name)
+    reflection = result.get("reflection") or {}
+    observation = entry.get("observations") or {}
+    character = observation.get("character") or {}
+    location = character.get("location") or {}
+    prior = entry.get("active_attempt") or (entry.get("attempts") or [{}])[-1]
+    return bool(result.get("commit")), {
+        "id": path.name[:120],
+        "time": entry.get("recorded_at", 0),
+        "kind": _text(entry["kind"], 48),
+        "status": _text(result.get("status", "captured"), 48),
+        "observation": _text(reflection.get("observation"), 260),
+        "strategy": _text(reflection.get("strategy"), 260),
+        "action": _text(prior.get("action"), 96),
+        "place": _text(location.get("subzone") or location.get("zone"), 100),
+        "skill": _text(result.get("skill"), 96),
+        "revision": _text(result.get("revision"), 128),
+        "error": _text(result.get("error"), 240),
+        "evidence": [
+            seq for seq in (reflection.get("event_sequences") or [])[:8] if type(seq) is int
+        ],
+    }
+
+
 def _learning(directory):
     activity = _read_json(directory / "learning-activity.json")
     episodes = []
     for path in sorted((directory / "episodes").glob("*.json"), reverse=True)[:20]:
-        entry = _read_json(path)
-        if not isinstance(entry, dict) or not entry.get("kind"):
+        result_path = directory / "learning" / path.name
+        summary = _episode_summary(path, _file_version(path), _file_version(result_path))
+        if not summary:
             continue
-        result = _read_json(directory / "learning" / path.name)
-        reflection = result.get("reflection") or {}
-        observation = entry.get("observations") or {}
-        character = observation.get("character") or {}
-        location = character.get("location") or {}
-        prior = entry.get("active_attempt") or (entry.get("attempts") or [{}])[-1]
-        trial = result.get("status", "captured")
-        if result.get("commit"):
+        committed, fields = summary
+        trial = fields["status"]
+        # Trial and worker state can change independently of either file.
+        if committed:
             state = _query(
                 directory / "skills.sqlite",
                 "SELECT coalesce(expiry, status) FROM skill_trial WHERE episode = ?",
@@ -229,22 +266,7 @@ def _learning(directory):
         if activity.get("episode") == path.name:
             trial = activity.get("stage") or trial
         episodes.append(
-            {
-                "id": path.name[:120],
-                "time": entry.get("recorded_at", 0),
-                "kind": _text(entry["kind"], 48),
-                "status": _text(trial, 48),
-                "observation": _text(reflection.get("observation"), 260),
-                "strategy": _text(reflection.get("strategy"), 260),
-                "action": _text(prior.get("action"), 96),
-                "place": _text(location.get("subzone") or location.get("zone"), 100),
-                "skill": _text(result.get("skill"), 96),
-                "revision": _text(result.get("revision"), 128),
-                "error": _text(result.get("error"), 240),
-                "evidence": [
-                    seq for seq in (reflection.get("event_sequences") or [])[:8] if type(seq) is int
-                ],
-            }
+            {**fields, "evidence": list(fields["evidence"]), "status": _text(trial, 48)}
         )
     return episodes
 

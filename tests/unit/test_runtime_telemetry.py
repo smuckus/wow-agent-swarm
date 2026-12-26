@@ -351,3 +351,74 @@ def test_lifecycle_exposes_checkpoint_public_reason_and_learning_evidence(tmp_pa
     assert payload["timeline"][0]["detail"] == "Reached the junction."
     assert payload["episodes"][0]["strategy"] == "Check the other fork."
     assert payload["episodes"][0]["evidence"] == [15]
+
+
+def test_slow_detail_post_cannot_delay_live_updates_or_queue_more_posts(monkeypatch, tmp_path):
+    from wowswarm.runtime import telemetry as module
+
+    async def scenario():
+        client = SimpleNamespace(closed=asyncio.Event(), guid=42, journal=Journal())
+        telemetry = AgentTelemetry()
+        telemetry.track_lifecycle(tmp_path, SimpleNamespace(trace=[]))
+        pending = asyncio.Event()
+        updates = []
+        posts = []
+
+        async def live(url, report):
+            if pending.is_set():
+                updates.append(report)
+                if len(updates) == 3:
+                    client.closed.set()
+
+        async def slow(*args):
+            posts.append("start")
+            pending.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                posts.append("stop")
+
+        monkeypatch.setattr(module, "publish", live)
+        monkeypatch.setattr(module, "publish_lifecycle", slow)
+        monkeypatch.setattr(telemetry, "report", lambda _: len(updates))
+        await asyncio.wait_for(telemetry.publish_loop(client, "test", interval=0.01), 2)
+        assert updates == [0, 1, 2]
+        assert posts == ["start", "stop"]
+
+    asyncio.run(scenario())
+
+
+def test_unchanged_recordings_are_read_once_but_learning_result_and_activity_stay_live(
+    tmp_path, monkeypatch
+):
+    from wowswarm.runtime import lifecycle
+
+    episode = tmp_path / "episodes" / "one.json"
+    result = tmp_path / "learning" / episode.name
+    episode.parent.mkdir()
+    result.parent.mkdir()
+    episode.write_text('{"kind":"death"}')
+    reads = []
+    read = lifecycle._read_json
+
+    def observe(path):
+        if path == episode:
+            reads.append(path)
+        return read(path)
+
+    monkeypatch.setattr(lifecycle, "_read_json", observe)
+
+    def latest():
+        return agent_lifecycle(tmp_path)["episodes"][0]
+
+    assert latest()["status"] == "captured"
+    assert latest()["kind"] == "death"
+    assert len(reads) == 1
+    result.write_text('{"status":"tested","reflection":{"event_sequences":[12]}}')
+    assert latest()["status"] == "tested"
+    latest()["evidence"].append(14)
+    assert latest()["evidence"] == [12]
+    (tmp_path / "learning-activity.json").write_text('{"episode":"one.json","stage":"published"}')
+    assert latest()["status"] == "published"
+    episode.write_text('{"kind":"action_cycle"}')
+    assert latest()["kind"] == "action_cycle"

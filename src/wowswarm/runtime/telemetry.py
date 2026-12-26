@@ -359,21 +359,40 @@ class AgentTelemetry:
         """Publish the newest state without queuing or blocking gameplay."""
         if not math.isfinite(interval) or interval <= 0:
             raise ValueError("telemetry interval must be positive")
-        catalog = None
-        history = None
-        last_catalog_check = last_catalog_post = last_lifecycle = -math.inf
+        details = None
+        try:
+            while not client.closed.is_set():
+                started = time.monotonic()
+                with contextlib.suppress(Exception):
+                    await publish(url, self.report(client))
+                    if details is None:
+                        details = asyncio.create_task(self._publish_details(client, url))
+                delay = max(0.0, interval - (time.monotonic() - started))
+                close = getattr(client.closed, "wait", None)
+                if callable(close):
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(close(), delay)
+                else:
+                    await asyncio.sleep(delay)
+        finally:
+            if details is not None:
+                details.cancel()
+                await asyncio.gather(details, return_exceptions=True)
+
+    async def _publish_details(self, client, url):
+        """Bound the slow path to one in-flight refresh per character."""
+        catalog = history = None
+        last_catalog_check = last_catalog_post = -math.inf
         while not client.closed.is_set():
             started = time.monotonic()
             with contextlib.suppress(Exception):
-                await publish(url, self.report(client))
                 if self._skill_library is not None and started - last_catalog_check >= 5:
                     last_catalog_check = started
                     body = await asyncio.to_thread(self._catalog_body, str(client.guid))
                     if body != catalog or started - last_catalog_post >= 30:
                         await publish_skill_catalog(url, body)
                         catalog, last_catalog_post = body, started
-            if self._lifecycle is not None and started - last_lifecycle >= 2:
-                last_lifecycle = started
+            if self._lifecycle is not None:
                 directory, scheduler = self._lifecycle
                 with contextlib.suppress(Exception):
                     report = await asyncio.to_thread(agent_lifecycle, directory, scheduler.trace)
@@ -384,10 +403,4 @@ class AgentTelemetry:
                         history.update, client.journal, lookup.locate if lookup else None
                     )
                     await publish_lifecycle(url, str(client.guid), report)
-            delay = max(0.0, interval - (time.monotonic() - started))
-            close = getattr(client.closed, "wait", None)
-            if callable(close):
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(close(), delay)
-            else:
-                await asyncio.sleep(delay)
+            await asyncio.sleep(max(0.1, 2 - (time.monotonic() - started)))
