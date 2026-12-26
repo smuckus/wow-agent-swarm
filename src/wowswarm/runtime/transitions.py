@@ -269,6 +269,43 @@ class Transitions:
             if row[0] >= 100:
                 del self.trials[spec]
 
+    def plateau(self):
+        """Use actual outer skills. A new planner intention cannot reset this history."""
+        attempts = Counter()
+        places = set()
+        for action, labels, location in self.db.execute(
+            """SELECT action, labels, json_extract(before,'$.character.position') FROM transitions
+               WHERE parent IS NULL AND action LIKE 'skill:%'
+               ORDER BY id DESC LIMIT 12"""
+        ):
+            if not labels:
+                break
+            y = json.loads(labels)
+            if any(
+                y.get(k)
+                for k in (
+                    "credit",
+                    "xp",
+                    "inventory",
+                    "equipment",
+                    "discovery",
+                    "found",
+                    "proof",
+                    "recovery",
+                )
+            ):
+                break
+            attempts[action.removeprefix("skill:")] += 1
+            if loc := json.loads(location or "null"):
+                places.add((round(loc["x"] / 40), round(loc["y"] / 40)))
+        if attempts.total() < 10:
+            return None
+        return {
+            "attempts": attempts.total(),
+            "repeated": dict(attempts.most_common(4)),
+            "areas_sampled": len(places),
+        }
+
     def uncredited_kills(self, snapshot):
         """Report repeated, identified XP kills with unchanged current counters.
 

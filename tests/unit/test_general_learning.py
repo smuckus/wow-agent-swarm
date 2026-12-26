@@ -368,3 +368,42 @@ def test_recent_kills_are_separate_from_current_objective_credit(tmp_path):
     scene["quest_log"] = {9: {"counts": [1, 0]}}
     assert not history.uncredited_kills(scene)[9]
     history.db.close()
+
+
+def test_escape_from_repeated_deaths_is_local_available_and_attributed(tmp_path):
+    s, h = store(tmp_path)
+    s["character"].update(ghost=True, alive=False, health=1, map_id=1)
+    s["home_travel"] = dict(
+        cooldown_ms=0, destination=dict(map_id=1, position=dict(x=500, y=50, z=0))
+    )
+    s["corpse"] = dict(result="found", map=1, x=0, y=0)
+    sites = [dict(map=1, x=i, y=3) for i in range(3)]
+    policy = PredictivePolicy(h, "active")
+    assert not policy.emergency_return(s, sites[:2])
+    assert not PredictivePolicy(h, "shadow").emergency_return(s, sites)
+    assert policy.emergency_return(s, sites)
+    h.start("a", None, "skill:recover_and_hearth", "1", {}, deepcopy(s))
+    assert h.db.execute(
+        "select count(*) from decisions where scope='recovery' and dispatched is not null"
+    ).fetchone() == (1,)
+    s["home_travel"]["cooldown_ms"] = 10000
+    assert not policy.emergency_return(s, sites)
+    s["home_travel"]["cooldown_ms"] = 0
+    s["home_travel"]["destination"]["position"]["x"] = 2
+    assert not policy.emergency_return(s, sites)
+    h.db.close()
+
+
+def test_successful_but_unproductive_cycle_survives_restart_and_resets_on_credit(tmp_path):
+    s, h = store(tmp_path)
+    for i in range(10):
+        h.start(str(i), None, "skill:talk" if i % 2 else "skill:search", "1", {}, deepcopy(s))
+        h.end(str(i), "skill_completed")
+    h.db.close()
+    s, h = store(tmp_path)
+    assert h.plateau() == {"attempts": 10, "repeated": {"talk": 5, "search": 5}, "areas_sampled": 1}
+    h.start("accept", None, "skill:accept", "1", {}, deepcopy(s))
+    h.player.events = lambda *args, **kw: [dict(kind="quest_accepted")]
+    h.end("accept", "skill_completed")
+    assert h.plateau() is None
+    h.db.close()

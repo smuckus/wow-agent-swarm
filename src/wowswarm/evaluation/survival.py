@@ -165,6 +165,9 @@ class SurvivalPolicy:
     def _context(self, snapshot, phase, threats):
         char = snapshot["character"]
         levels = [u["level"] for u in threats if u.get("level")]
+        if any(u.get("skull") for u in threats) and char.get("level"):
+            # A skull is positive evidence of an overleveled opponent.
+            levels.append(char["level"] + 10)
         return EncounterContext(
             phase,
             len(threats),

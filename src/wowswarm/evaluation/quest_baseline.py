@@ -19,8 +19,8 @@ from typing import Literal
 
 from wowswarm.client.client import ClientError, HeadlessClient
 from wowswarm.client.events import OBSERVATION_KINDS
-from wowswarm.client.factions import combat_target_blocker
-from wowswarm.client.objects import UNIT_NPC_FLAG_QUESTGIVER
+from wowswarm.client.factions import combat_target_blocker, compass_bearing
+from wowswarm.client.objects import UNIT_NPC_FLAG_QUESTGIVER, UNIT_NPC_FLAG_REPAIR
 from wowswarm.client.quests import observed_quest_level
 from wowswarm.client.road_signs import road_signs
 from wowswarm.config import ServerSettings
@@ -1876,6 +1876,7 @@ class QuestBaseline:
         self.intention = None
         if predictive_mode and not survival:
             raise ValueError("Prediction requires standing control")
+        self.plateau = None
         self.predictions = None
         if predictive_mode:
             experience = Transitions(
@@ -2224,7 +2225,8 @@ class QuestBaseline:
         if self.predictions:
             instructions += (
                 "\nStance delegates local defense and risky pull checks. "
-                "Map search and retreat delegate route choice. "
+                "Map search and retreat delegate route choice. Repeated nearby deaths delegate "
+                "emergency recovery and return to a distant home when available. "
                 "Recent estimates describe similar attempts, not guaranteed outcomes. "
                 "recent_kills_with_no_counter_gain earned XP without advancing that quest. "
                 "Similar names can be different creatures. Check exact names before repeating."
@@ -2402,6 +2404,7 @@ class QuestBaseline:
             required_supplement_sections=(
                 "resurrection_options",
                 "standing_policy",
+                "stalled_attempts",
                 "current_intention",
                 "combat_situation",
                 "current_dialog",
@@ -3027,6 +3030,59 @@ class QuestBaseline:
             ][:12],
         }
 
+    def _stalled_attempts(self, snapshot):
+        char = snapshot["character"]
+        if not (
+            self.predictions
+            and self.predictions.mode == "active"
+            and char["alive"]
+            and not char.get("in_combat")
+            and char.get("position")
+        ):
+            return None
+        evidence = self.predictions.history.plateau()
+        if not evidence:
+            return None
+        # Do not throttle long journeys through new places, recovery,
+        # combat or a newly offered interaction.
+        repeated = evidence["repeated"]
+        evidence["try_other_skills"] = [
+            name
+            for name, n in repeated.items()
+            if n >= 4
+            and name in {"talk", "read", "open_vendor", "search", "scout", "goto", "wait"}
+            and evidence["areas_sampled"] <= 4
+            and not (name == "talk" and _visible_quest_markers(snapshot))
+        ]
+        evidence["review"] = (
+            "No verified gain over these attempts. Reconsider the current intention. "
+            "Try another place, target or way to make progress."
+        )
+        # Recall locations only from this character's own visual history.
+        words = json.dumps([self.intention, [r.get("args") for r in self.recent[-6:]]]).casefold()
+        broken = any(row and row.get("broken") for row in snapshot.get("equipment", ()))
+        remembered = []
+        for name, sighting in self.sightings.items():
+            if sighting["map_id"] != char["map_id"] or not sighting.get("position"):
+                continue
+            repair = bool((sighting.get("npc_flags") or 0) & UNIT_NPC_FLAG_REPAIR)
+            if name not in words and not (broken and repair):
+                continue
+            dx, dy = (sighting["position"][axis] - char["position"][axis] for axis in ("x", "y"))
+            distance = round(math.hypot(dx, dy))
+            if distance > 4:
+                remembered.append(
+                    dict(
+                        name=name,
+                        yards=distance,
+                        bearing=compass_bearing(dx, dy),
+                        **({"can_repair": True} if repair else {}),
+                    )
+                )
+        if remembered:
+            evidence["last_seen_goto_targets"] = sorted(remembered, key=lambda r: r["yards"])[:3]
+        return evidence
+
     def _resurrection_options(self, snapshot):
         character = snapshot["character"]
         healers = self.recovery.spirit_healers(snapshot)
@@ -3096,6 +3152,8 @@ class QuestBaseline:
                 ]
             if self.intention:
                 tagged["current_intention"] = self.intention
+        if getattr(self, "plateau", None):
+            tagged["stalled_attempts"] = self.plateau
         skill_choices = self._skill_choices(snapshot)
         if getattr(self, "predictions", None) and self.predictions.mode == "active":
             for item in skill_choices["skill_shortlist"]:
@@ -3701,6 +3759,7 @@ class QuestBaseline:
             return
         decision_completed = False
         recovery_choice = False
+        attempted_home = False
         async with self.wakeups:
             for _ in range(max_decisions):
                 if self._finish_if_satisfied():
@@ -3720,6 +3779,7 @@ class QuestBaseline:
                 character = snapshot["character"]
                 if character["alive"]:
                     recovery_choice = False
+                    attempted_home = False
                     if self.survival and (
                         local := await self.survival.defend(self.scheduler, self.library)
                     ):
@@ -3732,6 +3792,33 @@ class QuestBaseline:
                         await asyncio.sleep(1)
                     continue
                 else:
+                    if (
+                        self.survival
+                        and self.predictions
+                        and not attempted_home
+                        and self.predictions.emergency_return(
+                            snapshot, self.tracker.recent_deaths()
+                        )
+                    ):
+                        attempted_home = True
+                        card = self.library.starter_card("recover_and_hearth")
+                        self._control(
+                            "local_tactic",
+                            action=card.ref.name,
+                            revision=card.ref.revision,
+                            args={},
+                        )
+                        escape = await self.scheduler.run(card.ref)
+                        self._control(
+                            "local_result",
+                            action=card.ref.name,
+                            result=escape.reason,
+                            status=escape.status,
+                        )
+                        feedback = escape.reason or escape.status
+                        self.tracker.observe(self.player.snapshot(radius=RADIUS))
+                        recovery_choice = escape.status != "done"
+                        continue
                     if not recovery_choice:
                         unsafe = self._repeated_deaths_near_corpse(snapshot)
                         recovery_choice = (
@@ -3882,6 +3969,9 @@ class QuestBaseline:
                         stalled_revisions.pop(name)
                         repeated = [row for row in repeated if row["action"] != name]
                 stalled = self.stalled_skills - ({"turn_in"} if reward_choice_quest else set())
+                self.plateau = self._stalled_attempts(snapshot)
+                if self.plateau:
+                    stalled = stalled.union(self.plateau["try_other_skills"])
                 if _search_in_danger(snapshot):
                     stalled |= {"search"}
                 if ghost_choice:

@@ -107,6 +107,45 @@ class PredictivePolicy:
             **kwargs,
         )
 
+    def emergency_return(self, snapshot, deaths):
+        """Escape a recurring death site when a return home is actually possible."""
+        home = snapshot.get("home_travel") or {}
+        destination = home.get("destination") or {}
+        corpse = snapshot.get("corpse") or {}
+        if (
+            not snapshot["character"].get("ghost")
+            or home.get("cooldown_ms") != 0
+            or not destination.get("position")
+            or corpse.get("result") != "found"
+            or corpse.get("map") != snapshot["character"].get("map_id")
+        ):
+            return False
+
+        def nearby(p):
+            return math.hypot(corpse["x"] - p["x"], corpse["y"] - p["y"]) <= 100
+
+        if destination.get("map_id") == corpse["map"] and nearby(destination["position"]):
+            return False
+        losses = sum(d["map"] == corpse["map"] and nearby(d) for d in deaths)
+        if losses < 3:
+            return False
+        # A planner round-trip after resurrection can exceed an entire life.
+        # Compare a bounded local escape with leaving recovery to the planner.
+        x = features(snapshot, intention=self.history.intention())
+        action = "skill:recover_and_hearth"
+        est = self.history.model.predict(action, x)
+        value = min(1, losses / 4) - _harm(est) - 0.5 * (1 - est.adjusted("completed", 1))
+        pick = self._choose(
+            "recovery",
+            [
+                dict(name="ask_planner", action=None, support=losses, value=0),
+                self._option(
+                    action, None, x, est, value, "recover_and_hearth", nearby_deaths=losses
+                ),
+            ],
+        )
+        return bool(pick["action"])
+
     def defense(self, snapshot, target, starter):
         options = []
         for name in (starter, "fight" if starter == "retreat" else "retreat"):

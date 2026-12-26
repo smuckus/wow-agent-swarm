@@ -237,6 +237,8 @@ class GameplayMixin:
         if self.corpse is None:
             return None
         result = copy.deepcopy(self.corpse)
+        if delay := self._reclaim_delay():
+            result["reclaim_in_seconds"] = delay["retry_after"]
         if (
             result.get("map") == self.map_id
             and self.position is not None

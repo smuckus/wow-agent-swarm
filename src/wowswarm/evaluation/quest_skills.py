@@ -30,6 +30,7 @@ SEARCH_SERVICES = {
     "flightmaster": "is_flightmaster",
     "innkeeper": "is_innkeeper",
     "repair vendor": "can_repair",
+    "repairer": "can_repair",
     "trainer": "is_trainer",
     "vendor": "is_vendor",
 }

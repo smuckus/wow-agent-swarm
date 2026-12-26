@@ -560,6 +560,20 @@ class ScenarioSkills(ProfessionSkills):
             return SkillResult("needs_replan", "server did not provide a corpse marker")
         if corpse.get("map") != snapshot["character"]["map_id"]:
             return SkillResult("needs_replan", "corpse marker is on a different map")
+        # Only wait after a reclaim was chosen. Recheck location, threats
+        # and the server marker after the timer, before deciding where to rez.
+        delay = corpse.get("reclaim_in_seconds", 0)
+        if delay > 0 and corpse.get("distance_yards", math.inf) <= CORPSE_RECLAIM_SAFE_RANGE:
+            await asyncio.sleep(min(delay, 120))
+            snapshot = ctx.snapshot()
+            if snapshot["character"].get("alive"):
+                return SkillResult("done", "character is alive")
+            if (snapshot.get("corpse") or {}).get("result") != "found" or (
+                snapshot["corpse"].get("map") != snapshot["character"]["map_id"]
+                or coordinates(snapshot["corpse"]) != coordinates(corpse)
+            ):
+                return SkillResult("needs_replan", "Corpse marker changed during reclaim delay.")
+            corpse = snapshot["corpse"]
         within_range = corpse.get("distance_yards", math.inf) <= CORPSE_RECLAIM_SAFE_RANGE
         position = snapshot["character"].get("position")
         underwater = position and self._reclaim_underwater(snapshot, coordinates(position))

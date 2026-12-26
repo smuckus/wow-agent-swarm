@@ -107,3 +107,11 @@ def test_refused_route_tracks_the_exact_target_until_exposure_changes(tmp_path):
     assert policy.route(route, target=a["guid"])
     snapshot["character"]["position"]["x"] = 10
     assert not policy.deferred_targets(snapshot)
+
+
+def test_skull_with_hidden_level_is_dangerous(tmp_path):
+    policy, snapshot = world(tmp_path)
+    first, other = snapshot["nearby"]
+    first.update(skull=True, level=None, target="self", in_combat=True)
+    snapshot["character"]["in_combat"] = True
+    assert policy.contact(snapshot)[0] == "retreat"
