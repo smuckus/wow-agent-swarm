@@ -127,9 +127,17 @@ CASES = {
 class CountedBackend(OpenAICompatibleBackend):
     calls = 0
 
-    async def complete(self, *args, **kwargs):
+    async def complete(self, messages, **kwargs):
+        content = messages[-1]["content"]
+        images = [
+            part for part in content if isinstance(part, dict) and part.get("type") == "image_url"
+        ]
+        assert len(images) == 3, (
+            f"Expected local, zone and continent player maps, got {len(images)} images. "
+            "Check WOWSWARM_DATA_DIR/dashboard/zone-art before comparing search policies."
+        )
         self.calls += 1
-        return await super().complete(*args, **kwargs)
+        return await super().complete(messages, **kwargs)
 
 
 @pytest.mark.parametrize("policy", ["vision", "local"])
