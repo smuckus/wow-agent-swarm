@@ -2,6 +2,7 @@
 
 import asyncio
 import math
+import time
 
 from wowswarm.client.factions import combat_target_blocker
 from wowswarm.client.item_context import HEARTHSTONE_ITEM
@@ -217,6 +218,7 @@ class ScenarioSkills(ProfessionSkills):
         self.manual_matches = []
         self.counterpart = counterpart
         self.death_sites = lambda: ()
+        self._ghost_threats = {}
         self.mailbox = None
         self.inbox = []
         self.letter = None
@@ -403,19 +405,28 @@ class ScenarioSkills(ProfessionSkills):
             await ctx.action("spirit_heal", int(healer["guid"], 16)), "resurrected"
         )
 
-    @staticmethod
-    def _reclaim_threats(snapshot, corpse):
+    def _reclaim_threats(self, snapshot, corpse):
+        # Walking away from the corpse can hide a nearby mob from the ghost.
+        # Keep its last observed position briefly and update by exact identity.
         origin = coordinates(corpse)
-        return [
-            coordinates(unit["position"])
-            for unit in snapshot.get("nearby", ())
-            if unit.get("type") == "creature"
-            and unit.get("alive")
-            and unit.get("static_faction_reaction") == "hostile"
-            and unit.get("position")
-            and math.dist(origin[:2], coordinates(unit["position"])[:2])
-            <= CORPSE_RECLAIM_SAFE_RANGE + CORPSE_THREAT_RADIUS
-        ]
+        now = time.monotonic()
+        for unit in snapshot.get("nearby", ()):
+            if unit.get("type") != "creature" or not unit.get("position"):
+                continue
+            point = coordinates(unit["position"])
+            key = (corpse.get("map"), unit.get("guid") or point)
+            if not unit.get("alive") or unit.get("static_faction_reaction") != "hostile":
+                self._ghost_threats.pop(key, None)
+            else:
+                self._ghost_threats[key] = (now, point)
+        self._ghost_threats = {
+            key: (stamp, point)
+            for key, (stamp, point) in self._ghost_threats.items()
+            if key[0] == corpse.get("map")
+            and now - stamp <= 60
+            and math.dist(origin[:2], point[:2]) <= CORPSE_RECLAIM_SAFE_RANGE + CORPSE_THREAT_RADIUS
+        }
+        return [p for _, p in self._ghost_threats.values()]
 
     def _reclaim_underwater(self, snapshot, point):
         check = getattr(self.player, "unsafe_water_position", None)
@@ -476,7 +487,7 @@ class ScenarioSkills(ProfessionSkills):
         candidates = [
             (origin[0] + radius * math.cos(angle), origin[1] + radius * math.sin(angle), origin[2])
             for radius in (22, 32)
-            for angle in (turn * math.pi / 4 for turn in range(8))
+            for angle in (turn * math.pi / 8 for turn in range(16))
         ]
         best = None
         best_risk = current_risk
@@ -603,7 +614,10 @@ class ScenarioSkills(ProfessionSkills):
             ):
                 return SkillResult("needs_replan", "Corpse marker changed during reclaim delay.")
             corpse = snapshot["corpse"]
-        if point := await self._safer_reclaim_position(ctx, snapshot, corpse):
+        for _ in range(4):
+            point = await self._safer_reclaim_position(ctx, snapshot, corpse)
+            if not point:
+                break
             moved = await ctx.action("move_to", *point)
             snapshot = ctx.snapshot()
             corpse = snapshot.get("corpse") or {}
@@ -614,6 +628,8 @@ class ScenarioSkills(ProfessionSkills):
             ):
                 return SkillResult("needs_replan", "Could not reach the safer reclaim position.")
             ctx.log("Moved away from observed hostiles before reclaiming the corpse.")
+            if not require_clear:
+                break
         if (
             require_clear
             and (position := snapshot["character"].get("position"))

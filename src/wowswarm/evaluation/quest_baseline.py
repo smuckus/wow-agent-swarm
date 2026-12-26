@@ -3792,6 +3792,17 @@ class QuestBaseline:
                         await asyncio.sleep(1)
                     continue
                 else:
+                    # The corpse query can trail the first ghost snapshot on
+                    # reconnect. Wait for its response before selecting a tactic.
+                    if self.survival and not snapshot.get("corpse"):
+                        for _ in range(20):
+                            await asyncio.sleep(0.25)
+                            snapshot = self.player.snapshot(radius=RADIUS)
+                            character = snapshot["character"]
+                            if not character.get("ghost") or snapshot.get("corpse"):
+                                break
+                        if not character.get("ghost"):
+                            continue
                     if (
                         self.survival
                         and self.predictions

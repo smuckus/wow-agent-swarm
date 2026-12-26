@@ -2400,3 +2400,30 @@ def test_reclaim_delay_is_rechecked_after_walking_from_the_graveyard(monkeypatch
         assert calls == ["move_to", "wait", "reclaim_corpse"]
 
     asyncio.run(scenario())
+
+
+def test_ghost_retains_nearby_threats_while_testing_another_reclaim_position(monkeypatch):
+    skills = ScenarioSkills({}, None, (), None)
+    corpse = dict(map=0, x=0, y=0, z=0)
+    enemy = dict(
+        type="creature",
+        guid="0x1",
+        position=dict(x=15, y=0, z=0),
+        static_faction_reaction="hostile",
+        alive=True,
+    )
+    clock = 100
+    monkeypatch.setattr("wowswarm.evaluation.scenario_skills.time.monotonic", lambda: clock)
+
+    def observe(*units):
+        return skills._reclaim_threats({"nearby": units}, corpse)
+
+    assert observe(enemy) == [(15, 0, 0)]
+    clock += 20
+    assert observe() == [(15, 0, 0)]
+    enemy["position"]["x"] = 10
+    assert observe(enemy) == [(10, 0, 0)]
+    assert not observe(dict(enemy, alive=False))
+    assert observe(enemy)
+    clock += 61
+    assert not observe()
