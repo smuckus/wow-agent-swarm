@@ -1,10 +1,12 @@
 """Quest interactions checked against the character database, without GM quest credit."""
 
 import asyncio
+import math
 
 import pytest
 
 from wowswarm.client.quests import questgiver_marker
+from wowswarm.evaluation.quest_skills import EXPLORATION_GROUND_SEARCH, HEADINGS
 from wowswarm.player import PlayerAPI
 
 pytestmark = pytest.mark.server
@@ -45,6 +47,31 @@ async def approach_visible_npc(player: PlayerAPI, name: str) -> int:
     return int(npc["guid"], 16)
 
 
+async def scout_turn_in(player, name):
+    async with asyncio.timeout(30):
+        while True:
+            snapshot = player.snapshot(radius=100)
+            if any(unit.get("name") == name for unit in snapshot["nearby"]):
+                return
+            dot = next((d for d in snapshot["minimap_turn_ins"] if d.get("name") == name), None)
+            if not dot or not dot["bearing"]:
+                await asyncio.sleep(0.1)
+                continue
+            pos = snapshot["character"]["position"]
+            heading = math.radians(HEADINGS[dot["bearing"]])
+            distance = min(20, max(10, dot["approx_yards"]))
+            point = await player.project_walkable(
+                pos["x"] + distance * math.cos(heading),
+                pos["y"] + distance * math.sin(heading),
+                pos["z"],
+                search=EXPLORATION_GROUND_SEARCH,
+            )
+            assert point is not None, dot
+            result = await player.move_to(*point)
+            assert result["result"] == "arrived", result
+            await asyncio.sleep(0.3)
+
+
 async def northshire_delivery(player: PlayerAPI) -> dict:
     """Play A Threat Within using the player API and Northshire scenario knowledge."""
     willem = await approach_visible_npc(player, "Deputy Willem")
@@ -62,6 +89,8 @@ async def northshire_delivery(player: PlayerAPI) -> dict:
     assert (await player.accept_quest(willem, str(quest)))["result"] == "accepted"
     assert quest in player.snapshot()["quest_log"]
 
+    # Scout by the minimap tooltip until the recipient can be seen inside the abbey.
+    await scout_turn_in(player, "Marshal McBride")
     mcbride = await approach_visible_npc(player, "Marshal McBride")
     turn_in = await player.complete_quest(mcbride, quest)
     assert turn_in["result"] == "opened", turn_in

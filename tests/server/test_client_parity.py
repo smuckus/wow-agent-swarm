@@ -11,7 +11,9 @@ from pathlib import Path
 import pytest
 
 from wowswarm.evaluation import client_traffic as traffic
+from wowswarm.evaluation.quest_baseline import _visible_reward_npcs
 from wowswarm.player import PlayerAPI
+from wowswarm.runtime.context import PlannerContext, StateInspection
 
 pytestmark = [
     pytest.mark.server,
@@ -29,6 +31,28 @@ ROAD = (-8985.33, -149.461, 82.0318)
 
 def windows_path(path):
     return subprocess.check_output(["wslpath", "-w", str(path)], text=True).strip()
+
+
+async def check_chapel(subject, visible):
+    player = PlayerAPI(subject)
+    snapshot = player.snapshot(radius=None)
+    [npc] = [o for o in subject.objects.wire_objects() if o.entry == 1569]
+    name = "Shadow Priest Sarvis"
+    assert (name in _visible_reward_npcs(snapshot)) == visible
+    if visible:
+        assert subject.observe(npc.guid)["quest_marker"] == "yellow_question_mark"
+        return
+    dot = {"name": name, "bearing": "N", "approx_yards": 20}
+    assert dot in snapshot["minimap_turn_ins"]
+    context = PlannerContext(player, None, lambda _: 0)
+    for section in ("nearby", "minimap_turn_ins"):
+        answer = await context.answer_inspection(snapshot, StateInspection(section, name))
+        assert list(answer.rows) == ([dot] if section == "minimap_turn_ins" else [])
+    assert subject.observe(npc.guid) is None
+    assert npc.guid not in subject.questgiver_statuses
+    assert (await subject.target(npc.guid))["reason"] == "not_visible"
+    assert (await subject.talk_to(npc.guid))["reason"] == "not_visible"
+    assert (await subject.quest_status(npc.guid))["reason"] == "not_visible"
 
 
 @pytest.mark.parametrize("scenario", ["movement", "sarvis"])
@@ -126,9 +150,7 @@ def test_compare(world, temp_account, gm, query, eventually, settings, scenario)
                         await go(p)
                         await cmd("namego " + name, 3)
                         if not native:
-                            snap = PlayerAPI(subject).snapshot(radius=None)
-                            seen = any(x.get("entry") == 1569 for x in snap["nearby"])
-                            assert seen == (p == CLEAR)
+                            await check_chapel(subject, p == CLEAR)
                 elif native:
                     proc.stdin.write(b"route\n")
                     proc.stdin.flush()
@@ -187,6 +209,13 @@ def test_compare(world, temp_account, gm, query, eventually, settings, scenario)
             report = traffic.compare_movement(headless, graphical)
             assert report["max_start_xy_error_yd"] < 0.25
             assert report["max_stop_error_yd"] < 0.5
+            left, right = report["headless"], report["native"]
+            assert left["unique_givers"] == right["unique_givers"]
+            assert sorted(left["statuses"]) == sorted(right["statuses"])
+            for phase in ("before", "during"):
+                assert sorted(left["queried_entries"][phase]) == sorted(
+                    right["queried_entries"][phase]
+                )
             entries = set(report["native"]["queried_entries"]["before"])
             report["headless_visibility"] = [
                 [e["kind"], e["entry"]]
@@ -197,9 +226,10 @@ def test_compare(world, temp_account, gm, query, eventually, settings, scenario)
             report = traffic.compare(headless, graphical, 1569)
             assert len(report["native"]["phases"]) == 3
             assert "reward2" in report["native"]["phases"][0]["target_status"]
-            assert any(
-                "reward2" in phase["target_status"] for phase in report["headless"]["phases"]
-            )
+            for key in ("status_queries", "target_status"):
+                assert [p[key] for p in report["headless"]["phases"]] == [
+                    p[key] for p in report["native"]["phases"]
+                ]
         print(json.dumps(report))
         if dest := os.getenv("WOWSWARM_PARITY_REPORT"):
             Path(dest, scenario + ".json").write_text(json.dumps(report, indent=2))

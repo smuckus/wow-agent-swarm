@@ -13,6 +13,7 @@ import time
 from wowswarm.client.objects import (
     GAMEOBJECT_DYN_FLAGS,
     GAMEOBJECT_FLAGS,
+    UNIT_NPC_FLAG_QUESTGIVER,
     WORLD_KINDS,
     F,
     Position,
@@ -101,6 +102,54 @@ class PlayerPerception:
         if obj.guid == self.client.guid or obj.kind not in WORLD_KINDS:
             return True
         return self.eligible(obj) and (not self.online or obj.in_sight)
+
+    def questgiver(self, obj):
+        """Whether the client may maintain private quest status for this spawn."""
+        return self.eligible(obj) and (
+            (
+                obj.kind == "creature"
+                and bool(obj.fields.get(F.UNIT_NPC_FLAGS, 0) & UNIT_NPC_FLAG_QUESTGIVER)
+            )
+            or obj.gameobject_type == 2
+        )
+
+    def minimap_turn_ins(self, radius):
+        """Yellow dots and hover labels, independent of the visual contact list."""
+        from wowswarm.client.factions import compass_bearing
+
+        c = self.client
+        origin = c.position
+        if origin is None or c.map_id is None:
+            return []
+        dots = []
+        for obj in c.objects.wire_objects():
+            if (
+                obj.kind != "creature"
+                or obj.questgiver_status not in {"reward2", "reward_old"}
+                or not self.questgiver(obj)
+                or not obj.fields.get(F.UNIT_HEALTH)
+                or interaction_blocker(obj)
+            ):
+                continue
+            point = obj.current_position()
+            if point is None:
+                continue
+            dx, dy = point.x - origin.x, point.y - origin.y
+            distance = math.hypot(dx, dy)
+            if distance > min(TRACK_RANGE, radius):
+                continue
+            dot = {"bearing": compass_bearing(dx, dy), "approx_yards": round(distance / 5) * 5}
+            if name := c._creature_names.get(obj.entry) or obj.name:
+                dot["name"] = name
+            dots.append(dot)
+        return sorted(dots, key=lambda d: d["approx_yards"])
+
+    def interaction_error(self, guid, kinds):
+        """All directed interactions start from the visual set, then check flags."""
+        obj = self.client.objects.get(guid)
+        if obj is None or obj.kind not in kinds:
+            return "not_visible"
+        return interaction_blocker(obj)
 
     def witness(self, *guids):
         """Own combat results are direct evidence. Spectator events require sight."""

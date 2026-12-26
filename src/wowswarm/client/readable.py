@@ -42,10 +42,17 @@ class ReadableMixin:
             "raw_data": raw_data,
         }
         self._gameobject_info[entry] = info
+        if any(
+            obj.kind == "gameobject" and obj.entry == entry for obj in self.objects.objects.values()
+        ):
+            self._publish_gameobject_template(entry, info, message.name1)
+
+    def _publish_gameobject_template(self, entry: int, info: dict, name: str | None) -> None:
+        """A cached template alone cannot teach a route or grant access to a book."""
         page_id = self._template_page_id(info)
         if page_id > 0:
             self._known_page_ids.add(page_id)
-        self._travel_on_gameobject_template(entry, info, message.name1)
+        self._travel_on_gameobject_template(entry, info, name)
 
     @staticmethod
     def _template_page_id(info: dict) -> int:

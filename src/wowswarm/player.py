@@ -207,6 +207,7 @@ class PlayerAPI:
             "professions": client.professions(),
             "tracked_resources": client.tracked_resources(),
             "tracked_nodes": client.tracked_nodes(entity_radius),
+            "minimap_turn_ins": client.perception.minimap_turn_ins(entity_radius),
             "recipes": client.recipes(),
             "last_area_trigger_message": deepcopy(client.last_area_trigger_message),
             "transports": client.cached_transports(),

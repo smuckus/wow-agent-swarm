@@ -45,6 +45,7 @@ INSPECTABLE_SECTIONS = (
     "professions",
     "recipes",
     "tracked_nodes",
+    "minimap_turn_ins",
     "roads",
     "travel",
     "learned_directions",

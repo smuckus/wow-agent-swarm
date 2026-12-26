@@ -102,6 +102,9 @@ class WorldObject:
     transport_progress_ms: int | None = None
     transport_progress_at: float | None = None
     in_sight: bool = False
+    # A server response belongs to this streamed spawn, through changes in sight.
+    # Destroy, re-create and map transfer naturally drop it with the object.
+    questgiver_status: str | None = None
 
     @property
     def entry(self) -> int:
@@ -246,6 +249,12 @@ def position_from_fields(obj: WorldObject) -> Position | None:
 
 
 class ObjectManager:
+    """Store client knowledge. Only get(), nearby() and objects expose visual contacts.
+
+    raw() and wire_objects() are for protocol handlers and perception projections.
+    They must never serve as the lookup path for player actions.
+    """
+
     def __init__(self, perception=None) -> None:
         self.perception = perception
         self.objects: dict[int, WorldObject] = {}

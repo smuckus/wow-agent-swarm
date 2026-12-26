@@ -140,11 +140,11 @@ class GameplayMixin:
             return None
 
     async def target(self, guid: int | None) -> dict:
-        if guid is not None and not self._visible_unit(guid):
-            return self._failure("target", "not_visible")
-        assert self.conn is not None
-        if guid is not None and (reason := interaction_blocker(self.objects.get(guid))):
+        if guid is not None and (
+            reason := self.perception.interaction_error(guid, ("creature", "player"))
+        ):
             return self._failure("target", reason)
+        assert self.conn is not None
         self.conn.send(packets.CMSG_SET_SELECTION, packets.guid_body(guid or 0))
         await self.conn.drain()
         self.journal.record("targeted", target=guid_text(guid or 0))

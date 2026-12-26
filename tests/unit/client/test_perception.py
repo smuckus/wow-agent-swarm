@@ -4,14 +4,18 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+import wow_world_messages.vanilla as wm
 
+from wowswarm.client import packets
 from wowswarm.client.client import HeadlessClient
 from wowswarm.client.factions import combat_target_blocker
 from wowswarm.client.objects import (
     GAMEOBJECT_DYN_FLAGS,
     GAMEOBJECT_FLAGS,
+    GAMEOBJECT_TYPE_ID,
     GO_DYNFLAG_LO_ACTIVATE,
     GO_FLAG_INTERACT_COND,
+    UNIT_NPC_FLAG_QUESTGIVER,
     F,
     Position,
     WorldObject,
@@ -26,9 +30,11 @@ from wowswarm.client.perception import (
     loot_target,
     slot_blocker,
 )
+from wowswarm.client.quests import QUEST_LOG_START
 from wowswarm.config import ServerSettings
 from wowswarm.evaluation.mob_labels import MobLabels
 from wowswarm.navigation import NavigationError, Navigator
+from wowswarm.player import PlayerAPI
 
 
 @pytest.fixture
@@ -222,3 +228,93 @@ def test_bystander_spell_cannot_reveal_hidden_containers(client):
     launch(4, [hidden, client.guid])
     observed = client.journal.query(["spell_launched"])
     assert [row["hits"] for row in observed] == [["0x0000000000000002"], ["0x0000000000000001"]]
+
+
+def test_hidden_turn_in_only_discloses_the_minimap_tooltip(client):
+    sent = []
+    client.conn = SimpleNamespace(send=lambda op, body: sent.append((op, body)))
+    client._refresh_quest_log()
+    npc = wolf()
+    npc.fields.update({F.OBJECT_ENTRY: 100, F.UNIT_NPC_FLAGS: UNIT_NPC_FLAG_QUESTGIVER})
+    npc.position = Position(19.31, 1.37, 2.19)
+    client.objects.store(npc)
+    client._learn_spawn(npc)
+    expected = (packets.CMSG_QUESTGIVER_STATUS_QUERY, packets.guid_body(npc.guid))
+    assert sent.count(expected) == 1
+    client._on_SMSG_CREATURE_QUERY_RESPONSE(SimpleNamespace(creature_entry=100, name1="Recipient"))
+    answer = wm.SMSG_QUESTGIVER_STATUS(guid=npc.guid, status=wm.QuestGiverStatus(7))
+    client._on_SMSG_QUESTGIVER_STATUS(answer)
+    player = PlayerAPI(client)
+    snap = player.snapshot(radius=None)
+    assert snap["minimap_turn_ins"] == [{"name": "Recipient", "bearing": "N", "approx_yards": 20}]
+    assert not snap["nearby"] and not client.questgiver_statuses
+    assert not client.journal.query(["appeared", "identified", "questgiver_status"])
+    assert "Recipient" not in str({k: v for k, v in snap.items() if k != "minimap_turn_ins"})
+    sent.clear()
+    with pytest.raises(ValueError):
+        asyncio.run(player.target("Recipient"))
+    for action in (client.target, client.talk_to, client.attack, client.quest_status):
+        assert asyncio.run(action(npc.guid))["reason"] == "not_visible"
+    assert not sent
+
+    for visible in (True, False, True, False):
+        client.navigator.sight = lambda *_, value=visible: [value]
+        asyncio.run(client.perception.refresh())
+        assert bool(client.observe(npc.guid)) == visible
+        if visible:
+            assert client.observe(npc.guid)["quest_marker"] == "yellow_question_mark"
+        assert player.snapshot()["minimap_turn_ins"] == snap["minimap_turn_ins"]
+    assert not sent
+    client.me.fields[QUEST_LOG_START] = 123
+    client._refresh_quest_log()
+    assert sent.count(expected) == 1
+    assert not player.snapshot()["minimap_turn_ins"]
+    client._on_SMSG_QUESTGIVER_STATUS(answer)
+    assert player.snapshot()["minimap_turn_ins"]
+    client._forget(npc.guid)
+    client._on_SMSG_QUESTGIVER_STATUS(answer)
+    assert not player.snapshot()["minimap_turn_ins"]
+
+
+def test_minimap_rejects_unearned_markers_and_stale_spawns(client):
+    npc = wolf()
+    npc.fields[F.UNIT_NPC_FLAGS] = UNIT_NPC_FLAG_QUESTGIVER
+    client.objects.store(npc)
+    for status in ("available", "incomplete", "chat", "none", "reward_rep"):
+        npc.questgiver_status = status
+        assert not client.perception.minimap_turn_ins(130)
+    npc.questgiver_status = "reward2"
+    assert not client.perception.minimap_turn_ins(5)
+    assert client.perception.minimap_turn_ins(130)
+    npc.position = Position(130, 0, 0)
+    assert not client.perception.minimap_turn_ins(float("inf"))
+    npc.position = Position(7, 0, 0)
+    npc.fields[F.UNIT_NPC_FLAGS] = 0
+    assert not client.perception.minimap_turn_ins(130)
+    npc.fields[F.UNIT_NPC_FLAGS] = UNIT_NPC_FLAG_QUESTGIVER
+    npc.fields[F.UNIT_HEALTH] = 0
+    assert not client.perception.minimap_turn_ins(130)
+    replacement = wolf()
+    replacement.fields[F.UNIT_NPC_FLAGS] = UNIT_NPC_FLAG_QUESTGIVER
+    client.objects.store(replacement)
+    assert not client.perception.minimap_turn_ins(130)
+
+
+def test_prefetched_object_cannot_grant_page_access_or_reveal_scenery(client):
+    sent = []
+    client.conn = SimpleNamespace(send=lambda op, body: sent.append(op))
+    book = WorldObject(
+        12, "gameobject", {F.OBJECT_ENTRY: 58, GAMEOBJECT_TYPE_ID: 9}, position=Position(4, 0, 0)
+    )
+    client.objects.store(book)
+    client._learn_spawn(book)
+    client._on_SMSG_GAMEOBJECT_QUERY_RESPONSE(
+        SimpleNamespace(entry_id=58, name1="Hidden Book", info_type=9, display_id=10, raw_data=[57])
+    )
+    assert sent == [packets.CMSG_GAMEOBJECT_QUERY]
+    assert asyncio.run(client.read_page(57))["reason"] == "unknown_page"
+    assert "Hidden Book" not in str(PlayerAPI(client).snapshot(radius=None))
+    assert not client.journal.query(["identified", "appeared"])
+    asyncio.run(client.perception.refresh())
+    assert client.observe(book.guid)["name"] == "Hidden Book"
+    assert sent == [packets.CMSG_GAMEOBJECT_QUERY]

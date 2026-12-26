@@ -64,15 +64,12 @@ status 3 for every quest. Treat the old Sarvis benchmark as a visual sighting
 test only. A future turn-in discovery benchmark needs live-equivalent quest
 readiness and separate metrics for minimap contact, visual sighting and reward.
 
-The graphical client queried 13 quest givers at the first position including
+Before the change, the graphical client queried 13 quest givers including
 Sarvis. His server reply was REWARD2. The headless client queried one, then
-queried Sarvis only at the second position and got the same reply. Look at
-_appeared and _disappeared in client.py and the status handlers in quests.py.
-They tie quest status to visual contact. A minimap contact should have its own
-lifetime and disclosure rules. A dot alone cannot justify exposing a hidden
-unit in nearby, enabling targeting, or disclosing an exact 3D position.
+queried Sarvis only at the second position and got the same reply. The old
+appearance and disappearance handlers tied status to line of sight.
 
-## Northshire measurements
+## Northshire measurements before the change
 
 Three matched pairs were run on December 25, 2026. The first started logging
 after area entry and verified the control route. The next two included area
@@ -105,6 +102,50 @@ requests do not prove a player can see or interact with a given object.
 The graphical client also reported a landing after the summon. Its first
 movement started about 0.36 yard lower than the headless client. This is
 a placement difference to isolate in a future slope and falling test.
+
+## Results after separating knowledge, perception and actions
+
+The same Northshire course with an empty graphical cache yielded the following results.
+
+| Metric | Graphical | Headless |
+| --- | ---: | ---: |
+| Distance in yards | 67.599 | 67.599 |
+| Time moving forward in ms | 9657 | 9663 |
+| Median server heartbeat interval in ms | 501 | 501 |
+| Starts / heartbeats / stops | 3 / 18 / 3 | 3 / 18 / 3 |
+| Distinct quest givers queried before moving | 8 | 8 |
+| Additional distinct quest givers queried after moving | 2 | 2 |
+| Repeat status queries | 0 | 0 |
+| Creature template requests | 18 | 18 |
+| Game object template requests | 20 | 20 |
+
+The quest giver entries and replies matched across the two clients.
+The graphical client still sent keyboard turn, landing, time skipped, tutorial
+and zone messages that differ from our headless movement and setup.
+
+In Deathknell both clients made 13 status queries while behind the wall, then
+zero beside Sarvis and zero on returning behind the wall. Both received
+REWARD2 at the first position. One additional headless creature template
+query at the first position remains unexplained. The graphical client also
+sent landing and zone updates. The test verifies quest status parity and
+the limits on player observations separately.
+
+- **Client knowledge.** Metadata queries happen when eligible objects enter
+  the stream. Status lives on the individual spawn. Losing visual contact
+  leaves that status intact. Removal, a new spawn, changes to NPC roles and
+  quest log changes discard or refresh it.
+- **Player perception.** Hovering over the yellow dot in the stock client
+  displayed Shadow Priest Sarvis behind the wall. A second check observed
+  a dot about 81 horizontal yards away which disappeared on abandonment.
+  The planner and inspect_state receive minimap_turn_ins with the tooltip
+  name when available, an eight-way bearing and distance rounded to five
+  yards. The existing 100-yard tracking cap is an approximation. Exact
+  minimap zoom and indoor range limits have not been measured.
+- **Actions.** A dot cannot resolve a target or grant interaction access.
+  The chapel test checks nearby, the visible reward list, direct targeting,
+  conversation and explicit status checks. The scripted Northshire delivery
+  test uses public bearings to scout until Marshal McBride is visible and
+  checks the quest reward and XP in the server database.
 
 ## Other minimap channels to compare
 

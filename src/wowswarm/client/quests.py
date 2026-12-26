@@ -12,8 +12,7 @@ import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
 from wowswarm.client.gameplay import reason_name
-from wowswarm.client.objects import UNIT_NPC_FLAG_QUESTGIVER, WorldObject
-from wowswarm.client.perception import interaction_blocker
+from wowswarm.client.objects import WorldObject
 from wowswarm.reference.matching import AmbiguousReference, numeric_reference, resolve_id
 
 QUEST_LOG_START = int(wm.UpdateMaskValue.PLAYER_QUEST_LOG_1_1)
@@ -220,7 +219,6 @@ class QuestMixin:
         self.quests: dict[int, dict] = {}
         self.dialog: dict | None = None
         self.npc_texts: dict[int, list] = {}
-        self.questgiver_statuses: dict[int, str] = {}
         self._questgiver_level: int | None = None
         self._last_quest_log: dict = {}
         self._quest_query_pending: set[int] = set()
@@ -229,7 +227,8 @@ class QuestMixin:
         self.quests.clear()
         self.dialog = None
         self.npc_texts.clear()
-        self.questgiver_statuses.clear()
+        for obj in self.objects.wire_objects():
+            obj.questgiver_status = None
         self._questgiver_level = None
         self._last_quest_log = {}
         self._quest_query_pending.clear()
@@ -267,7 +266,7 @@ class QuestMixin:
         level = me.fields.get(wm.UpdateMaskValue.UNIT_LEVEL) if me is not None else None
         if changed or level != self._questgiver_level:
             self._questgiver_level = level
-            for obj in self.objects.objects.values():
+            for obj in self.objects.wire_objects():
                 self._observe_questgiver(obj)
         self._quest_query_pending.intersection_update(log)
         send = getattr(self.conn, "send", None)
@@ -282,20 +281,24 @@ class QuestMixin:
             self._quest_query_pending.add(quest_id)
             send(packets.CMSG_QUEST_QUERY, struct.pack("<I", quest_id))
 
+    @property
+    def questgiver_statuses(self) -> dict[int, str]:
+        """The overhead marker view. Hidden spawns retain private status only."""
+        return {
+            obj.guid: obj.questgiver_status
+            for obj in self.objects.objects.values()
+            if obj.questgiver_status is not None
+        }
+
     def _observe_questgiver(self, obj: WorldObject) -> None:
         if obj.kind != "creature":
             return
-        self.questgiver_statuses.pop(obj.guid, None)
-        if self.conn is not None and (
-            obj.fields.get(wm.UpdateMaskValue.UNIT_NPC_FLAGS, 0) & UNIT_NPC_FLAG_QUESTGIVER
-        ):
+        obj.questgiver_status = None
+        if self.conn is not None and self.perception.questgiver(obj):
             self.conn.send(packets.CMSG_QUESTGIVER_STATUS_QUERY, packets.guid_body(obj.guid))
 
     def _questgiver_error(self, guid):
-        obj = self.objects.get(guid)
-        if obj is None or obj.kind not in ("creature", "gameobject"):
-            return "not_visible"
-        return interaction_blocker(obj)
+        return self.perception.interaction_error(guid, ("creature", "gameobject"))
 
     @staticmethod
     def _dialog_guid(m):
@@ -451,7 +454,9 @@ class QuestMixin:
             )
             if p is None:
                 return self._failure("quest_status", "timeout")
-            status = self.questgiver_statuses[guid]
+            if error := self._questgiver_error(guid):
+                return self._failure("quest_status", error)
+            status = reason_name(p.message.status)
             return {"result": "read", "status": status, "marker": questgiver_marker(status)}
 
     async def accept_quest(self, guid: int, quest: int) -> dict:
@@ -749,11 +754,14 @@ class QuestMixin:
                 )
 
     def _on_SMSG_QUESTGIVER_STATUS(self, m):
-        status = reason_name(m.status)
-        if self.perception.online and self.objects.get(m.guid) is None:
+        obj = self.objects.raw(m.guid)
+        if obj is None:
             return
-        self.questgiver_statuses[m.guid] = status
-        self.journal.record("questgiver_status", guid=m.guid, status=status)
+        if self.perception.online and not self.perception.questgiver(obj):
+            return
+        obj.questgiver_status = reason_name(m.status)
+        if self.objects.get(m.guid) is obj:
+            self.journal.record("questgiver_status", guid=m.guid, status=obj.questgiver_status)
 
     def _on_SMSG_QUESTGIVER_QUEST_COMPLETE(self, m):
         self.dialog = None

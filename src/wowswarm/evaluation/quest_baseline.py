@@ -213,6 +213,8 @@ Choose retreat explicitly when health or the observed attackers make disengaging
 Use turn_in only when the quest's recipient appears in visible_reward_npcs.
 If the intended NPC is missing from that list, keep looking for them. A remembered
 quest giver cannot stand in for the recipient.
+minimap_turn_ins are yellow dots with hover names and approximate bearings.
+They can be behind walls. Scout toward them until the recipient is visible.
 For quest discovery, use visible_quest_markers. A yellow exclamation mark means
 a quest is available. Talk to that NPC, then accept an offered quest that serves
 the goal. A gray question mark means incomplete. A yellow question mark
@@ -2343,6 +2345,7 @@ class QuestBaseline:
                 "consumables",
                 VISIBLE_CREATURES,
                 "visible_quest_markers",
+                "minimap_turn_ins",
                 "mob_targets",
                 "loot_targets",
                 "skill_shortlist",
@@ -2360,6 +2363,7 @@ class QuestBaseline:
                 "combat_situation",
                 "current_dialog",
                 "visible_quest_markers",
+                "minimap_turn_ins",
                 "interaction_feedback",
                 "progress_evidence",
                 "reward_confirmations",
@@ -2371,6 +2375,7 @@ class QuestBaseline:
                 "combat_situation",
                 "current_dialog",
                 "visible_quest_markers",
+                "minimap_turn_ins",
                 "home_travel",
                 "loot_targets",
                 "mob_targets",
@@ -3044,6 +3049,8 @@ class QuestBaseline:
         seen, gameobjects, names = [], [], set()
         quest_markers = _visible_quest_markers(snapshot)[:8]
         marker_context = {"visible_quest_markers": quest_markers} if quest_markers else {}
+        if dots := snapshot.get("minimap_turn_ins"):
+            marker_context["minimap_turn_ins"] = dots[:6]
         map_id = snapshot["character"]["map_id"]
         task_text = f"{self.goal} {self.goal_hint or ''}".casefold()
         spellbook = sorted(

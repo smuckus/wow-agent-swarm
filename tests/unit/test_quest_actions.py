@@ -172,7 +172,12 @@ def test_planner_gets_observed_quest_state_and_dialog_without_objective_selectio
             "places": [{"name": "Brill", "position": position(50)}, {"name": "Unknown endpoint"}]
         },
     }
+    snapshot["minimap_turn_ins"] = [
+        {"name": "Hidden Recipient", "bearing": "NW", "approx_yards": 45}
+    ]
     context = baseline._supplement(snapshot)
+    assert context["minimap_turn_ins"] == snapshot["minimap_turn_ins"]
+    assert "Hidden Recipient" not in context.get("visible_reward_npcs", [])
     assert context["reward_confirmations"] == [
         {
             "quest": "Investigate Echo Ridge",

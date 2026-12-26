@@ -628,18 +628,19 @@ class HeadlessClient(
                 if obj.kind in ("item", "container"):
                     self._identify_item(obj)
                 elif obj.kind in WORLD_KINDS:
+                    self._learn_spawn(obj)
                     if self.objects.get(obj.guid) is obj:
                         self._appeared(obj)
-                    elif not obj.inactive_for_player and obj.gameobject_type in (3, 15):
-                        self._identify(obj)
             elif t == wm.UpdateType.VALUES:
                 was_visible = self.objects.get(update.guid1) is not None
                 obj, changed = self.objects.update_values(update.guid1, update.mask1)
                 if obj is not None and obj.kind in WORLD_KINDS and obj.guid != self.guid:
+                    if wm.UpdateMaskValue.UNIT_NPC_FLAGS in changed and obj.is_unit:
+                        self._observe_questgiver(obj)
                     if self.objects.get(obj.guid) is None:
                         if was_visible:
                             self._disappeared(obj)
-                        if obj.gameobject_type == 3 and not obj.inactive_for_player:
+                        if obj.kind == "gameobject" and not obj.inactive_for_player:
                             self._identify(obj)
                         continue
                     if not was_visible:
@@ -650,8 +651,6 @@ class HeadlessClient(
                     self._refresh_professions()
                     self._observe_corpse_state()
                 if obj is not None and obj.is_unit:
-                    if wm.UpdateMaskValue.UNIT_NPC_FLAGS in changed:
-                        self._observe_questgiver(obj)
                     if wm.UpdateMaskValue.UNIT_FLAGS in changed or any(
                         field in AURA_FIELDS for field in changed
                     ):
@@ -703,11 +702,18 @@ class HeadlessClient(
     def _on_SMSG_DESTROY_OBJECT(self, m) -> None:
         self._forget(m.guid)
 
+    def _learn_spawn(self, obj: WorldObject) -> None:
+        """Fetch client metadata at stream entry, independently of visibility."""
+        if obj.kind in ("creature", "gameobject") and self.perception.eligible(obj):
+            self._identify(obj)
+            self._observe_questgiver(obj)
+
     def _appeared(self, obj: WorldObject) -> None:
         self._identify(obj)
         if obj.is_unit:
             self._observe_auras(obj, created=True)
-        self._observe_questgiver(obj)
+        if obj.kind == "gameobject" and (info := self._gameobject_info.get(obj.entry)):
+            self._publish_gameobject_template(obj.entry, info, obj.name)
         self.journal.record("appeared", map_id=self.map_id, **self._describe_nearby(obj))
 
     def _forget(self, guid: int) -> None:
@@ -717,7 +723,6 @@ class HeadlessClient(
 
     def _disappeared(self, obj: WorldObject) -> None:
         guid = obj.guid
-        self.questgiver_statuses.pop(guid, None)
         self._forget_trade_peer(guid)
         self._forget_party_observation(guid)
         self._auras.pop(guid, None)
@@ -1181,8 +1186,8 @@ class HeadlessClient(
             observation["lootable"] = not requirements and observation["interactable"]
             if requirements:
                 observation["gathering_requirements"] = requirements
-        if obj.guid in self.questgiver_statuses:
-            status = self.questgiver_statuses[obj.guid]
+        if obj.questgiver_status is not None:
+            status = obj.questgiver_status
             observation["quest_status"] = status
             observation["quest_marker"] = questgiver_marker(status)
         return observation
