@@ -2501,7 +2501,70 @@ def test_reclaim_prefers_clearance_from_transient_skull_over_old_death_sites():
         candidate = await skills._safer_reclaim_position(
             SimpleNamespace(action=action), snapshot, corpse
         )
-        assert candidate[0] < -25
+        assert math.dist(candidate, (32, 0, 0)) > 45
+        assert math.dist(candidate, (-22, 0, 0)) > 30
         assert skills._reclaim_threats(snapshot, corpse) == [((32, 0, 0), 45)]
+
+    asyncio.run(scenario())
+
+
+def test_stalled_recall_links_separated_words_only_in_active_text_to_personal_sightings():
+    def plateau():
+        return dict(repeated={"search": 10}, areas_sampled=8)
+
+    baseline = SimpleNamespace(
+        predictions=SimpleNamespace(mode="active", history=SimpleNamespace(plateau=plateau)),
+        recent=[],
+        intention="Find supplies",
+        sightings={
+            "equipment boxes": dict(map_id=0, position=dict(x=20, y=0)),
+            "equipment crates": dict(map_id=0, position=dict(x=6, y=0)),
+            "useful boxes": dict(map_id=1, position=dict(x=10, y=0)),
+            "food crates": dict(map_id=0, position=dict(x=16, y=0)),
+        },
+    )
+    snapshot = dict(
+        character=dict(map_id=0, alive=True, position=dict(x=0, y=0)),
+        quest_log={1: {}},
+        quests={
+            1: dict(details="Find useful equipment in stacks of boxes."),
+            2: dict(details="Food crates."),
+        },
+    )
+    row = QuestBaseline._stalled_attempts(baseline, snapshot)
+    assert [r["name"] for r in row["last_seen_goto_targets"]] == ["equipment boxes"]
+    assert "unverified" in row["last_seen_goto_targets"][0]["clue"]
+    snapshot["quest_log"].clear()
+    assert "last_seen_goto_targets" not in QuestBaseline._stalled_attempts(baseline, snapshot)
+
+
+def test_stale_living_sighting_guides_ghost_without_blocking_reclaim():
+    import time
+
+    async def scenario():
+        skull = dict(
+            type="creature",
+            map_id=1,
+            alive=True,
+            skull=True,
+            guid="0x1",
+            static_faction_reaction="hostile",
+            t=time.time() - 128,
+            position=dict(x=16, y=0, z=0),
+        )
+
+        def events(kinds, since, after):
+            return [skull] if after < 3 and since < skull["t"] else []
+
+        skills = ScenarioSkills({}, SimpleNamespace(events=events), (), None)
+        snap = dict(character=dict(position=dict(x=0, y=0, z=0)), event_sequence=4)
+        corpse = dict(map=1, x=0, y=0, z=0)
+
+        async def action(name, *args, **kwargs):
+            return args if name == "project_walkable" else True
+
+        point = await skills._safer_reclaim_position(SimpleNamespace(action=action), snap, corpse)
+        assert point[0] < -25
+        assert skills._reclaim_threats(snap, corpse) == []
 
     asyncio.run(scenario())

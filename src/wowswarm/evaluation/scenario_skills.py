@@ -220,6 +220,7 @@ class ScenarioSkills(ProfessionSkills):
         self.manual_matches = []
         self.counterpart = counterpart
         self.death_sites = lambda: ()
+        self.observe_reclaim = lambda snapshot: None
         self._ghost_threats = {}
         self._ghost_cursor = 0
         self.mailbox = None
@@ -418,7 +419,7 @@ class ScenarioSkills(ProfessionSkills):
         events = getattr(self.player, "events", None)
         wall = time.time()
         seen = (
-            events(("appeared",), since=wall - 60, after=self._ghost_cursor)
+            events(("appeared",), since=wall - 240, after=self._ghost_cursor)
             if events and snapshot.get("event_sequence")
             else ()
         )
@@ -440,10 +441,10 @@ class ScenarioSkills(ProfessionSkills):
             key: (stamp, point, radius)
             for key, (stamp, point, radius) in self._ghost_threats.items()
             if key[0] == corpse.get("map")
-            and now - stamp <= 60
+            and now - stamp <= 240
             and math.dist(origin[:2], point[:2]) <= CORPSE_RECLAIM_SAFE_RANGE + radius
         }
-        return [(p, radius) for _, p, radius in self._ghost_threats.values()]
+        return [(p, radius) for t, p, radius in self._ghost_threats.values() if now - t <= 60]
 
     def _reclaim_underwater(self, snapshot, point):
         check = getattr(self.player, "unsafe_water_position", None)
@@ -490,23 +491,23 @@ class ScenarioSkills(ProfessionSkills):
             if d["map"] == corpse["map"] and math.dist((d["x"], d["y"]), origin[:2]) <= 50
         ]
         history = [(d["x"], d["y"]) for d in sites] if len(sites) >= 2 else []
-        if not threats and not history:
+        # The reclaim timer can last two minutes. The last living view is
+        # still useful then, but an old contact cannot veto a resurrection.
+        hints = [(p[:2], r) for _, p, r in self._ghost_threats.values()]
+        hints.extend((site, CORPSE_THREAT_RADIUS) for site in history)
+        if not hints:
             return None
 
         def risk(point):
-            # Deadly positions break ties. Never prefer standing inside a
-            # known hostile's reach just to get farther from old death sites.
-            margins = [math.dist(point[:2], t[:2]) - radius for t, radius in threats]
-            prior = [math.dist(point[:2], site) for site in history]
-            return (
-                sum(m < 0 for m in margins),
-                -min(margins, default=math.inf),
-                sum(d < CORPSE_THREAT_RADIUS for d in prior),
-                -min(prior, default=math.inf),
-            )
+            # Prioritize clearing present threats, then maximize the minimum
+            # separation from recently observed patrols and fatal positions.
+            live = [math.dist(point[:2], t[:2]) - r for t, r in threats]
+            prior = [math.dist(point[:2], site) - r for site, r in hints]
+            exposed = sum(d < 0 for d in live)
+            return exposed, -min(live if exposed else prior)
 
         current_risk = risk(current)
-        if current_risk[0] == current_risk[2] == 0:
+        if current_risk[1] <= 0:
             return None
         candidates = [
             (origin[0] + radius * math.cos(angle), origin[1] + radius * math.sin(angle), origin[2])
@@ -523,10 +524,8 @@ class ScenarioSkills(ProfessionSkills):
                 continue
             ground_risk = risk(ground)
             # Avoid moving for a negligible difference in clearance.
-            metric = 0 if threats else 2
             if ground_risk >= best_risk or (
-                ground_risk[metric] == current_risk[metric]
-                and ground_risk[metric + 1] > current_risk[metric + 1] - 4
+                ground_risk[0] == current_risk[0] and ground_risk[1] > current_risk[1] - 4
             ):
                 continue
             if await ctx.action("can_route_to", ground):
@@ -571,6 +570,8 @@ class ScenarioSkills(ProfessionSkills):
             await asyncio.sleep(6)
         fresh = ctx.snapshot()
         char = fresh["character"]
+        # The new life can end during the cast, before the outer loop polls.
+        self.observe_reclaim(fresh)
         if not char.get("alive") or char.get("in_combat"):
             return SkillResult("needs_replan", "Reassess safety before casting Hearthstone.")
         item = carried_item(fresh["inventory"], HEARTHSTONE_ITEM)

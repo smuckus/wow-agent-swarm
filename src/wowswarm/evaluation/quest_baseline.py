@@ -64,6 +64,7 @@ from wowswarm.runtime.context import (
     observed_dialog,
     quest_labels,
     quest_text_excerpt,
+    quest_text_parts,
 )
 from wowswarm.runtime.defense_trials import DefenseTrials
 from wowswarm.runtime.dream_cycle import dream_proposals, upcoming_sleep
@@ -2234,6 +2235,7 @@ class QuestBaseline:
         recovery = self.scenario_skills or ScenarioSkills(self.sightings, player, (), None)
         self.recovery = recovery
         recovery.death_sites = self.tracker.recent_deaths
+        recovery.observe_reclaim = self.tracker.observe
         implementations = {
             action: self._bind(
                 action,
@@ -3061,12 +3063,24 @@ class QuestBaseline:
         # Recall locations only from this character's own visual history.
         words = json.dumps([self.intention, [r.get("args") for r in self.recent[-6:]]]).casefold()
         broken = any(row and row.get("broken") for row in snapshot.get("equipment", ()))
+
+        # A task can describe a source using words separated across a
+        # sentence. Match only titles and text the character actually has.
+        def terms(text):
+            return set(re.findall(r"[a-z]{4,}", text.casefold()))
+
+        documents = []
+        for key in snapshot.get("quest_log", {}):
+            row = snapshot.get("quests", {}).get(key) or {}
+            documents.append(terms(" ".join(quest_text_parts(row))))
         remembered = []
         for name, sighting in self.sightings.items():
             if sighting["map_id"] != char["map_id"] or not sighting.get("position"):
                 continue
             repair = bool((sighting.get("npc_flags") or 0) & UNIT_NPC_FLAG_REPAIR)
-            if name not in words and not (broken and repair):
+            tokens = terms(name)
+            related = len(tokens) >= 2 and any(tokens <= doc for doc in documents)
+            if name not in words and not (broken and repair) and not related:
                 continue
             dx, dy = (sighting["position"][axis] - char["position"][axis] for axis in ("x", "y"))
             distance = round(math.hypot(dx, dy))
@@ -3077,10 +3091,14 @@ class QuestBaseline:
                         yards=distance,
                         bearing=compass_bearing(dx, dy),
                         **({"can_repair": True} if repair else {}),
+                        **({"clue": "words in active quest text, unverified"} if related else {}),
                     )
                 )
         if remembered:
-            evidence["last_seen_goto_targets"] = sorted(remembered, key=lambda r: r["yards"])[:3]
+            evidence["last_seen_goto_targets"] = sorted(
+                remembered,
+                key=lambda r: (not (broken and r.get("can_repair")), "clue" not in r, r["yards"]),
+            )[:3]
         return evidence
 
     def _resurrection_options(self, snapshot):
