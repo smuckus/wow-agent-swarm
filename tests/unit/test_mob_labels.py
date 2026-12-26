@@ -35,6 +35,19 @@ def test_tags_bind_exactly_and_never_follow_a_duplicate_name(tmp_path):
     labels.retain_prompt_tags([{"role": "user", "content": json.dumps(prompt)}])
     assert labels.resolve(first_tag, snapshot) is None
 
+    labels.offer(snapshot)
+    prompt = {
+        "task_observations": {
+            "action_consequences": [
+                {"choice": {"action": "fight", "target": first_tag}},
+                {"choice": {"action": "fight", "target": "M999"}},
+            ]
+        }
+    }
+    labels.retain_prompt_tags([{"role": "user", "content": json.dumps(prompt)}])
+    assert labels.eligible_tags() == [first_tag]
+    assert labels.resolve(first_tag, {**snapshot, "nearby": [second]}) is None
+
     restarted = MobLabels(path)
     assert restarted.offer({"character": {}, "nearby": [second]})[0]["tag"] not in {
         first_tag,

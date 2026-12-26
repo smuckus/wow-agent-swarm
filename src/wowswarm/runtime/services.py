@@ -35,30 +35,6 @@ def repair_shortfall(snapshot):
     return money == 0 or (all(prices) and min(prices) > money)
 
 
-def repair_retry_key(snapshot):
-    """Only suppress a failed request when no damaged slot looks affordable.
-
-    Allow an initial attempt even below list price since discounts may apply.
-    A change of funds or damaged gear invalidates the observation.
-    """
-    if not repair_shortfall(snapshot):
-        return None
-    money = snapshot["character"]["money"]
-    gear = []
-    for i in snapshot["equipment"]:
-        if not i or i.get("max_durability", 0) <= i.get("durability", 0):
-            continue
-        if i.get("base_repair_copper", 0) <= money:
-            return None
-        gear.append([i["guid"], i["durability"]])
-    return [money, gear] if gear else None
-
-
-def repair_paused(snapshot, recent):
-    key = repair_retry_key(snapshot)
-    return key is not None and any(row.get("unfunded_repair") == key for row in recent[-18:])
-
-
 def spare_junk(snapshot):
     worn = {i.get("guid") for i in snapshot.get("equipment", ()) if i}
     return [
@@ -76,7 +52,7 @@ def spare_junk(snapshot):
     ][:3]
 
 
-def service_context(snapshot, sightings, recent=()):
+def service_context(snapshot, sightings):
     """Offer contacts from this player's own view. A remembered NPC only supports travel."""
     char = snapshot["character"]
     if not char.get("alive") or char.get("in_combat") or not char.get("position"):
@@ -95,16 +71,6 @@ def service_context(snapshot, sightings, recent=()):
     unfunded = repair_shortfall(snapshot)
     short = unfunded and prices and all(prices.values())
     junk = spare_junk(snapshot)
-    # The server can leave a repair unanswered. Do not assert a price or
-    # insufficiency without confirmation. Offer alternatives to another retry.
-    unanswered = (
-        broken
-        and sum(
-            row.get("action") == "repair" and row.get("result") == "no_repair_update"
-            for row in recent[-12:]
-        )
-        >= 2
-    )
     visible = snapshot.get("nearby", ())
     options = {}
     for action, flag, bit, needed in (
@@ -113,7 +79,7 @@ def service_context(snapshot, sightings, recent=()):
             "sell",
             "is_vendor",
             UNIT_NPC_FLAG_VENDOR,
-            full or (unfunded and bool(junk)) or (unanswered and not unfunded),
+            full or (unfunded and bool(junk)),
         ),
     ):
         if not needed:
@@ -165,17 +131,10 @@ def service_context(snapshot, sightings, recent=()):
         )
     elif unfunded:
         options["repair_cost"] = "You have 0 copper. Earn money before paying for repairs."
-    elif unanswered:
-        options["repair_cost"] = (
-            f"No durability gain after repeated requests. {char.get('money')} copper "
-            "may be insufficient. Try a different slot or earn money before retrying."
-        )
-    if full or unfunded or unanswered:
+    if full or unfunded:
         options["poor_quality_stacks"] = junk
     if unfunded and not full and not junk:
         options["next_opportunity"] = (
             "No spare junk to sell. Consider level-appropriate work for income."
         )
-    if repair_paused(snapshot, recent):
-        options["repair_paused"] = "No repair was confirmed with this gear and balance."
     return options

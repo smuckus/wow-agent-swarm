@@ -209,6 +209,12 @@ class PredictivePolicy:
                 value += 0.85 * est.adjusted("cleared", 0.5) + 0.35 * est.adjusted("health", 0.5)
             else:
                 value += 0.25 * est.adjusted("discovery") + 0.4 * est.adjusted("found")
+                # Continuations come from this agent's previous decisions.
+                # Movement through a dead end can arrive without gaining ground.
+                value += 0.32 * est.adjusted("horizon_gain")
+                value -= 0.65 * est.adjusted("horizon_death")
+                if est.support.get("horizon_yards", 0):
+                    value += 0.10 * min(1, est.adjusted("horizon_yards") / 80)
             safe = (
                 x.get("health_fraction", 0) > 0.8
                 and not x["combat"]
@@ -230,15 +236,3 @@ class PredictivePolicy:
                 )
             )
         return self._choose(scope, options, explore=scope == "search")["bind"][1:]
-
-    def forecast(self, snapshot, action, args):
-        target = args.get("target")
-        x = features(snapshot, target=target, intention=self.history.intention())
-        est = self.history.model.predict("skill:" + action, x)
-        if est.support.get("seconds", 0) < 0.4:
-            return None
-        return {
-            k: round(est.mean[k], 2)
-            for k in ("seconds", "proof", "interrupted", "death", "completed")
-            if est.support.get(k, 0) >= 0.4
-        } | {"weight": round(est.support["seconds"], 1)}

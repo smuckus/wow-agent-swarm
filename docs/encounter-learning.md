@@ -55,6 +55,8 @@ The old `--local-models` and `--local-exploration` switches are retired.
 
 ## Generalized outcome learning
 
+See [paired trials and live swarm results](general-learning-results.md).
+
 The scheduler records skill attempts, nested calls and individual actions in
 each character's `transitions.sqlite`. A row starts before dispatch. Its
 parent, journal window, before and after observations, revision, arguments
@@ -196,3 +198,11 @@ uv run python scripts/compare-encounter-fleets.py "$reference_dir" "$run_dir" \
 The report pairs by race, class and roster order unless explicit pair IDs are available. Check coverage and the number of complete pairs. The report counts player zero-health transitions once per life and identifies repeats within 50 yards and 15 minutes. P95 admission, endpoint and reply-consumption delays are separate. Endpoint seconds can overlap across concurrent calls. Missing token usage is unknown. Quest reward, exploration and XP receipts can overlap and must not be added together.
 
 A fleet comparison measures the integrated system. Elapsed time, class and models alone cannot control for different encounters, decisions or earlier progress. For transfer, require a changed decision due to saved experience and a better outcome on an eligible held-out pair. Separate introduced behavior, exploration and demonstrated improvement.
+
+### Planning with consequences
+
+Active agents select a measurable progress label as the milestone. Its observed path or receipt is the evidence. The planner's explanation stays separate. The agent ranks a bounded set of candidates using immediate outcomes and observed continuations of up to three outer skills or three movements. A journal change, missing sample or long gap censors a continuation. The estimates describe associations under the agent's own policy. They do not label unchosen alternatives. Tactical delegation remains local. The planner can choose other skills and targets.
+
+A repeated-state review compares the same skill, revision and arguments against the last twelve outer requests. It checks nearby starting positions, life, health, money, inventory, worn item identities and durability, quest counters and free space. The review asks for another decision and permits a deliberate retry. Game eligibility, target identity checks and emergency response remain independent.
+
+For the active-versus-active route experiment set `WOWSWARM_EXPLORATION_TRAINING=active` and run the active fixtures before experienced in a clean report directory. For real-planner comparisons set `WOWSWARM_ACTION_REPORT`, `WOWSWARM_BENCHMARK_TOKENIZER` and the inference settings, then run `pytest --long-scenarios tests/server/test_action_consequences.py`. Use a separate report directory per repetition. Check the verified field and the submitted estimates in each report. See [measured results](general-learning-results.md#consequence-experiment).

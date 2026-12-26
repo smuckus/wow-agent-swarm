@@ -11,7 +11,7 @@ from wowswarm.client.objects import UNIT_NPC_FLAG_SPIRITHEALER
 from wowswarm.client.transports import TRANSPORT_DOCK_VIEW_YARDS, TRANSPORT_PASSENGER_RANGE
 from wowswarm.navigation import NavigationError
 from wowswarm.reference import load_manual
-from wowswarm.reference.matching import numeric_reference, ranked_name_matches
+from wowswarm.reference.matching import numeric_reference, ranked_name_matches, resolve_id
 from wowswarm.runtime import SkillResult
 from wowswarm.runtime.context import learned_directions
 from wowswarm.terrain_water import CORPSE_WATER_DANGER
@@ -245,8 +245,18 @@ class ScenarioSkills(ProfessionSkills):
     async def sell(self, ctx):
         items = ctx.snapshot()["inventory"]
         requested = ctx.inputs["item"]
-        number = numeric_reference(requested)
+        exact_stack = isinstance(requested, str) and requested.strip().lower().startswith("0x")
+        try:
+            number = (
+                resolve_id(requested, field="stack", hexadecimal=True)
+                if exact_stack
+                else numeric_reference(requested)
+            )
+        except ValueError:
+            return SkillResult("needs_replan", "invalid item stack GUID")
         item = next((row for row in items if int(row["guid"], 16) == number), None)
+        if exact_stack and item is None:
+            return SkillResult("needs_replan", "item stack no longer carried")
         if item is None:
             item = carried_item(items, requested)
             if item is None:

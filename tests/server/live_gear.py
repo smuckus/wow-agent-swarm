@@ -53,6 +53,11 @@ def prepare_kit(*, guid, name, gm, db, eventually, gear, spells, skills, skill_r
         connection.rollback()
         raise
 
+    deliver_kit(guid=guid, name=name, gm=gm, db=db, eventually=eventually, gear=gear)
+
+
+def deliver_kit(*, guid, name, gm, db, eventually, gear):
+    """Deliver only to an offline disposable fixture with free destination slots."""
     for _slot, entry in gear:
         gm.execute(f'send items {name} "Profession combat kit" "Temporary gear" {entry}')
     wanted = {entry for _slot, entry in gear}

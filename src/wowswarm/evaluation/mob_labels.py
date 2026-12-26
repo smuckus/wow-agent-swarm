@@ -108,11 +108,18 @@ class MobLabels:
     def retain_prompt_tags(self, messages: list[dict]) -> list[str]:
         """Drop tags whose rows did not fit in the submitted prompt."""
         context = json.loads(messages[-1]["content"])
-        tags = {row["tag"] for row in context.get("task_observations", {}).get("mob_targets", ())}
+        task = context.get("task_observations", {})
+        tags = {row["tag"] for row in task.get("mob_targets", ())}
+        loot = {row["target"] for row in task.get("loot_targets", ())}
+        # A ranked action can fit even when its duplicate target row is trimmed.
+        # Only retain references actually offered in the current snapshot.
+        for option in task.get("action_consequences", ()):
+            choice = option.get("choice", {})
+            if choice.get("action") == "fight":
+                tags.add(choice.get("target"))
+            if choice.get("action") == "loot":
+                loot.add(choice.get("target"))
         self._offered = {tag: guid for tag, guid in self._offered.items() if tag in tags}
-        loot = {
-            row["target"] for row in context.get("task_observations", {}).get("loot_targets", ())
-        }
         self._loot = {target: guid for target, guid in self._loot.items() if target in loot}
         return list(self._loot)
 

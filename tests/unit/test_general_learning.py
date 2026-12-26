@@ -559,20 +559,7 @@ def test_broken_equipment_without_money_shows_possible_income_with_room_in_bags(
     assert set(service_context(s, {})) == {"repair"}
 
 
-def test_unanswered_repair_offers_alternatives_without_claiming_a_server_price():
-    from wowswarm.runtime.services import service_context
-
-    s = scene()
-    s["character"]["money"] = 3
-    s["equipment"] = [dict(broken=True)]
-    miss = dict(action="repair", result="no_repair_update")
-    assert "repair_cost" not in service_context(s, {}, [miss])
-    options = service_context(s, {}, [miss, miss])
-    assert "3 copper may be insufficient" in options["repair_cost"]
-    assert "sell" in options
-
-
-@pytest.mark.parametrize("name", ["talk", "equip"])
+@pytest.mark.parametrize("name", ["talk", "equip", "custom_skill"])
 def test_reversible_progress_does_not_hide_a_cycle(tmp_path, name):
     s, h = store(tmp_path)
     for i in range(12):
@@ -592,7 +579,7 @@ def test_reversible_progress_does_not_hide_a_cycle(tmp_path, name):
 
 
 def test_broken_equipment_does_not_keep_recommending_unfunded_repairs():
-    from wowswarm.runtime.services import repair_paused, repair_retry_key, service_context
+    from wowswarm.runtime.services import service_context
 
     s = scene()
     s["character"]["money"] = 4
@@ -606,19 +593,119 @@ def test_broken_equipment_does_not_keep_recommending_unfunded_repairs():
     )
     s["equipment"] = [legs]
     s["inventory"] = [dict(legs, quality="poor", sell_price=1, count=1, name="Pants")]
-    assert not repair_paused(s, [])
-    recent = [dict(unfunded_repair=repair_retry_key(s))]
-    assert repair_paused(s, recent)
-    info = service_context(s, {}, recent)
-    assert "repair" not in info and "sell" not in info and "repair_paused" in info
+    info = service_context(s, {})
+    assert "repair" not in info and "sell" not in info
     assert not info["poor_quality_stacks"]
-    assert not repair_paused(s, recent + [{}] * 18)
-    s["character"]["money"] = 5
-    assert not repair_paused(s, recent)
-    s["character"]["money"] = 4
-    s["equipment"].append(
-        dict(legs, guid="0xb", slot_name="boots", broken=False, base_repair_copper=2)
-    )
-    assert not repair_paused(s, recent)
     del legs["base_repair_copper"]
     assert "repair" in service_context(s, {})
+
+
+def test_milestone_cannot_have_an_unrelated_description():
+    from wowswarm.evaluation.intention_options import IntentionOptions
+
+    options = IntentionOptions(scene(), grounded=True)
+    assert "objective" not in options.schema()["properties"]
+    proposal = options.resolve(
+        dict(
+            objective="repair",
+            progress="money increased",
+            prerequisites=[],
+            reconsider_when=[],
+            fallback="explore",
+        )
+    )
+    assert proposal["objective"] == "money increased"
+    assert proposal["progress"]["path"] == ["character", "money"]
+
+
+def test_durability_gain_is_observable_without_a_planner_proof():
+    s = scene()
+    s["equipment"] = [dict(guid="0xaa", durability=0, slot_name="legs")]
+    after = deepcopy(s)
+    after["equipment"][0]["durability"] = 20
+
+    def effect():
+        return outcomes(s, after, [], "skill_completed", 1)["durability_gain"]
+
+    assert effect() == 20
+    after["equipment"][0]["guid"] = "0xbb"
+    assert effect() == 0
+
+
+def test_same_state_replay_distinguishes_revisions_money_and_new_work(tmp_path):
+    s, h = store(tmp_path)
+    s["character"]["money"] = 3
+    for i in range(6):
+        h.start(str(i), None, "skill:custom_action", "4", {"target": "0x1"}, deepcopy(s))
+        h.end(str(i), "skill_completed")
+        s["character"]["orientation"] = i
+    key = ("custom_action", "4", json.dumps({"target": "0x1"}))
+    assert h.repeats(s)[key] == 6
+    assert not h.repeats(s)[("custom_action", "5", key[-1])]
+    s["character"]["money"] += 1
+    assert not h.repeats(s)
+    s["character"]["money"] -= 1
+    s["character"]["position"]["y"] = 12
+    assert not h.repeats(s)
+    s["character"]["position"]["y"] = 0
+    h.player.events = lambda *a, **kw: [dict(kind="quest_kill")]
+    h.start("next", None, "skill:other", "1", {}, deepcopy(s))
+    h.end("next", "skill_completed")
+    assert not h.repeats(s)
+    h.db.close()
+
+
+def test_multistep_gain_is_association_and_survives_restart(tmp_path):
+    s, h = store(tmp_path)
+    for i in range(3):
+        h.start(str(i), None, "skill:custom_" + str(i), "4", {}, deepcopy(s))
+        if i == 2:
+            s["character"]["money"] = 9
+            h.player.events = lambda *a, **kw: [dict(kind="quest_rewarded")]
+        h.end(str(i), "skill_completed")
+        if i == 1:
+            assert "horizon_gain" not in h.model.private["skill:custom_0"][0].outcomes
+    assert h.model.private["skill:custom_0"][0].outcomes["work"] == 0
+    h.db.close()
+    _, h = store(tmp_path)
+    y = h.model.private["skill:custom_0"][0].outcomes
+    assert y["work"] == 0 and y["horizon_gain"] == 1 and not y["horizon_death"]
+    h.db.close()
+
+
+def test_horizon_censors_missing_data_and_separates_layers(tmp_path):
+    s, h = store(tmp_path)
+    for i, name in enumerate(("skill:a", "action:move_to", "skill:b", "skill:c")):
+        h.start(str(i), None, name, "1", {}, deepcopy(s))
+        if i == 2:
+            s["journal_id"] = "reconnected"
+        if i == 3:
+            s["character"]["alive"] = False
+        h.end(str(i), "skill_completed")
+    assert "horizon_gain" not in h.model.private["skill:a"][0].outcomes
+    assert "horizon_gain" not in h.model.private["action:move_to"][0].outcomes
+    assert h.model.private["skill:c"][0].outcomes["horizon_death"] == 1
+    h.db.close()
+
+
+def test_rank_changes_with_private_outcome_experience_and_preserves_unknowns(tmp_path):
+    from wowswarm.evaluation.action_choices import rank
+
+    s, h = store(tmp_path)
+    policy = PredictivePolicy(h, "active")
+    tags = [dict(tag="M1", level=4, name="Boar", yards=20)]
+    markers = [dict(name="Merchant", quest_marker="yellow_exclamation", distance=32)]
+
+    def choices():
+        return rank(policy, s, {"fight", "talk"}, tags, [], {}, markers, {"M1": "0xaa"})[0]
+
+    assert choices()[0]["choice"]["action"] == "talk"
+    assert all("estimate" not in row for row in choices())
+    for _ in range(3):
+        h.model.learn(
+            Example("skill:fight", features(s, target="0xaa"), dict(work=1, xp=40, death=0))
+        )
+    assert choices()[0]["choice"] == {"action": "fight", "target": "M1"}
+    assert choices()[0]["estimate"]["xp"] == 40
+    assert not h.db.execute("SELECT count(*) FROM decisions").fetchone()[0]
+    h.db.close()

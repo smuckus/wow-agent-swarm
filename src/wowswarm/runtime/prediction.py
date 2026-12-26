@@ -47,6 +47,9 @@ SCALES = dict(
     coverage=1,
     recent_progress=1,
     failures=4,
+    copper=30,
+    free_slots=4,
+    price_gap=8,
 )
 OUTCOMES = frozenset(
     [
@@ -72,6 +75,12 @@ OUTCOMES = frozenset(
         "found",
         "arrived",
         "recovery",
+        "work",
+        "space_delta",
+        "durability_gain",
+        "horizon_gain",
+        "horizon_death",
+        "horizon_yards",
         "delayed_death",
         "delayed_credit",
     ]

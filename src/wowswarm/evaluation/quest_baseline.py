@@ -93,8 +93,6 @@ from wowswarm.runtime.search_map import (
     SearchMap,
 )
 from wowswarm.runtime.services import (
-    repair_paused,
-    repair_retry_key,
     repair_shortfall,
     service_context,
     spare_junk,
@@ -104,6 +102,7 @@ from wowswarm.runtime.survey import SPEC as SURVEY_SPEC
 from wowswarm.runtime.survey import TownSurvey
 from wowswarm.runtime.transitions import Transitions
 
+from .action_choices import rank as rank_actions
 from .intention_options import IntentionOptions, gear_proofs
 from .mob_labels import MOB_TAG_ACTIONS, MobLabels, is_mob_tag
 from .outcome_policy import PredictivePolicy
@@ -2240,6 +2239,15 @@ class QuestBaseline:
                 "to check the premise. On reconsider use fallback or replace the intention. "
                 "Omit unchanged intentions. Normally use intention_mode pursue."
             )
+        if self.predictions and self.predictions.mode == "active":
+            instructions += (
+                "\nChoose a measurable milestone directly with intention.progress. Explain "
+                "why in reason. Compare action_consequences for that priority. They are "
+                "ranked possibilities, not commands. Estimates summarize similar experiences. "
+                "work means verified progress, horizon covers up to three actions including "
+                "this one. Missing estimates are unknown. A completed call alone is not "
+                "progress. Avoid same_state_returns until the relevant state changes."
+            )
         if self.predictions:
             instructions += (
                 "\nStance delegates local defense and risky pull checks. "
@@ -2408,6 +2416,7 @@ class QuestBaseline:
             observation_radius=RADIUS,
             supplement=self._supplement,
             supplement_row_sections=(
+                "action_consequences",
                 "progress_evidence",
                 "quest_progress",
                 "reward_confirmations",
@@ -2432,6 +2441,8 @@ class QuestBaseline:
                 "service_options",
                 "stalled_attempts",
                 "current_intention",
+                "same_state_returns",
+                "action_consequences",
                 "combat_situation",
                 "current_dialog",
                 "visible_quest_markers",
@@ -3089,30 +3100,7 @@ class QuestBaseline:
             return None
         # Do not throttle long journeys through new places, recovery,
         # combat or a newly offered interaction.
-        repeated = evidence["repeated"]
-        evidence["try_other_skills"] = [
-            name
-            for name, n in repeated.items()
-            if n >= 4
-            and name
-            in {
-                "talk",
-                "read",
-                "open_vendor",
-                "search",
-                "scout",
-                "goto",
-                "wait",
-                "equip",
-                DIALOG_OPTION_SKILL,
-            }
-            and evidence["areas_sampled"] <= 4
-            and not (
-                name == "talk"
-                and _visible_quest_markers(snapshot)
-                and repeated.get(DIALOG_OPTION_SKILL, 0) < 3
-            )
-        ]
+        evidence["try_other_skills"] = []
         if evidence["areas_sampled"] <= 4:
             for failure in evidence.get("repeated_failures", ()):
                 skill = failure["skill"]
@@ -3248,7 +3236,7 @@ class QuestBaseline:
             tagged["stalled_attempts"] = self.plateau
         skill_choices = self._skill_choices(snapshot)
         if getattr(self, "predictions", None) and self.predictions.mode == "active":
-            services = service_context(snapshot, self.sightings, self.recent)
+            services = service_context(snapshot, self.sightings)
             if getattr(self, "town_survey", None):
                 self.town_survey.context(snapshot, services)
             space = (snapshot.get("storage_capacity") or {}).get("free_slots")
@@ -3265,9 +3253,37 @@ class QuestBaseline:
                         label for label, _, _ in gear_proofs(snapshot, slots)
                     ][:8] + ["money increased"]
                 tagged["service_options"] = services
-            for item in skill_choices["skill_shortlist"]:
-                if estimate := self.predictions.forecast(snapshot, item["skill"], {}):
-                    item["recent_estimates"] = estimate
+            if self.survival and not snapshot["character"].get("ghost"):
+                available = {
+                    b["properties"]["action"]["const"] for b in self.response_schema["anyOf"]
+                }
+                tags = [
+                    u
+                    for u in mob_targets
+                    if u["tag"]
+                    in self.mob_labels.eligible_tags(getattr(self, "_deferred_pulls", None) or ())
+                ]
+                identities = {u["tag"]: self.mob_labels.resolve(u["tag"], snapshot) for u in tags}
+                identities.update(
+                    {
+                        u["target"]: self.mob_labels.resolve_loot(u["target"], snapshot)
+                        for u in loot_targets
+                    }
+                )
+                choices, loops = rank_actions(
+                    self.predictions,
+                    snapshot,
+                    available,
+                    tags,
+                    loot_targets,
+                    services,
+                    _visible_quest_markers(snapshot),
+                    identities,
+                )
+                if choices:
+                    tagged["action_consequences"] = choices
+                if loops:
+                    tagged["same_state_returns"] = loops
         recovery = (
             {"resurrection_options": self._resurrection_options(snapshot)}
             if snapshot["character"].get("ghost")
@@ -3860,7 +3876,8 @@ class QuestBaseline:
         stalled_revisions: dict[str, str] = {}
         feedback = "Choose the first useful action."
         constrained_targets = frozenset()
-        pause_navigation = None
+        pause_rejected_selector = None
+        review_pending = False
         next_recovery_at = next_geometry_at = 0.0
         bypassed_routes = []
         if self.recent:
@@ -4100,10 +4117,12 @@ class QuestBaseline:
                         stalled_revisions.pop(name)
                         repeated = [row for row in repeated if row["action"] != name]
                 stalled = self.stalled_skills - ({"turn_in"} if reward_choice_quest else set())
-                if pause_navigation:
-                    if any((row.action, row.selector) == pause_navigation for row in rejected):
-                        stalled = stalled.union({pause_navigation[0]})
-                    pause_navigation = None
+                if pause_rejected_selector:
+                    if not active_attackers(snapshot) and any(
+                        (row.action, row.selector) == pause_rejected_selector for row in rejected
+                    ):
+                        stalled = stalled.union({pause_rejected_selector[0]})
+                    pause_rejected_selector = None
                 self.plateau = self._stalled_attempts(snapshot)
                 if self.plateau:
                     stalled = stalled.union(self.plateau["try_other_skills"])
@@ -4129,10 +4148,6 @@ class QuestBaseline:
                 ):
                     stalled = stalled - {"map_search"}
                 unavailable_actions = {}
-                if repair_paused(snapshot, self.recent):
-                    unavailable_actions["repair"] = (
-                        "Repair failed. Recheck after a change of funds or equipment."
-                    )
                 if self.town_survey and not self.town_survey.available(snapshot):
                     unavailable_actions["survey"] = "No local settlement to survey here."
                 if self.dreaming and not any(
@@ -4152,7 +4167,14 @@ class QuestBaseline:
                 )
                 inspection_sections = () if inspection_limit else self.inspection_sections
                 self._observe_intention(snapshot)
-                options = IntentionOptions(snapshot) if self.survival else None
+                options = (
+                    IntentionOptions(
+                        snapshot,
+                        grounded=bool(self.predictions and self.predictions.mode == "active"),
+                    )
+                    if self.survival
+                    else None
+                )
                 self.response_schema = _planner_response_schema(
                     stalled
                     | unavailable_actions.keys()
@@ -4521,9 +4543,13 @@ class QuestBaseline:
                             duplicate = self._reject_target(
                                 action, key, value, snapshot, target_match, feedback
                             )
-                            if duplicate and action in {"goto", "travel"}:
+                            if (
+                                duplicate
+                                and not active_attackers(snapshot)
+                                and action not in RECOVERY_SKILLS
+                            ):
                                 # Offer alternatives once if this exact rejection still applies.
-                                pause_navigation = (action, value)
+                                pause_rejected_selector = (action, value)
                         self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                         self._audit("invalid_action", reason=feedback, response=reply.content)
                         continue
@@ -4605,6 +4631,30 @@ class QuestBaseline:
                     self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                     self._audit("invalid_action", reason=feedback, response=reply.content)
                     continue
+                if (
+                    self.predictions
+                    and self.predictions.mode == "active"
+                    and not ghost_choice
+                    and not addressing_attacker
+                    and not advancing_reward_choice
+                    and not snapshot["character"].get("in_combat")
+                    and action not in RECOVERY_SKILLS
+                    and action != "wait_for_transport"
+                ):
+                    # Request a reconsideration, never dispatch an alternative on the
+                    # planner's behalf. A deliberate retry is possible on the next call.
+                    key = (action, ref.revision, json.dumps(args, sort_keys=True))
+                    count = self.predictions.history.repeats(snapshot)[key]
+                    if count >= 2 and not review_pending:
+                        review_pending = True
+                        feedback = (
+                            f"{action} with these arguments has returned to the same state "
+                            f"{count} times. Compare other actions or explicitly retry."
+                        )
+                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
+                        self._audit("cycle_review", action=action, args=args, count=count)
+                        continue
+                    review_pending = False
                 if self.survival and not ghost_choice:
                     self.survival.policy = stance
                     if reason := self._commit_intention(snapshot, proposal, mode):
@@ -4783,10 +4833,6 @@ class QuestBaseline:
                     "position": [round(p["x"]), round(p["y"])] if p else None,
                     **({"reaction": reaction_effect} if reaction_effect else {}),
                 }
-                if action == "repair" and feedback == "no_repair_update":
-                    key = repair_retry_key(previous_snapshot)
-                    if key and key == repair_retry_key(snapshot):
-                        recent["unfunded_repair"] = key
                 if self.observe_step is not None:
                     await self.observe_step(
                         {

@@ -11,6 +11,7 @@ import time
 from collections import Counter
 from contextlib import asynccontextmanager, suppress
 
+from .consequences import Horizon, context, effects, state_key
 from .intentions import transition_progress
 from .prediction import (
     VERSION,
@@ -134,6 +135,7 @@ def outcomes(before, after, events, kind, seconds, *, target=None, result=None):
     )
     lived = a["alive"] or any(e["kind"] == "resurrected" for e in events)
     labels = dict(
+        **effects(before, after, events),
         death=int(not b["alive"]) if lived else None,
         recovery=int(b["alive"]) if not a["alive"] else None,
         contact=int(bool(contact)),
@@ -223,6 +225,7 @@ class Transitions:
             self.trials[proposal] = proposed_feature(json.loads(proposal))
         self.open = {}
         self.pending = {}
+        self.horizon = Horizon()
         self.staged = None
         self.total = self.db.execute(
             "SELECT count(*) FROM transitions WHERE labels IS NOT NULL"
@@ -270,6 +273,48 @@ class Transitions:
             if row[0] >= 100:
                 del self.trials[spec]
 
+    def repeats(self, snapshot):
+        """Same request, same starting state, no net gain. Include A/B/A cycles."""
+        rows = self.db.execute(
+            """SELECT action, revision, args, before, labels FROM transitions
+               WHERE parent IS NULL AND action LIKE 'skill:%'
+               ORDER BY id DESC LIMIT 12"""
+        )
+        return self.repeat_counts(snapshot, rows)
+
+    @staticmethod
+    def repeat_counts(snapshot, rows):
+        matches = Counter()
+        current = state_key(snapshot)
+        here = position(snapshot["character"])
+        for action, revision, args, before, labels in rows:
+            if not labels:
+                break
+            y = json.loads(labels)
+            if any(
+                y.get(k)
+                for k in (
+                    "work",
+                    "recovery",
+                    "money",
+                    "xp",
+                    "durability_gain",
+                    "found",
+                    "discovery",
+                )
+            ):
+                break
+            view = json.loads(before)
+            there = position(view["character"])
+            if not here or not there or math.dist(here, there) > 6 or current != state_key(view):
+                continue
+            matches[
+                action.removeprefix("skill:"),
+                revision,
+                json.dumps(json.loads(args), sort_keys=True),
+            ] += 1
+        return matches
+
     def plateau(self):
         """Use actual outer skills. A new planner intention cannot reset this history."""
         attempts = Counter()
@@ -289,21 +334,18 @@ class Transitions:
             if not labels:
                 break
             y = json.loads(labels)
-            # A reversible UI change can meet a short-term predicate over
-            # and over. Keep the actual outcome in training but require new
-            # evidence to reset a repeated menu or equipment cycle.
-            if pairs[action, args] >= 2 and action in (
-                "skill:talk",
-                "skill:choose_dialog_option",
-                "skill:equip",
-            ):
+            # Repeating the same request and returning to a prior state is
+            # not progress, even when an intermediate step met its proof.
+            if pairs[action, args] >= 2 and not (y.get("work") or y.get("durability_gain")):
                 y.pop("proof", None)
-                if action == "skill:equip" and y.get("equipment"):
+                if y.get("equipment"):
                     y.pop("equipment", None)
                     y.pop("credit", None)
             if any(
                 y.get(k)
                 for k in (
+                    "work",
+                    "durability_gain",
                     "credit",
                     "money",
                     "xp",
@@ -426,6 +468,7 @@ class Transitions:
                 decision = None
         if inputs is None:
             inputs = features(snapshot, target=target, route=route, intention=intention)
+        inputs = inputs | context(snapshot, action, args)
         row = self.db.execute(
             """INSERT INTO transitions
             (stamp,version,token,parent,decision,action,revision,args,intention,inputs,location,before)
@@ -523,11 +566,30 @@ class Transitions:
                 row,
             ),
         )
+        layer = (
+            "move"
+            if action == "action:move_to"
+            else "skill"
+            if action.startswith("skill:")
+            else None
+        )
+        if layer and not labels:
+            self.horizon.traces[layer].clear()
         if labels:
             self._score_trials(forecasts, labels)
             self.total += 1
             sample = Example(action, inputs, labels, revision, loc, contact_point)
             self.model.learn(sample)
+            if layer and (
+                layer == "move"
+                or self.db.execute(
+                    "SELECT parent IS NULL FROM transitions WHERE id=?", (row,)
+                ).fetchone()[0]
+            ):
+                for key, metrics in self.horizon.observe(
+                    layer, after["journal_id"], row, sample, before, after, time.monotonic()
+                ):
+                    self._merge_followup(key, metrics)
             # A skill can finish before the first combat packet arrives.
             if char.get("alive") and (
                 action.startswith("skill:") or labels.get("contact") or char.get("in_combat")
@@ -539,6 +601,12 @@ class Transitions:
                     sample,
                     None,
                 )
+
+    def _merge_followup(self, row, values):
+        self.db.execute(
+            "UPDATE transitions SET followup=json_patch(coalesce(followup,'{}'),?) WHERE id=?",
+            (_encode(values), row),
+        )
 
     def follow(self, after):
         # Observe through the fight. A long unresolved encounter is censored,
@@ -565,9 +633,7 @@ class Transitions:
                     delayed_death=int(not char["alive"]),
                     delayed_credit=int(any(e["kind"] in _CREDIT for e in events)),
                 )
-                self.db.execute(
-                    "UPDATE transitions SET followup=? WHERE id=?", (_encode(later), row)
-                )
+                self._merge_followup(row, later)
                 sample.outcomes.update(later)
 
     @asynccontextmanager

@@ -23,7 +23,8 @@ def gear_proofs(snapshot, slots=None):
 class IntentionOptions:
     """Freeze selectors per planner call so names cannot rebind during inference."""
 
-    def __init__(self, snapshot: dict):
+    def __init__(self, snapshot: dict, *, grounded=False):
+        self.grounded = grounded
         self.conditions = {}
         self.proofs = {}
         self._condition("in combat", ["character", "in_combat"], value=True)
@@ -103,7 +104,7 @@ class IntentionOptions:
                 return {"type": "array", "maxItems": 0}
             return {"type": "array", "maxItems": 3, "items": {"type": "string", "enum": names}}
 
-        return {
+        schema = {
             **INTENTION_SCHEMA,
             "properties": {
                 **INTENTION_SCHEMA["properties"],
@@ -113,6 +114,11 @@ class IntentionOptions:
             },
         }
 
+        if self.grounded:
+            del schema["properties"]["objective"]
+            schema["required"] = [k for k in schema["required"] if k != "objective"]
+        return schema
+
     def resolve(self, raw):
         if not isinstance(raw, dict):
             raise ValueError("Expected an intention object")
@@ -121,6 +127,7 @@ class IntentionOptions:
                 {
                     "max_unproven_attempts": 6,
                     **raw,
+                    **({"objective": raw["progress"]} if self.grounded else {}),
                     "prerequisites": [self.conditions[name] for name in raw["prerequisites"]],
                     "progress": self.proofs[raw["progress"]],
                     "reconsider_when": [self.conditions[name] for name in raw["reconsider_when"]],

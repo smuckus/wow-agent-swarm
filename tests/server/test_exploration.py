@@ -199,9 +199,12 @@ def test_remote(world, query, eventually, tmp_path, policy, case, saveall):
 def run_search(world, query, eventually, tmp_path, policy, index, case, saveall=None):
     if not (report := os.environ.get("WOWSWARM_EXPLORATION_REPORT")):
         pytest.skip("set WOWSWARM_EXPLORATION_REPORT to run the paired benchmark")
-    training = Path(report) / f"{case}-{index}-shadow.sqlite"
+    source = os.environ.get("WOWSWARM_EXPLORATION_TRAINING", "shadow")
+    if source not in {"active", "shadow"}:
+        raise ValueError("Expected active or shadow training arm")
+    training = Path(report) / f"{case}-{index}-{source}.sqlite"
     if policy == "experienced" and not training.is_file():
-        pytest.skip("run the disposable shadow trial for this case first")
+        pytest.skip(f"run the disposable {source} trial for this case first")
     remote = case in REMOTE
     limit = 300 if remote else LIMIT
     if remote:
@@ -448,6 +451,7 @@ def run_search(world, query, eventually, tmp_path, policy, index, case, saveall=
         if history:
             row["prediction"] = search.exploration.predictions.summary()
             if policy == "experienced":
+                row["training_arm"] = source
                 row["saved_examples"] = len(prior_examples)
             assert history.total > 0
             assert history.db.execute(

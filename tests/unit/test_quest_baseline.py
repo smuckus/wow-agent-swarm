@@ -2372,6 +2372,10 @@ def test_sell_named_interchangeable_stacks_preserves_ambiguous_variants():
         assert (await skills.sell(ctx)).status == "done"
         items[0]["durability"] = 4
         assert (await skills.sell(ctx)).status == "needs_replan"
+        ctx.inputs["item"] = "0x00000002"
+        assert (await skills.sell(ctx)).status == "done"
+        ctx.inputs["item"] = "0x64"  # stale stack, even if 100 is a valid entry
+        assert (await skills.sell(ctx)).status == "needs_replan"
 
     asyncio.run(scenario())
 

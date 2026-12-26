@@ -21,7 +21,7 @@ def repair_fixture(query, eventually, saveall):
     )[0]
     state = {}
 
-    def prepare(name):
+    def prepare(name, funds):
         character = eventually(
             "characters",
             "SELECT guid FROM characters WHERE name = %s",
@@ -50,15 +50,16 @@ def repair_fixture(query, eventually, saveall):
         )
         query(
             "characters",
-            "UPDATE characters SET money = 100, position_x = %s, position_y = %s, "
+            "UPDATE characters SET money = %s, position_x = %s, position_y = %s, "
             "position_z = %s WHERE guid = %s",
+            funds,
             repairer["x"] + 1.5,
             repairer["y"],
             repairer["z"],
             character_guid,
         )
 
-    async def setup(new_client):
+    async def setup(new_client, *, after_prepare=None, funds=100):
         first = await new_client(class_="warrior")
         assert await first.wait_until(
             lambda: any(item.get("max_durability", 0) > 0 for item in first.inventory),
@@ -74,6 +75,12 @@ def repair_fixture(query, eventually, saveall):
             check=lambda rows: len(rows) == 1 and rows[0]["online"] == 0,
             timeout=15,
         )
+
+        def install(name):
+            prepare(name, funds)
+            if after_prepare:
+                after_prepare(name, state["character_guid"])
+
         client = await new_client(
             character_name,
             account=first.account,
@@ -81,7 +88,7 @@ def repair_fixture(query, eventually, saveall):
             reconnect=True,
             watch_client=True,
             class_="warrior",
-            before_login=prepare,
+            before_login=install,
         )
         assert await client.wait_until(
             lambda: any(unit.get("can_repair") for unit in client.nearby(40)), 15
@@ -92,12 +99,12 @@ def repair_fixture(query, eventually, saveall):
         )
         return client
 
-    async def verify(client):
+    async def verify(client, *, starting_balance=100):
         [repaired] = client.journal.query(["items_repaired"])
         assert repaired["repaired_count"] == 1
         assert 0 < repaired["money_spent"] <= 100
         assert int(repaired["item"], 16) & 0xFFFFFFFF == state["weapon"]["guid"]
-        balance = 100 - repaired["money_spent"]
+        balance = starting_balance - repaired["money_spent"]
 
         await asyncio.to_thread(
             eventually,

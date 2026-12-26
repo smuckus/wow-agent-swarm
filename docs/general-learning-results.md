@@ -1,0 +1,111 @@
+# Generalized outcome learning experiments
+
+December 25–26, 2026. See [design and reproduction steps](encounter-learning.md#generalized-outcome-learning).
+
+## What transferred
+
+Holding out one scenario at a time across five disposable navigation fixtures gave 40 measured movement legs. Training on the other scenarios reduced mean squared error on elapsed seconds from 32.74 to 18.76 and on displacement in yards from 1,445.61 to 851.34, relative to the training mean. These are pooled per-leg scores, so long runs contribute more examples. There were only two contacts. These data do not establish a survival benefit.
+
+The live swarm started with a frozen numeric prior from 24 disposable movement examples, limited to seconds and displacement. No live character's journal, location knowledge, choices, or learned weights were imported into another. Policy updates and feature trials stay private. Static client files and a common inference server carry no shared gameplay experience.
+
+## Paired exploration
+
+The controlled search fixtures used fresh characters and the same local search driver. Shadow recorded predictions with the starter making decisions. Experienced loaded the matching disposable trial's history before acting. Each cell gives the end condition, elapsed seconds and distance traveled in yards. The decision count excludes exploration and requires dispatch.
+
+| Fixture | Shadow | Experienced | Changed decisions |
+| --- | --- | --- | ---: |
+| Delivery | Death, 83 s, 314 yd | Death, 139 s, 708 yd | 2 |
+| Friend | Death, 241 s, 804 yd | Timeout, 300 s, 1,163 yd | 3 |
+| Mail | Reward, 49 s, 307 yd | Reward, 48 s, 307 yd | 0 |
+| Report | Reward, 97 s, 633 yd | Found, no reward, 94 s, 624 yd | 0 |
+| Village | Reward, 181 s, 1,216 yd | Death, 173 s, 793 yd | 0 |
+
+Experience changed decisions. It has yet to demonstrate a net benefit to quest completion. Shadow earned three rewards and experienced earned one. Both recorded two deaths. The two lost rewards occurred in fixtures with no changed route decision. With one run per arm these differences are vulnerable to spawn, combat and interaction timing. Replicate on held-out objectives before promoting new features or extending the baseline to predict risk.
+
+## Live operation
+
+Ten fresh characters started in five race and class pairs on the main realm. All used the same level-20 adventuring goal, Qwen3.5 9B planning, Qwen3 14B background learning, local hierarchical search and active CPU predictions. Rollouts preserved the ten characters and their private records.
+
+- The first ten minutes exposed a disconnect between a named minimap marker and valid travel targets. After correction both undead agents reached Sarvis and earned the Rude Awakening reward. All ten gained XP at the next check.
+- The first hour after that check recorded 371 XP events and no deaths. The first three-hour window then exposed a repeated lethal recovery in Duskwood. One level-5 warrior accounted for 42 of the fleet's 65 cumulative deaths.
+- Recovery now distinguishes ghost state from being alive, checks observed threats after the server delay, and compares reclaim risk with an immediate return home. During the next hour the controller dispatched the escape, the server teleported Mifezoka to Northshire at 02:49 Pacific, and he repaired five pieces of gear and earned another quest reward.
+- From 03:47:58 to 06:47:58 Pacific the ten characters recorded 258 XP events, four rewards, 27 deaths and 46 changed decisions that reached execution. Mimirate completed two other quests after spending an hour searching for Grik'nir. Golodane stalled on full bags. Several characters had usable merchant sightings missing from the decision context.
+- After exposing personal service contacts and matching service names in both searches, Sigotevu sold five Chipped Claws for 20 copper and earned the Scavenging Deathknell reward. Danerasi repaired four items. The planner chooses the vendor and the transaction. No test currency or gear was provided to the fleet.
+
+Use timestamped XP, quest and zero-health events for window counts. The server's character table saves periodically and can lag the journal. Rewards and kills can also grant XP, so the counts overlap. A comparison of successive windows with different levels, inventories and software cannot isolate an effect of learning.
+
+### Recovery and observation quality
+
+A slow telemetry producer made healthy agents appear disconnected. A 60-second sample showed 46.6% stale agent polls with a 17.34-second p95 interval between reports. The main work was rebuilding the lifecycle and episode details and repeatedly resolving client catalogs. Running detail collection outside the heartbeat and caching versioned data cut the interval to 2.69 seconds p95 with 0.4% stale polls over 460 seconds. In a later 575-second sample it was 3.14 seconds and 0.7% stale. The five-second stale threshold is unchanged. Planned restarts are excluded.
+
+Of the initial 77 attempts to recover from geometry, 69 had a recorded position more than 25 yards from the blockage within five minutes. This includes subsequent movement. A relocation acknowledgement alone can leave the player in place. Recovery now checks displacement, treats missing character state during transfers as transient, and accepts a verified exit on foot while retaining evidence that the onward route is blocked. At 08:42 and 08:49 Sisigora used that fallback, walked 18 yards clear each time and subsequently moved 30 and 63 yards respectively. The hour from 08:29:50 Pacific recorded XP events for all ten characters, 85 in total, six rewards and six deaths.
+
+### Local services and interiors
+
+Milosilo knew two merchants and no repairers. Replaying static visibility from 164 distinct logged movement positions within 130 yards of Rarc found no clear ray. At the closest recorded position the character was about 30 yards above the NPC, with a 475-yard navmesh path between them. The client recorded no area trigger along the walk from Duokna to Rarc. It now uses overhead sight lines and local world model bounds to distinguish open sky, partial cover and possible interiors. Model names and placements stay private. This approximation can confuse an overhang with a room.
+
+The planner can choose to survey near a merchant or cluster of known services before equipment breaks. Each call evaluates routes near the observed street elevation and checks a single viewpoint. The survey uses the existing movement risk predictor. It favors previously unseen covered areas. No hidden spawn positions or remote NPC identities enter the proposal. In a static terrain replay starting at Duokna, the ordinary search missed Rarc for eight legs. Survey reached line of sight on leg three. Target position was used only for scoring. This replay omits moving threats and planner choices.
+
+In live play Milosilo chose survey seven times between 09:49:30 and 10:49:30 Pacific. A survey revealed Mishiki and Zjolnir. He first spotted the repairer Trayexir during corpse recovery at 10:11:28, four seconds before resurrection. He later used the remembered position, approached by name and repaired six items in three batches. The repairer discovery cannot be attributed to survey. This hour had 91 XP events, two quest rewards and ten deaths across the fleet. Gofetete repeated a survey after running out of reachable viewpoints, so the planner now sees a location-specific cooldown. Repair estimates use the client durability tables and omit discounts. The server still determines what was actually repaired and charged.
+
+### False recoveries
+
+At Shadowglen, Golodane's short walks succeeded while all 16 longer routes sampled from the location ended on partial paths. This persisted from approximately 10:43 to 12:20 Pacific. The recovery check now probes eight outward routes before treating a short walk as an escape. At 12:19:58 the server confirmed a Hearthstone relocation of 247 yards. Subsequent walking covered another 176 yards. The probe is conservative and can miss narrow exits.
+
+### A valid action can still serve a mistaken intention
+
+From 08:00 until the 13:20:01 rollout, Mifezoka attempted 225 repairs. Of 875 planner inputs, 741 carried an intention mentioning repair, broken gear or pants. Of the 205 intention selection records matching those words, 176 specified quest completion or reward as proof. Across all ten characters the corresponding count was 308 of 387. These counts include renewals. They measure a mismatch in the evidence vocabulary, and some objectives may legitimately combine maintenance with earning a reward.
+
+The repair affordability change stopped the immediate vendor retries. It did not solve the underlying planning failure. In run 22, call 20, Mifezoka wanted to accept The Fargodeep Mine, already in his quest log. His reply described talking to Marshal Dughan and selected use on Recruit's Pants. Call 23 proposed equipping boots to free the legs slot and selected completing the mine quest as proof. The prompt already identified the boots slot, a seven armor loss, a broken legs slot, four copper on hand and an estimated fifteen copper repair. Eight successful shoe swaps through call 34 left the damaged slot unchanged. Subsequent attempts to fight a Defias Cutpurse were deferred due to a second nearby hostile. The agent could move, accept a different quest and leave town.
+
+The planner's evidence options omit durability and worn slots. The model can attach an unrelated proof to free text. The attempt counter follows the literal objective, and investigation or fallback can execute while that objective is flagged for reconsideration. The local outcome learner can score a route or avoid a pull but cannot correct this strategic error. A useful follow-up experiment would make an observable state change the primary milestone, present its current value and track repeated attempts against it across paraphrases. Measure net outcomes and allow a genuine fallback, including earning money before maintenance.
+
+A 9B diagnostic replay of run 22, calls 25, 26, 29 and 32, used temperature zero and JSON mode without reconstructing each live action schema. The intact prompt reproduced equip or use on three calls and had one truncated reply. Removing the recalled episode or current intention separately produced no equip or use requests across those four calls. Adding an equipment explanation produced four. Some alternative actions repeated an already open conversation. This is evidence about prompt sensitivity, not live progress.
+
+From 13:30:20 to 14:30:20 Pacific there were 51 XP events, three rewards, 23 deaths and 67 changed decisions dispatched. Mifezoka died five times with no XP. The diagnostic replay shared the planner backend for part of this window.
+
+### Unintended travel and mismatched evidence
+
+Mifezoka's call 73 mentioned traveling to The Fargodeep Mine and sent him to The Hushed Bank in Westfall. A previous rejection of the mine constrained the destination field to learned locations. In a temperature-zero replay restricted to the travel action on that recorded prompt, the old enum produced The Hushed Bank and a free text destination produced The Fargodeep Mine, with identical explanations. The runtime can reject the latter safely. A repeated rejection now pauses that movement action for one decision if the same evidence still applies. Live dispatch still checks identities and unsafe approaches.
+
+The planner can now specify durability increases on the exact worn item and changes of item in a named slot. Only confirmed prerequisites and stopping conditions that have not fired are offered. The change also preserves the final digit of the fleet goal in the prompt. It does not guarantee an intention and its selected proof agree. A separate model probe for a legs repair selected XP until given the actual evidence labels, after which it chose the appropriate durability proof.
+
+## Consequence experiment
+
+### Replaying the previous fleet
+
+`scripts/replay-consequences.py` reads a private transitions database in chronological order. It scores each request using only preceding samples. It reconstructs measurable outcomes from recorded client observations, without sending game actions. For the window 08:00:00–14:35:08 Pacific on December 26 (`--start 1798300800 --end 1798324508`), the repeated-state detector found the following candidates for review.
+
+| Agent | Requests with two previous returns | Examples |
+|---|---:|---|
+| Mifezoka | 87 | 37 repairs, 11 approaches |
+| Mimirate | 34 | 14 approaches, 6 conversations |
+| Golodane | 126 | 92 approaches |
+| Milosilo | 43 | 12 searches, 8 travel requests |
+
+None had an immediate receipt for work, money, XP, durability, discovery, finding the named target or recovery. The totals include actions the runtime can exempt for safety. They do not quantify wasted time saved. A useful observation may go unmeasured and the agent may make a poor choice on reconsideration.
+
+### Real-planner comparison
+
+The disposable fixtures used Qwen3.5 9B at temperature zero, with eight decisions per arm and no suggested vendor or route. Both arms used the new policy. The second arm restored only its matched predecessor's numeric examples. The goal was to restore a broken main-hand weapon. Three runs per case used 16 copper or zero copper plus one item worth exactly the repair fee. Both repairs and balances were verified against the server. Normal temporary account teardown removed the characters.
+
+| Case | Fresh repairs | Experienced repairs | Fresh calls | Experienced calls |
+|---|---:|---:|---:|---:|
+| Funded | 3/3 | 3/3 | 4 | 3 |
+| Sale needed | 3/3 | 3/3 | 6 | 6 |
+
+All six experienced first prompts contained estimates, zero fresh first prompts did. The only difference was one extra approach in a funded run. In all six unfunded runs the planner selected sale then repair. The initial pilot revealed a bug parsing a hexadecimal item GUID in sell. It was corrected before these runs. The pilot used a different inventory and is excluded. These are easy fixtures with a clear goal. They do not demonstrate spontaneous maintenance during leveling.
+
+### Local search comparison
+
+Same five objectives, same active policy in both arms. The local controller has no planner calls. Fresh began without prior examples. Experienced restored only the matched fresh fixture's examples. Each trial had a 300-second limit. Rewards were verified server-side.
+
+| Fixture | Fresh | Experienced | Changed route choices in experienced |
+|---|---|---|---:|
+| Delivery | Death, 90 s | Death, 160 s | 2 |
+| Friend | Death, 242 s | Death, 246 s | 6 |
+| Mail | Reward, 56 s | Reward, 49 s | 0 |
+| Report | Reward, 95 s | Reward, 96 s | 0 |
+| Village | Reward, 132 s | Death, 188 s | 0 |
+
+Distance across the five runs increased from 2,918 to 3,862 yards. Rescoring each experienced slate without its horizon contribution changed the winner on only one of 48 dispatched choices. This holds the observed trajectory fixed and cannot establish a different game outcome. The lost Village reward happened without any changed choice relative to the local reference on that trajectory. Shadow earned two rewards in a separate run. No repeatable improvement has been established.
