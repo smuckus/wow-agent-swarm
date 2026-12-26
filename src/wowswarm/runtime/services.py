@@ -1,0 +1,95 @@
+"""Service names and personal observations for search and planning."""
+
+import math
+
+from wowswarm.client.factions import compass_bearing
+from wowswarm.client.objects import UNIT_NPC_FLAG_REPAIR, UNIT_NPC_FLAG_VENDOR
+
+SEARCH_SERVICES = {
+    "auctioneer": "is_auctioneer",
+    "flight master": "is_flightmaster",
+    "flightmaster": "is_flightmaster",
+    "innkeeper": "is_innkeeper",
+    "repair vendor": "can_repair",
+    "repairer": "can_repair",
+    "trainer": "is_trainer",
+    "vendor": "is_vendor",
+}
+
+
+def service_flag(target):
+    return SEARCH_SERVICES.get(" ".join(target.casefold().replace("_", " ").split()))
+
+
+def offers_service(unit, flag):
+    return bool(flag and unit.get(flag) and unit.get("alive") and unit.get("interactable", True))
+
+
+def service_context(snapshot, sightings):
+    """Offer contacts from this player's own view. A remembered NPC only supports travel."""
+    char = snapshot["character"]
+    if not char.get("alive") or char.get("in_combat") or not char.get("position"):
+        return {}
+    storage = snapshot.get("storage_capacity") or {}
+    full = storage.get("free_slots") == 0
+    broken = any(i and i.get("broken") for i in snapshot.get("equipment", ()))
+    if not (full or broken):
+        return {}
+    visible = snapshot.get("nearby", ())
+    options = {}
+    for action, flag, bit, needed in (
+        ("repair", "can_repair", UNIT_NPC_FLAG_REPAIR, broken),
+        ("sell", "is_vendor", UNIT_NPC_FLAG_VENDOR, full),
+    ):
+        if not needed:
+            continue
+        contacts = sorted(
+            (u for u in visible if u.get("name") and offers_service(u, flag)),
+            key=lambda u: u.get("distance", math.inf),
+        )
+        if contacts:
+            options[action] = {
+                "visible_targets": [
+                    u["guid"]
+                    if sum(row["name"] == u["name"] for row in contacts) > 1
+                    else u["name"]
+                    for u in contacts[:2]
+                ]
+            }
+            continue
+        remembered = []
+        for name, row in sightings.items():
+            if (
+                row.get("map_id") != char.get("map_id")
+                or not row.get("position")
+                or not ((row.get("npc_flags") or 0) & bit)
+            ):
+                continue
+            dx, dy = (row["position"][k] - char["position"][k] for k in ("x", "y"))
+            remembered.append(
+                dict(target=name, yards=round(math.hypot(dx, dy)), bearing=compass_bearing(dx, dy))
+            )
+        options[action] = (
+            {"last_seen_goto": sorted(remembered, key=lambda row: row["yards"])[:2]}
+            if remembered
+            else {"search_for": "repairer" if action == "repair" else "vendor"}
+        )
+    if full:
+        options["free_space"] = (
+            "Equip a carried bag."
+            if storage.get("bags_to_equip")
+            else "Selling an entire stack frees a slot. Empty bag slots only hold bags."
+        )
+        options["poor_quality_stacks"] = [
+            dict(item=i["name"], count=i["count"], stack=i["guid"], copper_each=i["sell_price"])
+            for i in snapshot.get("inventory", ())
+            if i.get("quality") == "poor"
+            and i.get("name")
+            and i.get("guid")
+            and i.get("count")
+            and i.get("sell_price")
+            and not i.get("inventory_type")
+            and not i.get("equipped_bag")
+            and i.get("category") != "Quest"
+        ][:3]
+    return options

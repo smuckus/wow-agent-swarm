@@ -91,6 +91,7 @@ from wowswarm.runtime.search_map import (
     MAP_SEARCH_SPEC,
     SearchMap,
 )
+from wowswarm.runtime.services import service_context
 from wowswarm.runtime.spatial import dot_location
 from wowswarm.runtime.transitions import Transitions
 
@@ -121,6 +122,7 @@ from .quest_skills import (
     reference_options,
     search_target,
     self_target,
+    service_options,
 )
 from .scenario_skills import (
     CORPSE_DANGER,
@@ -1275,11 +1277,7 @@ def _observed_skill_inputs(
         ),
         "repair": (
             "target",
-            list(
-                dict.fromkeys(
-                    unit["name"] for unit in nearby if unit.get("name") and unit.get("can_repair")
-                )
-            ),
+            service_options(nearby, lambda unit: unit.get("can_repair") and unit.get("alive")),
         ),
         "cancel_aura": (
             "spell",
@@ -2228,6 +2226,8 @@ class QuestBaseline:
                 "\nStance delegates local defense and risky pull checks. "
                 "Map search and retreat delegate route choice. Repeated nearby deaths delegate "
                 "emergency recovery and return to a distant home when available. "
+                "service_options lists visible NPCs for sell/repair. For last_seen_goto "
+                "approach by name using goto and verify visibility. "
                 "Recent estimates describe similar attempts, not guaranteed outcomes. "
                 "recent_kills_with_no_counter_gain earned XP without advancing that quest. "
                 "Similar names can be different creatures. Check exact names before repeating."
@@ -2406,6 +2406,7 @@ class QuestBaseline:
             required_supplement_sections=(
                 "resurrection_options",
                 "standing_policy",
+                "service_options",
                 "stalled_attempts",
                 "current_intention",
                 "combat_situation",
@@ -2979,6 +2980,9 @@ class QuestBaseline:
             for action, check in (
                 ("fight", active_attackers(snapshot)),
                 ("retreat", snapshot["character"].get("in_combat")),
+                ("equip", (snapshot.get("storage_capacity") or {}).get("bags_to_equip")),
+                ("sell", (snapshot.get("storage_capacity") or {}).get("free_slots") == 0),
+                ("repair", any(row and row.get("broken") for row in snapshot.get("equipment", ()))),
                 (DIALOG_OPTION_SKILL, inputs.get(DIALOG_OPTION_SKILL, ("option", ()))[1]),
                 ("loot", inputs["loot"][1]),
                 ("turn_in", inputs["turn_in"][1]),
@@ -3174,6 +3178,8 @@ class QuestBaseline:
             tagged["stalled_attempts"] = self.plateau
         skill_choices = self._skill_choices(snapshot)
         if getattr(self, "predictions", None) and self.predictions.mode == "active":
+            if services := service_context(snapshot, self.sightings):
+                tagged["service_options"] = services
             for item in skill_choices["skill_shortlist"]:
                 if estimate := self.predictions.forecast(snapshot, item["skill"], {}):
                     item["recent_estimates"] = estimate

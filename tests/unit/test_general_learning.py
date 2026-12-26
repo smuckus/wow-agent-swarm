@@ -432,3 +432,60 @@ def test_return_compares_risk_with_actual_reclaims(tmp_path):
         h.model.learn(Example("skill:recover_corpse", x, dict(delayed_death=1, completed=1)))
     assert policy.emergency_return(s, sites)
     h.db.close()
+
+
+def test_search_and_map_share_service_contacts():
+    from wowswarm.evaluation.quest_skills import search_target
+    from wowswarm.runtime.search_map import SearchMap
+
+    state = SimpleNamespace(sighting=None)
+    search = SimpleNamespace(exploration=SimpleNamespace(save=lambda: None))
+    s = scene()
+    smith = s["nearby"][0]
+    smith.update(name="Smith", can_repair=True)
+    for target in ["repairer", "repair_vendor", "repair vendor"]:
+        assert search_target(s, target) == smith
+        assert SearchMap._seen(target, s)
+        assert SearchMap._remember_sighting(search, s, target, state)
+    assert state.sighting == (20, 0, 0)
+    for update in [dict(interactable=False), dict(interactable=True, alive=False)]:
+        smith.update(update)
+        assert not search_target(s, "repair_vendor")
+        assert not SearchMap._seen("repair_vendor", s)
+        assert not SearchMap._remember_sighting(search, s, "repair_vendor", state)
+
+
+def test_full_bags_and_broken_gear_recall_contacts_without_granting_interaction():
+    from wowswarm.client.objects import UNIT_NPC_FLAG_REPAIR, UNIT_NPC_FLAG_VENDOR
+    from wowswarm.runtime.services import service_context
+
+    s = scene()
+    shop = dict(map_id=1, position=dict(x=100, y=0), npc_flags=UNIT_NPC_FLAG_VENDOR)
+    sightings = {
+        "shop": shop,
+        "smith": dict(shop, npc_flags=UNIT_NPC_FLAG_REPAIR),
+        "elsewhere": dict(shop, map_id=0),
+    }
+    assert not service_context(s, sightings)
+    s["storage_capacity"] = dict(free_slots=0, empty_bag_slots=4, bags_to_equip=[])
+    s["equipment"] = [dict(broken=True)]
+    junk = dict(name="Pelt", count=2, quality="poor", guid="0x01", sell_price=5)
+    s["inventory"] = [
+        junk,
+        dict(junk, category="Quest"),
+        dict(junk, inventory_type=2),
+        dict(junk, sell_price=0),
+    ]
+    result = service_context(s, sightings)
+    assert [r["target"] for r in result["sell"]["last_seen_goto"]] == ["shop"]
+    assert result["repair"]["last_seen_goto"][0]["target"] == "smith"
+    assert result["poor_quality_stacks"] == [
+        dict(item="Pelt", count=2, stack="0x01", copper_each=5)
+    ]
+    assert service_context(s, {})["repair"] == {"search_for": "repairer"}
+    s["nearby"] = [
+        dict(name="Ada", guid=guid, is_vendor=True, alive=True) for guid in ["0x1", "0x2"]
+    ]
+    assert service_context(s, sightings)["sell"] == {"visible_targets": ["0x1", "0x2"]}
+    s["character"]["in_combat"] = True
+    assert not service_context(s, sightings)

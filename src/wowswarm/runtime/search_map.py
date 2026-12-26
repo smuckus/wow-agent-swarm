@@ -19,6 +19,7 @@ from wowswarm.roads import DEFAULT_ROAD_SNAP
 from wowswarm.runtime.exploration import MAX_LEG, Exploration, xyz
 from wowswarm.runtime.replay_protocol import SkillRef, SkillResult
 from wowswarm.runtime.search_learning import ROUTE_HEADINGS, SearchLearner, WaypointLearning
+from wowswarm.runtime.services import offers_service, service_flag
 from wowswarm.runtime.spatial import Hypotheses, dot_location
 
 _CELL = 25
@@ -728,8 +729,9 @@ class SearchMap:
         return None
 
     def _remember_sighting(self, snapshot, name, state):
+        flag = service_flag(name)
         for unit in snapshot["nearby"]:
-            if (unit.get("name") or "").casefold() == name:
+            if (unit.get("name") or "").casefold() == name or offers_service(unit, flag):
                 if unit.get("position") and xyz(unit["position"]) != state.sighting:
                     state.sighting = xyz(unit["position"])
                     self.exploration.save()
@@ -829,7 +831,11 @@ class SearchMap:
 
     @staticmethod
     def _seen(name, snapshot):
-        return any((unit.get("name") or "").casefold() == name for unit in snapshot["nearby"])
+        flag = service_flag(name)
+        return any(
+            (unit.get("name") or "").casefold() == name or offers_service(unit, flag)
+            for unit in snapshot["nearby"]
+        )
 
     def _visual_waypoints(self, here, origin, bearing, map_id=0):
         if bearing:

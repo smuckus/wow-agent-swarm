@@ -15,6 +15,7 @@ from wowswarm.runtime import SkillResult
 from wowswarm.runtime.context import learned_directions
 from wowswarm.runtime.replay_protocol import WAITING_FOR_REWARD
 from wowswarm.runtime.route_risk import route_exposure
+from wowswarm.runtime.services import offers_service, service_flag
 from wowswarm.runtime.spatial import dot_location
 
 RADIUS = 130.0
@@ -24,16 +25,6 @@ RETREAT_PREVIEWS = 8
 EXPLORATION_GROUND_SEARCH = (4.0, 4.0, 10.0)
 EXPLORATION_MAX_PATH_YARDS = 150.0
 WEAPON_SLOTS = ("main_hand", "off_hand", "ranged")
-SEARCH_SERVICES = {
-    "auctioneer": "is_auctioneer",
-    "flight master": "is_flightmaster",
-    "flightmaster": "is_flightmaster",
-    "innkeeper": "is_innkeeper",
-    "repair vendor": "can_repair",
-    "repairer": "can_repair",
-    "trainer": "is_trainer",
-    "vendor": "is_vendor",
-}
 HEADINGS = {"N": 0, "NE": -45, "E": -90, "SE": -135, "S": 180, "SW": 135, "W": 90, "NW": 45}
 ROAD_FOLLOW_SKILL = {
     "description": "Stay on a nearby road and follow it in the direction of travel.",
@@ -96,11 +87,11 @@ def visible(snapshot: dict, name: str, *, alive: bool | None = None) -> dict | N
 def search_target(snapshot: dict, target: str) -> dict | None:
     if unit := visible(snapshot, target, alive=True):
         return unit
-    flag = SEARCH_SERVICES.get(target.strip().casefold())
+    flag = service_flag(target)
     if not flag:
         return None
     return min(
-        (unit for unit in snapshot["nearby"] if unit.get(flag) and unit.get("alive")),
+        (unit for unit in snapshot["nearby"] if offers_service(unit, flag)),
         key=lambda unit: unit.get("distance", float("inf")),
         default=None,
     )

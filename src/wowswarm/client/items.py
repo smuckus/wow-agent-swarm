@@ -368,6 +368,11 @@ class ItemMixin:
                 {
                     **item,
                     **self._item_metadata(item["entry"]),
+                    **(
+                        {"sell_price": price}
+                        if (price := self._item_info.get(item["entry"], {}).get("sell_price"))
+                        else {}
+                    ),
                     **({"equipped_bag": True} if bag == MAIN_BAG and slot in BAG_SLOTS else {}),
                 }
             )
