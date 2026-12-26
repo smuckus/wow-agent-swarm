@@ -2418,12 +2418,90 @@ def test_ghost_retains_nearby_threats_while_testing_another_reclaim_position(mon
     def observe(*units):
         return skills._reclaim_threats({"nearby": units}, corpse)
 
-    assert observe(enemy) == [(15, 0, 0)]
+    assert observe(enemy) == [((15, 0, 0), 30)]
     clock += 20
-    assert observe() == [(15, 0, 0)]
+    assert observe() == [((15, 0, 0), 30)]
     enemy["position"]["x"] = 10
-    assert observe(enemy) == [(10, 0, 0)]
+    assert observe(enemy) == [((10, 0, 0), 30)]
+    assert observe(dict(enemy, skull=True)) == [((10, 0, 0), 45)]
     assert not observe(dict(enemy, alive=False))
     assert observe(enemy)
     clock += 61
     assert not observe()
+
+
+def test_emergency_return_keeps_the_cast_when_a_patrol_moves(monkeypatch):
+    from wowswarm.evaluation.scenario_skills import CORPSE_DANGER
+
+    async def scenario():
+        skills = ScenarioSkills({}, None, (), None)
+        char = dict(alive=False, ghost=True)
+        snapshot = dict(
+            character=char,
+            inventory=[dict(entry=6948, guid="0x1", count=1)],
+            event_sequence=100,
+            home_travel=dict(destination={"name": "Town"}, cooldown_ms=0),
+        )
+        calls = []
+
+        async def recover(ctx, require_clear):
+            assert require_clear
+            calls.append("check")
+            if len(calls) == 1:
+                return SkillResult("needs_replan", CORPSE_DANGER)
+            char.update(alive=True, ghost=False)
+            snapshot["home_travel"]["call"] = {"action": "use"}
+            return SkillResult("done", "resurrected")
+
+        async def sleep(seconds):
+            calls.append("wait")
+
+        async def action(name, *args):
+            calls.append(name)
+            return {"result": "started" if name == "use_item" else "arrived"}
+
+        skills.recover_corpse = recover
+        monkeypatch.setattr(asyncio, "sleep", sleep)
+        ctx = SimpleNamespace(snapshot=lambda: snapshot, action=action)
+        assert (await skills.recover_and_hearth(ctx)).status == "done"
+        assert calls == ["check", "wait", "check", "use_item", "wait_for_hearthstone"]
+
+    asyncio.run(scenario())
+
+
+def test_reclaim_prefers_clearance_from_transient_skull_over_old_death_sites():
+    import time
+
+    async def scenario():
+        corpse = dict(map=1, x=0, y=0, z=0)
+        skull = dict(
+            type="creature",
+            map_id=1,
+            alive=True,
+            skull=True,
+            guid="0x1",
+            static_faction_reaction="hostile",
+            t=time.time() - 10,
+            position=dict(x=32, y=0, z=0),
+        )
+
+        def events(kinds, since, after):
+            assert kinds == ("appeared",) and since < skull["t"]
+            return (
+                [dict(skull, map_id=0, position=dict(x=-30, y=0, z=0)), skull] if after < 8 else []
+            )
+
+        skills = ScenarioSkills({}, SimpleNamespace(events=events), (), None)
+        skills.death_sites = lambda: [dict(map=1, x=-22, y=0)] * 5
+        snapshot = dict(character=dict(position=dict(x=0, y=0, z=0)), event_sequence=9)
+
+        async def action(name, *args, **kwargs):
+            return args if name == "project_walkable" else True
+
+        candidate = await skills._safer_reclaim_position(
+            SimpleNamespace(action=action), snapshot, corpse
+        )
+        assert candidate[0] < -25
+        assert skills._reclaim_threats(snapshot, corpse) == [((32, 0, 0), 45)]
+
+    asyncio.run(scenario())
