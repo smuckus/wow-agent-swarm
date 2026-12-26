@@ -349,3 +349,21 @@ def test_lone_merchant_is_a_clue_before_other_services_are_discovered():
     assert options["settlement"]["evidence"] == "single merchant"
     assert options["settlement"]["observed"] == {"vendor": 1}
     assert survey.available(view)
+
+
+def test_unreachable_survey_cools_down_by_location_across_restart(tmp_path):
+    from wowswarm.runtime.survey import TownSurvey
+
+    view = snapshot()
+    contact = dict(map_id=0, position=dict(x=0, y=0, z=0), npc_flags=4)
+    path = tmp_path / "history.json"
+    survey = TownSurvey(Exploration(terrain(), path), dict(merchant=contact))
+    survey.engine.propose = AsyncMock(return_value=None)
+    result = asyncio.run(survey.run(SimpleNamespace(snapshot=lambda **kw: view)))
+    assert result.status == "needs_replan"
+    restored = TownSurvey(Exploration(terrain(), path), dict(merchant=contact))
+    assert not restored.available(view)
+    view["character"]["position"]["x"] = 15
+    assert not restored.available(view)
+    view["character"]["position"]["x"] = 60
+    assert restored.available(view)

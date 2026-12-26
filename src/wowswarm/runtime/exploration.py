@@ -37,6 +37,10 @@ class SearchState:
     recent: list[str] = field(default_factory=list)
     sighting: Point | None = None
     hypotheses: Hypotheses | None = None
+    blocked_views: list[Point] = field(default_factory=list)
+
+    def blocked_here(self, here):
+        return any(math.dist(p, here) < 35 for p in self.blocked_views)
 
     def weight(self, p: Point, direction: tuple[int, int] | None) -> float:
         """Unnormalized spatial prior times the likelihood of preceding negative scans."""

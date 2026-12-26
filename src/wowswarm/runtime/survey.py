@@ -79,7 +79,12 @@ class TownSurvey:
 
     def available(self, snapshot):
         site = self.site(snapshot)
-        return bool(site and site[-1] <= MAX_LEG and site[-2].steps < BUDGET)
+        return bool(
+            site
+            and site[-1] <= MAX_LEG
+            and site[-2].steps < BUDGET
+            and not site[-2].blocked_here(xyz(snapshot["character"]["position"]))
+        )
 
     def context(self, snapshot, services):
         site = self.site(snapshot)
@@ -99,6 +104,8 @@ class TownSurvey:
         )
         if state.steps >= BUDGET:
             info["status"] = "Local survey budget used. Try another settlement if needed."
+        elif state.blocked_here(xyz(snapshot["character"]["position"])):
+            info["status"] = "No new reachable viewpoint here. Approach from a different location."
         elif distance > MAX_LEG:
             info["approach"] = dict(action="goto", target=name)
             info["purpose"] = "Return here to survey unexplored interiors for services."
@@ -119,6 +126,8 @@ class TownSurvey:
             return SkillResult("needs_replan", "Local survey budget used. Try another settlement.")
         start = snapshot["character"]
         samples = [xyz(start["position"])]
+        if state.blocked_here(samples[0]):
+            return SkillResult("needs_replan", "Change location before surveying again.")
         found = set()
 
         def inspect(_route):
@@ -152,6 +161,9 @@ class TownSurvey:
         try:
             proposal = await self.engine.propose(snapshot, state, None, town=center)
             if not proposal:
+                if not inspect(None) and len(samples) == 1:
+                    state.blocked_views = [*state.blocked_views[-7:], samples[0]]
+                    self.engine.save()
                 return SkillResult("needs_replan", "No reachable survey viewpoint here.")
             destination, points = proposal
             stopped = inspect(None)
