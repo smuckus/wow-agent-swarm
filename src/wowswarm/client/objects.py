@@ -22,7 +22,12 @@ OBJECT_KINDS = {
     wm.ObjectType.CORPSE: "corpse",
 }
 WORLD_KINDS = {"creature", "player", "gameobject", "dynamicobject", "corpse"}
-GAMEOBJECT_TYPE_ID = 0x15  # 1.12 update field, missing from the generated mask enum
+# Vanilla 1.12 game-object update fields are missing from the generated mask enum.
+GAMEOBJECT_FLAGS = 0x09
+GAMEOBJECT_DYN_FLAGS = 0x13
+GAMEOBJECT_TYPE_ID = 0x15
+GO_FLAG_INTERACT_COND = 0x04
+GO_DYNFLAG_LO_ACTIVATE = 0x01
 PLAYER_FLAGS_GHOST = 0x10
 PLAYER_FLAGS_RESTING = 0x20
 UNIT_FLAG_IN_COMBAT = 0x00080000
@@ -108,6 +113,15 @@ class WorldObject:
     @property
     def gameobject_type(self) -> int | None:
         return self.fields.get(GAMEOBJECT_TYPE_ID) if self.kind == "gameobject" else None
+
+    @property
+    def inactive_for_player(self) -> bool:
+        """Conditional scenery becomes an agent target only on server activation."""
+        return (
+            self.kind == "gameobject"
+            and bool(self.fields.get(GAMEOBJECT_FLAGS, 0) & GO_FLAG_INTERACT_COND)
+            and not self.fields.get(GAMEOBJECT_DYN_FLAGS, 0) & GO_DYNFLAG_LO_ACTIVATE
+        )
 
     def current_position(self, now: float | None = None) -> Position | None:
         if self.spline is not None:
@@ -233,6 +247,17 @@ def position_from_fields(obj: WorldObject) -> Position | None:
 class ObjectManager:
     def __init__(self) -> None:
         self.objects: dict[int, WorldObject] = {}
+        # The server can activate the same GUID with just a VALUES packet.
+        # Keep its wire state out of all observer and action lookups until then.
+        self._inactive: dict[int, WorldObject] = {}
+
+    def _store(self, obj: WorldObject) -> None:
+        if obj.inactive_for_player:
+            self.objects.pop(obj.guid, None)
+            self._inactive[obj.guid] = obj
+        else:
+            self._inactive.pop(obj.guid, None)
+            self.objects[obj.guid] = obj
 
     def get(self, guid: int) -> WorldObject | None:
         return self.objects.get(guid)
@@ -245,22 +270,26 @@ class ObjectManager:
         if progress is not None:
             obj.transport_progress_ms = int(progress)
             obj.transport_progress_at = time.monotonic()
-        self.objects[guid] = obj
+        self._store(obj)
         return obj
 
     def update_values(self, guid: int, mask) -> tuple[WorldObject | None, dict[int, int]]:
         """Apply changed fields; returns the object and the fields that changed."""
-        obj = self.objects.get(guid)
+        obj = self.objects.get(guid) or self._inactive.get(guid)
         if obj is None or mask is None:
             return obj, {}
         changed = {k: v for k, v in mask.fields.items() if obj.fields.get(k) != v}
         obj.fields.update(mask.fields)
+        if obj.kind == "gameobject" and (
+            GAMEOBJECT_FLAGS in changed or GAMEOBJECT_DYN_FLAGS in changed
+        ):
+            self._store(obj)
         return obj, changed
 
     def move(
         self, guid: int, position: Position, *, transport_progress_ms: int | None = None
     ) -> WorldObject | None:
-        obj = self.objects.get(guid)
+        obj = self.objects.get(guid) or self._inactive.get(guid)
         if obj is not None:
             obj.position = position
             obj.spline = None
@@ -270,9 +299,11 @@ class ObjectManager:
         return obj
 
     def remove(self, guid: int) -> WorldObject | None:
+        self._inactive.pop(guid, None)
         return self.objects.pop(guid, None)
 
     def clear(self) -> None:
+        self._inactive.clear()
         self.objects.clear()
 
     def nearby(

@@ -612,16 +612,16 @@ class HeadlessClient(
                     continue
                 if obj.kind in ("item", "container"):
                     self._identify_item(obj)
-                elif obj.kind in ("creature", "player", "gameobject", "corpse", "dynamicobject"):
-                    self._identify(obj)
-                    self._observe_questgiver(obj)
-                    self.journal.record(
-                        "appeared",
-                        map_id=self.map_id,
-                        **obj.describe(self.position),
-                    )
+                elif obj.kind in WORLD_KINDS and not obj.inactive_for_player:
+                    self._appeared(obj)
             elif t == wm.UpdateType.VALUES:
+                was_visible = self.objects.get(update.guid1) is not None
                 obj, changed = self.objects.update_values(update.guid1, update.mask1)
+                if obj is not None and obj.kind == "gameobject":
+                    if was_visible and obj.inactive_for_player:
+                        self.journal.record("disappeared", **obj.describe(self.position))
+                    elif not was_visible and not obj.inactive_for_player:
+                        self._appeared(obj)
                 if update.guid1 == self.guid:
                     self._refresh_quest_log()
                     self._refresh_professions()
@@ -678,17 +678,18 @@ class HeadlessClient(
     def _on_SMSG_DESTROY_OBJECT(self, m) -> None:
         self._forget(m.guid)
 
+    def _appeared(self, obj: WorldObject) -> None:
+        self._identify(obj)
+        self._observe_questgiver(obj)
+        self.journal.record("appeared", map_id=self.map_id, **obj.describe(self.position))
+
     def _forget(self, guid: int) -> None:
         self.questgiver_statuses.pop(guid, None)
         self._forget_trade_peer(guid)
         self._forget_party_observation(guid)
         self._auras.pop(guid, None)
         obj = self.objects.remove(guid)
-        if (
-            obj is not None
-            and guid != self.guid
-            and obj.kind in ("creature", "player", "gameobject", "corpse", "dynamicobject")
-        ):
+        if obj is not None and guid != self.guid and obj.kind in WORLD_KINDS:
             self.journal.record("disappeared", **obj.describe(self.position))
 
     def _on_other_moved(self, m) -> None:

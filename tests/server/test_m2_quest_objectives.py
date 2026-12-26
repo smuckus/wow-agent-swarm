@@ -14,6 +14,7 @@ from live_gear import (
 
 from wowswarm.client.objects import F
 from wowswarm.client.quests import observed_quest_counts, quest_objectives_satisfied
+from wowswarm.evaluation.mob_labels import MobLabels
 from wowswarm.navigation import Navigator
 from wowswarm.player import PlayerAPI
 
@@ -940,3 +941,78 @@ def test_explore_quest_completes_at_area_trigger(
         assert not player.events(("unparsed", "client_error"))
 
     world(scenario, timeout=240.0)
+
+
+@pytest.mark.parametrize(
+    "race,class_,map_id,start,prerequisite,giver,quest,entry",
+    [
+        ("orc", "shaman", 1, (-560.6, -4221.8, 41.67), 788, 9796, 4402, 171938),
+        ("undead", "mage", 0, (1862.17, 1605.02, 94.92), 376, 1740, 3902, 164662),
+    ],
+    ids=["cactus-apple", "equipment-boxes"],
+)
+def test_conditional_gameobject(
+    world, db, eventually, tmp_path, race, class_, map_id, start, prerequisite, giver, quest, entry
+):
+    def prepare(name):
+        seed_character(
+            name,
+            eventually=eventually,
+            db=db,
+            level=3,
+            map_id=map_id,
+            start=start,
+            rewarded=(prerequisite,),
+            ordinary_resources=True,
+        )
+
+    async def scenario(new_client):
+        client = await new_client(race=race, class_=class_, before_login=prepare)
+        player = PlayerAPI(client)
+        npc = int((await visible_unit(player, entry=giver, radius=10))["guid"], 16)
+
+        # Confirm the server sent the spawn before testing its absence in the player view.
+        def dormant():
+            return [o for o in client.objects._inactive.values() if o.entry == entry]
+
+        assert await client.wait_until(dormant)
+        obj = min(dormant(), key=lambda o: o.position.distance_to(client.position))
+        guid = obj.guid
+        ref = f"0x{guid:016X}"
+        labels = MobLabels(tmp_path / "sequence")
+
+        def snapshot():
+            return player.snapshot(radius=150)
+
+        async def assert_hidden():
+            assert client.observe(guid) is None
+            assert not any(u["entry"] == entry for u in snapshot()["nearby"])
+            before = client.journal.sequence
+            assert (await client.loot(guid))["reason"] == "not_visible"
+            assert not client.journal.query(("action_sent",), after=before)
+
+        await assert_hidden()
+        assert not any(
+            e.get("entry") == entry for e in client.journal.query(("appeared", "identified"))
+        )
+        assert (await player.talk_to(npc))["result"] == "opened"
+        await player.quest_details(npc, quest)
+        accepted = await player.accept_quest(npc, quest)
+        assert accepted["result"] == "accepted", accepted
+        assert await client.wait_until(lambda: (client.observe(guid) or {}).get("name"))
+        assert any(e["guid"] == ref for e in client.journal.query(("appeared",)))
+        active = snapshot()
+        tag = next(
+            row["target"]
+            for row in labels.offer_loot(active)
+            if labels.resolve_loot(row["target"], active) == ref
+        )
+
+        abandoned = await player.abandon_quest(quest)
+        assert abandoned["result"] == "abandoned", abandoned
+        assert await client.wait_until(lambda: guid in client.objects._inactive)
+        await assert_hidden()
+        assert labels.resolve_loot(tag, snapshot()) is None
+        assert any(e["guid"] == ref for e in client.journal.query(("disappeared",)))
+
+    world(scenario, timeout=50)

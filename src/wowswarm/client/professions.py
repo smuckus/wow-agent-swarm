@@ -683,6 +683,8 @@ class ProfessionMixin:
             if obj is None or obj.kind != "gameobject":
                 return self._failure("gather", "node_not_visible", node=guid_text(node))
             info = await self._ensure_gameobject_info(obj.entry, node)
+            if self.objects.get(node) is not obj:
+                return self._failure("gather", "node_not_visible")
             if info is None:
                 return self._failure("gather", "unknown_gameobject", node=guid_text(node))
             catalog = self._profession_catalog()

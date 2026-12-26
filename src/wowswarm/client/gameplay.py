@@ -441,6 +441,8 @@ class GameplayMixin:
                         gameobject_type=obj.gameobject_type,
                     )
                 info = await self._ensure_gameobject_info(obj.entry, guid)
+                if self.objects.get(guid) is not obj:
+                    return self._failure("loot", "not_visible")
                 if info is None:
                     return self._failure(
                         "loot",

@@ -8,7 +8,14 @@ import wow_world_messages.vanilla as wm
 from wowswarm.client import packets
 from wowswarm.client.client import HeadlessClient, guard_route
 from wowswarm.client.loot import LootResponse
-from wowswarm.client.objects import GAMEOBJECT_TYPE_ID, F, Position, WorldObject
+from wowswarm.client.objects import (
+    GAMEOBJECT_DYN_FLAGS,
+    GAMEOBJECT_FLAGS,
+    GAMEOBJECT_TYPE_ID,
+    F,
+    Position,
+    WorldObject,
+)
 from wowswarm.client.world import Packet, parse_body
 from wowswarm.config import ServerSettings
 
@@ -825,3 +832,78 @@ def test_move_to_can_stop_at_a_bounded_path_distance():
         assert sent[-1][0] == packets.MSG_MOVE_STOP
 
     asyncio.run(scenario())
+
+
+def test_conditional_objects_share_names_but_not_activation():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.position = Position(0, 0, 0)
+    sent = []
+    client.conn = SimpleNamespace(send=lambda opcode, body: sent.append(opcode))
+
+    def create(guid, flags, dynamic):
+        fields = {F.OBJECT_ENTRY: 123, GAMEOBJECT_TYPE_ID: 10, GAMEOBJECT_FLAGS: flags}
+        if dynamic is not None:
+            fields[GAMEOBJECT_DYN_FLAGS] = dynamic
+        update = SimpleNamespace(
+            update_type=wm.UpdateType.CREATE_OBJECT,
+            guid3=guid,
+            object_type=wm.ObjectType.GAME_OBJECT,
+            movement2=SimpleNamespace(position=Position(1, 0, 0), orientation=0),
+            mask2=SimpleNamespace(fields=fields),
+        )
+        client._on_SMSG_UPDATE_OBJECT(SimpleNamespace(objects=[update]))
+
+    def change(guid, fields):
+        update = SimpleNamespace(
+            update_type=wm.UpdateType.VALUES, guid1=guid, mask1=SimpleNamespace(fields=fields)
+        )
+        client._on_SMSG_UPDATE_OBJECT(SimpleNamespace(objects=[update]))
+
+    # Missing activation and the animation bit alone both leave scenery inactive.
+    create(2, 0x04, None)
+    create(3, 0x44, 0x02)
+    assert not sent and not client.nearby()
+    create(4, 0x04, 0x03)
+    assert sent == [packets.CMSG_GAMEOBJECT_QUERY]
+    client._on_SMSG_GAMEOBJECT_QUERY_RESPONSE(
+        SimpleNamespace(entry_id=123, name1="Tablet", info_type=10, raw_data=[], display_id=1)
+    )
+    assert [row["name"] for row in client.nearby()] == ["Tablet"]
+    assert len(client.journal.query(["identified"])) == 1
+    assert client.observe(2) is None and client.observe(3) is None
+    change(2, {GAMEOBJECT_DYN_FLAGS: 1})
+    assert client.observe(2)["name"] == "Tablet"
+    change(2, {GAMEOBJECT_DYN_FLAGS: 0})
+    assert client.observe(2) is None and client.observe(4)["name"] == "Tablet"
+    change(3, {GAMEOBJECT_FLAGS: 0})
+    assert client.observe(3)["name"] == "Tablet"
+    client._forget(2)
+    change(2, {GAMEOBJECT_DYN_FLAGS: 1})
+    assert client.observe(2) is None
+    assert len(client.journal.query(["appeared"])) == 3
+    assert len(client.journal.query(["disappeared"])) == 1
+
+
+def test_chest_deactivating_during_template_lookup_cannot_be_opened():
+    client = HeadlessClient(ServerSettings(), "test", "test")
+    client.objects.create(
+        2,
+        wm.ObjectType.GAME_OBJECT,
+        None,
+        SimpleNamespace(
+            fields={
+                F.OBJECT_ENTRY: 123,
+                GAMEOBJECT_TYPE_ID: 3,
+                GAMEOBJECT_FLAGS: 0x04,
+                GAMEOBJECT_DYN_FLAGS: 1,
+            }
+        ),
+    )
+
+    async def lookup(entry, guid):
+        client.objects.update_values(guid, SimpleNamespace(fields={GAMEOBJECT_DYN_FLAGS: 0}))
+        return {"type": 3, "raw_data": []}
+
+    client._ensure_gameobject_info = lookup
+    assert asyncio.run(client.loot(2))["reason"] == "not_visible"
+    assert not client.journal.query(["action_sent"])
