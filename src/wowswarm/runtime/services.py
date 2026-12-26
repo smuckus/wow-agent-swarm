@@ -25,6 +25,57 @@ def offers_service(unit, flag):
     return bool(flag and unit.get(flag) and unit.get("alive") and unit.get("interactable", True))
 
 
+def repair_shortfall(snapshot):
+    """Unknown prices cannot establish a shortfall."""
+    broken = [i for i in snapshot.get("equipment", ()) if i and i.get("broken")]
+    prices = [i.get("base_repair_copper") for i in broken]
+    money = snapshot["character"].get("money")
+    if not prices or money is None:
+        return False
+    return money == 0 or (all(prices) and min(prices) > money)
+
+
+def repair_retry_key(snapshot):
+    """Only suppress a failed request when no damaged slot looks affordable.
+
+    Allow an initial attempt even below list price since discounts may apply.
+    A change of funds or damaged gear invalidates the observation.
+    """
+    if not repair_shortfall(snapshot):
+        return None
+    money = snapshot["character"]["money"]
+    gear = []
+    for i in snapshot["equipment"]:
+        if not i or i.get("max_durability", 0) <= i.get("durability", 0):
+            continue
+        if i.get("base_repair_copper", 0) <= money:
+            return None
+        gear.append([i["guid"], i["durability"]])
+    return [money, gear] if gear else None
+
+
+def repair_paused(snapshot, recent):
+    key = repair_retry_key(snapshot)
+    return key is not None and any(row.get("unfunded_repair") == key for row in recent[-18:])
+
+
+def spare_junk(snapshot):
+    worn = {i.get("guid") for i in snapshot.get("equipment", ()) if i}
+    return [
+        dict(item=i["name"], count=i["count"], stack=i["guid"], copper_each=i["sell_price"])
+        for i in snapshot.get("inventory", ())
+        if i.get("quality") == "poor"
+        and i.get("name")
+        and i.get("guid")
+        and i["guid"] not in worn
+        and i.get("count")
+        and i.get("sell_price")
+        and not i.get("inventory_type")
+        and not i.get("equipped_bag")
+        and i.get("category") != "Quest"
+    ][:3]
+
+
 def service_context(snapshot, sightings, recent=()):
     """Offer contacts from this player's own view. A remembered NPC only supports travel."""
     char = snapshot["character"]
@@ -41,10 +92,9 @@ def service_context(snapshot, sightings, recent=()):
         if i and i.get("broken") and i.get("slot_name")
     }
     balance = char.get("money")
-    short = bool(
-        prices and all(prices.values()) and balance is not None and min(prices.values()) > balance
-    )
-    unfunded = broken and (balance == 0 or short)
+    unfunded = repair_shortfall(snapshot)
+    short = unfunded and prices and all(prices.values())
+    junk = spare_junk(snapshot)
     # The server can leave a repair unanswered. Do not assert a price or
     # insufficiency without confirmation. Offer alternatives to another retry.
     unanswered = (
@@ -58,8 +108,13 @@ def service_context(snapshot, sightings, recent=()):
     visible = snapshot.get("nearby", ())
     options = {}
     for action, flag, bit, needed in (
-        ("repair", "can_repair", UNIT_NPC_FLAG_REPAIR, broken),
-        ("sell", "is_vendor", UNIT_NPC_FLAG_VENDOR, full or unfunded or unanswered),
+        ("repair", "can_repair", UNIT_NPC_FLAG_REPAIR, broken and not unfunded),
+        (
+            "sell",
+            "is_vendor",
+            UNIT_NPC_FLAG_VENDOR,
+            full or (unfunded and bool(junk)) or (unanswered and not unfunded),
+        ),
     ):
         if not needed:
             continue
@@ -116,16 +171,11 @@ def service_context(snapshot, sightings, recent=()):
             "may be insufficient. Try a different slot or earn money before retrying."
         )
     if full or unfunded or unanswered:
-        options["poor_quality_stacks"] = [
-            dict(item=i["name"], count=i["count"], stack=i["guid"], copper_each=i["sell_price"])
-            for i in snapshot.get("inventory", ())
-            if i.get("quality") == "poor"
-            and i.get("name")
-            and i.get("guid")
-            and i.get("count")
-            and i.get("sell_price")
-            and not i.get("inventory_type")
-            and not i.get("equipped_bag")
-            and i.get("category") != "Quest"
-        ][:3]
+        options["poor_quality_stacks"] = junk
+    if unfunded and not full and not junk:
+        options["next_opportunity"] = (
+            "No spare junk to sell. Consider level-appropriate work for income."
+        )
+    if repair_paused(snapshot, recent):
+        options["repair_paused"] = "No repair was confirmed with this gear and balance."
     return options

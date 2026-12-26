@@ -754,6 +754,6 @@ def test_client_repair_estimate_uses_armor_subclass_and_current_wear(tmp_path, m
     )
     info = service_context(s, {})
     assert info["broken_slots_base_copper"] == {"head": 32}
-    assert "8 copper" in info["repair_cost"] and "sell" in info
+    assert "8 copper" in info["repair_cost"] and "repair" not in info
     client.objects.get(guid).fields[F.ITEM_DURABILITY] = 20
     assert "base_repair_copper" not in client.equipment[0]

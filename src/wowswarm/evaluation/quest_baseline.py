@@ -92,7 +92,13 @@ from wowswarm.runtime.search_map import (
     MAP_SEARCH_SPEC,
     SearchMap,
 )
-from wowswarm.runtime.services import service_context
+from wowswarm.runtime.services import (
+    repair_paused,
+    repair_retry_key,
+    repair_shortfall,
+    service_context,
+    spare_junk,
+)
 from wowswarm.runtime.spatial import dot_location
 from wowswarm.runtime.survey import SPEC as SURVEY_SPEC
 from wowswarm.runtime.survey import TownSurvey
@@ -2599,6 +2605,11 @@ class QuestBaseline:
                         "args": record["args"],
                         "result": record["result"],
                         "position": record["position"],
+                        **(
+                            {"unfunded_repair": record["unfunded_repair"]}
+                            if record.get("unfunded_repair")
+                            else {}
+                        ),
                         **({"status": record["status"]} if "status" in record else {}),
                         **({"reaction": record["reaction"]} if "reaction" in record else {}),
                     }
@@ -2988,7 +2999,7 @@ class QuestBaseline:
             option["properties"]["action"]["const"] for option in self.response_schema["anyOf"]
         }
         broken = any(row and row.get("broken") for row in snapshot.get("equipment", ()))
-        unfunded = broken and snapshot["character"].get("money") == 0
+        unfunded = repair_shortfall(snapshot)
         ready = [
             action
             for action, check in (
@@ -2997,7 +3008,8 @@ class QuestBaseline:
                 ("equip", (snapshot.get("storage_capacity") or {}).get("bags_to_equip")),
                 (
                     "sell",
-                    unfunded or (snapshot.get("storage_capacity") or {}).get("free_slots") == 0,
+                    (unfunded and spare_junk(snapshot))
+                    or (snapshot.get("storage_capacity") or {}).get("free_slots") == 0,
                 ),
                 ("repair", broken and not unfunded),
                 (DIALOG_OPTION_SKILL, inputs.get(DIALOG_OPTION_SKILL, ("option", ()))[1]),
@@ -3032,7 +3044,9 @@ class QuestBaseline:
                 or self.skill_specs[name]["description"],
             }
             for name in names
-            if name in available and (name in self.skill_specs or authored.get(name))
+            if name in available
+            and (name in self.skill_specs or authored.get(name))
+            and not (unfunded and name == "repair")
         ][:7]
         counts = Counter(unit["name"].casefold() for unit in snapshot["nearby"] if unit.get("name"))
         return {
@@ -3115,6 +3129,8 @@ class QuestBaseline:
         # Recall locations only from this character's own visual history.
         words = json.dumps([self.intention, [r.get("args") for r in self.recent[-6:]]]).casefold()
         broken = any(row and row.get("broken") for row in snapshot.get("equipment", ()))
+
+        broken = broken and not repair_shortfall(snapshot)
 
         # A task can describe a source using words separated across a
         # sentence. Match only titles and text the character actually has.
@@ -4098,6 +4114,10 @@ class QuestBaseline:
                 ):
                     stalled = stalled - {"map_search"}
                 unavailable_actions = {}
+                if repair_paused(snapshot, self.recent):
+                    unavailable_actions["repair"] = (
+                        "Repair failed. Recheck after a change of funds or equipment."
+                    )
                 if self.town_survey and not self.town_survey.available(snapshot):
                     unavailable_actions["survey"] = "No local settlement to survey here."
                 if self.dreaming and not any(
@@ -4745,6 +4765,10 @@ class QuestBaseline:
                     "position": [round(p["x"]), round(p["y"])] if p else None,
                     **({"reaction": reaction_effect} if reaction_effect else {}),
                 }
+                if action == "repair" and feedback == "no_repair_update":
+                    key = repair_retry_key(previous_snapshot)
+                    if key and key == repair_retry_key(snapshot):
+                        recent["unfunded_repair"] = key
                 if self.observe_step is not None:
                     await self.observe_step(
                         {

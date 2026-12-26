@@ -589,3 +589,36 @@ def test_reversible_progress_does_not_hide_a_cycle(tmp_path, name):
     )
     assert h.plateau() is None
     h.db.close()
+
+
+def test_broken_equipment_does_not_keep_recommending_unfunded_repairs():
+    from wowswarm.runtime.services import repair_paused, repair_retry_key, service_context
+
+    s = scene()
+    s["character"]["money"] = 4
+    legs = dict(
+        slot_name="legs",
+        broken=True,
+        guid="0xa",
+        durability=0,
+        max_durability=25,
+        base_repair_copper=15,
+    )
+    s["equipment"] = [legs]
+    s["inventory"] = [dict(legs, quality="poor", sell_price=1, count=1, name="Pants")]
+    assert not repair_paused(s, [])
+    recent = [dict(unfunded_repair=repair_retry_key(s))]
+    assert repair_paused(s, recent)
+    info = service_context(s, {}, recent)
+    assert "repair" not in info and "sell" not in info and "repair_paused" in info
+    assert not info["poor_quality_stacks"]
+    assert not repair_paused(s, recent + [{}] * 18)
+    s["character"]["money"] = 5
+    assert not repair_paused(s, recent)
+    s["character"]["money"] = 4
+    s["equipment"].append(
+        dict(legs, guid="0xb", slot_name="boots", broken=False, base_repair_copper=2)
+    )
+    assert not repair_paused(s, recent)
+    del legs["base_repair_copper"]
+    assert "repair" in service_context(s, {})
