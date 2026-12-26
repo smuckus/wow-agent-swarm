@@ -1643,6 +1643,9 @@ class TrialTracker:
 
     def recent_deaths(self) -> list[dict]:
         now = time.time()
+        # Time spent as a ghost cannot establish that a lethal area is safe.
+        if self.data.get("last_alive") is False and self.data.get("recent_deaths"):
+            now = self.data["recent_deaths"][-1]["t"]
         return [
             death
             for death in self.data.get("recent_deaths", ())
@@ -2197,6 +2200,7 @@ class QuestBaseline:
         )
         instructions += (
             "\nWhen resurrection_options is present, become alive before pursuing the goal. "
+            "After repeated deaths prefer recover_and_hearth if available to escape to your bind. "
             "Prefer a safe corpse reclaim. Consider spirit_heal when reclaiming is too dangerous, "
             "and plan around the durability loss and any resurrection sickness."
         )
@@ -2227,6 +2231,7 @@ class QuestBaseline:
             )
         recovery = self.scenario_skills or ScenarioSkills(self.sightings, player, (), None)
         self.recovery = recovery
+        recovery.death_sites = self.tracker.recent_deaths
         implementations = {
             action: self._bind(
                 action,
@@ -3026,12 +3031,28 @@ class QuestBaseline:
         character = snapshot["character"]
         healers = self.recovery.spirit_healers(snapshot)
         graveyard = self.recovery.release_graveyard(snapshot)
+        travel = snapshot.get("home_travel") or {}
+        locations = [h["position"] for h in healers] or ([graveyard] if graveyard else [])
+        lethal = bool(locations) and all(
+            sum(
+                d["map"] == character["map_id"]
+                and math.hypot(d["x"] - p["x"], d["y"] - p["y"]) < 20
+                for d in self.tracker.recent_deaths()
+            )
+            >= 2
+            for p in locations
+        )
         return {
+            "recover_and_hearth": {
+                "available": bool(travel.get("destination") and travel.get("cooldown_ms") == 0),
+                "effect": "Reclaim then immediately teleport home if safe.",
+            },
             "corpse": snapshot.get("corpse"),
             "repeated_deaths_near_corpse": self._repeated_deaths_near_corpse(snapshot),
             "recover_corpse": "Use reachable ground with fewer observed hostiles.",
             "spirit_heal": {
-                "available": bool(healers or graveyard),
+                "available": bool(healers or graveyard) and not lethal,
+                "repeated_deaths_at_healer": lethal,
                 "visible_healers": [
                     {"name": unit.get("name"), "distance_yards": unit["distance"]}
                     for unit in healers
@@ -3867,8 +3888,10 @@ class QuestBaseline:
                     stalled = (
                         set(self.skill_specs) | {card.ref.name for card in authored}
                     ) - RECOVERY_SKILLS.keys()
-                    if not self._resurrection_options(snapshot)["spirit_heal"]["available"]:
-                        stalled.add("spirit_heal")
+                    options = self._resurrection_options(snapshot)
+                    for method in ("spirit_heal", "recover_and_hearth"):
+                        if not options[method]["available"]:
+                            stalled.add(method)
                 else:
                     stalled |= RECOVERY_SKILLS.keys()
                 fighting_units = active_attackers(snapshot)
@@ -4111,7 +4134,7 @@ class QuestBaseline:
                     continue
                 action = ref.name
                 if (action in RECOVERY_SKILLS) != ghost_choice or (
-                    action == "spirit_heal" and action in stalled
+                    ghost_choice and action in stalled
                 ):
                     feedback = "Choose a currently available resurrection or gameplay action."
                     self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
@@ -4337,8 +4360,10 @@ class QuestBaseline:
                     in (unit["guid"].casefold(), (unit.get("name") or "").casefold())
                     for unit in active_attackers(self.player.snapshot(radius=RADIUS))
                 )
-                if action in self.stalled_skills and not (
-                    advancing_reward_choice or addressing_attacker
+                if (
+                    not ghost_choice
+                    and action in self.stalled_skills
+                    and not (advancing_reward_choice or addressing_attacker)
                 ):
                     feedback = (
                         f"Repeated {action} left observations unchanged. Choose another skill."
@@ -4570,7 +4595,8 @@ class QuestBaseline:
                     repeated.append(recent)
                     repeated = repeated[-7:]
                     repeatable_wait = (
-                        action == "wait_for_transport"
+                        action in RECOVERY_SKILLS
+                        or action == "wait_for_transport"
                         or action == "wait"
                         and not self.professions
                         and not idle_inspection

@@ -808,7 +808,7 @@ def test_search_uses_heading_and_skips_off_mesh_or_previously_attempted_points()
             snapshot=lambda **_: {"character": character, "nearby": []},
             action=action,
         )
-        skill = QuestSkills({})
+        skill = QuestSkills({"vendor": {"map_id": 0, "position": position(250)}})
         assert (await skill.search(ctx)).status == "progress"
         exhausted = await skill.search(ctx)
         assert exhausted.status == "needs_replan"

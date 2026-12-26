@@ -4,6 +4,7 @@ import asyncio
 import math
 
 from wowswarm.client.factions import combat_target_blocker
+from wowswarm.client.item_context import HEARTHSTONE_ITEM
 from wowswarm.client.mail import MAILBOX
 from wowswarm.client.objects import UNIT_NPC_FLAG_SPIRITHEALER
 from wowswarm.client.transports import TRANSPORT_DOCK_VIEW_YARDS, TRANSPORT_PASSENGER_RANGE
@@ -44,6 +45,9 @@ def _spec(description, **inputs):
 
 
 RECOVERY_SKILLS = {
+    "recover_and_hearth": _spec(
+        "Reclaim at a safer spot and immediately cast a ready Hearthstone to escape."
+    ),
     "recover_corpse": _spec(
         "As a ghost, pick a safer spot within reclaim range and reclaim the corpse."
     ),
@@ -212,6 +216,7 @@ class ScenarioSkills(ProfessionSkills):
         self.manual_entries_read = {}
         self.manual_matches = []
         self.counterpart = counterpart
+        self.death_sites = lambda: ()
         self.mailbox = None
         self.inbox = []
         self.letter = None
@@ -240,8 +245,26 @@ class ScenarioSkills(ProfessionSkills):
             item = carried_item(items, requested)
             if item is None:
                 return SkillResult("needs_replan", "carried item is missing or ambiguous")
-            if sum(row["entry"] == item["entry"] for row in items) > 1:
-                return SkillResult("needs_replan", "multiple stacks match; use the item stack GUID")
+            stacks = [row for row in items if row["entry"] == item["entry"]]
+            if len(stacks) > 1:
+                # Only interchangeable stacks. Never resolve different pieces
+                # of equipment, charges or variants by incidental slot order.
+                def properties(row):
+                    return {k: v for k, v in row.items() if k not in {"guid", "count"}}
+
+                if (
+                    not any(row.get("count", 0) > 1 for row in stacks)
+                    or item.get("inventory_type")
+                    or item.get("max_durability")
+                    or any(properties(row) != properties(item) for row in stacks)
+                ):
+                    return SkillResult(
+                        "needs_replan", "multiple stacks match; use the item stack GUID"
+                    )
+                eligible = [row for row in stacks if row["count"] >= ctx.inputs["count"]]
+                if not eligible:
+                    return SkillResult("needs_replan", "requested count exceeds each single stack")
+                item = min(eligible, key=lambda row: (row["count"], row["guid"]))
         vendor, move = await self._near(ctx, "is_vendor")
         if move.status != "done":
             return move
@@ -432,6 +455,14 @@ class ScenarioSkills(ProfessionSkills):
         origin = coordinates(corpse)
         current = coordinates(position)
         threats = self._reclaim_threats(snapshot, corpse)
+        # Ghosts can lose sight of the creatures that killed them.
+        sites = [
+            d
+            for d in self.death_sites()
+            if d["map"] == corpse["map"] and math.dist((d["x"], d["y"]), origin[:2]) <= 50
+        ]
+        if len(sites) >= 2:
+            threats.extend((d["x"], d["y"], origin[2]) for d in sites)
         if not threats:
             return None
 
@@ -480,6 +511,34 @@ class ScenarioSkills(ProfessionSkills):
                 return SkillResult("done")
             await asyncio.sleep(0.25)
         return SkillResult("needs_replan", "spirit release was not confirmed")
+
+    async def recover_and_hearth(self, ctx):
+        before = ctx.snapshot()
+        travel = before.get("home_travel") or {}
+        if (
+            not before["character"].get("ghost")
+            or not travel.get("destination")
+            or travel.get("cooldown_ms") != 0
+        ):
+            return SkillResult(
+                "needs_replan", "A ghost with a ready Hearthstone and known bind is required."
+            )
+        recovery = await self.recover_corpse(ctx, require_clear=True)
+        if recovery.status != "done":
+            return recovery
+        fresh = ctx.snapshot()
+        char = fresh["character"]
+        if not char.get("alive") or char.get("in_combat"):
+            return SkillResult("needs_replan", "Reassess safety before casting Hearthstone.")
+        item = carried_item(fresh["inventory"], HEARTHSTONE_ITEM)
+        if not item or not (fresh.get("home_travel") or {}).get("call"):
+            return SkillResult("needs_replan", "Hearthstone is no longer available.")
+        result = await ctx.action("use_item", int(item["guid"], 16), None)
+        if result.get("result") not in {"started", "launched"}:
+            return action_result(result, "started")
+        return action_result(
+            await ctx.action("wait_for_hearthstone", fresh["event_sequence"]), "arrived"
+        )
 
     async def recover_corpse(self, ctx, *, require_clear=False):
         release = await self.release_as_ghost(ctx)

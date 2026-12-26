@@ -2294,3 +2294,79 @@ def test_passing_contact_while_planner_pending_is_remembered_for_navigation(tmp_
         assert start().sightings["crate"]["position"] == position
 
     asyncio.run(scenario())
+
+
+def test_ghost_can_combine_safe_reclaim_and_verified_home_cast():
+    async def scenario():
+        skills = ScenarioSkills({}, None, ("recover_and_hearth",), None)
+        char = dict(alive=False, ghost=True, map_id=0, position=dict(x=0, y=0, z=0))
+        snapshot = dict(
+            character=char,
+            nearby=[],
+            inventory=[dict(entry=6948, guid="0x01", count=1)],
+            event_sequence=14,
+            corpse=dict(result="found", map=0, x=0, y=0, z=0, distance_yards=0),
+            home_travel=dict(destination={"name": "Town"}, cooldown_ms=0),
+        )
+        skills.death_sites = lambda: [dict(map=0, x=0, y=0)] * 3
+        calls = []
+
+        async def action(name, *args, **kwargs):
+            calls.append(name)
+            if name == "project_walkable":
+                return args
+            if name == "can_route_to":
+                return True
+            if name == "move_to":
+                assert 30 <= math.dist((0, 0, 0), args) <= 35
+                char["position"] = dict(zip("xyz", args, strict=True))
+                return {"result": "arrived"}
+            if name == "reclaim_corpse":
+                char.update(alive=True, ghost=False)
+                snapshot["home_travel"]["call"] = {"action": "use"}
+                return {"result": "resurrected"}
+            if name == "use_item":
+                assert args == (1, None)
+                return {"result": "started"}
+            assert name == "wait_for_hearthstone" and args == (14,)
+            return {"result": "arrived"}
+
+        ctx = SimpleNamespace(snapshot=lambda: snapshot, action=action, log=lambda _: None)
+        assert (await skills.recover_and_hearth(ctx)).status == "done"
+        assert calls[-4:] == ["move_to", "reclaim_corpse", "use_item", "wait_for_hearthstone"]
+        char.update(alive=False, ghost=True)
+        snapshot["home_travel"]["cooldown_ms"] = 8000
+        calls.clear()
+        assert (await skills.recover_and_hearth(ctx)).status == "needs_replan"
+        assert not calls
+
+    asyncio.run(scenario())
+
+
+def test_sell_named_interchangeable_stacks_preserves_ambiguous_variants():
+    async def scenario():
+        skills = ScenarioSkills({}, None, ("sell",), None)
+        items = [
+            dict(guid="0x01", name="Pelt", entry=100, count=5),
+            dict(guid="0x02", name="Pelt", entry=100, count=2),
+        ]
+
+        async def near(*args):
+            return 3, SkillResult("done")
+
+        skills._near = near
+
+        async def action(name, *args):
+            assert name == "sell_item" and args == (2, 3, 1)
+            return {"result": "sold"}
+
+        ctx = SimpleNamespace(
+            snapshot=lambda: {"inventory": items},
+            inputs={"target": "Vendor", "item": "Pelt", "count": 1},
+            action=action,
+        )
+        assert (await skills.sell(ctx)).status == "done"
+        items[0]["durability"] = 4
+        assert (await skills.sell(ctx)).status == "needs_replan"
+
+    asyncio.run(scenario())

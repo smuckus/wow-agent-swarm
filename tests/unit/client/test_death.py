@@ -248,3 +248,23 @@ def test_spirit_heal_requires_a_visible_healer_and_waits_for_resurrection():
         assert (await client.spirit_heal(999))["reason"] == "not_visible"
 
     asyncio.run(scenario())
+
+
+def test_spirit_heal_waits_for_ghost_flag_and_retains_unexpired_delay():
+    async def scenario():
+        client = dead_client()
+        client.conn = Connection()
+        client.objects.objects[2] = WorldObject(2, "creature", name="Spirit Healer")
+        client.me.fields.update({F.UNIT_HEALTH: 1, F.PLAYER_FLAGS: PLAYER_FLAGS_GHOST})
+        delay = time.monotonic() + 120
+        client.corpse_reclaim_ready_at = delay
+
+        async def wait(condition, timeout):
+            return condition()
+
+        client.wait_until = wait
+        assert (await client.spirit_heal(2))["reason"] == "not_resurrected"
+        assert not client.journal.query(["resurrected"])
+        assert client.corpse_reclaim_ready_at == delay
+
+    asyncio.run(scenario())

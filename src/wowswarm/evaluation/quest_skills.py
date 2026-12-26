@@ -474,7 +474,7 @@ class QuestSkills:
         heading = ctx.inputs.get("heading")
         key = (character["map_id"], target.casefold(), heading)
         remembered = self.sightings.get(key[1])
-        if remembered is not None and remembered["map_id"] == key[0]:
+        if heading is None and remembered is not None and remembered["map_id"] == key[0]:
             self._search_key = None
             return await self._goto(ctx, target)
         if key != self._search_key:
