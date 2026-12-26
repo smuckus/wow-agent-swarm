@@ -2370,3 +2370,33 @@ def test_sell_named_interchangeable_stacks_preserves_ambiguous_variants():
         assert (await skills.sell(ctx)).status == "needs_replan"
 
     asyncio.run(scenario())
+
+
+def test_reclaim_delay_is_rechecked_after_walking_from_the_graveyard(monkeypatch):
+    async def scenario():
+        skills = ScenarioSkills({}, None, (), None)
+        corpse = dict(
+            result="found", x=30, y=0, z=0, map=1, distance_yards=80, reclaim_in_seconds=120
+        )
+        char = dict(map_id=1, alive=False, ghost=True)
+        calls = []
+
+        async def sleep(seconds):
+            assert seconds == 97
+            calls.append("wait")
+            corpse["reclaim_in_seconds"] = 0
+
+        async def action(name, *args):
+            calls.append(name)
+            if name == "move_to":
+                corpse.update(distance_yards=2, reclaim_in_seconds=97)
+                return {"result": "arrived"}
+            assert not corpse["reclaim_in_seconds"]
+            return {"result": "resurrected"}
+
+        monkeypatch.setattr(asyncio, "sleep", sleep)
+        ctx = SimpleNamespace(action=action, snapshot=lambda: dict(character=char, corpse=corpse))
+        assert (await skills.recover_corpse(ctx)).status == "done"
+        assert calls == ["move_to", "wait", "reclaim_corpse"]
+
+    asyncio.run(scenario())
