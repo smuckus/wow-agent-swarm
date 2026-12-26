@@ -2210,3 +2210,70 @@ def test_spirit_heal_uses_the_healer_at_the_observed_release_graveyard():
         assert skills.release_graveyard(snapshot) is None
 
     asyncio.run(scenario())
+
+
+def test_passing_contact_while_planner_pending_is_remembered_for_navigation(tmp_path):
+    async def scenario():
+        journal = Journal()
+        player = PlayerAPI(SimpleNamespace(journal=journal))
+        dot = {"name": "Guide", "bearing": "NE", "approx_yards": 40}
+        player.snapshot = lambda **_: {
+            "character": {"guid": "agent", "alive": True, "map_id": 0, "position": None},
+            "journal_id": journal.id,
+            "event_sequence": journal.sequence,
+            "state_version": journal.state_version,
+            "quest_log": {},
+            "quests": {},
+            "dialog": None,
+            "nearby": [],
+            "spellbook": [],
+            "inventory": [],
+            "minimap_turn_ins": [dot],
+        }
+
+        def start():
+            return QuestBaseline(player, SimpleNamespace(), lambda _: 1, tmp_path, "Find a guide")
+
+        baseline = start()
+        assert "guide" not in baseline._observed_selectors(player.snapshot())["goto"][1]
+        position = {"x": 8, "y": -10, "z": 25}
+        npc = dict(type="creature", guid="0x1", map_id=0, npc_flags=3, position=position)
+        journal.record("appeared", **npc)
+        journal.record("identified", **npc, name="Guide")
+        journal.record("disappeared", guid="0x1", name="Guide")
+        journal.record(
+            "appeared", guid="0x2", type="player", name="Visitor", map_id=0, position=position
+        )
+        journal.record("questgiver_status", **npc, name="Unseen")
+        # Validate the pending response before the periodic observer gets a turn.
+        options = baseline._observed_selectors(player.snapshot())
+        assert "guide" in options["goto"][1]
+        assert not options["talk"][1] and not options["turn_in"][1]
+        assert not player.snapshot()["nearby"]
+        assert set(baseline.sightings) == {"guide"}
+        journal = Journal()
+        player._client.journal = journal
+        restored = start()
+        assert restored.sightings["guide"] == {
+            "map_id": 0,
+            "position": position,
+            "type": "creature",
+            "npc_flags": 3,
+        }
+        # A batch including an old sighting cannot resurrect an invalidated location.
+        async with restored.memory.watch(player, on_events=restored._remember_sighting_events):
+            journal.record(
+                "appeared", guid="0x3", type="gameobject", name="Crate", map_id=1, position=position
+            )
+            journal.record("disappeared", guid="0x3")
+            async with asyncio.timeout(3):
+                while "crate" not in restored.sightings:
+                    await asyncio.sleep(0.01)
+            assert "crate" not in restored._observed_selectors(player.snapshot())["goto"][1]
+            journal.record("appeared", **npc, name="Guide")
+            restored._observed_selectors(player.snapshot())
+            restored.sightings.pop("guide")
+        assert "guide" not in restored.sightings
+        assert start().sightings["crate"]["position"] == position
+
+    asyncio.run(scenario())

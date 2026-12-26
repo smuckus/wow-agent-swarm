@@ -8,6 +8,7 @@ import logging
 import re
 import sqlite3
 import time
+from collections.abc import Callable
 from contextlib import asynccontextmanager, closing, suppress
 from pathlib import Path
 
@@ -476,13 +477,22 @@ class AgentMemory:
                     break
 
     @asynccontextmanager
-    async def watch(self, player, journal: Path | None = None):
+    async def watch(
+        self,
+        player,
+        journal: Path | None = None,
+        *,
+        on_events: Callable[[list[dict]], None] | None = None,
+    ):
+        """Project each live batch on the event loop before writing it in the worker."""
         cursor = 0
 
         async def collect():
             nonlocal cursor
             events = player.events(_EVENTS, after=cursor)
             if events:
+                if on_events is not None:
+                    on_events(events)
                 await asyncio.to_thread(self.observe_events, events)
                 cursor = max((row.get("sequence", cursor) for row in events), default=cursor)
 

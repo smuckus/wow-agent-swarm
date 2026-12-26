@@ -1844,6 +1844,7 @@ class QuestBaseline:
         self.sightings = (
             json.loads(self.memory_path.read_text()) if self.memory_path.exists() else {}
         )
+        self._sighting_cursor = 0
         self.tracker = TrialTracker(self.state_dir)
         self.run_number = self.tracker.begin()
         self.store = WorkPlanStore(self.state_dir / "work.sqlite")
@@ -2848,7 +2849,49 @@ class QuestBaseline:
                     self.mob_labels.tag_for(guid) or guid for guid in allowed
                 ]
 
+    def _remember_position(self, unit: dict, map_id: int | None) -> bool:
+        name = unit.get("name")
+        position = unit.get("position")
+        if (
+            unit.get("type") not in {"creature", "gameobject"}
+            or not name
+            or map_id is None
+            or not position
+            or not all(axis in position for axis in ("x", "y", "z"))
+        ):
+            return False
+        key = name.casefold()
+        sighting = {
+            "position": position,
+            "map_id": map_id,
+            "type": unit["type"],
+            **({"npc_flags": unit["npc_flags"]} if "npc_flags" in unit else {}),
+        }
+        if self.sightings.get(key) == sighting:
+            return False
+        self.sightings[key] = sighting
+        return True
+
+    def _remember_sighting_events(self, events: list[dict]) -> None:
+        # Use only visual contacts. A minimap tooltip or streamed template never
+        # supplies a position. Do not reapply an old event after goto invalidates it.
+        changed = False
+        for event in events:
+            if event["sequence"] <= self._sighting_cursor:
+                continue
+            self._sighting_cursor = event["sequence"]
+            if event["kind"] in ("appeared", "identified"):
+                changed |= self._remember_position(event, event.get("map_id"))
+        if changed:
+            _write_json(self.memory_path, self.sightings)
+
     def _observed_selectors(self, snapshot):
+        # A reply can arrive before the memory worker's next batch.
+        if (sequence := snapshot.get("event_sequence")) and sequence > self._sighting_cursor:
+            self._remember_sighting_events(
+                self.player.events(("appeared", "identified"), after=self._sighting_cursor)
+            )
+            self._sighting_cursor = max(sequence, self._sighting_cursor)
         inputs = _observed_skill_inputs(
             snapshot, self.sightings, dialog_choices_enabled=DIALOG_OPTION_SKILL in self.skill_specs
         )
@@ -3084,13 +3127,7 @@ class QuestBaseline:
             ):
                 continue
             names.add((unit["type"], name.casefold()))
-            if unit.get("position"):
-                self.sightings[name.casefold()] = {
-                    "position": unit["position"],
-                    "map_id": map_id,
-                    "type": unit["type"],
-                    **({"npc_flags": unit["npc_flags"]} if "npc_flags" in unit else {}),
-                }
+            self._remember_position(unit, map_id)
             if unit["type"] == "gameobject":
                 gameobjects.append([name, unit["distance"], unit.get("gameobject_type")])
                 continue
@@ -3553,7 +3590,9 @@ class QuestBaseline:
         waypoints = self.search_map.learning if self.search_map is not None else None
         episodes = nullcontext() if self.dreaming else self.episodes.watch()
         async with (
-            self.memory.watch(self.player, self.memory_journal),
+            self.memory.watch(
+                self.player, self.memory_journal, on_events=self._remember_sighting_events
+            ),
             self.encounters.watch(self.player) if self.encounters else nullcontext(),
             learning,
             episodes,
@@ -3563,6 +3602,8 @@ class QuestBaseline:
                 await self._run(max_decisions=max_decisions)
             finally:
                 self._control()
+                # A final failed approach can invalidate a sighting after the last prompt.
+                _write_json(self.memory_path, self.sightings)
                 await asyncio.to_thread(
                     self.memory.observe_snapshot,
                     self.player.snapshot(radius=RADIUS),
