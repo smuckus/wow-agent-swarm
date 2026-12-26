@@ -276,21 +276,36 @@ class Transitions:
         places = set()
         failures = Counter()
         recent = set()
-        for action, labels, location, revision, failure in self.db.execute(
-            """SELECT action, labels, json_extract(before,'$.character.position'), revision,
+        rows = self.db.execute(
+            """SELECT action, args, labels, json_extract(before,'$.character.position'), revision,
                       CASE WHEN status='skill_needs_replan'
                       THEN json_extract(details,'$.reason') END
                FROM transitions
                WHERE parent IS NULL AND action LIKE 'skill:%'
                ORDER BY id DESC LIMIT 12"""
-        ):
+        ).fetchall()
+        pairs = Counter((row[0], row[1]) for row in rows)
+        for action, args, labels, location, revision, failure in rows:
             if not labels:
                 break
             y = json.loads(labels)
+            # A reversible UI change can meet a short-term predicate over
+            # and over. Keep the actual outcome in training but require new
+            # evidence to reset a repeated menu or equipment cycle.
+            if pairs[action, args] >= 2 and action in (
+                "skill:talk",
+                "skill:choose_dialog_option",
+                "skill:equip",
+            ):
+                y.pop("proof", None)
+                if action == "skill:equip" and y.get("equipment"):
+                    y.pop("equipment", None)
+                    y.pop("credit", None)
             if any(
                 y.get(k)
                 for k in (
                     "credit",
+                    "money",
                     "xp",
                     "inventory",
                     "equipment",

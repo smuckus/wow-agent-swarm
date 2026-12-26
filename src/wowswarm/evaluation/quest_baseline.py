@@ -3074,9 +3074,24 @@ class QuestBaseline:
             name
             for name, n in repeated.items()
             if n >= 4
-            and name in {"talk", "read", "open_vendor", "search", "scout", "goto", "wait"}
+            and name
+            in {
+                "talk",
+                "read",
+                "open_vendor",
+                "search",
+                "scout",
+                "goto",
+                "wait",
+                "equip",
+                DIALOG_OPTION_SKILL,
+            }
             and evidence["areas_sampled"] <= 4
-            and not (name == "talk" and _visible_quest_markers(snapshot))
+            and not (
+                name == "talk"
+                and _visible_quest_markers(snapshot)
+                and repeated.get(DIALOG_OPTION_SKILL, 0) < 3
+            )
         ]
         if evidence["areas_sampled"] <= 4:
             for failure in evidence.get("repeated_failures", ()):

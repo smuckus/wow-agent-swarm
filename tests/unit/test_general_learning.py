@@ -570,3 +570,22 @@ def test_unanswered_repair_offers_alternatives_without_claiming_a_server_price()
     options = service_context(s, {}, [miss, miss])
     assert "3 copper may be insufficient" in options["repair_cost"]
     assert "sell" in options
+
+
+@pytest.mark.parametrize("name", ["talk", "equip"])
+def test_reversible_progress_does_not_hide_a_cycle(tmp_path, name):
+    s, h = store(tmp_path)
+    for i in range(12):
+        h.start(str(i), None, "skill:" + name, "1", dict(target=i % 2), deepcopy(s))
+        h.end(str(i), "skill_completed")
+        h.db.execute(
+            "UPDATE transitions SET labels=? WHERE id=(select max(id) from transitions)",
+            ('{"credit":1,"equipment":1}' if name == "equip" else '{"proof":1}',),
+        )
+    assert h.plateau()["attempts"] == 12
+    h.db.execute(
+        "UPDATE transitions SET labels=? WHERE id=(select max(id) from transitions)",
+        ('{"money":7}',),
+    )
+    assert h.plateau() is None
+    h.db.close()
