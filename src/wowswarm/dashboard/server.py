@@ -524,6 +524,8 @@ def validate_lifecycle(value) -> dict:
         if not local.get("rows"):
             return {}
         item = record(data, "quest clue origin")
+        if data.get("next_waypoint_source") == "local":
+            item["source"] = "local"
         item.update(local_map=local, world_map=search_chart(data.get("world_map")))
         if isinstance(view := data.get("view"), dict):
             origin = view.get("origin")
@@ -555,18 +557,26 @@ def validate_lifecycle(value) -> dict:
             for guess in guesses[:8]:
                 if not isinstance(guess, dict):
                     continue
+                is_local = guess.get("source") == "local"
                 cell = guess.get("cell")
+                cell_limit = 4000 if is_local else 100
                 if (
                     not isinstance(cell, list)
                     or len(cell) != 2
-                    or any(type(axis) is not int or abs(axis) > 100 for axis in cell)
+                    or any(type(axis) is not int or abs(axis) > cell_limit for axis in cell)
                 ):
                     continue
                 point = record(guess, "target status result")
+                offset_limit = 100000 if is_local else 1000
                 for axis in ("north", "west"):
                     offset = guess.get(axis)
-                    if type(offset) is int and abs(offset) <= 1000:
+                    if type(offset) is int and abs(offset) <= offset_limit:
                         point[axis] = offset
+                if is_local:
+                    point["source"] = "local"
+                    for flag in ("waypoint_reached", "target_seen"):
+                        if type(guess.get(flag)) is bool:
+                            point[flag] = guess[flag]
                 if {"north", "west"} <= point.keys():
                     item["guesses"].append({**point, "cell": cell})
         return item

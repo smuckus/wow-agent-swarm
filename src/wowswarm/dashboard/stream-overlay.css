@@ -227,5 +227,6 @@ h2 {
 #overlay[data-search="true"] .rail section + section { padding-top: 6px; }
 #overlay[data-search="true"] .emphasis,
 #overlay[data-search="true"] .clamp { -webkit-line-clamp: 1; }
+#overlay[data-search="true"] #search-result { -webkit-line-clamp: 2; }
 #overlay[data-search="true"] .forecast { padding-block: 3px; }
 #overlay[data-search="true"] .forecast p:last-child { display: none; }

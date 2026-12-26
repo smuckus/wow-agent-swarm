@@ -257,8 +257,9 @@ decision and outcome, recent encounter outcomes, quests, equipment, and inventor
 Long lists page through their entries automatically. During map search the rail
 shows the exact local image submitted to the model, then highlights its numbered
 waypoint after a reply. Agents without image telemetry show their in-game zone
-map and the latest reported waypoint. Switch back to the clean SoloCraft scene
-to restore the full-size game for all viewers.
+map and the latest reported waypoint. With local exploration enabled, the overlay
+shows the selected viewpoint and its status on the in-game map. Switch back to
+the clean SoloCraft scene to restore the full-size game for all viewers.
 
 ## Watch live tests
 

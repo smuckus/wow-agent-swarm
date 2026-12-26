@@ -6,7 +6,7 @@ import json
 import pytest
 
 from wowswarm.dashboard.live import LiveStream
-from wowswarm.dashboard.server import Dashboard, Store
+from wowswarm.dashboard.server import Dashboard, Store, validate_lifecycle
 
 
 def test_live_stream_routes_allow_only_same_origin_playback(monkeypatch):
@@ -43,6 +43,32 @@ def test_live_stream_routes_allow_only_same_origin_playback(monkeypatch):
         assert fetched == ["index.m3u8?cookieCheck=1", "video.mp4?session=test-id"]
 
     asyncio.run(scenario())
+
+
+def test_local_search_report_retains_viewpoint_and_observed_outcome():
+    waypoint = {
+        "target": "Scout",
+        "source": "local",
+        "status": "done",
+        "result": "Search target is now observed.",
+        "north": 1125,
+        "west": -75,
+        "cell": [3, 4],
+        "waypoint_reached": False,
+        "target_seen": True,
+    }
+    lifecycle = validate_lifecycle(
+        {
+            "search_map": {
+                "next_waypoint_source": "local",
+                "local_map": {"cell_yards": 25, "rows": ["G?@"]},
+                "guesses": [waypoint],
+            }
+        }
+    )
+
+    assert lifecycle["search_map"]["source"] == "local"
+    assert lifecycle["search_map"]["guesses"] == [waypoint]
 
 
 def test_map_search_keeps_exact_image_with_matching_proposal():

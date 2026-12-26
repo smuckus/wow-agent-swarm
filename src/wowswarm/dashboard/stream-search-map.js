@@ -58,12 +58,23 @@ function offsets(point) {
     + `${Math.abs(point.west)} yd ${point.west < 0 ? "E" : "W"}` : "";
 }
 
+function localStatus(point) {
+  if (!point) return "No viewpoint yet";
+  if (point.target_seen) return "Target spotted";
+  if (point.status === "checking") return "Checking viewpoint";
+  if (point.waypoint_reached) return "Viewpoint checked";
+  if (["interrupted", "needs_replan"].includes(point.status)) return "Search interrupted";
+  return "Latest viewpoint";
+}
+
 export function updateMapSearch(character) {
+  const coverage = character?.lifecycle?.search_map;
+  const latest = coverage?.guesses?.at(-1);
+  const local = coverage?.source === "local" || latest?.source === "local";
   const preview = character?.search_preview;
   const lookup = preview ? `${character.guid}:${preview.id}` : "";
-  const submitted = Boolean(preview && lookup !== failedImage
+  const submitted = Boolean(!local && preview && lookup !== failedImage
     && Date.now() / 1000 - preview.received_at < 120);
-  const coverage = character?.lifecycle?.search_map;
   const view = coverage?.view;
   const hasPlayerMap = Boolean(view?.origin && view.map === character?.map
     && view.zone === character.location?.zone_id && character.position);
@@ -83,7 +94,7 @@ export function updateMapSearch(character) {
     return;
   }
 
-  const point = submitted ? preview.point : coverage.guesses?.at(-1);
+  const point = submitted ? preview.point : latest;
   if (submitted) {
     if (photo.dataset.lookup !== lookup) {
       photo.dataset.lookup = lookup;
@@ -100,11 +111,14 @@ export function updateMapSearch(character) {
     map.update(character);
   }
 
+  $("search-heading").textContent = local ? "Local search" : "Map search";
   $("search-status").textContent = submitted ? "Submitted map" : "Player map";
   $("search-target").textContent = submitted ? preview.target : point?.target || coverage.quest || "";
   $("search-waypoint").textContent = submitted
     ? point ? `Waypoint ${point.waypoint} · ${point.route}` : preview.phase === "failed" ? "No waypoint returned" : "Awaiting proposal"
-    : point ? point.status === "checking" ? "Checking waypoint" : "Latest waypoint" : "";
+    : local ? localStatus(point)
+      : point ? point.status === "checking" ? "Checking waypoint" : "Latest waypoint" : "";
   $("search-offset").textContent = offsets(point);
+  $("search-result").textContent = local ? point?.result || "" : "";
   $("search-orientation").textContent = "N ↑   W ←";
 }
