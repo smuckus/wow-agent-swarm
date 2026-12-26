@@ -111,8 +111,10 @@ function loadImage(src) {
 
 export class ZoneMap {
   constructor({ canvas, caption, status, toggle, note, cache = new Map(), span = FOLLOW_SPAN,
-    overlay, playerView = false, maxArtScale = 1.5 }) {
-    Object.assign(this, { canvas, caption, status, toggle, note, cache, span, overlay, playerView, maxArtScale });
+    overlay, focus, markerScale = 1, playerView = false, maxArtScale = 1.5 }) {
+    Object.assign(this, {
+      canvas, caption, status, toggle, note, cache, span, overlay, focus, markerScale, playerView, maxArtScale,
+    });
     this.mode = "follow";
     this.frame = 0;
     toggle?.addEventListener("click", () => {
@@ -254,13 +256,16 @@ export class ZoneMap {
     // Screen pixels per map unit (u, v in 0..1 across the zone frame).
     const fit = Math.min(cw, ch * (left - right) / (top - bottom));
     const sharp = zone.art ? this.maxArtScale * zone.image.naturalWidth : Infinity;
-    const across = this.mode === "follow" ? Math.max(fit, Math.min(sharp, cw * yards / this.span)) : fit;
+    const focus = this.focus?.(at) || at;
+    const span = focus.span ?? this.span;
+    const across = this.mode === "follow" ? Math.max(fit, Math.min(sharp, cw * yards / span)) : fit;
     const ku = across, kv = across * (top - bottom) / yards;
     const u = (left - at.y) / yards, v = (top - at.x) / (top - bottom);
     let ox, oy;
     if (this.mode === "follow") {
-      ox = Math.min(0, Math.max(cw - ku, cw / 2 - u * ku));
-      oy = Math.min(0, Math.max(ch - kv, ch / 2 - v * kv));
+      const focusU = (left - focus.y) / yards, focusV = (top - focus.x) / (top - bottom);
+      ox = Math.min(0, Math.max(cw - ku, cw / 2 - focusU * ku));
+      oy = Math.min(0, Math.max(ch - kv, ch / 2 - focusV * kv));
     } else { ox = (cw - ku) / 2; oy = (ch - kv) / 2; }
     const screen = p => [ox + (left - p.y) / yards * ku, oy + (top - p.x) / (top - bottom) * kv];
 
@@ -296,6 +301,7 @@ export class ZoneMap {
     const stale = this.character?.stale;
     ctx.save();
     ctx.translate(cx, cy);
+    ctx.scale(this.markerScale, this.markerScale);
     ctx.beginPath(); ctx.arc(0, 0, 15, 0, Math.PI * 2);
     ctx.lineWidth = 2; ctx.strokeStyle = "#ffffffb0"; ctx.stroke();
     ctx.rotate(-at.o); // facing 0 is north; angles grow toward west (counterclockwise)

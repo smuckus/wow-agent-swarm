@@ -1,30 +1,44 @@
+import { ZoneMap } from "/zonemap.js";
+
 const $ = id => document.getElementById(id);
 const photo = $("submitted-map");
-const grid = $("search-grid");
+const canvas = $("search-player-map");
+const status = $("search-map-status");
 const pin = $("search-pin");
-const colors = {
-  "?": "#17221e", "=": "#6a6543", ".": "#4b877e", "+": "#4b8a60",
-  "@": "#80e9f1", G: "#b39ae0",
-};
 let failedImage = "";
+let destination = null;
 
-function drawCoverage(rows, point) {
-  const context = grid.getContext("2d");
-  const columns = Math.max(...rows.map(row => row.length));
-  const width = grid.width / columns;
-  const height = grid.height / rows.length;
-  context.clearRect(0, 0, grid.width, grid.height);
-  rows.forEach((row, y) => [...row].forEach((symbol, x) => {
-    context.fillStyle = colors[symbol] || colors["?"];
-    context.fillRect(x * width, y * height, width - 1, height - 1);
-  }));
-  if (point?.cell) {
-    const [y, x] = point.cell;
-    context.strokeStyle = "#ffd77b";
+const map = new ZoneMap({
+  canvas,
+  caption: $("search-map-caption"),
+  status,
+  playerView: true,
+  markerScale: 0.55,
+  span: 500,
+  maxArtScale: 3,
+  focus(at) {
+    if (!destination) return at;
+    return {
+      x: (at.x + destination.x) / 2,
+      y: (at.y + destination.y) / 2,
+      span: Math.max(450, 1.4 * Math.max(Math.abs(at.x - destination.x), Math.abs(at.y - destination.y))),
+    };
+  },
+  overlay(context, project) {
+    if (!destination) return;
+    const [x, y] = project(destination);
+    context.save();
+    context.beginPath();
+    context.arc(x, y, 7, 0, 2 * Math.PI);
     context.lineWidth = 4;
-    context.strokeRect(x * width + 2, y * height + 2, width - 5, height - 5);
-  }
-}
+    context.strokeStyle = "#111a16";
+    context.stroke();
+    context.lineWidth = 2;
+    context.strokeStyle = "#ffd77b";
+    context.stroke();
+    context.restore();
+  },
+});
 
 function placePin(point, bounds) {
   if (!point) {
@@ -50,19 +64,26 @@ export function updateMapSearch(character) {
   const submitted = Boolean(preview && lookup !== failedImage
     && Date.now() / 1000 - preview.received_at < 120);
   const coverage = character?.lifecycle?.search_map;
-  const rows = coverage?.view?.map === character?.map ? coverage?.local_map?.rows : null;
-  const hasMap = submitted || Boolean(rows?.length && rows.some(row => row.length));
+  const view = coverage?.view;
+  const hasPlayerMap = Boolean(view?.origin && view.map === character?.map
+    && view.zone === character.location?.zone_id && character.position);
+  const hasMap = submitted || hasPlayerMap;
   $("map-search").hidden = !hasMap;
   $("overlay").dataset.search = String(hasMap);
+  photo.hidden = !submitted;
+  if (submitted || !hasMap) {
+    map.clear();
+    canvas.hidden = true;
+    status.hidden = true;
+  }
   if (!hasMap) {
-    photo.hidden = true;
     photo.removeAttribute("src");
     delete photo.dataset.lookup;
+    pin.hidden = true;
     return;
   }
+
   const point = submitted ? preview.point : coverage.guesses?.at(-1);
-  photo.hidden = !submitted;
-  grid.hidden = submitted;
   if (submitted) {
     if (photo.dataset.lookup !== lookup) {
       photo.dataset.lookup = lookup;
@@ -75,14 +96,15 @@ export function updateMapSearch(character) {
     placePin(point, preview.bounds);
   } else {
     pin.hidden = true;
-    drawCoverage(rows, point);
+    destination = point ? { x: view.origin[0] + point.north, y: view.origin[1] + point.west } : null;
+    map.update(character);
   }
 
-  $("search-status").textContent = submitted ? "Submitted map" : "Reported coverage";
+  $("search-status").textContent = submitted ? "Submitted map" : "Player map";
   $("search-target").textContent = submitted ? preview.target : point?.target || coverage.quest || "";
   $("search-waypoint").textContent = submitted
     ? point ? `Waypoint ${point.waypoint} · ${point.route}` : preview.phase === "failed" ? "No waypoint returned" : "Awaiting proposal"
     : point ? point.status === "checking" ? "Checking waypoint" : "Latest waypoint" : "";
   $("search-offset").textContent = offsets(point);
-  $("search-orientation").textContent = submitted ? "N ↑   W ←" : "N ↑   W →";
+  $("search-orientation").textContent = "N ↑   W ←";
 }

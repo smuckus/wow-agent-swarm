@@ -256,8 +256,8 @@ The overlay follows the current camera target. It shows the reported agent loop,
 decision and outcome, recent encounter outcomes, quests, equipment, and inventory.
 Long lists page through their entries automatically. During map search the rail
 shows the exact local image submitted to the model, then highlights its numbered
-waypoint after a reply. Agents without image telemetry show a labeled coverage
-grid and the latest reported waypoint. Switch back to the clean SoloCraft scene
+waypoint after a reply. Agents without image telemetry show their in-game zone
+map and the latest reported waypoint. Switch back to the clean SoloCraft scene
 to restore the full-size game for all viewers.
 
 ## Watch live tests

@@ -198,6 +198,16 @@ h2 {
   background: #101a17;
 }
 .search-plot img, .search-plot canvas { width: 100%; object-fit: contain; }
+#search-player-map { height: 100%; }
+#search-map-status {
+  position: absolute;
+  inset: 0;
+  align-content: center;
+  padding: 9px;
+  font-size: 13px;
+  text-align: center;
+  color: var(--muted);
+}
 #search-pin {
   display: block;
   position: absolute;
