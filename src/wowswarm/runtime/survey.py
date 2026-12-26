@@ -70,7 +70,7 @@ class TownSurvey:
                 groups.append(found)
             found[2].update(roles)
             found[3].add(name)
-        nearby = [g for g in groups if len(g[3]) >= 2]
+        nearby = [g for g in groups if len(g[3]) >= 2 or g[2]["vendor"]]
         if not nearby:
             return None
         name, center, roles, known = min(nearby, key=lambda g: math.dist(g[1], here))
@@ -90,7 +90,13 @@ class TownSurvey:
             "search_for" in info for info in services.values() if isinstance(info, dict)
         ):
             return
-        info = dict(near=name, yards=distance, observed=dict(roles), legs_checked=state.steps)
+        info = dict(
+            near=name,
+            yards=distance,
+            observed=dict(roles),
+            legs_checked=state.steps,
+            evidence="single merchant" if len(site[3]) == 1 else "service cluster",
+        )
         if state.steps >= BUDGET:
             info["status"] = "Local survey budget used. Try another settlement if needed."
         elif distance > MAX_LEG:
@@ -105,7 +111,9 @@ class TownSurvey:
         snapshot = ctx.snapshot(radius=None)
         site = self.site(snapshot)
         if not site or site[-1] > MAX_LEG:
-            return SkillResult("needs_replan", "Approach a known cluster of services first.")
+            return SkillResult(
+                "needs_replan", "Approach a known vendor or group of services first."
+            )
         name, center, _, known, state, _ = site
         if state.steps >= BUDGET:
             return SkillResult("needs_replan", "Local survey budget used. Try another settlement.")

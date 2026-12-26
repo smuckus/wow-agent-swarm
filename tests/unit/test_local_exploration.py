@@ -275,10 +275,10 @@ def test_settlement_uses_own_services_and_is_available_before_gear_breaks(tmp_pa
     file = tmp_path / "exploration.json"
     view = snapshot()
     contact = dict(map_id=0, position=view["character"]["position"], npc_flags=4)
-    sightings = dict(merchant=contact, trainer=dict(contact, map_id=1, npc_flags=16))
+    sightings = dict(trainer=dict(contact, npc_flags=16), merchant=dict(contact, map_id=1))
     survey = TownSurvey(Exploration(player, file), sightings)
     assert not survey.available(view)
-    sightings["trainer"]["map_id"] = 0
+    sightings["merchant"]["map_id"] = 0
     assert survey.available(view)
     options = {}
     survey.context(view, options)
@@ -336,3 +336,16 @@ def test_survey_detects_new_service_only_from_visible_units():
         and "New (repair)" in result.reason
         and "Hidden" not in result.reason
     )
+
+
+def test_lone_merchant_is_a_clue_before_other_services_are_discovered():
+    from wowswarm.runtime.survey import TownSurvey
+
+    view = snapshot()
+    contact = dict(map_id=0, position=view["character"]["position"], npc_flags=4)
+    survey = TownSurvey(Exploration(terrain()), dict(merchant=contact))
+    options = {}
+    survey.context(view, options)
+    assert options["settlement"]["evidence"] == "single merchant"
+    assert options["settlement"]["observed"] == {"vendor": 1}
+    assert survey.available(view)
