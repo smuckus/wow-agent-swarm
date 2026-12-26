@@ -6,7 +6,13 @@ import math
 from wowswarm.navigation import NavigationError
 from wowswarm.runtime.replay_protocol import SkillResult
 
-_ROUTE_ERRORS = ("no route", "no navigation mesh", "off mesh", "off-mesh")
+_ROUTE_ERRORS = (
+    "no route",
+    "no reachable search viewpoint",
+    "no navigation mesh",
+    "off mesh",
+    "off-mesh",
+)
 _ESCAPE_YARDS = 12.0
 LOCAL_EXIT_ONLY = "Escaped on foot. The onward route is still blocked."
 
@@ -104,8 +110,16 @@ async def recover_geometry(ctx) -> SkillResult:
         if char.get("in_combat"):
             return SkillResult("needs_replan", "Escape route stopped short during combat.")
 
-    if char.get("in_combat"):
-        return SkillResult("needs_replan", "No walkable exit found while in combat.")
+    # Probing and movement are asynchronous. Never cast using pre-probe state.
+    snapshot = ctx.snapshot()
+    char = snapshot.get("character") or {}
+    if (
+        not char.get("position")
+        or char.get("map_id") != map_id
+        or snapshot.get("transport")
+        or char.get("in_combat")
+    ):
+        return SkillResult("needs_replan", "Relocation unavailable after checking exits.")
     if not char["alive"]:
         return SkillResult("needs_replan", "No walkable exit for the ghost.")
     stone = next((item for item in snapshot["inventory"] if item.get("entry") == 6948), None)

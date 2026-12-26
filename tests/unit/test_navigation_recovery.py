@@ -1,4 +1,5 @@
 import asyncio
+import math
 from types import SimpleNamespace
 
 from wowswarm.client.journal import Journal
@@ -130,6 +131,10 @@ def test_missing_player_during_home_teleport_is_transient(monkeypatch):
                     character=dict(map_id=0, alive=True, position=dict(x=0, y=0, z=0)),
                     inventory=[dict(entry=6948, guid="stone")],
                 ),
+                dict(
+                    character=dict(map_id=0, alive=True, position=dict(x=0, y=0, z=0)),
+                    inventory=[dict(entry=6948, guid="stone")],
+                ),
                 dict(character=None),
                 dict(character=dict(map_id=0, alive=True, position=None)),
                 dict(character=dict(map_id=0, alive=True, position=dict(x=85, y=0, z=0))),
@@ -210,3 +215,24 @@ def test_unstuck_cooldown_and_rejection_are_distinct_from_a_timeout():
     client.cooldown = lambda spell: {}
     assert asyncio.run(api.unstuck())["reason"] == "not_ready"
     assert sent == [".start"]
+
+
+def test_short_walk_inside_disconnected_pocket_does_not_count_as_escape():
+    class Nav:
+        exit = False
+
+        async def anearest(self, map_id, wanted, search):
+            return wanted
+
+        async def apath(self, map_id, start, end):
+            if math.dist(start, end) < 50 or self.exit and end[0] > 100:
+                return SimpleNamespace(status="complete", points=[start, end])
+            return SimpleNamespace(status="partial", points=[start, (33, 0, 0)])
+
+    pos = SimpleNamespace(x=0, y=0, z=0, orientation=0)
+    nav = Nav()
+    api = PlayerAPI(SimpleNamespace(map_id=0, position=pos, navigator=nav, terrain_water=None))
+    api.events = lambda *a: [dict(result="no_path")] * 3
+    assert asyncio.run(api.find_walkable_escape()) is None
+    nav.exit = True
+    assert asyncio.run(api.find_walkable_escape()) is not None

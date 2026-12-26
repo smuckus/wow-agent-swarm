@@ -612,6 +612,25 @@ class PlayerAPI:
             return {}
         return previews
 
+    async def _confined(self, navigator, map_id, start):
+        """Can any route leave the local pocket? Only classify with positive mesh evidence."""
+
+        async def probe(turn):
+            angle = turn * math.pi / 4
+            goal = (start[0] + 110 * math.cos(angle), start[1] + 110 * math.sin(angle), start[2])
+            end = await navigator.anearest(map_id, goal, search=(18, 18, 100))
+            if end is None or math.dist(start[:2], end[:2]) < 85:
+                return None
+            route = await navigator.apath(map_id, start, end)
+            if route.status == "complete" or any(
+                math.dist(p[:2], start[:2]) >= 85 for p in route.points
+            ):
+                return False
+            return True if route.status == "partial" and route.points else None
+
+        results = await asyncio.gather(*(probe(turn) for turn in range(8)))
+        return False not in results and results.count(True) >= 6
+
     async def find_walkable_escape(
         self,
         destination: tuple[float, float, float] | None = None,
@@ -623,6 +642,9 @@ class PlayerAPI:
             return None
         start = (position.x, position.y, position.z)
         failures = self.events(("move_failed",))
+        if await self._confined(navigator, map_id, start):
+            # Short moves on an isolated mesh island cannot be an escape.
+            return None
         failed_target = failures[-1].get("to") if failures else None
         if failed_target:
             bearing = math.atan2(start[1] - failed_target["y"], start[0] - failed_target["x"])
