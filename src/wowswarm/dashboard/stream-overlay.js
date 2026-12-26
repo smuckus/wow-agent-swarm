@@ -1,11 +1,23 @@
-const overlay = document.getElementById("overlay");
-const name = document.getElementById("character-name");
-const characterClass = document.getElementById("character-class");
-const location = document.getElementById("location");
-const activity = document.getElementById("activity");
-const health = document.getElementById("health");
-const experience = document.getElementById("experience");
+import { questProgressRows } from "/quest-progress.js";
+
+const $ = id => document.getElementById(id);
 const number = new Intl.NumberFormat("en-US");
+const phases = [...$("phases").children];
+const PAGE_SECONDS = 12;
+const LEARNING = new Set(["reflecting", "authoring", "validating", "publishing"]);
+let target;
+let targetSince = 0;
+
+const label = value => (value || "").replaceAll("_", " ");
+const percent = value => Number.isFinite(value) ? `${Math.round(100 * value)}%` : "";
+const seconds = value => Number.isFinite(value) ? `${Math.round(value)}s` : "";
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
 
 async function get(path) {
   const response = await fetch(path, { signal: AbortSignal.timeout(2500) });
@@ -13,44 +25,182 @@ async function get(path) {
   return response.json();
 }
 
-function meter(row, title, value, maximum) {
-  row.hidden = !Number.isFinite(value) || !Number.isFinite(maximum) || maximum <= 0;
-  if (row.hidden) return;
-  const progress = row.querySelector("progress");
+function pageOf(values, size) {
+  const pages = Math.max(1, Math.ceil(values.length / size));
+  const page = Math.floor((Date.now() - targetSince) / (PAGE_SECONDS * 1000)) % pages;
+  return { values: values.slice(page * size, (page + 1) * size), page, pages };
+}
+
+function updateMeter(id, title, value, maximum) {
+  const meter = $(id);
+  meter.hidden = !Number.isFinite(value) || !Number.isFinite(maximum) || maximum <= 0;
+  if (meter.hidden) return;
+  const progress = meter.querySelector("progress");
   progress.max = maximum;
   progress.value = value;
-  row.querySelector("span").textContent = `${title} ${number.format(value)} / ${number.format(maximum)}`;
+  meter.querySelector("span").textContent = `${title} ${number.format(value)} / ${number.format(maximum)}`;
+}
+
+function updateLoop(character, state) {
+  const lifecycle = character?.lifecycle;
+  const skills = lifecycle?.active_skills || [];
+  const plan = lifecycle?.plan || {};
+  const control = lifecycle?.control;
+  const intention = control?.intention;
+  const llm = character?.llm?.active;
+  const thinking = llm?.status === "streaming" && llm.kind === "planner";
+  const acting = Boolean(skills.length || plan.outcome_unknown);
+  const learning = lifecycle?.episodes?.find(episode => LEARNING.has(episode.status));
+  const active = new Set();
+  if (character && !character.stale) {
+    if (!(thinking || acting)) active.add("observe");
+    if (thinking) active.add("plan");
+    if (acting) active.add("act");
+    if (learning) active.add("learn");
+  }
+  for (const phase of phases) phase.classList.toggle("active", active.has(phase.dataset.phase));
+  $("telemetry-state").textContent = state || (character.stale ? "Updates delayed" : "Live");
+  $("overlay").dataset.stale = String(!character || Boolean(character.stale));
+
+  const skill = label(skills.at(-1)?.skill || plan.skill);
+  $("plan-step").textContent = plan.step || intention?.objective || skill || (character ? "Observing the world" : "");
+  $("plan-meta").textContent = [
+    skill && skill !== $("plan-step").textContent ? skill : "",
+    thinking ? "Planner running" : label(plan.status),
+    label(learning?.status),
+  ].filter(Boolean).join(" · ");
+
+  const decision = lifecycle?.decision;
+  const response = control?.last_decision;
+  $("decision-action").textContent = label(decision?.action || response?.tactic)
+    || (character ? "Waiting for a decision" : "");
+  const reason = decision?.reason || response?.reason || "";
+  $("decision-reason").textContent = reason.replace(/\s*\(target 0x[\da-f]+\)/gi, "");
+  const result = character?.llm?.recent?.at(-1)?.action_result;
+  $("decision-outcome").textContent = result?.status
+    ? `Latest outcome · ${label(result.status)}${result.reason ? ` · ${result.reason}` : ""}` : "";
+}
+
+function updateForecast(encounters) {
+  const rows = Object.entries(encounters?.last_forecast || {});
+  const choice = encounters?.last_comparison?.selected;
+  $("forecast-choice").textContent = rows.length && choice ? `Last chose ${label(choice)}` : "";
+  $("forecast-rows").replaceChildren(...rows.map(([tactic, forecast]) => {
+    const row = element("div", "", "forecast");
+    const chances = [
+      [percent(forecast.survival), "survive"],
+      [percent(forecast.progress), "progress"],
+      [percent(forecast.health_left), "HP left"],
+      [percent(forecast.extra_pull), "extra pull"],
+    ].filter(([value]) => value).map(group => group.join(" "));
+    const timing = [
+      [seconds(forecast.kill_seconds), "to kill"],
+      [seconds(forecast.ready_seconds), "to ready"],
+      [Number.isFinite(forecast.support) ? forecast.support.toFixed(1) : "", "weighted samples"],
+    ].filter(([value]) => value).map(group => group.join(" "));
+    row.append(element("strong", label(tactic)), element("p", chances.join(" · ")),
+      element("p", timing.join(" · ")));
+    return row;
+  }));
+  if (!rows.length) $("forecast-rows").append(element("p", "No estimate reported", "muted"));
+}
+
+function updateQuests(quests, inventory) {
+  const currentPage = pageOf(quests, 2);
+  $("quest-count").textContent = quests.length ? `${quests.length} tracked` : "";
+  $("quest-rows").replaceChildren(...currentPage.values.map(quest => {
+    const row = element("li", "", "quest");
+    const objectives = questProgressRows(quest, inventory);
+    const next = objectives.find(objective => !objective.complete);
+    const progress = next || objectives[0];
+    const title = quest.title || `Quest #${quest.quest_id}`;
+    const status = quest.failed ? "Failed" : quest.complete ? "Ready to turn in"
+      : progress ? `${progress.current}/${progress.required} · ${progress.label}`
+        : quest.objective_lines?.[0] || "Accepted";
+    row.append(element("strong", title), element("span", status));
+    if (progress && !quest.failed && !quest.complete) {
+      const bar = element("progress");
+      bar.max = progress.required;
+      bar.value = progress.current;
+      bar.setAttribute("aria-label", progress.label);
+      row.append(bar);
+    }
+    return row;
+  }));
+  if (!quests.length) $("quest-rows").append(element("li", "No quests reported", "muted"));
+}
+
+function itemTile(slot, item) {
+  const title = item?.name || `Item #${slot.entry}`;
+  const tile = element("div", "", "item");
+  tile.title = title;
+  tile.dataset.quality = item?.quality || "";
+  const initials = title.split(/\s+/).map(word => word[0]).slice(0, 3).join("").toUpperCase();
+  tile.append(element("small", initials));
+  if (Number.isSafeInteger(item?.display_id) && item.display_id > 0) {
+    const icon = element("img");
+    icon.alt = "";
+    icon.addEventListener("error", () => icon.remove(), { once: true });
+    icon.src = `/api/item-icons/${item.display_id}`;
+    tile.append(icon);
+  }
+  if (slot.count > 1) tile.append(element("b", String(slot.count)));
+  return tile;
+}
+
+function updateSlots(id, summary, slots, items, size, counts) {
+  const currentPage = pageOf(slots, size);
+  const rows = currentPage.values.map(slot => [slot, items[slot.entry]]);
+  const container = $(id);
+  const signature = JSON.stringify(rows);
+  if (container.dataset.signature !== signature) {
+    container.replaceChildren(...rows.map(([slot, item]) => itemTile(slot, item)));
+    container.dataset.signature = signature;
+  }
+  $(summary).textContent = [
+    counts,
+    rows[0]?.[1]?.name,
+    currentPage.pages > 1 ? `${currentPage.page + 1}/${currentPage.pages}` : "",
+  ].filter(Boolean).join(" · ");
+}
+
+function render(character, state) {
+  $("character-name").textContent = character?.name || "Waiting for the camera";
+  $("character-details").textContent = [
+    character?.level ? `Lvl ${character.level} ${character.race || ""} ${character.class || ""}`.trim() : "",
+    character?.location?.subzone || character?.location?.zone,
+  ].filter(Boolean).join(" · ");
+  updateMeter("health", "HP", character?.stats?.health, character?.stats?.max_health);
+  updateMeter("experience", "XP", character?.xp, character?.next_level_xp);
+  updateLoop(character, state);
+  updateForecast(character?.lifecycle?.control?.encounters);
+  updateQuests(character?.quests || [], character?.inventory);
+  const inventory = character?.inventory;
+  const gear = (inventory?.equipment || []).filter(Boolean);
+  const bags = (inventory?.bags || []).flatMap(bag => bag.slots || []);
+  const carried = bags.filter(Boolean);
+  const items = inventory?.items || {};
+  updateSlots("gear-slots", "gear-summary", gear, items, 8, inventory ? `${gear.length} equipped` : "");
+  updateSlots("bag-slots", "bag-summary", carried, items, 14, inventory ? `${carried.length}/${bags.length} slots` : "");
 }
 
 async function refresh() {
   try {
     const viewer = await get("/api/viewer");
     if (viewer.status !== "attached" || !viewer.viewer_connected || !viewer.guid) {
-      overlay.hidden = true;
+      target = null;
+      render(null, "Camera detached");
       return;
     }
-
-    const character = await get(`/api/characters/${encodeURIComponent(viewer.guid)}`);
-    if (String(character.guid) !== String(viewer.guid)) {
-      overlay.hidden = true;
-      return;
+    if (target !== viewer.guid) {
+      target = viewer.guid;
+      targetSince = Date.now();
     }
-
-    name.textContent = character.name;
-    characterClass.textContent = [
-      character.level ? `Lvl ${character.level}` : "",
-      character.race,
-      character.class,
-    ].filter(Boolean).join(" ");
-    location.textContent = character.location?.subzone || character.location?.zone || "";
-    const skill = character.lifecycle?.active_skills?.at(-1)?.skill;
-    activity.textContent = character.stale ? "Updates delayed" : (skill || "").replaceAll("_", " ");
-    overlay.dataset.stale = String(Boolean(character.stale));
-    meter(health, "HP", character.stats?.health, character.stats?.max_health);
-    meter(experience, "XP", character.xp, character.next_level_xp);
-    overlay.hidden = false;
+    const character = await get(`/api/characters/${encodeURIComponent(target)}`);
+    if (String(character.guid) === String(target)) render(character);
+    else render(null, "Awaiting telemetry");
   } catch (_) {
-    overlay.hidden = true;
+    render(null, "Awaiting telemetry");
   } finally {
     setTimeout(refresh, 1200);
   }

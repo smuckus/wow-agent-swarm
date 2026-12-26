@@ -3,30 +3,67 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>WoW stream overlay</title>
+  <title>WoW agent stream overlay</title>
   <link rel="stylesheet" href="/stream-overlay.css">
   <script type="module" src="/stream-overlay.js"></script>
 </head>
 <body>
-  <aside id="overlay" aria-label="Watched character" hidden>
-    <div class="identity">
-      <strong id="character-name"></strong>
-      <span id="character-class"></span>
-    </div>
-    <div class="context">
-      <span id="location"></span>
-      <span id="activity"></span>
-    </div>
-    <div class="meters">
-      <div id="health" class="metric">
-        <span id="health-label"></span>
-        <progress aria-label="Health"></progress>
+  <main id="overlay" data-stale="true">
+    <header class="plate identity">
+      <div class="character">
+        <h1 id="character-name">Waiting for the camera</h1>
+        <p id="character-details"></p>
       </div>
-      <div id="experience" class="metric">
-        <span id="experience-label"></span>
-        <progress aria-label="Experience"></progress>
+      <div class="meters">
+        <div id="health" class="metric" hidden>
+          <span></span><progress aria-label="Health"></progress>
+        </div>
+        <div id="experience" class="metric" hidden>
+          <span></span><progress aria-label="Experience"></progress>
+        </div>
       </div>
-    </div>
-  </aside>
+    </header>
+
+    <div class="game-frame" aria-hidden="true"></div>
+
+    <section class="plate gear-strip" aria-label="Equipment and bags">
+      <div class="item-group">
+        <div class="group-title"><h2>Equipment</h2><span id="gear-summary"></span></div>
+        <div id="gear-slots" class="slots" aria-label="Equipped items"></div>
+      </div>
+      <div class="item-group">
+        <div class="group-title"><h2>Inventory</h2><span id="bag-summary"></span></div>
+        <div id="bag-slots" class="slots" aria-label="Bag items"></div>
+      </div>
+    </section>
+
+    <aside class="plate rail" aria-label="Agent telemetry">
+      <section>
+        <div class="section-title"><h2>Agent loop</h2><span id="telemetry-state">Awaiting watch</span></div>
+        <ol class="phases" id="phases">
+          <li data-phase="observe">Observe</li>
+          <li data-phase="plan">Plan</li>
+          <li data-phase="act">Act</li>
+          <li data-phase="learn">Learn</li>
+        </ol>
+        <p id="plan-step" class="emphasis"></p>
+        <p id="plan-meta" class="muted clamp"></p>
+      </section>
+      <section>
+        <h2>Decision</h2>
+        <p id="decision-action" class="emphasis"></p>
+        <p id="decision-reason" class="clamp"></p>
+        <p id="decision-outcome" class="muted truncate"></p>
+      </section>
+      <section>
+        <div class="section-title"><h2>Combat forecast</h2><span id="forecast-choice"></span></div>
+        <div id="forecast-rows"></div>
+      </section>
+      <section>
+        <div class="section-title"><h2>Quest tracker</h2><span id="quest-count"></span></div>
+        <ul id="quest-rows"></ul>
+      </section>
+    </aside>
+  </main>
 </body>
 </html>
