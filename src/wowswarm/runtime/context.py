@@ -623,7 +623,7 @@ class PlannerContext:
             "causes": evidence[:1],
         }
         context = {
-            "goal": _brief(state.plan.goal, text=240) if state is not None else None,
+            "goal": _brief(state.plan.goal, text=320) if state is not None else None,
             **({"task_observations": {}} if extra else {}),
             "plan": plan,
             "observations": observations,

@@ -250,7 +250,7 @@ def _lookup(snapshot, path):
     return value
 
 
-def _evaluate(snapshot, predicate):
+def evaluate_condition(snapshot, predicate):
     observed = _lookup(snapshot, predicate["path"])
     op = predicate["op"]
     confirmed = None
@@ -297,8 +297,8 @@ def _evidence(snapshot):
 
 
 def _conditions(spec, snapshot):
-    prerequisites = [_evaluate(snapshot, row) for row in spec["prerequisites"]]
-    stops = [_evaluate(snapshot, row) for row in spec["reconsider_when"]]
+    prerequisites = [evaluate_condition(snapshot, row) for row in spec["prerequisites"]]
+    stops = [evaluate_condition(snapshot, row) for row in spec["reconsider_when"]]
     return prerequisites, stops
 
 

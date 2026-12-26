@@ -104,7 +104,7 @@ from wowswarm.runtime.survey import SPEC as SURVEY_SPEC
 from wowswarm.runtime.survey import TownSurvey
 from wowswarm.runtime.transitions import Transitions
 
-from .intention_options import IntentionOptions
+from .intention_options import IntentionOptions, gear_proofs
 from .mob_labels import MOB_TAG_ACTIONS, MobLabels, is_mob_tag
 from .outcome_policy import PredictivePolicy
 from .planner_targets import (
@@ -742,7 +742,10 @@ def _planner_response_schema(
             properties[observed_key]["type"] != "string"
             or observed_key == "quest"
             or action in OBSERVED_TARGET_ACTIONS
-            or action in constrained_targets
+            # A grammar cannot backtrack after the model emits "travel".
+            # Forcing a different name here can route the agent into danger.
+            # Reject unknown destinations at dispatch, including on retries.
+            or (action in constrained_targets and action not in {"goto", "travel"})
         ):
             properties[observed_key]["enum"] = observed_values
         if action == "turn_in" and turn_in_quests is not None:
@@ -2229,7 +2232,9 @@ class QuestBaseline:
                 "When review_due or blocked, choose a new milestone or explicitly renew it. "
                 "Give observable prerequisites, progress proof, reconsider_when conditions and a "
                 "fallback. Prerequisites must already hold. Use [] for no conditions. "
-                "Progress must prove that milestone. Opening a dialog only proves conversation. "
+                "Progress must prove that milestone. Use 'repair <slot>' for a durability "
+                "increase, 'replace <slot>' for changing that slot, 'money increased' for income. "
+                "Opening a dialog only proves conversation. "
                 "Use a specific receipt for acceptance, credit, reward or crafting. "
                 "An offer does not prove acceptance. Use intention_mode investigate "
                 "to check the premise. On reconsider use fallback or replace the intention. "
@@ -2991,6 +2996,7 @@ class QuestBaseline:
         self._audit(
             "target_rejected", action=action, selector=value, repeated=repeated, reason=feedback
         )
+        return repeated
 
     def _skill_choices(self, snapshot):
         inputs = self._observed_selectors(snapshot)
@@ -3254,6 +3260,10 @@ class QuestBaseline:
                     "If making room was the purpose, resume the blocked task."
                 )
             if services:
+                if self.survival and (slots := services.get("broken_slots_base_copper")):
+                    services["intention_progress_options"] = [
+                        label for label, _, _ in gear_proofs(snapshot, slots)
+                    ][:8] + ["money increased"]
                 tagged["service_options"] = services
             for item in skill_choices["skill_shortlist"]:
                 if estimate := self.predictions.forecast(snapshot, item["skill"], {}):
@@ -3850,6 +3860,7 @@ class QuestBaseline:
         stalled_revisions: dict[str, str] = {}
         feedback = "Choose the first useful action."
         constrained_targets = frozenset()
+        pause_navigation = None
         next_recovery_at = next_geometry_at = 0.0
         bypassed_routes = []
         if self.recent:
@@ -4089,6 +4100,10 @@ class QuestBaseline:
                         stalled_revisions.pop(name)
                         repeated = [row for row in repeated if row["action"] != name]
                 stalled = self.stalled_skills - ({"turn_in"} if reward_choice_quest else set())
+                if pause_navigation:
+                    if any((row.action, row.selector) == pause_navigation for row in rejected):
+                        stalled = stalled.union({pause_navigation[0]})
+                    pause_navigation = None
                 self.plateau = self._stalled_attempts(snapshot)
                 if self.plateau:
                     stalled = stalled.union(self.plateau["try_other_skills"])
@@ -4503,9 +4518,12 @@ class QuestBaseline:
                         else:
                             feedback += " Choose another skill until a valid target is observed."
                         if target_match is not None:
-                            self._reject_target(
+                            duplicate = self._reject_target(
                                 action, key, value, snapshot, target_match, feedback
                             )
+                            if duplicate and action in {"goto", "travel"}:
+                                # Offer alternatives once if this exact rejection still applies.
+                                pause_navigation = (action, value)
                         self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                         self._audit("invalid_action", reason=feedback, response=reply.content)
                         continue

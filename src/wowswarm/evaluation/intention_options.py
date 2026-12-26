@@ -3,7 +3,21 @@
 from __future__ import annotations
 
 from wowswarm.runtime.context import quest_labels
-from wowswarm.runtime.intentions import INTENTION_SCHEMA, parse_intention
+from wowswarm.runtime.intentions import INTENTION_SCHEMA, evaluate_condition, parse_intention
+
+
+def gear_proofs(snapshot, slots=None):
+    for item in snapshot.get("equipment", ()):
+        if not item or not (slot := item.get("slot_name")) or not (guid := item.get("guid")):
+            continue
+        if slots is not None and slot not in slots:
+            continue
+        yield f"replace {slot}", ["equipment", slot, "guid"], "change"
+        if item.get("durability") is not None and item["durability"] < (
+            item.get("max_durability") or 0
+        ):
+            # A different item in the same slot is not a repair.
+            yield f"repair {slot}", ["equipment", str(guid), "durability"], "increase"
 
 
 class IntentionOptions:
@@ -22,6 +36,8 @@ class IntentionOptions:
         self._proof("area changed", ["character", "location", "area_id"], "change")
         self._proof("zone changed", ["character", "location", "zone_id"], "change")
         self._proof("money increased", ["character", "money"])
+        for label, path, op in gear_proofs(snapshot):
+            self._proof(label, path, op)
         labels = quest_labels(snapshot)
         active = snapshot.get("quest_log", {})
         dialog = snapshot.get("dialog") or {}
@@ -66,6 +82,11 @@ class IntentionOptions:
             if u.get("name") and u.get("guid"):
                 self._condition("visible " + u["name"], ["nearby", u["name"]])
 
+        self.status = {
+            name: evaluate_condition(snapshot, condition)["status"]
+            for name, condition in self.conditions.items()
+        }
+
     def _condition(self, label, path, **extra):
         self.conditions[label] = dict(path=path, op="equals" if extra else "present", **extra)
 
@@ -76,17 +97,18 @@ class IntentionOptions:
         self.proofs[label] = {"event": event, "match": match}
 
     def schema(self):
-        conditions = {
-            "type": "array",
-            "maxItems": 3,
-            "items": {"type": "string", "enum": list(self.conditions)},
-        }
+        def conditions(*statuses):
+            names = [name for name, state in self.status.items() if state in statuses]
+            if not names:
+                return {"type": "array", "maxItems": 0}
+            return {"type": "array", "maxItems": 3, "items": {"type": "string", "enum": names}}
+
         return {
             **INTENTION_SCHEMA,
             "properties": {
                 **INTENTION_SCHEMA["properties"],
-                "prerequisites": conditions,
-                "reconsider_when": conditions,
+                "prerequisites": conditions("confirmed"),
+                "reconsider_when": conditions("contradicted", "uncertain"),
                 "progress": {"type": "string", "enum": list(self.proofs)},
             },
         }

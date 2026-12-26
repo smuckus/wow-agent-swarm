@@ -88,22 +88,24 @@ def test_decision_uses_skill_refs_and_accepts_legacy_action_shape():
 
 
 @pytest.mark.parametrize("constrain_goto", [False, True])
-def test_service_schema_lists_real_npcs_and_can_constrain_goto_after_rejection(constrain_goto):
+def test_service_schema_lists_real_npcs_but_never_forces_a_substitute_destination(constrain_goto):
     schema = _planner_response_schema(
         observed_inputs={
             "repair": ("target", ["Dermot Johns"]),
             "goto": ("target", ["Dermot Johns"]),
+            "travel": ("destination", ["The Hushed Bank"]),
             "open_flight_map": ("target", ["Dungar Longdrink"]),
         },
         specs={**SKILL_SPECS, "open_flight_map": SCENARIO_SKILLS["open_flight_map"]},
-        constrained_targets=frozenset({"goto"} if constrain_goto else ()),
+        constrained_targets=frozenset({"goto", "travel"} if constrain_goto else ()),
     )
     choices = {
         choice["properties"]["action"]["const"]: choice["properties"] for choice in schema["anyOf"]
     }
     assert choices["repair"]["target"]["enum"] == ["Dermot Johns"]
     assert choices["open_flight_map"]["target"]["enum"] == ["Dungar Longdrink"]
-    assert choices["goto"]["target"].get("enum") == (["Dermot Johns"] if constrain_goto else None)
+    assert "enum" not in choices["goto"]["target"]
+    assert "enum" not in choices["travel"]["destination"]
 
 
 def test_quest_action_schema_and_dispatch_use_the_same_observed_labels():
@@ -1122,6 +1124,7 @@ def test_unseen_goto_returns_its_own_error_without_starting_map_search(tmp_path)
         replies = iter(
             [
                 {"action": "goto", "target": "Shadow Priest Sarvis"},
+                {"action": "goto", "target": "Shadow Priest Sarvis"},
                 {"action": "gossip", "option": 1},
                 {"action": "finish"},
             ]
@@ -1135,7 +1138,7 @@ def test_unseen_goto_returns_its_own_error_without_starting_map_search(tmp_path)
                     x["properties"]["action"]["const"]: x["properties"]
                     for x in baseline.response_schema["anyOf"]
                 }
-                offered.append(props["goto"]["target"].get("enum"))
+                offered.append(props["goto"]["target"].get("enum") if "goto" in props else "paused")
                 return ModelReply(json.dumps(next(replies)))
 
         class MapLearner:
@@ -1151,12 +1154,13 @@ def test_unseen_goto_returns_its_own_error_without_starting_map_search(tmp_path)
             map_search_backend=MapLearner(),
             scenario_skills=("choose_dialog_option",),
         )
-        await baseline.run(max_decisions=3)
+        await baseline.run(max_decisions=4)
         rows = [json.loads(line) for line in baseline.audit_path.read_text().splitlines()]
-        rejection, alias = [row for row in rows if row["kind"] == "invalid_action"]
+        rejection, repeat, alias = [row for row in rows if row["kind"] == "invalid_action"]
         assert rejection["reason"].startswith("goto cannot use target 'Shadow Priest Sarvis'")
         assert "Use map_search" in rejection["reason"]
-        assert offered == [None, ["Other"], ["Other"]]
+        assert repeat["reason"] == rejection["reason"]
+        assert offered == [None, None, "paused", None]
         assert "unknown skill: gossip" in alias["reason"]
         assert all(row.get("action") != "map_search" for row in rows)
 
