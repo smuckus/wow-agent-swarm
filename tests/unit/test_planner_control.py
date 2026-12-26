@@ -332,7 +332,8 @@ def test_planner_loots_exact_corpse_or_rejects_stale_reply(tmp_path, despawn):
     asyncio.run(asyncio.wait_for(scenario(), 5))
 
 
-def test_local_map_search_is_available_without_requesting_background_inference(tmp_path):
+@pytest.mark.parametrize("policy", ["local_exploration", "hierarchical_search"])
+def test_local_map_search_is_available_without_requesting_background_inference(tmp_path, policy):
     async def scenario():
         player, character, _ = make_player()
         character["position"] = {"x": 0, "y": 0, "z": 5}
@@ -344,13 +345,15 @@ def test_local_map_search_is_available_without_requesting_background_inference(t
                 return ModelReply('{"action":"finish"}')
 
         baseline = QuestBaseline(
-            player, Backend(), lambda _: 1, tmp_path, "Observe", local_exploration=True
+            player, Backend(), lambda _: 1, tmp_path, "Observe", **{policy: True}
         )
         assert baseline.search_map.learning is None
         assert baseline.search_map.learner is None
         assert baseline.search_map.exploration is not None
         assert "past scans" in baseline.library.latest("map_search").description
         await baseline.run(max_decisions=1)
+        assert ("candidate areas" in prompts[0][0]["content"]) == (policy == "hierarchical_search")
+        assert baseline.search_revision == ("49" if policy == "hierarchical_search" else "48")
         assert "one reachable viewpoint" in prompts[0][0]["content"]
         assert "waypoint request is background learning" not in prompts[0][0]["content"]
 

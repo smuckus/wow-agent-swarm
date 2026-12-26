@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from wowswarm.runtime.route_risk import RouteRisk
+from wowswarm.runtime.spatial import Hypotheses, Region
 
 _LOG = logging.getLogger(__name__)
 Point = tuple[float, float, float]
@@ -34,6 +35,7 @@ class SearchState:
     misses: dict[str, int] = field(default_factory=dict)
     recent: list[str] = field(default_factory=list)
     sighting: Point | None = None
+    hypotheses: Hypotheses | None = None
 
     def weight(self, p: Point, direction: tuple[int, int] | None) -> float:
         """Unnormalized spatial prior times the likelihood of preceding negative scans."""
@@ -67,12 +69,14 @@ class Exploration:
         if path and path.exists():
             try:
                 for key, row in json.loads(path.read_text()).items():
+                    if row.get("hypotheses"):
+                        row["hypotheses"] = Hypotheses.restore(row["hypotheses"])
                     state = SearchState(**row)
                     state.origin = tuple(state.origin)
                     if state.sighting is not None:
                         state.sighting = tuple(state.sighting)
                     self.states[key] = state
-            except (OSError, TypeError, ValueError, AttributeError):
+            except (OSError, TypeError, ValueError, AttributeError, KeyError):
                 _LOG.warning("Cannot restore exploration history from %s", path, exc_info=True)
 
     def state(self, key, origin) -> SearchState:
@@ -118,8 +122,35 @@ class Exploration:
         clear = await self.player.terrain_visibility(view, near)
         return [p for p, seen in zip(near, clear, strict=True) if seen]
 
+    async def _road_points(self, here, region):
+        # Use only segments observed here, clipped to the current neighborhood.
+        samples = []
+        for segment in self.player.nearby_roads(125).get("segments", ()):
+            for a, b in itertools.pairwise(segment["points"]):
+                if min(math.dist(a, here[:2]), math.dist(b, here[:2])) > 125 + math.dist(a, b):
+                    continue
+                steps = max(1, math.ceil(math.dist(a, b) / 12))
+                for i in range(steps + 1):
+                    p = tuple(x + (y - x) * i / steps for x, y in zip(a, b, strict=True))
+                    if 25 <= math.dist(here[:2], p) <= 125:
+                        samples.append(p)
+        selected = []
+        for p in sorted(samples, key=region.distance):
+            if all(math.dist(p, q) > 22 for q in selected):
+                selected.append(p)
+            if len(selected) >= 12:
+                break
+        projected = await asyncio.gather(
+            *(self.player.project_walkable(*p, here[2], search=(6, 6, 50)) for p in selected)
+        )
+        return {p for p in projected if p is not None}
+
     async def propose(
-        self, snapshot, state: SearchState, direction: tuple[int, int] | None
+        self,
+        snapshot,
+        state: SearchState,
+        direction: tuple[int, int] | None,
+        region: Region | None = None,
     ) -> tuple[Point, list[Point]] | None:
         here = xyz(snapshot["character"]["position"])
         points = await self._ground(here)
@@ -133,17 +164,43 @@ class Exploration:
             and await self.visible(here, [state.sighting])
         ):
             state.sighting = None
-        weights = {p: state.weight(p, direction) for p in points}
+        if state.sighting and region and region.evidence != "minimap":
+            region = None
+        road = set()
+        if region and region.road:
+            road = await self._road_points(here, region)
+        if region:
+            width = 35 if region.evidence == "minimap" else (300 if road else 135)
+            weights = {
+                p: math.exp(-region.distance(p) / width) * 0.08 ** state.misses.get(cell(p), 0)
+                for p in points
+            }
+        else:
+            weights = {p: state.weight(p, direction) for p in points}
+
+        def preference(p):
+            if not region:
+                return 1
+            # The macro objective matters during transit. Within a region,
+            # return to maximizing actual visibility per yard.
+            advance = region.distance(here) - region.distance(p)
+            return math.exp(advance / (35 if region.evidence == "minimap" else 90)) * (
+                12 if p in road else 1
+            )
 
         def potential(p):
-            return sum(w for q, w in weights.items() if math.dist(p, q) <= SIGHT) / (
-                60 + math.dist(here, p)
+            return (
+                preference(p)
+                * sum(w for q, w in weights.items() if math.dist(p, q) <= SIGHT)
+                / (60 + math.dist(here, p))
             )
 
         # Diversify before making expensive path queries. Never exclude a whole
         # neighborhood merely because the player once walked through it.
         pool = [
-            p for p in points if 22 <= math.dist(here, p) <= MAX_LEG and cell(p) not in state.recent
+            p
+            for p in [*points, *sorted(road)]
+            if 22 <= math.dist(here, p) <= MAX_LEG and cell(p) not in state.recent
         ]
         shortlist = []
         ranked = sorted(pool, key=potential, reverse=True)
@@ -163,7 +220,11 @@ class Exploration:
             length = sum(math.dist(a, b) for a, b in itertools.pairwise(path))
             danger = self.risk.estimate(snapshot, path)["extra_pull"]
             gain = sum(weights[q] for q in visible)
-            return gain / (60 + length + 180 * danger), p
+            # A road bonus should not outweigh a known pull on a shortcut
+            # between two bends. Compare the actual route to visible threats.
+            if region:
+                gain *= math.exp(-4 * danger)
+            return preference(p) * gain / (60 + length + 180 * danger), p
 
         scores = []
         for batch in itertools.batched(shortlist, 4):
@@ -181,12 +242,14 @@ class Exploration:
         _, dest = max(scores)
         return dest, points
 
-    async def finish(self, state, destination, points, samples):
+    async def finish(self, state, destination, points, samples, *, blocked=False):
         # Only the actual path supplies evidence. A planned route is not an observation.
         observed = []
         for sample in samples:
             observed.extend(await self.visible(sample, points))
         state.eliminate(observed)
+        if state.hypotheses:
+            state.hypotheses.update(set(observed), blocked)
         state.recent = [*state.recent[-11:], cell(destination)]
         state.steps += 1
         self.save()

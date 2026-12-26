@@ -178,3 +178,88 @@ name contained "sarvis". The starting visibility check rejected them, and
 they contributed no scores. The first continuation's runner was stopped
 during teardown to avoid starting more unrelated cases. A separate database
 check confirmed the disposable characters were removed.
+
+## Remote search
+
+Use `--hierarchical-search` on the encounter swarm to enable revision 49 of
+`map_search`. The original local policy remains available with
+`--local-exploration`. Both run one movement leg per planner request.
+
+The new policy first chooses a candidate area, then ranks reachable viewpoints.
+The area proposals come from compass words in the quest text relative to an
+observed giver, previously visited places, named areas the character enters
+and observed road signs. A bearing produces several possible distances and
+side branches. Each search remembers up to 64 candidates in the character's
+`exploration.json`. Negative terrain-visible scans and failed movement lower
+scores. Passing through the starting area again supplies no new destination.
+The candidate weights and distances are heuristic. The agent updates them
+with its observations. It does not train the rules for interpreting language.
+
+Each leg can use nearby road samples projected to walkable ground, with
+a penalty for estimated exposure along the actual proposed path. A matching
+named minimap dot overrides broad search with a temporary estimate from
+bearing and approximate range. Visual contact is required for discovery.
+The client reads road boards at board height and applies the pointer axis of
+five calibrated display models. An arrow indicates a direction from the
+post. Only the post has a known position. A bend can take a road away from
+the direct bearing to the destination.
+
+### Remote comparison
+
+Use a separate empty report directory for these tests. Run one policy at
+a time to avoid having the two arms fight the same enemies together.
+
+```bash
+export WOWSWARM_REQUIRE_SERVER=1
+export WOWSWARM_EXPLORATION_REPORT="$(mktemp -d)"
+for policy in local hierarchical; do
+  python -m pytest --long-scenarios -n 5 tests/server/test_exploration.py::test_remote \
+    -k "$policy" || exit 1
+done
+python scripts/compare-exploration.py "$WOWSWARM_EXPLORATION_REPORT"
+```
+
+Pairs use level 6 warriors with starter gear, placed at each giver. The fixture
+marks prerequisite quests rewarded where necessary and accepts the test
+quest through the client. The skill gets the target name and quest reference.
+No target coordinates are supplied. A shared driver runs the skill, defends
+with basic melee, and stops timing after visual discovery, death or 300 seconds.
+After discovery, the same scripted handoff approaches the observed NPC and
+tries to turn in the quest. Rewards are checked in the character database.
+The benchmark measures search from empty histories. It cannot measure
+autonomous skill choice or whether experience improves later attempts.
+
+### Remote results on the isolated server
+
+One fresh pair per quest. Each cell gives the stopping outcome, elapsed
+seconds and approximate yards walked. All discoveries led to confirmed
+rewards. Neither policy made any model calls.
+
+| Quest | Local | Hierarchical |
+|---|---|---|
+| Coldridge Valley Mail Delivery | Found 60.6 s / 403 yd | Found 48.8 s / 314 yd |
+| Report to Goldshire | Timeout 300 s / 1,663 yd | Found 99.2 s / 656 yd |
+| Report to Sen'jin Village | Timeout 300 s / 2,034 yd | Found 121.2 s / 818 yd |
+| Dolanaar Delivery | Death 71.3 s / 265 yd | Death 88.2 s / 311 yd |
+| A Good Friend | Timeout 300 s / 1,921 yd | Death 264.6 s / 1,010 yd |
+
+Local had one reward, one death and three timeouts. Hierarchical had three
+rewards and two deaths. The latter traveled 3,110 yards across all trials
+versus 6,286 for local. Death ends a run early, so less distance alone does
+not establish efficiency. The Durotar trace went from an eastward clue to
+the observed south arrow for Sen'jin Village and then a named minimap dot.
+
+These are development cases. In an earlier pilot both policies found only
+Talin, with two local deaths and four hierarchical deaths. Between runs we
+excluded origin area mentions, adjusted road preference and increased the
+penalty for predicted pulls. The second run used the updated sign perception
+for both arms. These changes were developer interventions. The same cases
+were reused and mob positions and combat outcomes can vary.
+
+A separate replay restored only the saved region scores at the initial
+position with the same quest details. The first-ranked region changed in
+all five cases. For example, the failed Dolanaar run favored 460 yards
+south over 220 yards south. This tests retained spatial evidence only.
+Search interruptions do not currently train the retreat model on the
+approach that drew aggro. A combat interruption is also not evidence that
+an unseen destination was empty.

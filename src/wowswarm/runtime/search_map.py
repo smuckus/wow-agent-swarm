@@ -19,6 +19,7 @@ from wowswarm.roads import DEFAULT_ROAD_SNAP
 from wowswarm.runtime.exploration import MAX_LEG, Exploration, xyz
 from wowswarm.runtime.replay_protocol import SkillRef, SkillResult
 from wowswarm.runtime.search_learning import ROUTE_HEADINGS, SearchLearner, WaypointLearning
+from wowswarm.runtime.spatial import Hypotheses, dot_location
 
 _CELL = 25
 _ROAD_VIEW_YARDS = 125
@@ -37,6 +38,7 @@ _ROAD = re.compile(r"\b(?:road|path|trail|highway)\b", re.IGNORECASE)
 _EVENTS = ("move_sample", "move_finished", "entered_world", "teleported", "quest_accepted")
 MAP_SEARCH_REVISION = "47"
 LOCAL_SEARCH_REVISION = "48"
+HIERARCHICAL_SEARCH_REVISION = "49"
 LOCAL_SEARCH_INSTRUCTIONS = """
 Use map_search(target,quest) for a missing quest target or map_search(target)
 for other unseen targets. Each call walks to one reachable viewpoint and checks
@@ -101,12 +103,15 @@ class SearchMap:
         journal_path: Path | None = None,
         background_learning: bool = False,
         local_exploration: bool = False,
+        hierarchical_search: bool = False,
         record=None,
         movement_revision: str = "43",
     ):
         self.player = player
         self.movement_revision = movement_revision
         self.report_path = report_path
+        self.hierarchical_search = hierarchical_search
+        local_exploration = local_exploration or hierarchical_search
         if local_exploration and learner:
             raise ValueError("Choose one search policy")
         self.exploration = (
@@ -245,7 +250,7 @@ class SearchMap:
             road_view = self.player.nearby_roads(_ROAD_VIEW_YARDS)
         roads = self._roads(road_view, here)
         if self.exploration:
-            waypoints, source = [], "local"
+            waypoints, source = [], "hierarchical" if self.hierarchical_search else "local"
         elif bearing:
             waypoints, source = self._waypoints(
                 here,
@@ -512,6 +517,8 @@ class SearchMap:
         if not target or not character.get("position"):
             return SkillResult("needs_replan", "Search requires a target name and a location.")
         map_id = character["map_id"]
+        if self.hierarchical_search and quest is None:
+            quest = self.matching_quest(snapshot, target)
         self.active = key = (map_id, quest, target.casefold())
         learning = self.learning
         if learning is not None:
@@ -662,8 +669,16 @@ class SearchMap:
         stop = self._local_stop(before, key, state)
         if stop:
             return stop
+        region = None
+        if self.hierarchical_search:
+            state.hypotheses = state.hypotheses or Hypotheses()
+            anchor = self.anchors.get(key[1])
+            region = state.hypotheses.choose(
+                before, state.origin, key, anchor and anchor[0] == key[0]
+            )
+            engine.save()
         try:
-            proposal = await engine.propose(before, state, _COMPASS.get(bearing))
+            proposal = await engine.propose(before, state, _COMPASS.get(bearing), region)
         except NavigationError as exc:
             return SkillResult("needs_replan", str(exc))
         fresh = ctx.snapshot(radius=None)
@@ -671,12 +686,26 @@ class SearchMap:
         if stop:
             return stop
         if not proposal:
+            if state.hypotheses:
+                state.hypotheses.update([], blocked=True)
+                engine.save()
             return SkillResult("needs_replan", "No reachable search viewpoint nearby.")
         if math.dist(xyz(before["character"]["position"]), xyz(fresh["character"]["position"])) > 5:
             return SkillResult("needs_replan", "Player moved while evaluating search routes.")
         destination, points = proposal
         north, west = self._offset(destination[:2], state.origin)
         point = dict(north=north, west=west, source="local")
+        if state.sighting and region and region.evidence != "minimap":
+            point.update(source="hierarchical", evidence="last sighting", phase="inspect")
+        elif region:
+            point.update(
+                source="hierarchical",
+                evidence=region.evidence,
+                region=region.center,
+                phase="transit"
+                if region.distance(xyz(before["character"]["position"])) > MAX_LEG
+                else "inspect",
+            )
         if self.record:
             self.record("search_waypoint_proposed", target=target, **point, player_map_images=0)
         return await self._check_waypoint(
@@ -711,11 +740,21 @@ class SearchMap:
         samples = []
         stop = None
 
+        started_with_dot = self.hierarchical_search and dot_location(
+            ctx.snapshot(radius=None), key[2]
+        )
+
         def inspect(_route):
             nonlocal stop
             snapshot = self.player.snapshot(radius=None)
             stop = self._local_stop(snapshot, key, state)
             if stop:
+                return stop.reason
+            if self.hierarchical_search and not started_with_dot and dot_location(snapshot, key[2]):
+                stop = SkillResult(
+                    "done",
+                    "Target appeared on the minimap. Continue search to approach the marker.",
+                )
                 return stop.reason
             position = xyz(snapshot["character"]["position"])
             if not samples or math.dist(position, samples[-1]) >= 20:
@@ -737,7 +776,9 @@ class SearchMap:
             return stop
         samples.append(xyz(snapshot["character"]["position"]))
         try:
-            await self.exploration.finish(state, destination, points, samples)
+            await self.exploration.finish(
+                state, destination, points, samples, blocked=result["result"] != "arrived"
+            )
         except NavigationError as exc:
             return SkillResult("needs_replan", str(exc))
         if result["result"] == "arrived":

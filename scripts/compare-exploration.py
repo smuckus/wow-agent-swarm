@@ -18,10 +18,11 @@ def load(root):
         pair[row["policy"]] = row
     if not pairs:
         raise ValueError(f"No exploration results under {root}")
+    other = "hierarchical" if any("hierarchical" in pair for pair in pairs.values()) else "vision"
     for key, pair in pairs.items():
-        if pair.keys() != {"local", "vision"}:
+        if pair.keys() != {"local", other}:
             raise ValueError(f"Incomplete pair for {key}")
-        a, b = pair["local"], pair["vision"]
+        a, b = pair["local"], pair[other]
         if any(a[k] != b[k] for k in ("target", "level", "anchor", "details")) or (
             a["points"][0] != b["points"][0]
         ):
@@ -43,15 +44,17 @@ def describe(row):
 
 
 def report(pairs):
-    print("| Target | Start | Vision | Local |")
+    remote = "hierarchical" in pairs[0]
+    policies = ("local", "hierarchical") if remote else ("vision", "local")
+    print(f"| Target | Start | {policies[0].title()} | {policies[1].title()} |")
     print("|---|---|---|---|")
     for pair in pairs:
-        a, b = pair["vision"], pair["local"]
+        a, b = (pair[k] for k in policies)
         print(f"| {a['target']} | {a['index']} | {describe(a)} | {describe(b)} |")
 
     print("\n| Search | Found | Timeout | Death | Median if found | Total distance | Calls |")
     print("|---|---:|---:|---:|---:|---:|---:|")
-    for policy in ("vision", "local"):
+    for policy in policies:
         rows = [pair[policy] for pair in pairs]
         hits = [r["seconds"] for r in rows if r["status"] == "discovered"]
         timeouts = sum(r["status"] == "timeout" for r in rows)
@@ -63,6 +66,14 @@ def report(pairs):
             f"| {policy} | {len(hits)}/{len(rows)} | {timeouts} | {deaths} | "
             f"{timing} | {yards:,.0f} yd | {calls} |"
         )
+
+    if remote:
+        print("\n| Search | Named minimap contacts | Server rewards |")
+        print("|---|---:|---:|")
+        for policy in policies:
+            contacts = sum(pair[policy]["first_dot"] is not None for pair in pairs)
+            rewards = sum(pair[policy]["rewarded"] for pair in pairs)
+            print(f"| {policy} | {contacts} | {rewards} |")
 
 
 if __name__ == "__main__":

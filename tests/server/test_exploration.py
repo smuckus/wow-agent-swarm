@@ -146,10 +146,60 @@ class CountedBackend(OpenAICompatibleBackend):
     [(case, index) for case, settings in CASES.items() for index in range(len(settings[-1]))],
 )
 def test_exploration(world, query, eventually, tmp_path, policy, index, case):
+    run_search(world, query, eventually, tmp_path, policy, index, case)
+
+
+# Only the giver position is used to stage each disposable character.
+REMOTE = {
+    "mail": (0, "dwarf", 233, "Talin Keeneye", "Sten Stoutarm", (-6214.85, 328.18, 383.67), None),
+    "report": (0, "human", 54, "Marshal Dughan", "Marshal McBride", (-8902.59, -162.61, 82.02), 21),
+    "delivery": (
+        1,
+        "night_elf",
+        2159,
+        "Innkeeper Keldamyr",
+        "Porthannius",
+        (10214.3, 700.55, 1360.68),
+        None,
+    ),
+    "friend": (
+        1,
+        "night_elf",
+        4495,
+        "Iverron",
+        "Dirania Silvershine",
+        (10407.2, 713.79, 1321.7),
+        None,
+    ),
+    "village": (
+        1,
+        "orc",
+        805,
+        "Master Gadrin",
+        "Zureetha Fargaze",
+        (-629.05, -4228.06, 38.23),
+        794,
+    ),
+}
+
+
+@pytest.mark.parametrize("policy", ["local", "hierarchical"])
+@pytest.mark.parametrize("case", REMOTE)
+def test_remote(world, query, eventually, tmp_path, policy, case, saveall):
+    run_search(world, query, eventually, tmp_path, policy, 0, case, saveall)
+
+
+def run_search(world, query, eventually, tmp_path, policy, index, case, saveall=None):
     if not (report := os.environ.get("WOWSWARM_EXPLORATION_REPORT")):
         pytest.skip("set WOWSWARM_EXPLORATION_REPORT to run the paired benchmark")
-    map_id, class_, quest, target, race, level, giver, anchor, starts = CASES[case]
-    start = starts[index]
+    remote = case in REMOTE
+    limit = 300 if remote else LIMIT
+    if remote:
+        map_id, race, quest, target, giver, start, prerequisite = REMOTE[case]
+        class_, level, anchor = "warrior", 6, start[:2]
+    else:
+        map_id, class_, quest, target, race, level, giver, anchor, starts = CASES[case]
+        start = starts[index]
     output = Path(report) / f"{case}-{index}-{policy}.json"
     output.parent.mkdir(parents=True, exist_ok=True)
 
@@ -167,6 +217,16 @@ def test_exploration(world, query, eventually, tmp_path, policy, index, case):
             *start,
             guid,
         )
+        if remote:
+            if prerequisite:
+                query(
+                    "characters",
+                    "INSERT INTO character_queststatus (guid,quest,status,rewarded) "
+                    "VALUES (%s,%s,1,1)",
+                    guid,
+                    prerequisite,
+                )
+            return
         query(
             "characters",
             "INSERT INTO character_queststatus (guid,quest,status) VALUES (%s,%s,3)",
@@ -177,6 +237,13 @@ def test_exploration(world, query, eventually, tmp_path, policy, index, case):
     async def scenario(new_client):
         client = await new_client(race=race, class_=class_, before_login=prepare)
         player = PlayerAPI(client)
+        if remote:
+            await asyncio.sleep(2)
+            opened = await player.talk_to(giver)
+            assert opened["result"] == "opened", opened
+            await player.quest_details(giver, quest)
+            accepted = await player.accept_quest(giver, quest)
+            assert accepted["result"] == "accepted", accepted
         await player.quest_info(quest)
         await asyncio.sleep(2)
         snap = player.snapshot(radius=None)
@@ -184,9 +251,13 @@ def test_exploration(world, query, eventually, tmp_path, policy, index, case):
         assert not SearchMap._seen(target.casefold(), snap), "target already visible at start"
         assert not any(e.get("name") == target for e in player.events(("appeared", "identified")))
         assert math.dist(start, (client.position.x, client.position.y, client.position.z)) < 2
+        if remote:
+            assert not snap["minimap_turn_ins"]
         trace = []
 
         def record(kind, **fields):
+            if remote:
+                print(kind, fields, flush=True)
             trace.append(dict(kind=kind, seconds=round(time.monotonic() - began, 2), **fields))
 
         backend = None
@@ -204,10 +275,18 @@ def test_exploration(world, query, eventually, tmp_path, policy, index, case):
             search = SearchMap(
                 player, tmp_path / "map.json", SearchLearner(backend, record, player_view=True)
             )
+        elif policy == "hierarchical":
+            search = SearchMap(
+                player, tmp_path / "map.json", hierarchical_search=True, record=record
+            )
         else:
             search = SearchMap(player, tmp_path / "map.json", local_exploration=True, record=record)
-        search.anchors[quest] = (map_id, anchor, giver)
+        if not remote:
+            search.anchors[quest] = (map_id, anchor, giver)
         search.available(snap)
+        if remote:
+            assert quest in search.anchors, search.anchors
+            print(case, policy, snap["quests"][quest]["details"], flush=True)
         skills = QuestSkills({})
         library = SkillLibrary(
             tmp_path / "skills.sqlite",
@@ -246,9 +325,10 @@ def test_exploration(world, query, eventually, tmp_path, policy, index, case):
         task = asyncio.create_task(drive())
         status = "timeout"
         attacked = None
+        dot = None
         points = [start]
         try:
-            while time.monotonic() - began < LIMIT:
+            while time.monotonic() - began < limit:
                 if task.done():
                     await task
                 assert not client.closed.is_set()
@@ -260,6 +340,8 @@ def test_exploration(world, query, eventually, tmp_path, policy, index, case):
                 if not ch["alive"]:
                     status = "death"
                     break
+                if dot is None and any(d.get("name") == target for d in now["minimap_turn_ins"]):
+                    dot = round(time.monotonic() - began, 2)
                 if search._seen(target.casefold(), now):
                     status = "discovered"
                     break
@@ -295,6 +377,34 @@ def test_exploration(world, query, eventually, tmp_path, policy, index, case):
             anchor=anchor,
             details=snap["quests"][quest]["details"],
         )
+        if remote:
+            row["first_dot"] = dot
+            row["rewarded"] = False
+            if status == "discovered":
+                # Both policies stop at first visual contact. Only then run the same handoff.
+                npc = next(n for n in now["nearby"] if n.get("name") == target)
+                pos = npc["position"]
+                moved = await player.move_to(*(pos[k] for k in "xyz"))
+                row["approach"] = moved["result"]
+                if moved["result"] == "arrived":
+                    guid = int(npc["guid"], 16)
+                    opened = await player.complete_quest(guid, quest)
+                    row["dialog"] = opened.get("kind") or opened.get("reason")
+                    if opened.get("kind") == "offer_reward":
+                        reward = await player.choose_reward(guid, quest, 0)
+                        row["reward"] = reward["result"]
+                        if reward["result"] == "rewarded":
+                            await asyncio.to_thread(
+                                eventually,
+                                "characters",
+                                "SELECT q.rewarded FROM character_queststatus q "
+                                "JOIN characters c ON c.guid=q.guid "
+                                "WHERE c.name=%s AND q.quest=%s AND q.rewarded=1",
+                                client.character.name,
+                                quest,
+                                before=saveall,
+                            )
+                            row["rewarded"] = True
         if search.exploration:
             search.exploration.save()
             row["search_history"] = json.loads(search.exploration.path.read_text())
@@ -303,4 +413,4 @@ def test_exploration(world, query, eventually, tmp_path, policy, index, case):
         if backend:
             assert backend.calls
 
-    world(scenario, timeout=LIMIT + 90)
+    world(scenario, timeout=limit + 90)

@@ -791,3 +791,40 @@ def test_discovered_travel_unknown_name_road_and_actual_taxi_scenarios(
     assert summary["road_character"]
     assert summary["name_only_character"]
     assert summary["taxi_character"]
+
+
+@pytest.mark.parametrize(
+    "map_id,standing,expected",
+    [
+        (
+            0,
+            (-9490.08, 70.98, 56.0),
+            {"Westfall": "W", "Eastvale Logging Camp": "E", "Northshire Abbey": "N"},
+        ),
+        (1, (-603.33, -4697.8, 37.0), {"Sen'jin Village": "S", "Razor Hill": "NE", "The Den": "W"}),
+    ],
+)
+def test_read_junction(world, query, eventually, map_id, standing, expected):
+    from wowswarm.client.road_signs import road_signs
+
+    def prepare(name):
+        guid = eventually(
+            "characters", "SELECT guid FROM characters WHERE name=%s AND online=0", name
+        )[0]["guid"]
+        query(
+            "characters",
+            "UPDATE characters SET map=%s,position_x=%s,position_y=%s,position_z=%s "
+            "WHERE guid=%s AND online=0",
+            map_id,
+            *standing,
+            guid,
+        )
+
+    async def scenario(new_client):
+        player = PlayerAPI(await new_client(before_login=prepare))
+        await asyncio.sleep(4)
+        signs = road_signs(player.snapshot(radius=None), 20)
+        observed = {s["destination"]: s["arrow"] for s in signs}
+        assert expected.items() <= observed.items(), observed
+
+    world(scenario)

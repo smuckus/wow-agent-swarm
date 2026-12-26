@@ -9,6 +9,7 @@ import pytest
 from wowswarm.client.client import _route_guard, guard_route
 from wowswarm.runtime.exploration import Exploration, SearchState, cell
 from wowswarm.runtime.search_map import SearchMap
+from wowswarm.runtime.spatial import Hypotheses, Region
 
 HERE = (0, 0, 0)
 WEST = (0, 100, 0)
@@ -155,3 +156,97 @@ def test_no_route_to_best_viewpoint_does_not_hide_neighbor_behind_ridge():
     dest, _ = asyncio.run(engine.propose(snapshot(), SearchState(HERE[:2]), None))
     assert dest == reachable
     assert [call.args[0] for call in player.walkable_route.await_args_list] == [WEST, reachable]
+
+
+def test_hypotheses_are_relative_to_giver_and_reweighted_after_restart(tmp_path):
+    path = tmp_path / "exploration.json"
+    key = (0, 77, "messenger")
+    data = snapshot()
+    data["quests"][77] = {"details": "Follow the southern road from the village."}
+    data["character"]["position"]["y"] = 80
+    engine = Exploration(terrain(), path)
+    state = engine.state(key, HERE[:2])
+    model = state.hypotheses = Hypotheses()
+    assert model.choose(data, state.origin, key, False) is None
+    near = model.choose(data, state.origin, key, True)
+    assert near.road and near.center == pytest.approx((-220, 0))
+    assert len(model.regions) > 1
+    # A blocked path doesn't mean the region was inspected.
+    model.update([], blocked=True)
+    assert near.searched == 0
+    alternative = model.choose(data, state.origin, key, True)
+    assert alternative is not near
+    model.update([(*alternative.center, 0)])
+    engine.save()
+    loaded = Exploration(terrain(), path)
+    restored = loaded.state(key, WEST[:2])
+    assert restored.hypotheses == model
+    assert restored.hypotheses.choose(data, restored.origin, key, True) == alternative
+    assert loaded.state((0, 77, "someone else"), HERE[:2]).hypotheses is None
+
+
+def test_named_sign_refines_direction_only_for_relevant_quest_and_map():
+    data = snapshot()
+    key = (0, 77, "messenger")
+    data["quests"][77] = {"details": "Take the road east out of Crossroads to the Harbor."}
+    data["character"]["location"] = {"subzone": "Crossroads"}
+    model = Hypotheses()
+    assert model.choose(data, HERE[:2], key, True).evidence == "east"
+    data["character"]["position"]["y"] = -300
+    post = {"x": 0, "y": -310, "o": 0}
+    details = {"sign_position": post, "display_id": 26, "name": "Harbor"}
+    sign = {
+        "source": {"map_id": 1},
+        "sources": ["world_sign"],
+        "evidence": [{"source": "world_sign", "details": details}],
+    }
+    data["travel"] = {"connections": [sign]}
+    assert model.choose(data, HERE[:2], key, True).evidence == "east"
+    sign["source"]["map_id"] = 0
+    details["name"] = "Arbor"
+    assert model.choose(data, HERE[:2], key, True).evidence == "east"
+    details["name"] = "Harbor"
+    details["display_id"] = 309
+    chosen = model.choose(data, HERE[:2], key, True)
+    assert chosen.evidence == "sign Harbor N" and chosen.center == (220, -310)
+    # Passing out of view of the post must not lose the new direction.
+    data.pop("travel")
+    assert model.choose(data, HERE[:2], key, True) == chosen
+    assert not any("Crossroads" in r.evidence for r in model.regions.values())
+
+
+def test_contact_overrides_an_uncertain_region_without_inventing_a_sighting():
+    data = snapshot()
+    key = (0, 77, "messenger")
+    data["quests"][77] = {"details": "Travel west."}
+    model = Hypotheses()
+    data["minimap_turn_ins"] = [dict(name="Other", bearing="E", approx_yards=35)]
+    prior = model.choose(data, HERE[:2], key, True)
+    assert prior.evidence == "west"
+    data["minimap_turn_ins"].append(dict(name="Messenger", bearing="N", approx_yards=70))
+    assert model.choose(data, HERE[:2], key, True).center == (70, 0)
+    assert model.active is None
+    del data["minimap_turn_ins"]
+    assert model.choose(data, HERE[:2], key, True) == prior
+
+
+def test_remote_travel_validates_road_and_respects_exposure():
+    player = terrain()
+    risk = Mock()
+    engine = Exploration(player, risk=risk)
+    region = Region((0, 400), "west", 1, True)
+    side = (50, 100, 0)
+    player.nearby_roads.return_value = {"segments": [{"points": [[0, 95], [0, 100]]}]}
+    player.project_walkable = AsyncMock(return_value=WEST)
+    engine._ground = AsyncMock(return_value=[side, WEST])
+
+    def choose():
+        return asyncio.run(engine.propose(snapshot(), SearchState(HERE[:2]), None, region))[0]
+
+    risk.estimate.return_value = {"extra_pull": 0}
+    assert choose() == WEST
+    risk.estimate.side_effect = lambda snap, path: {"extra_pull": float(path[-1] == WEST)}
+    assert choose() == side
+    risk.estimate.side_effect = None
+    player.walkable_route.side_effect = lambda p, **kw: None if p == WEST else [HERE, p]
+    assert choose() == side

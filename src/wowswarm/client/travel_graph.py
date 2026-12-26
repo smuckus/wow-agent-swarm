@@ -22,6 +22,7 @@ from typing import Any
 
 from wowswarm.client.gameplay import guid_text
 from wowswarm.client.objects import UNIT_NPC_FLAG_FLIGHTMASTER, F, Position
+from wowswarm.client.road_signs import sign_bearing
 from wowswarm.client.transports import TRANSPORT_DOCK_VIEW_YARDS
 from wowswarm.dashboard.areas import AreaLookup
 
@@ -2301,12 +2302,14 @@ class TravelKnowledgeMixin:
                 kind="service" if parsed["service_name"] == destination_name else "place",
                 name=destination_name,
             )
+            arrow = sign_bearing(info.get("display_id"), obj.position.orientation)
             self._travel_record(
                 f"{mode}:sign:{obj.guid}:{_slug(destination_name)}",
                 mode=mode,
                 source_endpoint=source_endpoint,
                 destination_endpoint=destination_endpoint,
                 source="world_sign",
+                direction_hints=[arrow] if arrow else [],
                 event="identified",
                 details={
                     "guid": guid_text(obj.guid),

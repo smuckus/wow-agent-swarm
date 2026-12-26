@@ -22,6 +22,7 @@ from wowswarm.client.events import OBSERVATION_KINDS
 from wowswarm.client.factions import combat_target_blocker
 from wowswarm.client.objects import UNIT_NPC_FLAG_QUESTGIVER
 from wowswarm.client.quests import observed_quest_level
+from wowswarm.client.road_signs import road_signs
 from wowswarm.config import ServerSettings
 from wowswarm.inference import (
     InferenceSettings,
@@ -81,6 +82,7 @@ from wowswarm.runtime.replay_protocol import WAITING_FOR_REWARD
 from wowswarm.runtime.scheduler import REACTION_INTERRUPTED, SkillStop
 from wowswarm.runtime.search_learning import VISION_WAYPOINT_SCHEMA, WAYPOINT_SCHEMA, SearchLearner
 from wowswarm.runtime.search_map import (
+    HIERARCHICAL_SEARCH_REVISION,
     LOCAL_SEARCH_INSTRUCTIONS,
     LOCAL_SEARCH_REVISION,
     MAP_SEARCH_INSTRUCTIONS,
@@ -1805,6 +1807,7 @@ class QuestBaseline:
         map_search_backend: ModelBackend | None = None,
         player_view_search: bool = False,
         local_exploration: bool = False,
+        hierarchical_search: bool = False,
         planner_reply_timeout: float = 60.0,
         inference_admission: InferenceAdmission | None = None,
         planner_budget: PlannerBudget = DEFAULT_QUEST_PLANNER_BUDGET,
@@ -1899,7 +1902,10 @@ class QuestBaseline:
         self.inspection_answers: list[InspectionAnswer] = []
         self.stalled_skills: frozenset[str] = frozenset()
         self.rejected_targets = RejectedTargets(self.state_dir / "rejected-targets.json")
+        local_exploration = local_exploration or hierarchical_search
         self.search_revision = LOCAL_SEARCH_REVISION if local_exploration else MAP_SEARCH_REVISION
+        if hierarchical_search:
+            self.search_revision = HIERARCHICAL_SEARCH_REVISION
         self.search_map = (
             SearchMap(
                 player,
@@ -1915,6 +1921,7 @@ class QuestBaseline:
                 ),
                 journal_path=memory_journal,
                 local_exploration=local_exploration,
+                hierarchical_search=hierarchical_search,
                 record=self._audit,
                 background_learning=True,
                 movement_revision=BUILTIN_SKILL_REVISION,
@@ -2092,6 +2099,12 @@ class QuestBaseline:
         if self.search_map is not None:
             instructions += "\n" + (
                 LOCAL_SEARCH_INSTRUCTIONS if local_exploration else MAP_SEARCH_INSTRUCTIONS
+            )
+        if hierarchical_search:
+            instructions += (
+                "\nRepeat map_search for remote objectives. It remembers candidate areas, "
+                "uses the quest giver's directions and checks local viewpoints. A road_signs "
+                "arrow is the road direction from the post, not a known destination."
             )
         if dreaming:
             instructions += (
@@ -3092,6 +3105,10 @@ class QuestBaseline:
         seen, gameobjects, names = [], [], set()
         quest_markers = _visible_quest_markers(snapshot)[:8]
         marker_context = {"visible_quest_markers": quest_markers} if quest_markers else {}
+        if signs := road_signs(snapshot):
+            marker_context["road_signs"] = [
+                {k: v for k, v in sign.items() if k != "position"} for sign in signs[:8]
+            ]
         if dots := snapshot.get("minimap_turn_ins"):
             marker_context["minimap_turn_ins"] = dots[:6]
         map_id = snapshot["character"]["map_id"]

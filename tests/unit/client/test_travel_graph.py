@@ -6,6 +6,7 @@ import pytest
 
 from wowswarm.client.client import HeadlessClient
 from wowswarm.client.objects import F, Position, WorldObject
+from wowswarm.client.road_signs import road_signs, sign_bearing
 from wowswarm.client.transports import TransportState
 from wowswarm.client.travel_graph import (
     TravelKnowledge,
@@ -356,6 +357,7 @@ def test_road_sign_home_resolution_personal_teleport_and_restart_persistence(tmp
     signed = client.travel_graph(mode="road")["connections"][0]
     assert signed["destination"]["name"] == "Goldshire"
     assert signed["destination"]["known"] == "name"
+    assert signed["direction_hints"] == ["W"]
 
     home = {
         "map_id": 0,
@@ -1013,3 +1015,28 @@ def test_ghost_crossing_remembers_a_travel_destination_without_exploration(tmp_p
     assert town["verified"] is False
     assert client.plan_travel("Goldshire")["result"] == "routes"
     assert client.plan_travel("Innkeeper Farley")["result"] == "unknown_destination"
+
+
+@pytest.mark.parametrize(
+    "display,heading", [(26, "W"), (27, "W"), (308, "S"), (309, "N"), (386, "W"), (99999, None)]
+)
+def test_arrow_uses_the_model_local_axis(display, heading):
+    assert sign_bearing(display, 0) == heading
+    assert sign_bearing(display, None) is None
+
+
+def test_sign_post_location_is_separate_from_arrow_and_unknown_destination(tmp_path):
+    path = tmp_path / "travel.json"
+    client = make_client(tmp_path, path)
+    post = Position(0, -25, 10, math.pi)
+    obj = WorldObject(1234, "gameobject", {F.OBJECT_ENTRY: 500}, position=post)
+    client.position = Position(0, 0, 10)
+    client.objects.objects[obj.guid] = obj
+    client._travel_on_gameobject_template(500, {"type": 5, "display_id": 309}, "Harbor")
+    saved = TravelKnowledge.load(path).query()
+    data = {"character": {"map_id": 0, "position": client.position.rounded()}, "travel": saved}
+    assert road_signs(data) == [
+        dict(destination="Harbor", arrow="S", post_bearing="E", post_yards=25, position=(0, -25))
+    ]
+    assert saved["connections"][0]["destination"]["known"] == "name"
+    assert not road_signs(data, radius=20)

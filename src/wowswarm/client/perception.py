@@ -18,6 +18,7 @@ from wowswarm.client.objects import (
     F,
     Position,
 )
+from wowswarm.client.road_signs import POINTER_AXIS
 from wowswarm.navigation import NavigationError
 
 # UnitDefines.h and GameObjectDefines.h, build 5875.
@@ -251,6 +252,12 @@ class PlayerPerception:
                         self._publish(obj, False)
                     continue
             height = 1.35 if obj.is_unit and obj.fields.get(F.UNIT_HEALTH) else 0.7
+            # A road sign is read at board height. A ray to its base hits the post itself.
+            if (
+                obj.gameobject_type == 5
+                and (c._gameobject_info.get(obj.entry) or {}).get("display_id") in POINTER_AXIS
+            ):
+                height = 2.1
             rays.append((obj, (point.x, point.y, point.z + height)))
         eye = (origin.x, origin.y, origin.z + 1.7)
         catalog = c._area_trigger_catalog()

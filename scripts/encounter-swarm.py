@@ -113,6 +113,7 @@ def agent_session(player, state, goal, telemetry, admission):
         memory_journal=state / "client.jsonl",
         dreaming=False,
         local_exploration=LOCAL_EXPLORATION,
+        hierarchical_search=HIERARCHICAL_SEARCH,
         map_search_backend=None
         if LOCAL_EXPLORATION
         else OpenAICompatibleBackend(
@@ -335,7 +336,7 @@ async def run():
 
 
 def main():
-    global ROOT, TOKENIZER, LOCAL_MODELS, LOCAL_EXPLORATION
+    global ROOT, TOKENIZER, LOCAL_MODELS, LOCAL_EXPLORATION, HIERARCHICAL_SEARCH
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("provision", "run"))
     parser.add_argument("directory", type=Path, help="Private state directory outside the checkout")
@@ -350,8 +351,14 @@ def main():
         action="store_true",
         help="Use terrain and observed coverage for map_search without a vision model",
     )
+    parser.add_argument(
+        "--hierarchical-search",
+        action="store_true",
+        help="Use persistent area hypotheses and local terrain search without vision",
+    )
     args = parser.parse_args()
-    LOCAL_EXPLORATION = args.local_exploration
+    HIERARCHICAL_SEARCH = args.hierarchical_search
+    LOCAL_EXPLORATION = args.local_exploration or HIERARCHICAL_SEARCH
     LOCAL_MODELS = args.local_models
     ROOT = args.directory.resolve()
     if ROOT.is_relative_to(Path(__file__).resolve().parents[1]):
