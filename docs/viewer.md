@@ -245,6 +245,18 @@ beside **Watch in WoW**. The stream carries the shared spectator camera and prov
 browser playback controls only. Tap **Expand video** to fill the screen and
 **Minimize video** to return to the dashboard while playback continues.
 
+To include agent telemetry in the upload, duplicate the clean SoloCraft scene
+and add an OBS **Browser Source** above the game capture. Set its URL to
+`http://127.0.0.1:8091/stream-overlay` and its size to **1280 × 720**. Use the
+same canvas size. Fit the game capture into a **900 × 554** bounding box at
+**X 14, Y 76** using **Scale to inner bounds**. Leave the browser source at
+**X 0, Y 0** so it can fill the header, side rail, and equipment strip.
+
+The overlay follows the current camera target. It shows the reported agent loop,
+decision and outcome, latest combat forecast, quests, equipment, and inventory.
+Long lists page through their entries automatically. Switch back to the clean
+SoloCraft scene to restore the full-size game for all viewers.
+
 ## Watch live tests
 
 Log into the invisible GM viewer with the addon enabled. Select a live
