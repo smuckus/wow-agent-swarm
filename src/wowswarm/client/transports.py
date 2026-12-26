@@ -17,7 +17,6 @@ import asyncio
 import bisect
 import copy
 import math
-import os
 import struct
 import time
 from dataclasses import dataclass
@@ -28,6 +27,8 @@ from wowswarm.client import packets
 from wowswarm.client.gameplay import guid_text
 from wowswarm.client.objects import F, Position, as_float
 from wowswarm.reference.matching import numeric_reference, ranked_name_matches
+
+from .dbc import dbc_version
 
 TWO_PI = 2.0 * math.pi
 ELEVATOR_TRANSPORT_GAMEOBJECT_TYPE = 11
@@ -802,22 +803,6 @@ def read_taxi_path_nodes(path: Path) -> dict[int, tuple[TaxiPathNode, ...]]:
     }
 
 
-def _dbc_path(filename: str, data_dir: str | None) -> Path | None:
-    root_text = data_dir or os.environ.get("WOWSWARM_DATA_DIR")
-    if not root_text:
-        return None
-    root = Path(root_text)
-    for relative in (
-        Path("mangosd/extracted-data/5875/dbc"),
-        Path("extracted-data/5875/dbc"),
-        Path("5875/dbc"),
-    ):
-        candidate = root / relative / filename
-        if candidate.is_file():
-            return candidate
-    return None
-
-
 @lru_cache(maxsize=4)
 def _cached_taxi_path_nodes(path: str, mtime_ns: int) -> dict[int, tuple[TaxiPathNode, ...]]:
     del mtime_ns
@@ -828,14 +813,10 @@ def _cached_taxi_path_nodes(path: str, mtime_ns: int) -> dict[int, tuple[TaxiPat
 
 
 def load_taxi_path_nodes(data_dir: str | None = None) -> dict[int, tuple[TaxiPathNode, ...]]:
-    path = _dbc_path("TaxiPathNode.dbc", data_dir)
-    if path is None:
+    version = dbc_version("TaxiPathNode.dbc", data_dir)
+    if version is None:
         return {}
-    resolved = path.resolve()
-    try:
-        mtime = resolved.stat().st_mtime_ns
-    except OSError:
-        return {}
+    resolved, mtime = version
     return _cached_taxi_path_nodes(str(resolved), mtime)
 
 
@@ -853,14 +834,10 @@ def _cached_transport_animations(
 def load_transport_animations(
     data_dir: str | None = None,
 ) -> dict[int, tuple[TransportAnimationNode, ...]]:
-    path = _dbc_path("TransportAnimation.dbc", data_dir)
-    if path is None:
+    version = dbc_version("TransportAnimation.dbc", data_dir)
+    if version is None:
         return {}
-    resolved = path.resolve()
-    try:
-        mtime = resolved.stat().st_mtime_ns
-    except OSError:
-        return {}
+    resolved, mtime = version
     return _cached_transport_animations(str(resolved), mtime)
 
 
@@ -900,14 +877,10 @@ def load_elevator_schedule(
     rotation: tuple[float, float, float, float],
     data_dir: str | None = None,
 ) -> ElevatorTransportSchedule | None:
-    path = _dbc_path("TransportAnimation.dbc", data_dir)
-    if path is None:
+    version = dbc_version("TransportAnimation.dbc", data_dir)
+    if version is None:
         return None
-    resolved = path.resolve()
-    try:
-        mtime = resolved.stat().st_mtime_ns
-    except OSError:
-        return None
+    resolved, mtime = version
     return _cached_elevator_schedule(
         entry,
         map_id,
@@ -946,14 +919,10 @@ def load_transport_schedule(
     accel: float,
     data_dir: str | None = None,
 ) -> TransportSchedule | None:
-    path = _dbc_path("TaxiPathNode.dbc", data_dir)
-    if path is None:
+    version = dbc_version("TaxiPathNode.dbc", data_dir)
+    if version is None:
         return None
-    resolved = path.resolve()
-    try:
-        mtime = resolved.stat().st_mtime_ns
-    except OSError:
-        return None
+    resolved, mtime = version
     return _cached_transport_schedule(
         entry, path_id, float(speed), float(accel), str(resolved), mtime
     )

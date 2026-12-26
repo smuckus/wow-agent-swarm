@@ -24,6 +24,8 @@ from wowswarm.client.objects import F
 from wowswarm.client.perception import TRACK_RANGE, interaction_blocker
 from wowswarm.client.spells import SpellInfo, load_spell_catalog
 
+from .dbc import dbc_version
+
 SKILL_INFO_START = int(F.PLAYER_SKILL_INFO_0_SKILL_0)
 MAX_SKILL_SLOTS = 127
 SKILL_CATEGORY_PROFESSION = 11
@@ -141,22 +143,6 @@ def _signed16(value: int) -> int:
     return value - 0x10000 if value & 0x8000 else value
 
 
-def _dbc_path(filename: str, data_dir: str | None) -> Path | None:
-    root_text = data_dir or os.environ.get("WOWSWARM_DATA_DIR")
-    if not root_text:
-        return None
-    root = Path(root_text)
-    for relative in (
-        Path("mangosd/extracted-data/5875/dbc"),
-        Path("extracted-data/5875/dbc"),
-        Path("5875/dbc"),
-    ):
-        candidate = root / relative / filename
-        if candidate.is_file():
-            return candidate
-    return None
-
-
 def read_profession_catalog(
     spell_catalog: dict[int, SpellInfo],
     skill_line_path: Path,
@@ -250,17 +236,14 @@ def _cached_profession_catalog(
 
 
 def load_profession_catalog(data_dir: str | None = None) -> ProfessionCatalog:
-    paths = [
-        _dbc_path(name, data_dir) for name in ("SkillLine.dbc", "SkillLineAbility.dbc", "Lock.dbc")
+    versions = [
+        dbc_version(name, data_dir)
+        for name in ("SkillLine.dbc", "SkillLineAbility.dbc", "Lock.dbc")
     ]
-    if any(path is None for path in paths):
+    if any(version is None for version in versions):
         return EMPTY_CATALOG
-    resolved = [path.resolve() for path in paths]
-    try:
-        mtimes = tuple(path.stat().st_mtime_ns for path in resolved)
-    except OSError:
-        return EMPTY_CATALOG
-    catalog_data_dir = str(Path(data_dir).resolve()) if data_dir else ""
+    resolved, mtimes = zip(*versions, strict=True)
+    catalog_data_dir = os.path.abspath(data_dir) if data_dir else ""
     try:
         return _cached_profession_catalog(
             *(str(path) for path in resolved),

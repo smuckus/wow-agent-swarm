@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from .dbc import dbc_version
+
 
 @dataclass(frozen=True)
 class SpellInfo:
@@ -175,14 +177,11 @@ def _cached_catalog(path_text: str, mtime_ns: int) -> dict[int, SpellInfo]:
 
 
 def _catalog(data_dir: str | None) -> dict[int, SpellInfo]:
-    path = _default_catalog_path(data_dir)
-    if path is None:
+    version = dbc_version("Spell.dbc", data_dir)
+    if not version:
         return {}
-    try:
-        mtime_ns = path.stat().st_mtime_ns
-    except OSError:
-        return {}
-    return _cached_catalog(str(path.resolve()), mtime_ns)
+    path, mtime_ns = version
+    return _cached_catalog(str(path), mtime_ns)
 
 
 def load_spell_catalog(data_dir: str | None = None) -> dict[int, SpellInfo]:
