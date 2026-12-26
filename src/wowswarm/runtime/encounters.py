@@ -107,12 +107,33 @@ def record_hit(choice, own, event, elapsed):
     enemy = choice.get("target")
     if not enemy or damage <= 0 or choice.get("superseded"):
         return
-    if event.get("target") == own and event.get("attacker") == enemy:
+    if {event.get("target"), event.get("attacker")} == {own, enemy}:
+        if elapsed - choice.get("last_exchange_at", choice.get("at", elapsed)) > 8:
+            # A leash/reset can leave the same GUID in the encounter. Preserve
+            # lifetime totals, but restart the clock and bar for rate estimates.
+            choice["exchange"] = dict(
+                at=elapsed,
+                initial_health=choice.get("last_target_health"),
+                hits_taken=0,
+                hits_dealt=0,
+                enemy_damage=0,
+                damage_dealt=0,
+            )
+        choice["last_exchange_at"] = elapsed
+        if segment := choice.get("exchange"):
+            _add_damage(segment, own, event, elapsed, damage)
+        _add_damage(choice, own, event, elapsed, damage)
+    elif event.get("target") == enemy:
+        choice["assisted"] = True
+
+
+def _add_damage(choice, own, event, elapsed, damage):
+    if event.get("target") == own:
         choice["hits_taken"] = choice.get("hits_taken", 0) + 1
         choice.setdefault("first_hit_at", elapsed)
         choice["last_hit_at"] = elapsed
         choice["enemy_damage"] = choice.get("enemy_damage", 0) + damage
-    elif event.get("attacker") == own and event.get("target") == enemy:
+    else:
         choice["hits_dealt"] = choice.get("hits_dealt", 0) + 1
         choice["damage_dealt"] = choice.get("damage_dealt", 0) + damage
 
@@ -178,6 +199,52 @@ class EncounterLearning:
             )
         return None
 
+    def _reassess(self, opening, snapshot, target):
+        from .combat_cost import ESCAPE_RESERVE, live_exchange
+
+        if (
+            not self.models
+            or not self.use_experience
+            or not snapshot
+            or opening["tactic"] != "fight"
+            or opening["target"] != target
+        ):
+            return False
+        if opening.get("early_retreat"):
+            return True
+        if opening.get("superseded") or opening.get("target_changed"):
+            return False
+        enemy = next((u for u in snapshot.get("nearby", ()) if u.get("guid") == target), None)
+        if not enemy:
+            return False
+        now = self._elapsed(self._active, time.monotonic())
+        forecast = live_exchange(opening, snapshot["character"], enemy, now)
+        if not forecast:
+            return False
+        hits = opening["hits_taken"]
+        history = opening.setdefault("reassessments", [])
+        prior = history[-1] if history else None
+        if prior and prior["hits_taken"] == hits:
+            return False
+        # Require a second hit to confirm the trend. Do not let a critical
+        # strike or repeated polls of one packet trigger an early retreat.
+        warn = forecast["projected_health_left"] < ESCAPE_RESERVE
+        leave = bool(warn and prior and prior["warning"] and prior["hits_taken"] == hits - 1)
+        history.append(
+            dict(
+                at=now,
+                hits_taken=hits,
+                hits_dealt=opening["hits_dealt"],
+                health=snapshot["character"]["health"],
+                target_health=enemy["health"],
+                warning=warn,
+                without_experience="fight",
+                **forecast,
+            )
+        )
+        del history[:-24]
+        return leave
+
     def recommend(
         self,
         context: EncounterContext,
@@ -190,6 +257,7 @@ class EncounterLearning:
         target=None,
         exits=(),
         exposure=None,
+        can_escape=None,
     ) -> str:
         """Only select among controller-eligible options. A poll never consumes a trial."""
         if default not in options:
@@ -227,6 +295,16 @@ class EncounterLearning:
                 best = "fight"
             if opening["tactic"] == "fight" and best == "retreat":
                 basis = "forced_safety"
+            elif best == "fight" and self._reassess(opening, snapshot, target):
+                if opening.get("early_retreat") or can_escape is None or can_escape():
+                    opening["early_retreat"] = True
+                    best, basis = (
+                        "retreat",
+                        "risk_avoidance" if not opening.get("superseded") else "continuation",
+                    )
+                    stats["fight"]["forecast"] = opening["reassessments"][-1]
+                else:
+                    opening["reassessments"][-1]["unsafe_exit"] = True
         elif self.use_experience and exposure and exposure["avoid"] and "defer" in options:
             best, basis = "defer", "risk_avoidance"
         elif self.use_experience:
@@ -287,6 +365,12 @@ class EncounterLearning:
             else "assigned"
         )
         if opening := self.opening(context.phase):
+            if (
+                context.phase == "contact"
+                and opening["target"] != target
+                and opening["tactic"] == tactic
+            ):
+                opening["target_changed"] = True
             if (
                 context.phase == "contact"
                 and opening["tactic"] != tactic
@@ -442,6 +526,20 @@ class EncounterLearning:
                 return
             self._event_cursor = sequence
         own = self._character.get("guid")
+        if (
+            self.models
+            and (contact := self.opening("contact"))
+            and not contact.get("superseded")
+            and not contact.get("target_changed")
+        ):
+            if (
+                kind == "unit_changed"
+                and data.get("guid") == contact["target"]
+                and data.get("health") is not None
+            ):
+                contact["last_target_health"] = data["health"]
+            if kind in _ATTACK_EVENTS and own and self._alive:
+                record_hit(contact, own, data, self._elapsed(self._active, now))
         if kind == "disconnected":
             self._finish(now, "disconnected", censored=True)
             self._alive = None
@@ -461,8 +559,6 @@ class EncounterLearning:
             ):
                 active = self._contact(now, (attacker,) if target == own else ())
                 active.last_attack_at = now
-                if self.models and (contact := self.opening("contact")):
-                    record_hit(contact, own, data, self._elapsed(active, now))
                 if target == own and (damage := data.get("damage", 0)):
                     # Keep damage on the opening, even if a later poll logged a
                     # changed target. Stop charging contact when the tactic switches.

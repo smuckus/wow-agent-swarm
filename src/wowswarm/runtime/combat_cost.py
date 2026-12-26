@@ -36,7 +36,18 @@ _METRICS = (
     "damage_taken_per_second",
     "damage_dealt_per_second",
     "seconds_between_hits",
+    "damage_per_hit",
+    "damage_per_bar",
 )
+_RATE_FIELDS = (
+    "damage_taken_per_second",
+    "damage_dealt_per_second",
+    "seconds_between_hits",
+    "damage_per_hit",
+    "damage_per_bar",
+)
+# Keep a buffer for escaping. The standing low-health rules still apply independently.
+ESCAPE_RESERVE = 0.30
 _NUMERIC_WIDTHS = {
     "level": (3, 0),
     "max_health": (20, 0.25),
@@ -193,6 +204,11 @@ def _combat_receipts(opening, features, start, stop):
     health = _number(opening.get("health_at_handoff"))
     if max_health and health is not None:
         values["handoff_health_left"] = min(1, health / max_health)
+    segment = opening.get("exchange")
+    if segment:
+        opening = {**opening, **segment}
+        start = max(start, segment["at"])
+        enemy_damage = segment["enemy_damage"]
     seconds = stop - start
     hits = _number(opening.get("hits_taken"))
     if seconds >= 1:
@@ -214,7 +230,96 @@ def _combat_receipts(opening, features, start, stop):
         and start <= first < last <= stop
     ):
         values["seconds_between_hits"] = (last - first) / (hits - 1)
+        if enemy_damage:
+            values["damage_per_hit"] = enemy_damage / hits
+    # NPC bars can be percentages. Calibrate against the damage this character
+    # actually dealt, without assuming 100 on the wire means 100 hit points.
+    maximum = features.get("target_max_health")
+    initial = opening.get("initial_health", features.get("target_health"))
+    final = opening.get("last_target_health")
+    if maximum and maximum != 100:
+        # The server masks ordinary hostile health with a maximum of 100.
+        values["damage_per_bar"] = maximum
+    elif (
+        maximum
+        and initial
+        and final is not None
+        and initial - final >= 0.10 * maximum
+        and (opening.get("hits_dealt") or 0) >= 2
+        and opening.get("damage_dealt")
+        and not opening.get("assisted")
+    ):
+        values["damage_per_bar"] = opening["damage_dealt"] * maximum / (initial - final)
     return values
+
+
+def project_exchange(rates, health, maximum, remaining):
+    """Project the health reserve on finishing the visible part of one opponent's bar."""
+    if (
+        not maximum
+        or health is None
+        or not remaining
+        or not all(rates.get(k) for k in _RATE_FIELDS)
+    ):
+        return {}
+    # Cadence corrects for partial swings at the edges of short windows.
+    incoming = (
+        rates["damage_taken_per_second"] + rates["damage_per_hit"] / rates["seconds_between_hits"]
+    ) / 2
+    seconds = remaining * rates["damage_per_bar"] / rates["damage_dealt_per_second"]
+    loss = incoming * seconds / maximum
+    return dict(
+        incoming_dps=round(incoming, 3),
+        remaining_seconds=round(seconds, 2),
+        projected_health_left=round(max(0, health - loss), 3),
+    )
+
+
+def live_exchange(opening, character, enemy, elapsed):
+    """Update only from distinct observed hits. Repeated scheduler polls add no evidence."""
+    features = opening.get("combat_features") or {}
+    maximum = features.get("target_max_health")
+    remaining = _fraction(enemy, "health")
+    segment = opening.get("exchange") or opening
+    hits = segment.get("hits_taken", 0)
+    if (
+        hits < 3
+        or not remaining
+        or not maximum
+        or enemy.get("max_health") != maximum
+        or opening.get("assisted")
+        or not enemy.get("alive")
+        or elapsed - segment["at"] < 4
+    ):
+        return {}
+    window = dict(opening, last_target_health=enemy["health"])
+    rates = _combat_receipts(window, features, opening["at"], elapsed)
+    if (
+        not segment.get("hits_dealt")
+        and elapsed - segment["at"] >= 8
+        and remaining >= 0.95
+        and rates.get("seconds_between_hits", 0) >= 0.5
+        and character.get("max_health")
+        and segment.get("enemy_damage", 0) >= 0.20 * character["max_health"]
+    ):
+        return {
+            "no_damage_dealt": True,
+            "incoming_dps": round(rates["damage_taken_per_second"], 3),
+            "projected_health_left": 0,
+        }
+    if not all(rates.get(k) for k in _RATE_FIELDS) or rates["seconds_between_hits"] < 0.5:
+        return {}
+    prior = opening.get("predictions", {}).get("fight", {})
+    # At most two earlier hits' worth of evidence. The current fight quickly dominates.
+    weight = min(2, prior.get("rate_support", 0))
+    if weight and all(prior.get(k) for k in _RATE_FIELDS):
+        for key in _RATE_FIELDS:
+            rates[key] = (rates[key] * hits + prior[key] * weight) / (hits + weight)
+    if maximum != 100:
+        rates["damage_per_bar"] = maximum
+    return project_exchange(
+        rates, _fraction(character, "health"), character.get("max_health"), remaining
+    )
 
 
 def _fight_values(record, choices, features, handoff, death_at, clearance):
@@ -330,6 +435,7 @@ class CombatCost:
                 "max_health": character.get("max_health"),
                 "target_level": enemy.get("level"),
                 "target_health": enemy.get("health"),
+                "target_max_health": enemy.get("max_health"),
                 "armor": sheet.get("armor"),
                 **{name: attributes.get(name) for name in _ATTRIBUTES},
             }.items()
@@ -464,6 +570,16 @@ class CombatCost:
         """Forecast committing to this opponent before approach, pull, or contact."""
         contact = replace(context, phase="contact", threat_count=max(1, context.threat_count))
         estimate = self._estimate(contact, "fight", features)
+        maximum = features.get("target_max_health")
+        remaining = (features.get("target_health") or 0) / maximum if maximum else None
+        if estimate["rate_support"]:
+            if maximum and maximum != 100:
+                estimate["damage_per_bar"] = maximum
+            estimate.update(
+                project_exchange(
+                    estimate, context.health_fraction, features.get("max_health"), remaining
+                )
+            )
         return estimate | {"support": estimate["metric_support"]["unsustainable_probability"]}
 
     def _estimate(self, context, tactic, features, *, required=None):
@@ -474,6 +590,7 @@ class CombatCost:
         enemy_totals = defaultdict(float)
         enemy_weights = defaultdict(float)
         opportunities = censored = enemy_observations = 0
+        rate_support = 0.0
         known_enemy = tactic == "fight" and (
             features.get("target_entry") or features.get("target_name")
         )
@@ -487,6 +604,8 @@ class CombatCost:
             censored += "survival" not in row.values
             same_enemy = known_enemy and _same_enemy(row.features, features)
             enemy_observations += bool(same_enemy)
+            if same_enemy and all(row.values.get(k) for k in _RATE_FIELDS):
+                rate_support += weight
             totals = enemy_totals if same_enemy else other_totals
             weights = enemy_weights if same_enemy else other_weights
             for key, value in row.values.items():
@@ -506,6 +625,9 @@ class CombatCost:
                 # General fights provide a small prior. Repeated opponent-specific
                 # results with no observed timings leave those timings unknown.
                 prior_weight = min(prior_weight, _ENEMY_PRIOR_WEIGHT)
+                if key in _RATE_FIELDS and rate_support:
+                    # A different species can have a very different health pool.
+                    prior_weight = 0
                 if not local_weight and enemy_support >= 2:
                     prior_weight = 0
             combined = local_weight + prior_weight
@@ -524,6 +646,7 @@ class CombatCost:
             "observations": opportunities,
             "censored": censored,
             "enemy_support": round(enemy_support, 3),
+            "rate_support": round(rate_support, 3),
             "enemy_observations": enemy_observations,
         }
 

@@ -192,3 +192,124 @@ def test_escape_receipt_can_arrive_without_work_progress(tmp_path):
     assert row["escape_weight"] == 3 and row["escape_seconds"] == 5
     assert row["progress_weight"] == row["success_weight"] == 0
     assert row["forecast"]["escape_probability"] > 0.75
+
+
+def exchange_snapshot(hp=100, enemy_hp=100, maximum=100):
+    state = opponent(combat=True, hp=hp)
+    state["nearby"][0].update(health=enemy_hp, max_health=maximum, distance=2)
+    return state
+
+
+def hit_pair(harm, dealt, enemy_hp):
+    return [
+        dict(kind="melee", attacker="0x02", target="0x01", damage=harm),
+        dict(kind="spell_damage", attacker="0x01", target="0x02", damage=dealt),
+        dict(kind="unit_changed", guid="0x02", health=enemy_hp),
+    ]
+
+
+def test_losing_exchange_breaks_early_and_informs_next_pull_without_a_death(tmp_path, monkeypatch):
+    learner, policy = controller(tmp_path)
+    with monkeypatch.context() as patch:
+        now = 0
+        patch.setattr(time, "monotonic", lambda: now)
+        for i in range(2):
+            now = i * 100
+            state = exchange_snapshot()
+            learner.observe(state)
+            assert not policy.disengage(state)
+            opening = learner.opening("contact")
+            for j in range(1, 5):
+                now += 2
+                health = 100 - j * 5
+                state = exchange_snapshot(100 - j * 8, health)
+                learner.observe(state, hit_pair(8, 3, health))
+                assert policy.disengage(state) == (j == 4)
+                if j == 3:
+                    assert not policy.disengage(state)  # Same receipt.
+                    assert len(opening["reassessments"]) == 1
+            assert opening["health_at_handoff"] == 68
+            assert opening["early_retreat"]
+            assert policy.contact(state)[0] == "retreat"
+            assert learner.summary()["changed_tactics"] == i + 1
+            now += 6
+            learner.observe(opponent())
+            now += 60
+            learner.observe(opponent())
+    asyncio.run(learner.flush())
+    saved, policy = controller(tmp_path, learn=False)
+    asyncio.run(saved.load())
+    view = exchange_snapshot()
+    view["character"]["in_combat"] = False
+    view["nearby"][0].update(target=None, guid="0x04")
+    assert policy.deferred_targets(view) == {"0x04"}
+    forecast = policy.pull_forecasts["0x04"]
+    assert forecast["rate_support"] == 2 and forecast["enemy_support"] == 0
+    assert forecast["damage_per_bar"] == 60
+    assert forecast["projected_health_left"] == 0
+    assert saved.summary()["completed"] == 2
+
+
+def test_actual_hp_and_cadence_change_a_forecast(tmp_path):
+    from wowswarm.runtime.combat_cost import live_exchange, project_exchange
+
+    rates = dict(
+        damage_taken_per_second=4,
+        damage_dealt_per_second=5,
+        seconds_between_hits=2,
+        damage_per_hit=8,
+        damage_per_bar=80,
+    )
+    assert project_exchange(rates, 1, 100, 1)["projected_health_left"] == 0.36
+    assert (
+        project_exchange(rates | {"seconds_between_hits": 1}, 1, 100, 1)["projected_health_left"]
+        == 0.04
+    )
+    assert (
+        project_exchange(rates | {"damage_dealt_per_second": 10}, 1, 100, 1)[
+            "projected_health_left"
+        ]
+        == 0.68
+    )
+    state = exchange_snapshot(90, 150, 160)
+    learner, _ = controller(tmp_path)
+    opening = dict(
+        at=0,
+        combat_features=learner.models.combat.features(state, "0x02"),
+        hits_taken=4,
+        hits_dealt=3,
+        first_hit_at=2,
+        last_hit_at=8,
+        enemy_damage=12,
+        damage_dealt=40,
+    )
+    # The visible 150 HP is usable even without a preceding bar observation.
+    estimate = live_exchange(opening, state["character"], state["nearby"][0], 8)
+    assert estimate["remaining_seconds"] == 30
+
+
+def test_reset_and_outside_assistance_do_not_extrapolate_bad_rates(tmp_path, monkeypatch):
+    learner, policy = controller(tmp_path)
+    now = 0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    state = exchange_snapshot()
+    learner.observe(state)
+    assert not policy.disengage(state)
+    for i in range(1, 4):
+        now += 2
+        state = exchange_snapshot(100 - i * 8, 100 - i * 5)
+        learner.observe(state, hit_pair(8, 3, 100 - i * 5))
+        assert not policy.disengage(state)
+    now += 20
+    learner.observe(exchange_snapshot(), [dict(kind="unit_changed", guid="0x02", health=100)])
+    state = exchange_snapshot(95, 92)
+    learner.observe(state, hit_pair(5, 4, 92))
+    assert not policy.disengage(state)
+    opening = learner.opening("contact")
+    assert opening["exchange"]["hits_taken"] == 1 and opening["hits_taken"] == 4
+    learner.observe(state, [dict(kind="melee", attacker="0x03", target="0x02", damage=5)])
+    for _ in range(3):
+        now += 2
+        learner.observe(state, hit_pair(6, 4, 92))
+        assert not policy.disengage(state)
+    assert len(opening["reassessments"]) == 1

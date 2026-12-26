@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from .combat_cost import CombatCost
+from .combat_cost import ESCAPE_RESERVE, CombatCost
 from .progress_model import ProgressModel
 from .route_risk import RouteRisk
 
@@ -41,9 +41,19 @@ class LocalModels:
                     "damage_taken_per_second",
                     "damage_dealt_per_second",
                     "seconds_between_hits",
+                    "damage_per_hit",
+                    "damage_per_bar",
+                    "rate_support",
+                    "incoming_dps",
+                    "remaining_seconds",
+                    "projected_health_left",
                 ),
             ),
-            "avoid": risk["enemy_support"] >= 1.5 and risk["unsustainable_probability"] >= 0.60,
+            "avoid": (risk["enemy_support"] >= 1.5 and risk["unsustainable_probability"] >= 0.60)
+            or (
+                risk["rate_support"] >= 1.5
+                and risk.get("projected_health_left", 1) < ESCAPE_RESERVE
+            ),
         }
 
     def score(self, stats, context, snapshot, target, exits):
@@ -81,6 +91,12 @@ class LocalModels:
                 harm = max(0, context.health_fraction - cost["health_left"])
             if tactic == "fight" and opponent["enemy_support"]:
                 harm = max(harm, opponent.get("damage_fraction", 0))
+            if (
+                tactic == "fight"
+                and context.health_fraction
+                and "projected_health_left" in opponent
+            ):
+                harm = max(harm, context.health_fraction - opponent["projected_health_left"])
             pull = risk.get("extra_pull", (row["new_pulls"] + 0.2) / (row["opportunities"] + 2))
             abort = (row["interrupted"] + 0.2) / (row["opportunities"] + 2)
             # Clearance covers disengagement within a leg. It is separate from death.

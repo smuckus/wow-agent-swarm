@@ -223,10 +223,21 @@ class SurvivalPolicy:
             and not self.history.opening("contact")
         ):
             exits = self.retreat_points(snapshot, retreat_points(char["position"], attackers))
+
+        def can_escape():
+            if not char.get("position"):
+                return False
+            start = coordinates(char["position"])
+            return any(
+                not _exposures(snapshot, (start, point))
+                for point in self.exits(snapshot) + retreat_points(char["position"], attackers)
+            )
+
         tactic = self.history.recommend(
             ctx,
             options,
             default,
+            can_escape=can_escape,
             forced_reason="failed_fight" if fallback else "forced_safety",
             allow_exploration=allow_exploration,
             snapshot=snapshot,
@@ -244,7 +255,11 @@ class SurvivalPolicy:
             opening = self.history.opening("contact")
             if opening and opening["tactic"] == "fight" and not opening.get("superseded"):
                 # Stop attribution at the interrupt, before the next dispatch.
-                self._record(ctx, tactic, "Break off the active fight", target=target)
+                reason = "Break off the active fight"
+                if opening.get("early_retreat"):
+                    estimate = opening["reassessments"][-1]
+                    reason = f"Projected {estimate['projected_health_left']:.0%} HP at finish"
+                self._record(ctx, tactic, reason, target=target)
             return True
         if not self.history.opening("contact") or self.last.get("target") != target:
             self._record(ctx, tactic, "Continue the active fight", target=target)
@@ -277,7 +292,7 @@ class SurvivalPolicy:
         )
         reason = f"{tactic.capitalize()} near {names} at current health"
         if not too_risky and forecast and forecast["avoid"]:
-            reason += " (repeated unsafe fights with this enemy at similar strength)"
+            reason += " (repeated unsafe exchanges with this enemy at similar strength)"
         self._record(ctx, tactic, reason, target=target, route=route)
         return reason if tactic == "defer" else None
 
@@ -326,7 +341,7 @@ class SurvivalPolicy:
                 guid = unit["guid"]
                 # Isolate the prospective opponent. Pack size and low health
                 # still have their own, unconditional dispatch guards.
-                key = tuple(unit.get(k) for k in ("entry", "name", "level", "health"))
+                key = tuple(unit.get(k) for k in ("entry", "name", "level", "health", "max_health"))
                 if key not in forecasts:
                     forecasts[key] = self._forecast(snapshot, [unit])
                 self.pull_forecasts[guid] = forecasts[key]

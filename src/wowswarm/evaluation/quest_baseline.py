@@ -2994,11 +2994,16 @@ class QuestBaseline:
             for unit in mob_targets:
                 guid = self.mob_labels.resolve(unit["tag"], snapshot)
                 estimate = self.survival.pull_forecasts.get(guid)
-                if estimate and estimate["enemy_support"]:
+                if estimate and (estimate["enemy_support"] or estimate["rate_support"]):
                     unit["pull"] = "avoid" if estimate["avoid"] else "eligible"
-                    unit["risk_of_forced_exit_or_death"] = round(
-                        estimate["unsustainable_probability"], 2
-                    )
+                    if estimate["enemy_support"]:
+                        unit["risk_of_forced_exit_or_death"] = round(
+                            estimate["unsustainable_probability"], 2
+                        )
+                    if "projected_health_left" in estimate:
+                        unit["predicted_health_left_pct"] = round(
+                            100 * estimate["projected_health_left"]
+                        )
             tagged["standing_policy"] = {"stance": self.survival.policy, "last": self.survival.last}
             if deferred := getattr(self, "_deferred_pulls", None):
                 tagged["standing_policy"]["deferred_pulls"] = [

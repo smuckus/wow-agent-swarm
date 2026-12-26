@@ -13,6 +13,7 @@ import tempfile
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 from wowswarm.client.factions import faction_catalog
 from wowswarm.evaluation.survival import SurvivalPolicy, _exposures
@@ -40,27 +41,30 @@ class Journal:
 
     def advance(self, until, hits=None, start=0):
         while self.next and self.next["t"] <= until:
-            event = self.next
-            self.next = next(self.events, None)
-            kind = event["kind"]
-            guid = event.get("guid")
-            if kind in ("connected", "disconnected"):
-                self.units.clear()
-            elif guid == self.me:
-                self.character.update(event)
-            elif kind == "disappeared":
-                self.units.pop(guid, None)
-            elif (
-                kind in {"appeared", "identified", "entity_moved"}
-                and event.get("type") == "creature"
-            ):
-                self.units[guid] = event
-            elif guid in self.units and kind in {"unit_changed", "unit_target_changed"}:
-                self.units[guid].update(event)
-                if event.get("health") == 0:
-                    self.units[guid]["alive"] = False
-            if hits is not None and kind in ("melee", "spell_damage"):
+            self.advance_one(hits, start)
+
+    def advance_one(self, hits=None, start=0):
+        event = self.next
+        self.next = next(self.events, None)
+        kind = event["kind"]
+        guid = event.get("guid")
+        if kind in ("connected", "disconnected"):
+            self.units.clear()
+        elif guid == self.me:
+            self.character.update(event)
+        elif kind == "disappeared":
+            self.units.pop(guid, None)
+        elif kind in {"appeared", "identified", "entity_moved"} and event.get("type") == "creature":
+            self.units[guid] = event
+        elif guid in self.units and kind in {"unit_changed", "unit_target_changed"}:
+            self.units[guid].update(event)
+            if event.get("health") == 0:
+                self.units[guid]["alive"] = False
+        if hits is not None:
+            if kind in ("melee", "spell_damage"):
                 record_hit(hits, self.me, event, event["t"] - start)
+            if kind == "unit_changed" and guid == hits["target"] and "health" in event:
+                hits["last_target_health"] = event["health"]
 
     def view(self, record, choice):
         ctx = choice["context"]
@@ -98,6 +102,8 @@ class Journal:
             features.setdefault("target_entry", observed["entry"])
         if observed.get("name"):
             features.setdefault("target_name", observed["name"].casefold())
+        if observed.get("max_health"):
+            features.setdefault("target_max_health", observed["max_health"])
         if observed.get("level"):
             features.setdefault("target_level", observed["level"])
         features.setdefault("max_health", choice.get("max_health"))
@@ -112,7 +118,12 @@ class Journal:
         if record["deaths"]:
             stop = min(stop, record["deaths"][0]["at"])
         exchange = dict(
-            target=choice.get("target"), hits_taken=0, hits_dealt=0, enemy_damage=0, damage_dealt=0
+            target=choice.get("target"),
+            at=choice["at"],
+            hits_taken=0,
+            hits_dealt=0,
+            enemy_damage=0,
+            damage_dealt=0,
         )
         self.advance(start + stop, exchange, start)
         for k, v in exchange.items():
@@ -147,7 +158,82 @@ class Probe(SurvivalPolicy):
         return self.check_target(view, "fight", {"target": choice["target"]})
 
 
-def replay(directory, data_dir, end, temp):
+def replay_exchanges(records, journal, temp):
+    """Cold-start each fight and stop at the recorded handoff. Never use later events as input."""
+    results = []
+    for index, record in enumerate(records, 1):
+        contacts = [
+            c
+            for c in record["choices"]
+            if c["context"]["phase"] == "contact" and not c["preceding_deaths"]
+        ]
+        if not contacts or contacts[0]["tactic"] != "fight":
+            continue
+        choice = contacts[0]
+        start = record["recorded_at"] - record["duration_seconds"]
+        clock = start + choice["at"]
+        journal.advance(clock)
+        target = choice["target"]
+        if target not in journal.units:
+            continue
+        view = journal.view(record, choice)
+        char = view["character"]
+        char.update(in_combat=True)
+        char["position"] = (record.get("contact_position_and_resources") or {}).get(
+            "position"
+        ) or char["position"]
+        opponent = next(u for u in view["nearby"] if u["guid"] == target)
+        opponent.update(target=journal.me, in_combat=True)
+        handoff = next((c for c in contacts[1:] if c["tactic"] != "fight"), None)
+        stop = (
+            handoff["at"] if handoff else record.get("clearance_at") or record["duration_seconds"]
+        )
+        learner = EncounterLearning(temp, local_models=True, learn=False)
+        policy = SurvivalPolicy(None, learner, lambda *a, **kw: None)
+        with patch("time.monotonic", return_value=clock) as timer:
+            learner.observe(view)
+            if policy.disengage(view) or not (opening := learner.opening("contact")):
+                continue
+            while journal.next and journal.next["t"] < start + stop:
+                clock = journal.next["t"]
+                timer.return_value = clock
+                group = []
+                while journal.next and journal.next["t"] == clock:
+                    group.append(journal.next)
+                    journal.advance_one()
+                if target not in journal.units or not journal.units[target].get("alive"):
+                    break
+                if not any(e["kind"] in ("unit_changed", "melee", "spell_damage") for e in group):
+                    continue
+                char["health"] = journal.character.get("health", char["health"])
+                opponent.update(journal.units[target])
+                learner.observe(view, group, now=clock)
+                if not char["health"] or policy.disengage(view):
+                    break
+            updates = opening.get("reassessments", [])
+            results.append(
+                dict(
+                    encounter=index,
+                    enemy=opponent.get("name"),
+                    historical_handoff=bool(handoff),
+                    max_health=char["max_health"],
+                    historical_seconds=round(stop - choice["at"], 2),
+                    historical_kill=any(
+                        e["kind"] in ("xp_gained", "quest_kill")
+                        and e["evidence"].get("target", e["evidence"].get("guid"))
+                        in (target, int(target, 16))
+                        and e["at"] <= stop
+                        for e in record["progress"]
+                    ),
+                    earlier=bool(opening.get("early_retreat")),
+                    checks=len(updates),
+                    last=updates[-1] if updates else None,
+                )
+            )
+    return dict(exchanges=results)
+
+
+def replay(directory, data_dir, end, temp, *, exchanges=False):
     journal = Journal(directory, data_dir)
     with closing(
         sqlite3.connect((directory / "encounters.sqlite").as_uri() + "?mode=ro", uri=True)
@@ -155,6 +241,8 @@ def replay(directory, data_dir, end, temp):
         records = [
             json.loads(p) for (p,) in db.execute("SELECT payload FROM encounters ORDER BY rowid")
         ]
+    if exchanges:
+        return replay_exchanges([r for r in records if r["recorded_at"] <= end], journal, temp)
     experienced = EncounterLearning(temp, local_models=True, learn=False)
     experienced.models.combat = ReplayCost()
     fresh = EncounterLearning(temp, local_models=True, learn=False, use_experience=False)
@@ -225,10 +313,22 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("--data-dir", default=os.getenv("WOWSWARM_DATA_DIR"))
     parser.add_argument("--end", type=float, default=float("inf"))
+    parser.add_argument(
+        "--exchanges",
+        action="store_true",
+        help="Independently replay each recorded fight with no previous experience",
+    )
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as scratch:
         print(
             json.dumps(
-                replay(args.directory.resolve(), args.data_dir, args.end, Path(scratch)), indent=2
+                replay(
+                    args.directory.resolve(),
+                    args.data_dir,
+                    args.end,
+                    Path(scratch),
+                    exchanges=args.exchanges,
+                ),
+                indent=2,
             )
         )
