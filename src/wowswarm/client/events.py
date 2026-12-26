@@ -19,6 +19,7 @@ OBSERVATION_KINDS = frozenset(
         "action_sent",
         "appeared",
         "area_discovered",
+        "cover_changed",
         "area_trigger_denied",
         "area_trigger_entered",
         "area_trigger_message",

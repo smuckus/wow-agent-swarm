@@ -266,3 +266,73 @@ def test_close_minimap_contact_can_be_inside_the_current_search_cell():
     player.walkable_route = AsyncMock(side_effect=lambda p, **_: None if p == near else [HERE, p])
     destination, _ = asyncio.run(engine.propose(snapshot(), state, None, region))
     assert destination == WEST
+
+
+def test_settlement_uses_own_services_and_is_available_before_gear_breaks(tmp_path):
+    from wowswarm.runtime.survey import BUDGET, TownSurvey
+
+    player = terrain()
+    file = tmp_path / "exploration.json"
+    view = snapshot()
+    contact = dict(map_id=0, position=view["character"]["position"], npc_flags=4)
+    sightings = dict(merchant=contact, trainer=dict(contact, map_id=1, npc_flags=16))
+    survey = TownSurvey(Exploration(player, file), sightings)
+    assert not survey.available(view)
+    sightings["trainer"]["map_id"] = 0
+    assert survey.available(view)
+    options = {}
+    survey.context(view, options)
+    assert options["settlement"]["action"] == "survey"
+    assert options["settlement"]["observed"] == {"vendor": 1, "trainer": 1}
+    view["character"]["in_combat"] = True
+    assert not survey.available(view)
+    view["character"]["in_combat"] = False
+    state = survey.site(view)[-2]
+    state.steps = BUDGET
+    survey.engine.save()
+    assert not TownSurvey(Exploration(player, file), sightings).available(view)
+
+
+def test_survey_prefers_unseen_covered_floor_and_checks_walkability():
+    player = terrain()
+    engine = Exploration(player)
+    outside = (60, 0, 0)
+    inside = (0, 60, 0)
+    engine._town_ground = AsyncMock(return_value=([outside, inside], {inside}))
+    engine.visible = AsyncMock(side_effect=lambda eye, points: [eye] if eye in points else [])
+    assert (
+        asyncio.run(engine.propose(snapshot(), SearchState(HERE[:2]), None, town=HERE))[0] == inside
+    )
+    player.walkable_route = AsyncMock(
+        side_effect=lambda p, **kw: None if p == inside else [HERE, p]
+    )
+    assert (
+        asyncio.run(engine.propose(snapshot(), SearchState(HERE[:2]), None, town=HERE))[0]
+        == outside
+    )
+
+
+def test_survey_detects_new_service_only_from_visible_units():
+    from wowswarm.runtime.survey import TownSurvey
+
+    view = snapshot()
+    contact = dict(map_id=0, position=view["character"]["position"], npc_flags=4)
+    engine = Exploration(terrain())
+    survey = TownSurvey(engine, dict(first=contact, second=contact))
+    engine.propose = AsyncMock(return_value=(WEST, [WEST]))
+
+    async def action(action, *args, **kw):
+        assert action == "move_to"
+        view["character"]["position"] = dict(x=0, y=100, z=0)
+        view["nearby"] = [
+            dict(name="New", alive=True, npc_flags=16388),
+            dict(name="Hidden", alive=True, npc_flags=4, interactable=False),
+        ]
+        return {"result": "arrived"}
+
+    result = asyncio.run(survey.run(SimpleNamespace(snapshot=lambda **kw: view, action=action)))
+    assert (
+        result.status == "done"
+        and "New (repair)" in result.reason
+        and "Hidden" not in result.reason
+    )

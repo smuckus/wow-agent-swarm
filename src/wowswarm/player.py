@@ -180,6 +180,8 @@ class PlayerAPI:
             character["position"] = client.position.rounded() if client.position else None
             character["map_id"] = client.map_id
             character["location"] = location
+            if surroundings := client.perception.surroundings():
+                character["surroundings"] = surroundings
             character["money"] = client.money
             character["auras"] = client.auras()
             character["sheet"] = me.character_sheet()

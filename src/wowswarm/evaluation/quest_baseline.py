@@ -94,6 +94,8 @@ from wowswarm.runtime.search_map import (
 )
 from wowswarm.runtime.services import service_context
 from wowswarm.runtime.spatial import dot_location
+from wowswarm.runtime.survey import SPEC as SURVEY_SPEC
+from wowswarm.runtime.survey import TownSurvey
 from wowswarm.runtime.transitions import Transitions
 
 from .intention_options import IntentionOptions
@@ -488,6 +490,7 @@ INTERRUPTIBLE_ACTIONS = frozenset(
         "scout",
         "search",
         "map_search",
+        "survey",
         "follow_road",
         "goto",
         "travel",
@@ -1997,6 +2000,10 @@ class QuestBaseline:
                     "description": "Search new ground for an unseen target, using past scans.",
                 }
             self.skill_specs = {**self.skill_specs, "map_search": spec}
+        self.town_survey = None
+        if local_exploration:
+            self.town_survey = TownSurvey(self.search_map.exploration, self.sightings)
+            self.skill_specs["survey"] = SURVEY_SPEC
         dream_points = {
             row["waypoint_id"]: row["waypoint"]
             for row in self.dream_candidates
@@ -2227,6 +2234,8 @@ class QuestBaseline:
                 "\nStance delegates local defense and risky pull checks. "
                 "Map search and retreat delegate route choice. Repeated nearby deaths delegate "
                 "emergency recovery and return to a distant home when available. "
+                "A new settlement is an opportunity to learn local services before you need them. "
+                "When offered, survey checks a new viewpoint including interiors. "
                 "service_options lists visible NPCs for sell/repair. For last_seen_goto "
                 "approach by name using goto and verify visibility. "
                 "Recent estimates describe similar attempts, not guaranteed outcomes. "
@@ -2250,8 +2259,10 @@ class QuestBaseline:
                 ),
             )
             for action in self.skill_specs
-            if action != "scout_waypoint"
+            if action not in {"scout_waypoint", "survey"}
         }
+        if self.town_survey:
+            implementations["survey"] = self._bind("survey", self.town_survey.run)
         if dreaming:
             implementations["scout_waypoint"] = self._bind("scout_waypoint", scout_waypoint)
         library = SkillLibrary(self.state_dir / "skills.sqlite", implementations)
@@ -2339,7 +2350,7 @@ class QuestBaseline:
             name: SkillStop(
                 ("attack_started", "unit_changed"), _search_in_danger, SEARCH_COMBAT_STOP
             )
-            for name in ("search", "map_search")
+            for name in ("search", "map_search", "survey")
         }
         if self.survival:
             danger = SkillStop(
@@ -2991,6 +3002,7 @@ class QuestBaseline:
                 ("repair", broken and not unfunded),
                 (DIALOG_OPTION_SKILL, inputs.get(DIALOG_OPTION_SKILL, ("option", ()))[1]),
                 ("loot", inputs["loot"][1]),
+                ("survey", "survey" in available),
                 ("turn_in", inputs["turn_in"][1]),
                 ("follow_road", inputs["follow_road"][1]),
                 ("travel", inputs["travel"][1]),
@@ -3199,7 +3211,9 @@ class QuestBaseline:
             tagged["stalled_attempts"] = self.plateau
         skill_choices = self._skill_choices(snapshot)
         if getattr(self, "predictions", None) and self.predictions.mode == "active":
-            services = service_context(snapshot, self.sightings)
+            services = service_context(snapshot, self.sightings, self.recent)
+            if getattr(self, "town_survey", None):
+                self.town_survey.context(snapshot, services)
             space = (snapshot.get("storage_capacity") or {}).get("free_slots")
             if space and any(
                 r["action"] == "sell" and r.get("result") == "sold" for r in self.recent[-12:]
@@ -3831,6 +3845,10 @@ class QuestBaseline:
                 if self.tracker.data["deaths"] > self.death_budget:
                     raise RuntimeError("character death budget exceeded")
                 character = snapshot["character"]
+                if not character:
+                    # During a transfer the local player can briefly disappear.
+                    await asyncio.sleep(0.25)
+                    continue
                 if character["alive"]:
                     recovery_choice = False
                     attempted_home = False
@@ -3978,7 +3996,7 @@ class QuestBaseline:
                             feedback += " Avoid the blocked approach to " + ", ".join(targets) + "."
                         self.stalled_skills = frozenset()
                         repeated.clear()
-                    if not snapshot["character"]["alive"]:
+                    if not (snapshot.get("character") or {}).get("alive"):
                         continue
                 dialog_choices_enabled = DIALOG_OPTION_SKILL in self.skill_specs
                 observed_inputs = self._observed_selectors(snapshot)
@@ -4065,6 +4083,8 @@ class QuestBaseline:
                 ):
                     stalled = stalled - {"map_search"}
                 unavailable_actions = {}
+                if self.town_survey and not self.town_survey.available(snapshot):
+                    unavailable_actions["survey"] = "No local settlement to survey here."
                 if self.dreaming and not any(
                     row.get("waypoint_id") for row in self.dream_candidates
                 ):

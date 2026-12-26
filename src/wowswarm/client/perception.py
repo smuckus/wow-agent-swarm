@@ -10,6 +10,7 @@ import asyncio
 import math
 import time
 
+from wowswarm.client import structures
 from wowswarm.client.objects import (
     GAMEOBJECT_DYN_FLAGS,
     GAMEOBJECT_FLAGS,
@@ -88,6 +89,8 @@ class PlayerPerception:
     def __init__(self, client):
         self.client = client
         self.online = False
+        self._view = None
+        self._last_cover = None
         self.failed = False
 
     def eligible(self, obj):
@@ -227,6 +230,36 @@ class PlayerPerception:
         elif shown and c.objects.get(obj.guid) is None:
             c._disappeared(obj)
 
+    def surroundings(self):
+        c = self.client
+        if self.failed or not self._view or c.position is None:
+            return None
+        map_id, origin, info = self._view
+        if c.map_id == map_id and c.position.distance_to(origin) < 4:
+            return dict(info)
+        return None
+
+    def _observe_cover(self, map_id, origin, eye, sky):
+        cover = structures.cover(sky)
+        info = {"overhead": cover}
+        if cover == "covered":
+            # Test containment only at the actual player. Bounding boxes can
+            # overlap and are insufficient without evidence of a ceiling.
+            matches = structures.nearby(self.client.settings.data_dir, map_id, eye, 0)
+            shapes = {row.shape for row in matches if row.contains(eye)}
+            if len(shapes) == 1:
+                info["possible_interior"] = shapes.pop()
+        self._view = (map_id, origin, info)
+        if cover == "partial":
+            return
+        if self._last_cover:
+            old_map, previous, old = self._last_cover
+            if old_map == map_id and old != cover and previous.distance_to(origin) <= 10:
+                self.client.journal.record(
+                    "cover_changed", map_id=map_id, position=origin.rounded(), previous=old, **info
+                )
+        self._last_cover = (map_id, origin, cover)
+
     async def refresh(self):
         c = self.client
         origin, map_id = c.position, c.map_id
@@ -268,14 +301,12 @@ class PlayerPerception:
             and catalog[key].map_id == map_id
             and math.dist(point, eye) <= SIGHT_RANGE
         }
-        if not rays and not markers:
-            c._visible_portals.clear()
-            return
+        sky = structures.sky_rays(eye)
         try:
             if c.navigator is None:
                 raise NavigationError("sight checks require the navigation service")
             clear = await asyncio.to_thread(
-                c.navigator.sight, map_id, eye, [p for _, p in rays] + list(markers.values())
+                c.navigator.sight, map_id, eye, [p for _, p in rays] + list(markers.values()) + sky
             )
         except NavigationError as exc:
             if not self.failed:
@@ -284,6 +315,9 @@ class PlayerPerception:
             clear = [False] * (len(rays) + len(markers))
         else:
             self.failed = False
+            if c.map_id == map_id and c.position and c.position.distance_to(origin) < 3:
+                self._observe_cover(map_id, origin, eye, clear[-len(sky) :])
+            clear = clear[: -len(sky)]
         if c.map_id != map_id or c.position is None:
             return
         current = c.position.distance_to(origin) < 3

@@ -75,7 +75,7 @@ def test_only_publish_clear_sightings_and_invalidate_stale_tags(client, tmp_path
     asyncio.run(client.perception.refresh())
     tag = labels.offer(snapshot())[0]["tag"]
     assert labels.resolve(tag, snapshot()) == client.observe(2)["guid"]
-    client.navigator.sight = lambda *args: [False, True]
+    client.navigator.sight = lambda *args: [False, True] + [True] * 5
     asyncio.run(client.perception.refresh())
     assert not client.observe(2) and client.observe(3)
     assert labels.resolve(tag, snapshot()) is None
@@ -91,7 +91,7 @@ def test_only_publish_clear_sightings_and_invalidate_stale_tags(client, tmp_path
         asyncio.run(client.perception.refresh())
     assert not client.observe(3)
     assert len(client.journal.query(["sight_unavailable"])) == 1
-    client.navigator.sight = lambda *args: [True]
+    client.navigator.sight = lambda *args: [True] * len(args[-1])
     asyncio.run(client.perception.refresh())
     assert client.observe(3) and not client.observe(2)
 
@@ -109,9 +109,9 @@ def test_out_of_range_helpers_and_late_sight_reply(client):
         loop = asyncio.get_running_loop()
 
         def reply(m, eye, targets):
-            assert len(targets) == 1
+            assert len(targets) == 6
             loop.call_soon_threadsafe(client._forget, 4)
-            return [True]
+            return [True] * len(targets)
 
         client.navigator.sight = reply
         await client.perception.refresh()
@@ -258,7 +258,7 @@ def test_hidden_turn_in_only_discloses_the_minimap_tooltip(client):
     assert not sent
 
     for visible in (True, False, True, False):
-        client.navigator.sight = lambda *_, value=visible: [value]
+        client.navigator.sight = lambda *_, value=visible: [value] * len(_[-1])
         asyncio.run(client.perception.refresh())
         assert bool(client.observe(npc.guid)) == visible
         if visible:
@@ -318,3 +318,54 @@ def test_prefetched_object_cannot_grant_page_access_or_reveal_scenery(client):
     asyncio.run(client.perception.refresh())
     assert client.observe(book.guid)["name"] == "Hidden Book"
     assert sent == [packets.CMSG_GAMEOBJECT_QUERY]
+
+
+def test_overhead_cover_and_threshold_do_not_reveal_contents(client, tmp_path):
+    import struct
+
+    from wowswarm.client import structures
+
+    asset = b"HiddenMine.wmo"
+    mid = 1600 / 3 * 32
+    placement = struct.pack(
+        "<IHI13fI",
+        4,
+        0,
+        1,
+        mid,
+        mid,
+        0,
+        0,
+        0,
+        0,
+        1,
+        mid - 5,
+        mid - 5,
+        -1,
+        mid + 5,
+        mid + 5,
+        6,
+        len(asset),
+    )
+    data = b"VMAP_7.0" + struct.pack("<I", 1) + placement + asset + bytes(4)
+    folder = tmp_path / "vmaps"
+    folder.mkdir()
+    (folder / "000_32_32.vmtile").write_bytes(data)
+    assert not list(structures.placements(data[:-2]))
+    api = PlayerAPI(client)
+    asyncio.run(client.perception.refresh())
+    assert api.snapshot()["character"]["surroundings"] == {"overhead": "open"}
+    client.navigator.sight = lambda m, eye, targets: [False] * len(targets)
+    asyncio.run(client.perception.refresh())
+    info = api.snapshot()["character"]["surroundings"]
+    assert info == {"overhead": "covered", "possible_interior": "cave or tunnel"}
+    assert "Hidden" not in str(info)
+    assert len(client.journal.query(["cover_changed"])) == 1
+    client.position = Position(0, 0, 30)
+    assert not client.perception.surroundings()
+    asyncio.run(client.perception.refresh())
+    assert client.perception.surroundings() == {"overhead": "covered"}
+    client.position = Position(0, 0, 0)
+    client.navigator.sight = lambda m, eye, targets: [True] * len(targets)
+    asyncio.run(client.perception.refresh())
+    assert len(client.journal.query(["cover_changed"])) == 1

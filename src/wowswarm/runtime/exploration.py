@@ -8,6 +8,7 @@ import math
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from wowswarm.client import structures
 from wowswarm.runtime.route_risk import route_exposure
 from wowswarm.runtime.spatial import Hypotheses, Region
 
@@ -146,15 +147,45 @@ class Exploration:
         )
         return {p for p in projected if p is not None}
 
+    async def _town_ground(self, center: Point, here: Point):
+        # Probe at street elevation even if the character is on a ridge.
+        # Select viewpoints from terrain alone. Never query for NPCs here.
+        probes = [
+            (center[0] + i * 15, center[1] + j * 15, center[2])
+            for i in range(-8, 9)
+            for j in range(-8, 9)
+            if i * i + j * j <= 64
+        ]
+
+        async def sample(probe):
+            p = await self.player.project_walkable(*probe, search=(7, 7, 15))
+            if p is None or math.dist(p, here) > MAX_LEG + SIGHT:
+                return None
+            clear = await self.player.terrain_visibility(p, structures.sky_rays(p))
+            return p, structures.cover(clear) == "covered"
+
+        points = {}
+        for batch in itertools.batched(probes, 8):
+            for result in await asyncio.gather(*(sample(p) for p in batch)):
+                if result:
+                    points[result[0]] = result[1]
+        return list(points), {p for p in points if points[p]}
+
     async def propose(
         self,
         snapshot,
         state: SearchState,
         direction: tuple[int, int] | None,
         region: Region | None = None,
+        *,
+        town: Point | None = None,
     ) -> tuple[Point, list[Point]] | None:
         here = xyz(snapshot["character"]["position"])
-        points = await self._ground(here)
+        covered = set()
+        if town:
+            points, covered = await self._town_ground(town, here)
+        else:
+            points = await self._ground(here)
         if not points:
             return None
         scanned = await self.visible(here, points)
@@ -179,7 +210,14 @@ class Exploration:
         else:
             weights = {p: state.weight(p, direction) for p in points}
 
+        if town:
+            # Discover small interiors even when open ground sees more total cells.
+            for p in covered:
+                weights[p] *= 10
+
         def preference(p):
+            if town and p in covered and cell(p) not in state.misses:
+                return 4
             if not region:
                 return 1
             # The macro objective matters during transit. Within a region,
@@ -217,7 +255,7 @@ class Exploration:
         shortlist = [marker] if marker else []
         ranked = sorted(pool, key=potential, reverse=True)
         for p in ranked:
-            if all(math.dist(p, q) > 37 for q in shortlist):
+            if all(math.dist(p, q) > (18 if town else 37) for q in shortlist):
                 shortlist.append(p)
             if len(shortlist) >= 16:
                 break
@@ -234,7 +272,7 @@ class Exploration:
             gain = sum(weights[q] for q in visible)
             # A road bonus should not outweigh a known pull on a shortcut
             # between two bends. Compare the actual route to visible threats.
-            if region:
+            if region or town:
                 gain *= math.exp(-4 * danger)
             coverage = sum(cell(q) not in state.misses for q in visible) / max(1, len(visible))
             return preference(p) * gain / (60 + length + 180 * danger), p, path, coverage

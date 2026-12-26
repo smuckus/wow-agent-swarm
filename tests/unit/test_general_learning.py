@@ -557,3 +557,16 @@ def test_broken_equipment_without_money_shows_possible_income_with_room_in_bags(
     assert info["poor_quality_stacks"][0]["stack"] == "0xf"
     s["character"]["money"] = 40
     assert set(service_context(s, {})) == {"repair"}
+
+
+def test_unanswered_repair_offers_alternatives_without_claiming_a_server_price():
+    from wowswarm.runtime.services import service_context
+
+    s = scene()
+    s["character"]["money"] = 3
+    s["equipment"] = [dict(broken=True)]
+    miss = dict(action="repair", result="no_repair_update")
+    assert "repair_cost" not in service_context(s, {}, [miss])
+    options = service_context(s, {}, [miss, miss])
+    assert "3 copper may be insufficient" in options["repair_cost"]
+    assert "sell" in options

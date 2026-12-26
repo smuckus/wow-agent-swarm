@@ -698,17 +698,17 @@ def test_resource_tracking_without_sight_is_only_a_map_pin(tmp_path):
         position=Position(45.2, 2.9, 8),
     )
     client.objects.store(node)
-    client.navigator = SimpleNamespace(sight=lambda *args: [True])
+    client.navigator = SimpleNamespace(sight=lambda *args: [True] * len(args[-1]))
     asyncio.run(client.perception.refresh())
     assert not client.observe(NODE) and not client.tracked_nodes()
     client.me.fields[F.PLAYER_TRACK_RESOURCES] = 2
-    client.navigator = SimpleNamespace(sight=lambda *args: [False])
+    client.navigator = SimpleNamespace(sight=lambda *args: [False] * len(args[-1]))
     asyncio.run(client.perception.refresh())
     (pin,) = client.tracked_nodes()
     assert pin["position"] == {"x": 45, "y": 3} and not pin["in_sight"]
     assert not pin.keys() & {"guid", "entry", "flags"}
     assert not client.observe(NODE)
-    client.navigator = SimpleNamespace(sight=lambda *args: [True])
+    client.navigator = SimpleNamespace(sight=lambda *args: [True] * len(args[-1]))
     asyncio.run(client.perception.refresh())
     assert client.tracked_nodes()[0]["guid"] == client.observe(NODE)["guid"]
     client.me.fields[F.PLAYER_TRACK_RESOURCES] = 0

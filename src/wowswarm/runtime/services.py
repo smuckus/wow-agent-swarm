@@ -25,7 +25,7 @@ def offers_service(unit, flag):
     return bool(flag and unit.get(flag) and unit.get("alive") and unit.get("interactable", True))
 
 
-def service_context(snapshot, sightings):
+def service_context(snapshot, sightings, recent=()):
     """Offer contacts from this player's own view. A remembered NPC only supports travel."""
     char = snapshot["character"]
     if not char.get("alive") or char.get("in_combat") or not char.get("position"):
@@ -36,11 +36,21 @@ def service_context(snapshot, sightings):
     if not (full or broken):
         return {}
     unfunded = broken and char.get("money") == 0
+    # The server can leave a repair unanswered. Do not assert a price or
+    # insufficiency without confirmation. Offer alternatives to another retry.
+    unanswered = (
+        broken
+        and sum(
+            row.get("action") == "repair" and row.get("result") == "no_repair_update"
+            for row in recent[-12:]
+        )
+        >= 2
+    )
     visible = snapshot.get("nearby", ())
     options = {}
     for action, flag, bit, needed in (
         ("repair", "can_repair", UNIT_NPC_FLAG_REPAIR, broken),
-        ("sell", "is_vendor", UNIT_NPC_FLAG_VENDOR, full or unfunded),
+        ("sell", "is_vendor", UNIT_NPC_FLAG_VENDOR, full or unfunded or unanswered),
     ):
         if not needed:
             continue
@@ -83,7 +93,12 @@ def service_context(snapshot, sightings):
         )
     if unfunded:
         options["repair_cost"] = "You have 0 copper. Earn money before paying for repairs."
-    if full or unfunded:
+    elif unanswered:
+        options["repair_cost"] = (
+            f"No durability gain after repeated requests. {char.get('money')} copper "
+            "may be insufficient. Try a different slot or earn money before retrying."
+        )
+    if full or unfunded or unanswered:
         options["poor_quality_stacks"] = [
             dict(item=i["name"], count=i["count"], stack=i["guid"], copper_each=i["sell_price"])
             for i in snapshot.get("inventory", ())

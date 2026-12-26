@@ -601,7 +601,7 @@ class PlannerContext:
             "self": _pick(
                 character,
                 "guid name level class health max_health mana energy rage alive ghost in_combat "
-                "target map_id location position money xp next_level_xp",
+                "target map_id location surroundings position money xp next_level_xp",
             ),
             "dialog": _pick(
                 observed_dialog(snapshot), "kind guid quest_id title accepted source_status text"
