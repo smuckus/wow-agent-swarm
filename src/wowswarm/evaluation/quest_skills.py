@@ -228,6 +228,7 @@ def self_target(snapshot: dict, name: str | None) -> bool:
     selector = name.strip().casefold()
     return bool(selector) and selector in {
         "self",
+        "$self",
         (character.get("name") or "").casefold(),
         (character.get("guid") or "").casefold(),
     }

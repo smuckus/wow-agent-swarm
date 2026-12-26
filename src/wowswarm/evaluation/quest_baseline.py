@@ -2221,7 +2221,9 @@ class QuestBaseline:
             instructions += (
                 "\nStance delegates local defense and risky pull checks. "
                 "Map search and retreat delegate route choice. "
-                "Recent estimates describe similar attempts, not guaranteed outcomes."
+                "Recent estimates describe similar attempts, not guaranteed outcomes. "
+                "recent_kills_with_no_counter_gain earned XP without advancing that quest. "
+                "Similar names can be different creatures. Check exact names before repeating."
             )
         recovery = self.scenario_skills or ScenarioSkills(self.sightings, player, (), None)
         self.recovery = recovery
@@ -2643,7 +2645,7 @@ class QuestBaseline:
         if schema_ref != ref:
             card = self.library.card(schema_ref)
         inputs = dict(inputs)
-        if ref.name == "loot" and str(inputs.get("item")).strip().casefold() == "all":
+        if ref.name == "loot" and str(inputs.get("item")).strip().casefold() in {"all", "omit"}:
             inputs.pop("item")
         for key, value in inputs.items():
             expected = card.inputs.get(key, {}).get("type")
@@ -3255,13 +3257,21 @@ class QuestBaseline:
         quest_ids = dict.fromkeys([*quest_log, *offered_ids])
         current_quests = []
         quest_progress = []
+        misses = (
+            self.predictions.history.uncredited_kills(snapshot)
+            if getattr(self, "predictions", None) and self.predictions.mode == "active"
+            else {}
+        )
         for quest in quest_ids:
             observed = {**offers_by_id.get(quest, {}), **snapshot["quests"].get(quest, {})}
             quest_level = observed_quest_level(observed)
             level = {"quest_level": quest_level} if quest_level is not None else {}
             excerpt = quest_text_excerpt(observed)
             if quest in quest_log:
-                quest_progress.append(_quest_progress_row(snapshot, quest, observed))
+                row = _quest_progress_row(snapshot, quest, observed)
+                if misses.get(quest) and any("kill" in o for o in row["remaining_objectives"]):
+                    row["recent_kills_with_no_counter_gain"] = misses[quest]
+                quest_progress.append(row)
             state = quest_log.get(quest)
             if state is not None and "complete" in state:
                 state = dict(state)
@@ -3581,7 +3591,8 @@ class QuestBaseline:
         self._active_step_id = step_id
         try:
             if self.survival:
-                with self.survival.guarding(self.store.load().current_step.skill.name):
+                step = self.store.load().current_step
+                with self.survival.guarding(step.skill.name, step.inputs.get("target")):
                     return await self.runner.advance()
             return await self.runner.advance()
         finally:
@@ -3824,7 +3835,20 @@ class QuestBaseline:
                     ]
                     for name in MOB_TAG_ACTIONS:
                         schema_inputs[name] = ("target", eligible)
-                    constrained_pairs |= MOB_TAG_ACTIONS
+                    # Keep exact identities for duplicate names even after filtering.
+                    key, names = observed_inputs["goto"]
+                    options = target_options("goto", snapshot, names)
+                    schema_inputs["goto"] = (
+                        key,
+                        [
+                            alias
+                            for guid, alias in zip(
+                                options, target_schema_options(options), strict=True
+                            )
+                            if guid not in self._deferred_pulls
+                        ],
+                    )
+                    constrained_pairs |= MOB_TAG_ACTIONS | {"goto"}
                 turn_in_quests = sorted(snapshot["quest_log"])
                 quest_names = quest_labels(snapshot)
                 reward_offer = _reward_choice_offer(snapshot)
@@ -4261,6 +4285,15 @@ class QuestBaseline:
                         self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                         self._audit("invalid_action", reason=feedback, response=reply.content)
                         continue
+                if (
+                    action == "goto"
+                    and self.survival
+                    and args.get("target") in self.survival.deferred_targets(snapshot)
+                ):
+                    feedback = "Unsafe approach. Reposition or choose another target."
+                    self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
+                    self._audit("deferred", action=action, args=args, reason=feedback)
+                    continue
                 if action in unavailable_actions:
                     feedback = unavailable_actions[action]
                     self.telemetry.record_action_result(reply.call_id, "rejected", feedback)

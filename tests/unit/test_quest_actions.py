@@ -913,3 +913,23 @@ def test_named_minimap_dot_allows_only_a_coarse_approach_until_visible():
         assert not skills.sightings
 
     asyncio.run(scenario())
+
+
+def test_planner_uses_its_own_self_and_optional_loot_syntax(tmp_path):
+    from wowswarm.evaluation.quest_skills import self_target
+
+    assert self_target({}, "$self")
+    assert not self_target({}, "$attacker")
+    baseline = QuestBaseline.__new__(QuestBaseline)
+    baseline.library = SkillLibrary(tmp_path / "skills.sqlite", {"loot": lambda _: None})
+    ref = SkillRef("loot", "43")
+    baseline.library.save(ref, "loot", input_schema=SKILL_SPECS["loot"]["input_schema"])
+    card = baseline.library.card(ref)
+    for item in ("omit", "all", None):
+        assert baseline._planner_skill_inputs(card, {"target": "Wolf", "item": item}, {}) == {
+            "target": "Wolf"
+        }
+    assert (
+        baseline._planner_skill_inputs(card, {"target": "Wolf", "item": "Fang"}, {})["item"]
+        == "Fang"
+    )

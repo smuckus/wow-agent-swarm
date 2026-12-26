@@ -101,6 +101,7 @@ class SurvivalPolicy:
         self._route_view = {}
         self._fallback_until = 0.0
         self._deferred_targets: dict[str, str] = {}
+        self._blocked_approaches = {}
         self._local_cooldown = 0.0
         self._water_retry_at = 0.0
 
@@ -275,6 +276,7 @@ class SurvivalPolicy:
         """Compare before planning and re-evaluate at dispatch. Never block defense."""
         if active_attackers(snapshot) or not snapshot["character"].get("alive"):
             self._deferred_targets.clear()
+            self._blocked_approaches.clear()
             return frozenset()
         self._deferred_targets = {
             u["guid"]: self._deferred_targets[u["guid"]]
@@ -292,7 +294,20 @@ class SurvivalPolicy:
                 )
             )
         }
-        return frozenset(self._deferred_targets)
+        char = snapshot["character"]
+        units = {u["guid"]: u for u in snapshot["nearby"] if u.get("alive") and u.get("position")}
+        for guid, (origin, destination, route) in list(self._blocked_approaches.items()):
+            unit = units.get(guid)
+            if (
+                not unit
+                or not char.get("position")
+                or math.dist(coordinates(char["position"]), origin) > 5
+                or math.dist(coordinates(unit["position"]), destination) > 5
+                or not (threats := _exposures(snapshot, route))
+                or not self._unsafe_approach(self._context(snapshot, "approach", threats))
+            ):
+                del self._blocked_approaches[guid]
+        return frozenset(self._deferred_targets.keys() | self._blocked_approaches.keys())
 
     @staticmethod
     def _target_threats(snapshot, target):
@@ -303,7 +318,7 @@ class SurvivalPolicy:
             if u["guid"] != target["guid"] and math.dist(coordinates(u["position"]), point) < 14
         ]
 
-    def route(self, route, *, escaping=False):
+    def route(self, route, *, escaping=False, target=None):
         snapshot = self.player.snapshot(radius=RADIUS)
         char = snapshot.get("character") or {}
         if not char.get("alive") or len(route) < 2:
@@ -327,15 +342,26 @@ class SurvivalPolicy:
         # Switchbacks and exits from buildings can be much longer than their
         # straight-line displacement. Only observed risk warrants a veto.
         if threats:
-            return self._approach(snapshot, threats, None, route)
+            reason = self._approach(snapshot, threats, target, route)
+            if reason and target and char.get("position"):
+                unit = next((u for u in snapshot["nearby"] if u.get("guid") == target), None)
+                if unit and unit.get("position"):
+                    self._blocked_approaches[target] = (
+                        coordinates(char["position"]),
+                        coordinates(unit["position"]),
+                        tuple(route),
+                    )
+            return reason
         return None
 
     @contextmanager
-    def guarding(self, action):
+    def guarding(self, action, target=None):
+        if action not in {"goto", "fight", "engage"}:
+            target = None
         self._route_view = {}
         try:
             with guard_route(
-                lambda points: self.route(points, escaping=action == "retreat"),
+                lambda points: self.route(points, escaping=action == "retreat", target=target),
                 on_start=self.history.record_retreat_leg if action == "retreat" else None,
             ):
                 yield

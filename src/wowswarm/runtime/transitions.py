@@ -8,6 +8,7 @@ import logging
 import math
 import sqlite3
 import time
+from collections import Counter
 from contextlib import asynccontextmanager, suppress
 
 from .intentions import transition_progress
@@ -205,6 +206,8 @@ class Transitions:
                 version INTEGER, token TEXT, parent TEXT, decision INTEGER, action TEXT,
                 revision TEXT, args TEXT, intention TEXT, inputs TEXT, location TEXT,
                 before TEXT, status TEXT, details TEXT, labels TEXT, followup TEXT);
+            CREATE INDEX IF NOT EXISTS recent_fights ON transitions(id)
+                WHERE action='skill:fight' AND status='skill_completed';
         """)
         self.db.execute("INSERT OR IGNORE INTO identity VALUES(1,?)", (owner,))
         if self.db.execute("SELECT guid FROM identity").fetchone()[0] != owner:
@@ -265,6 +268,60 @@ class Transitions:
             ).fetchone()
             if row[0] >= 100:
                 del self.trials[spec]
+
+    def uncredited_kills(self, snapshot):
+        """Report repeated, identified XP kills with unchanged current counters.
+
+        Only compare the same active quest and counter state. Late credit,
+        a different objective count or an incomplete journal invalidates a match.
+        """
+        log = snapshot.get("quest_log", {})
+        if not log:
+            return {}
+        counts = {q: Counter() for q in log}
+        seen = set()
+        for args, before, details in self.db.execute(
+            """SELECT args, before, details FROM transitions
+               WHERE action='skill:fight' AND status='skill_completed'
+               ORDER BY id DESC LIMIT 24"""
+        ):
+            start, end = json.loads(before), json.loads(details)
+            target = json.loads(args).get("target")
+            if not isinstance(target, str) or not target.startswith("0x"):
+                continue
+            unit = target_unit(start, target)
+            if not unit or not unit.get("name"):
+                continue
+            receipt = next(
+                (
+                    e
+                    for e in end["events"]
+                    if e["kind"] == "xp_gained"
+                    and e.get("exp_type") == "kill"
+                    and e.get("target") == int(unit["guid"], 16)
+                ),
+                None,
+            )
+            if not receipt:
+                continue
+            key = (receipt.get("journal_id"), receipt.get("sequence"))
+            if None in key or key in seen:
+                continue
+            seen.add(key)
+            for quest, state in log.items():
+                old = start.get("quest_log", {}).get(str(quest))
+                new = end["after"].get("quest_log", {}).get(str(quest))
+                if (
+                    old
+                    and new
+                    and state.get("counts")
+                    and not state.get("complete")
+                    and old.get("counts") == new.get("counts") == state["counts"]
+                ):
+                    counts[quest][unit["name"]] += 1
+        return {
+            q: dict((name, n) for name, n in c.most_common(3) if n >= 2) for q, c in counts.items()
+        }
 
     def _events(self, snapshot):
         return self.player.events(_EVENTS, after=snapshot["event_sequence"])

@@ -91,3 +91,19 @@ def test_refused_pulls_reopen_when_threats_change_and_never_block_defense(tmp_pa
     first["target"] = "self"
     snapshot["character"]["in_combat"] = True
     assert not policy.deferred_targets(snapshot)
+
+
+def test_refused_route_tracks_the_exact_target_until_exposure_changes(tmp_path):
+    policy, snapshot = world(tmp_path)
+    a, b = snapshot["nearby"]
+    a["guid"], b["guid"] = "0x01", "0x02"
+    b["position"]["y"] = 0
+    route = [(0, 0, 0), (31, 0, 0), (30, 25, 0)]
+    assert policy.route(route, target=a["guid"])
+    assert policy.deferred_targets(snapshot) == {a["guid"]}
+    b["position"]["y"] = -35
+    assert not policy.deferred_targets(snapshot)
+    b["position"]["y"] = 0
+    assert policy.route(route, target=a["guid"])
+    snapshot["character"]["position"]["x"] = 10
+    assert not policy.deferred_targets(snapshot)

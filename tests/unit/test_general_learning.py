@@ -342,3 +342,29 @@ def test_private_contact_point_precedes_unreached_destination(tmp_path):
     assert seen.contact_point == (45, 0, 0)
     assert unpack(pack([seen]))[0].contact_point == ()
     h.db.close()
+
+
+def test_recent_kills_are_separate_from_current_objective_credit(tmp_path):
+    scene, history = store(tmp_path)
+    scene["quest_log"] = {8: {"counts": [1, 0]}}
+    for i in range(3):
+        history.start(str(i), None, "skill:fight", "1", {"target": "0xaa"}, deepcopy(scene))
+        history.player.events = lambda *a, i=i, **kw: [
+            dict(
+                kind="xp_gained",
+                exp_type="kill",
+                target=0xAA if i else 0xBB,
+                total_exp=100,
+                journal_id="session",
+                sequence=i,
+            )
+        ]
+        history.end(str(i), "skill_completed")
+        if i < 2:
+            assert not history.uncredited_kills(scene)[8]
+    assert history.uncredited_kills(scene)[8] == {"Boar": 2}
+    scene["quest_log"][8]["counts"][0] += 1
+    assert not history.uncredited_kills(scene)[8]
+    scene["quest_log"] = {9: {"counts": [1, 0]}}
+    assert not history.uncredited_kills(scene)[9]
+    history.db.close()
