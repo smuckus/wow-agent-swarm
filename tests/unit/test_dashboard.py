@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import copy
 import json
 
@@ -40,6 +41,51 @@ def test_live_stream_routes_allow_only_same_origin_playback(monkeypatch):
         )
         assert (await request(app, "GET", "/live/video.mp4?session=test-id"))[0] == 200
         assert fetched == ["index.m3u8?cookieCheck=1", "video.mp4?session=test-id"]
+
+    asyncio.run(scenario())
+
+
+def test_map_search_keeps_exact_image_with_matching_proposal():
+    async def scenario():
+        app = Dashboard()
+        app.store.put(report())
+        jpeg = b"\xff\xd8test-jpeg\xff\xd9"
+        image = {
+            "id": "123",
+            "target": "Marshal McBride",
+            "phase": "proposed",
+            "bounds": {
+                "north_top_yards": 100,
+                "north_bottom_yards": -100,
+                "west_left_yards": 100,
+                "west_right_yards": -100,
+            },
+            "point": {"waypoint": 2, "route": "road", "north": 25, "west": -35},
+            "jpeg": base64.b64encode(jpeg).decode("ascii"),
+        }
+
+        async def request(method, path, data=None):
+            reader = asyncio.StreamReader()
+            body = json.dumps(data).encode() if data is not None else b""
+            reader.feed_data(
+                f"{method} {path} HTTP/1.1\r\nHost: localhost\r\n"
+                f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+                + body
+            )
+            return await app.route(reader)
+
+        assert (await request("POST", "/api/search-preview", {"guid": "42", "preview": image}))[
+            0
+        ] == 204
+        metadata = json.loads((await request("GET", "/api/characters/42"))[2])["search_preview"]
+        assert metadata["point"] == image["point"]
+        assert "jpeg" not in metadata
+        assert (await request("GET", "/api/characters/42/submitted-map?id=123")) == (
+            200,
+            "image/jpeg",
+            jpeg,
+        )
+        assert (await request("GET", "/api/characters/42/submitted-map?id=122"))[0] == 404
 
     asyncio.run(scenario())
 

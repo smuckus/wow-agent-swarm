@@ -178,3 +178,44 @@ h2 {
 .item[data-quality="uncommon"] { border-color: #67c96e; }
 .item[data-quality="rare"] { border-color: #72bafa; }
 .item[data-quality="epic"] { border-color: #c593f4; }
+
+
+.search-content {
+  display: grid;
+  grid-template-columns: 146px minmax(0, 1fr);
+  align-items: center;
+  gap: 9px;
+  margin-top: 6px;
+}
+.search-plot {
+  position: relative;
+  display: grid;
+  align-items: center;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #101a17;
+}
+.search-plot img, .search-plot canvas { width: 100%; object-fit: contain; }
+#search-pin {
+  display: block;
+  position: absolute;
+  width: 19px;
+  height: 19px;
+  transform: translate(-50%, -50%);
+  border: 3px solid #ffd77b;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px #111a16;
+}
+#search-pin[hidden] { display: none; }
+.search-details { overflow-wrap: anywhere; }
+.search-details p { font-size: 13px; }
+.search-details p:not(:empty) { margin-top: 5px; }
+#search-target { font-size: 15px; color: var(--accent); }
+#overlay[data-search="true"] .rail { gap: 8px; }
+#overlay[data-search="true"] .rail section + section { padding-top: 6px; }
+#overlay[data-search="true"] .emphasis,
+#overlay[data-search="true"] .clamp { -webkit-line-clamp: 1; }
+#overlay[data-search="true"] .forecast { padding-block: 3px; }
+#overlay[data-search="true"] .forecast p:last-child { display: none; }

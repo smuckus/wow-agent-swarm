@@ -55,6 +55,22 @@
         <p id="decision-reason" class="clamp"></p>
         <p id="decision-outcome" class="muted truncate"></p>
       </section>
+      <section id="map-search" hidden>
+        <div class="section-title"><h2>Map search</h2><span id="search-status"></span></div>
+        <div class="search-content">
+          <div class="search-plot">
+            <img id="submitted-map" alt="Local map submitted to the search model" hidden>
+            <canvas id="search-grid" width="300" height="180" aria-label="Reported search coverage"></canvas>
+            <span id="search-pin" hidden></span>
+          </div>
+          <div class="search-details">
+            <strong id="search-target"></strong>
+            <p id="search-waypoint"></p>
+            <p id="search-offset" class="muted"></p>
+            <p id="search-orientation" class="muted"></p>
+          </div>
+        </div>
+      </section>
       <section>
         <div class="section-title"><h2>Recent encounters</h2><span id="encounter-count"></span></div>
         <div id="encounter-rows"></div>

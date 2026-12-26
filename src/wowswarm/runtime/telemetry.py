@@ -17,6 +17,7 @@ from wowswarm.client.telemetry import (
     encode_skill_catalog,
     publish,
     publish_lifecycle,
+    publish_search_preview,
     publish_skill_catalog,
     snapshot,
 )
@@ -123,6 +124,8 @@ class AgentTelemetry:
         self._learning: dict | None = None
         self._skill_library = None
         self._lifecycle = None
+        self._search_preview = None
+        self._search_preview_ready = asyncio.Event()
         self._lock = threading.RLock()
         self._unsubscribe: Callable[[], None] | None = None
 
@@ -349,6 +352,17 @@ class AgentTelemetry:
         """Return one character snapshot with this runtime's Agent-page fields."""
         return {**snapshot(client), **self.fields()}
 
+    def set_search_preview(self, preview: dict) -> None:
+        self._search_preview = preview
+        self._search_preview_ready.set()
+
+    async def _publish_search_previews(self, client, url: str) -> None:
+        while not client.closed.is_set():
+            await self._search_preview_ready.wait()
+            self._search_preview_ready.clear()
+            with contextlib.suppress(OSError, TimeoutError, ValueError):
+                await publish_search_preview(url, str(client.guid), self._search_preview)
+
     async def publish_loop(
         self,
         client,
@@ -359,6 +373,16 @@ class AgentTelemetry:
         """Publish the newest state without queuing or blocking gameplay."""
         if not math.isfinite(interval) or interval <= 0:
             raise ValueError("telemetry interval must be positive")
+        previews = asyncio.create_task(
+            self._publish_search_previews(client, url), name="search-map-telemetry"
+        )
+        try:
+            await self._publish_reports(client, url, interval)
+        finally:
+            previews.cancel()
+            await asyncio.gather(previews, return_exceptions=True)
+
+    async def _publish_reports(self, client, url: str, interval: float) -> None:
         catalog = None
         history = None
         last_catalog_check = last_catalog_post = last_lifecycle = -math.inf

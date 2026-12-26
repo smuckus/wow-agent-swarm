@@ -293,6 +293,13 @@ async def publish_lifecycle(url: str, guid: str, lifecycle: dict) -> None:
     await _post(endpoint, "/api/agent-lifecycle", body)
 
 
+async def publish_search_preview(url: str, guid: str, preview: dict) -> None:
+    endpoint = urlsplit(url)
+    if endpoint.scheme != "http" or not endpoint.hostname or endpoint.username:
+        raise ValueError("telemetry URL must be an http:// host without credentials")
+    await _post(endpoint, "/api/search-preview", _encode({"guid": guid, "preview": preview}))
+
+
 async def _post(endpoint, path: str, body: bytes) -> None:
     async with asyncio.timeout(0.5):
         reader, writer = await asyncio.open_connection(endpoint.hostname, endpoint.port or 80)
