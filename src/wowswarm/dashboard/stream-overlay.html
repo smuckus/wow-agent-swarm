@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WoW stream overlay</title>
+  <link rel="stylesheet" href="/stream-overlay.css">
+  <script type="module" src="/stream-overlay.js"></script>
+</head>
+<body>
+  <aside id="overlay" aria-label="Watched character" hidden>
+    <div class="identity">
+      <strong id="character-name"></strong>
+      <span id="character-class"></span>
+    </div>
+    <div class="context">
+      <span id="location"></span>
+      <span id="activity"></span>
+    </div>
+    <div class="meters">
+      <div id="health" class="metric">
+        <span id="health-label"></span>
+        <progress aria-label="Health"></progress>
+      </div>
+      <div id="experience" class="metric">
+        <span id="experience-label"></span>
+        <progress aria-label="Experience"></progress>
+      </div>
+    </div>
+  </aside>
+</body>
+</html>

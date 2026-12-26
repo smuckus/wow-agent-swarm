@@ -941,6 +941,18 @@ class Dashboard:
             "/live.js": ("text/javascript; charset=utf-8", (root / "live.js").read_bytes()),
             "/zonemap.js": ("text/javascript; charset=utf-8", (root / "zonemap.js").read_bytes()),
             "/style.css": ("text/css; charset=utf-8", (root / "style.css").read_bytes()),
+            "/stream-overlay": (
+                "text/html; charset=utf-8",
+                (root / "stream-overlay.html").read_bytes(),
+            ),
+            "/stream-overlay.css": (
+                "text/css; charset=utf-8",
+                (root / "stream-overlay.css").read_bytes(),
+            ),
+            "/stream-overlay.js": (
+                "text/javascript; charset=utf-8",
+                (root / "stream-overlay.js").read_bytes(),
+            ),
         }
         for name in ("kalimdor", "eastern-kingdoms"):
             self.assets[f"/maps/{name}.svg"] = (

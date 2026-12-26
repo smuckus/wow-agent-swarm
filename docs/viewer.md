@@ -245,6 +245,13 @@ beside **Watch in WoW**. The stream carries the shared spectator camera and prov
 browser playback controls only. Tap **Expand video** to fill the screen and
 **Minimize video** to return to the dashboard while playback continues.
 
+To include watched-character stats in the upload, add an OBS **Browser Source**
+above the SoloCraft capture. Use `http://127.0.0.1:8091/stream-overlay` with a
+width of **1280** and height of **720** for the default scene canvas. The panel
+shows health, experience, location, and the current reported skill. It is hidden
+while the camera is detached. Toggle the source’s eye icon in OBS to hide the
+overlay for everyone watching.
+
 ## Watch live tests
 
 Log into the invisible GM viewer with the addon enabled. Select a live

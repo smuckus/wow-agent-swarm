@@ -1,0 +1,113 @@
+:root {
+  color-scheme: dark;
+  font: 17px/1.2 system-ui, sans-serif;
+  color: #f0f7f4;
+}
+
+body {
+  margin: 0;
+  background: transparent;
+  overflow: hidden;
+}
+
+#overlay {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: min(406px, calc(100% - 32px));
+  padding: 9px 13px 10px;
+  border: 1px solid #6f9784a8;
+  border-top: 2px solid #9dd8b8;
+  border-radius: 7px;
+  background: #0d1814ed;
+  box-shadow: 0 3px 12px #0006;
+}
+
+.identity,
+.context {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+#character-name {
+  font-size: 23px;
+  font-weight: 700;
+}
+
+.identity span,
+.context span,
+#character-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#character-class {
+  flex: 0 0 auto;
+  max-width: 55%;
+  color: #c9e3d4;
+  text-transform: capitalize;
+}
+
+.context {
+  margin-top: 2px;
+  color: #c1d0c8;
+}
+
+#activity {
+  text-align: right;
+  color: #b7dcc9;
+}
+
+#overlay[data-stale="true"] #activity {
+  color: #f1cc91;
+}
+
+.meters {
+  display: flex;
+  gap: 12px;
+  margin-top: 7px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.metric {
+  flex: 1;
+  min-width: 0;
+}
+
+progress {
+  display: block;
+  width: 100%;
+  height: 4px;
+  margin-top: 3px;
+  appearance: none;
+  border: 0;
+  border-radius: 3px;
+  overflow: hidden;
+  background: #35443c;
+}
+
+progress::-webkit-progress-bar {
+  background: #35443c;
+}
+
+progress::-webkit-progress-value {
+  background: #a2daa9;
+}
+
+progress::-moz-progress-bar {
+  background: #a2daa9;
+}
+
+#experience progress::-webkit-progress-value {
+  background: #d7bb79;
+}
+
+#experience progress::-moz-progress-bar {
+  background: #d7bb79;
+}
