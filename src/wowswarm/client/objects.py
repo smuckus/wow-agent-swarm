@@ -101,6 +101,7 @@ class WorldObject:
     first_seen: float = field(default_factory=time.time)
     transport_progress_ms: int | None = None
     transport_progress_at: float | None = None
+    in_sight: bool = False
 
     @property
     def entry(self) -> int:
@@ -245,14 +246,24 @@ def position_from_fields(obj: WorldObject) -> Position | None:
 
 
 class ObjectManager:
-    def __init__(self) -> None:
+    def __init__(self, perception=None) -> None:
+        self.perception = perception
         self.objects: dict[int, WorldObject] = {}
         # The server can activate the same GUID with just a VALUES packet.
         # Keep its wire state out of all observer and action lookups until then.
         self._inactive: dict[int, WorldObject] = {}
 
-    def _store(self, obj: WorldObject) -> None:
-        if obj.inactive_for_player:
+    def raw(self, guid: int) -> WorldObject | None:
+        return self.objects.get(guid) or self._inactive.get(guid)
+
+    def wire_objects(self):
+        # A visibility pass may move a spawn between the two dictionaries.
+        return (*self.objects.values(), *self._inactive.values())
+
+    def store(self, obj: WorldObject) -> None:
+        visible = self.perception.visible(obj) if self.perception else not obj.inactive_for_player
+        if not visible:
+            obj.in_sight = False
             self.objects.pop(obj.guid, None)
             self._inactive[obj.guid] = obj
         else:
@@ -270,7 +281,7 @@ class ObjectManager:
         if progress is not None:
             obj.transport_progress_ms = int(progress)
             obj.transport_progress_at = time.monotonic()
-        self._store(obj)
+        self.store(obj)
         return obj
 
     def update_values(self, guid: int, mask) -> tuple[WorldObject | None, dict[int, int]]:
@@ -280,10 +291,11 @@ class ObjectManager:
             return obj, {}
         changed = {k: v for k, v in mask.fields.items() if obj.fields.get(k) != v}
         obj.fields.update(mask.fields)
-        if obj.kind == "gameobject" and (
-            GAMEOBJECT_FLAGS in changed or GAMEOBJECT_DYN_FLAGS in changed
-        ):
-            self._store(obj)
+        if (
+            obj.kind == "gameobject"
+            and (GAMEOBJECT_FLAGS in changed or GAMEOBJECT_DYN_FLAGS in changed)
+        ) or (obj.is_unit and F.UNIT_FLAGS in changed):
+            self.store(obj)
         return obj, changed
 
     def move(

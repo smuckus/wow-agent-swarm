@@ -15,6 +15,7 @@ from wowswarm.client.objects import (
     UNIT_NPC_FLAG_TRAINER,
     UNIT_NPC_FLAG_VENDOR,
 )
+from wowswarm.client.perception import combat_flag_blocker
 
 _SERVICE_FLAGS = (
     UNIT_NPC_FLAG_AUCTIONEER
@@ -30,6 +31,8 @@ _SERVICE_FLAGS = (
 
 def combat_target_blocker(unit: dict) -> str | None:
     """Use observed faction and NPC roles without assuming neutral wildlife is friendly."""
+    if blocker := combat_flag_blocker(unit):
+        return blocker
     reaction = unit.get("static_faction_reaction")
     if reaction == "friendly":
         return "friendly"

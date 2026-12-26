@@ -2048,7 +2048,9 @@ class QuestBaseline:
             "\nFor a fight or engage action, choose a creature by its exact tag from "
             "mob_targets, such as M7. Use the tag for the intended creature, even when "
             "names match. Quest givers and NPC services belong in conversation. "
-            "A stale tag requires choosing from fresh observations."
+            "A stale tag requires choosing from fresh observations. "
+            "skull means too high to see the level. claim=other means another player "
+            "has the kill credit. You can still defend yourself."
             "\nFor loot copy the full target from loot_targets. An M tag follows the same "
             "creature to its corpse. C tags are containers with unknown contents. If the "
             "corpse is gone, move on. Omit item to take everything including coins."
@@ -3074,7 +3076,7 @@ class QuestBaseline:
                     unit["distance"],
                     label,
                     unit.get("lootable", False),
-                    unit.get("level") or None,
+                    "skull" if unit.get("skull") else unit.get("level") or None,
                 ]
             )
         _write_json(self.memory_path, self.sightings)

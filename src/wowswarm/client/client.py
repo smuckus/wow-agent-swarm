@@ -32,7 +32,7 @@ from wowswarm.client.auras import AURA_FIELDS, AuraMixin
 from wowswarm.client.auth import LoginSession, login
 from wowswarm.client.binding import BindingMixin
 from wowswarm.client.cooldowns import CooldownMixin
-from wowswarm.client.factions import compass_bearing, faction_catalog
+from wowswarm.client.factions import combat_target_blocker, compass_bearing, faction_catalog
 from wowswarm.client.flight import FlightMixin
 from wowswarm.client.gameplay import GameplayMixin, guid_text
 from wowswarm.client.items import ItemMixin
@@ -47,6 +47,7 @@ from wowswarm.client.objects import (
     position_from_block,
 )
 from wowswarm.client.party import PartyMixin
+from wowswarm.client.perception import PlayerPerception, interaction_blocker
 from wowswarm.client.portals import PortalMixin
 from wowswarm.client.professions import ProfessionMixin
 from wowswarm.client.quests import QuestMixin, questgiver_marker
@@ -226,7 +227,8 @@ class HeadlessClient(
         self.road_book = RoadBook(settings.data_dir)
         self._road_continuation: RoadContinuation | None = None
         self._blocked_road: tuple[int, float, Position, int | None] | None = None
-        self.objects = ObjectManager()
+        self.perception = PlayerPerception(self)
+        self.objects = ObjectManager(self.perception)
 
         self.session: LoginSession | None = None
         self.conn: WorldConnection | None = None
@@ -360,6 +362,7 @@ class HeadlessClient(
         self._player_names[self.guid] = name
 
         assert self.conn is not None
+        self.perception.online = True
         self.conn.send(packets.CMSG_PLAYER_LOGIN, packets.guid_body(self.guid))
         await self.conn.drain()
         while True:
@@ -388,6 +391,8 @@ class HeadlessClient(
         # Let the initial burst of object updates arrive, then take control of our own
         # character as a real client does; the server ignores movement until then.
         await self.wait_until(lambda: self.guid in self.objects.objects, timeout=10)
+        await self.perception.refresh()
+        self._tasks.append(asyncio.create_task(self.perception.run(), name="perception"))
         self.conn.send(packets.CMSG_SET_ACTIVE_MOVER, packets.guid_body(self.guid))
         await self.conn.drain()
         if self._cinematic is not None:  # a new character: the intro plays first
@@ -597,9 +602,8 @@ class HeadlessClient(
                         obj.transport_progress_ms % self._transport["schedule"].period_ms
                     )
                     self._transport["phase_at"] = obj.transport_progress_at or time.monotonic()
-                if obj.is_unit:
-                    self._observe_auras(obj, created=True)
                 if obj.guid == self.guid:
+                    self._observe_auras(obj, created=True)
                     self._refresh_quest_log()
                     self._refresh_professions()
                     block = update.movement2
@@ -612,16 +616,24 @@ class HeadlessClient(
                     continue
                 if obj.kind in ("item", "container"):
                     self._identify_item(obj)
-                elif obj.kind in WORLD_KINDS and not obj.inactive_for_player:
-                    self._appeared(obj)
+                elif obj.kind in WORLD_KINDS:
+                    if self.objects.get(obj.guid) is obj:
+                        self._appeared(obj)
+                    elif not obj.inactive_for_player and obj.gameobject_type in (3, 15):
+                        self._identify(obj)
             elif t == wm.UpdateType.VALUES:
                 was_visible = self.objects.get(update.guid1) is not None
                 obj, changed = self.objects.update_values(update.guid1, update.mask1)
-                if obj is not None and obj.kind == "gameobject":
-                    if was_visible and obj.inactive_for_player:
-                        self.journal.record("disappeared", **obj.describe(self.position))
-                    elif not was_visible and not obj.inactive_for_player:
+                if obj is not None and obj.kind in WORLD_KINDS and obj.guid != self.guid:
+                    if self.objects.get(obj.guid) is None:
+                        if was_visible:
+                            self._disappeared(obj)
+                        if obj.gameobject_type == 3 and not obj.inactive_for_player:
+                            self._identify(obj)
+                        continue
+                    if not was_visible:
                         self._appeared(obj)
+                        continue
                 if update.guid1 == self.guid:
                     self._refresh_quest_log()
                     self._refresh_professions()
@@ -629,9 +641,11 @@ class HeadlessClient(
                 if obj is not None and obj.is_unit:
                     if wm.UpdateMaskValue.UNIT_NPC_FLAGS in changed:
                         self._observe_questgiver(obj)
-                    if any(field in AURA_FIELDS for field in changed):
+                    if wm.UpdateMaskValue.UNIT_FLAGS in changed or any(
+                        field in AURA_FIELDS for field in changed
+                    ):
                         self._observe_auras(obj)
-                    stats = obj.unit_stats()
+                    stats = self.perception.unit_fields(obj, obj.unit_stats())
                     keys = {
                         wm.UpdateMaskValue.UNIT_HEALTH,
                         wm.UpdateMaskValue.UNIT_LEVEL,
@@ -653,7 +667,7 @@ class HeadlessClient(
                         wm.UpdateMaskValue.UNIT_TARGET,
                         wm.UpdateMaskValue.UNIT_TARGET + 1,
                     }:
-                        target = obj.describe()["target"]
+                        target = self.perception.unit_fields(obj, obj.describe())["target"]
                         self.journal.record(
                             "unit_target_changed", guid=guid_text(obj.guid), target=target
                         )
@@ -680,17 +694,25 @@ class HeadlessClient(
 
     def _appeared(self, obj: WorldObject) -> None:
         self._identify(obj)
+        if obj.is_unit:
+            self._observe_auras(obj, created=True)
         self._observe_questgiver(obj)
-        self.journal.record("appeared", map_id=self.map_id, **obj.describe(self.position))
+        self.journal.record("appeared", map_id=self.map_id, **self._describe_nearby(obj))
 
     def _forget(self, guid: int) -> None:
+        obj = self.objects.remove(guid)
+        if obj is not None and guid != self.guid and obj.kind in WORLD_KINDS:
+            self._disappeared(obj)
+
+    def _disappeared(self, obj: WorldObject) -> None:
+        guid = obj.guid
         self.questgiver_statuses.pop(guid, None)
         self._forget_trade_peer(guid)
         self._forget_party_observation(guid)
         self._auras.pop(guid, None)
-        obj = self.objects.remove(guid)
-        if obj is not None and guid != self.guid and obj.kind in WORLD_KINDS:
-            self.journal.record("disappeared", **obj.describe(self.position))
+        self.journal.record(
+            "disappeared", guid=guid_text(guid), type=obj.kind, name=obj.name, entry=obj.entry
+        )
 
     def _on_other_moved(self, m) -> None:
         if m.guid == self.guid:
@@ -707,6 +729,7 @@ class HeadlessClient(
         if (
             obj is not None
             and obj.kind == "player"
+            and self.objects.get(guid) is obj
             and guid != self.guid
             and (previous is None or previous.distance_to(position) >= 0.1)
         ):
@@ -821,7 +844,7 @@ class HeadlessClient(
             self._dispatch(packet)
 
     def _on_SMSG_MONSTER_MOVE(self, m) -> None:
-        obj = self.objects.get(m.guid)
+        obj = self.objects.raw(m.guid)
         if obj is None:
             return
         start = Position(m.spline_point.x, m.spline_point.y, m.spline_point.z)
@@ -863,6 +886,7 @@ class HeadlessClient(
         if self.me is not None:
             self._carried_self_fields = dict(self.me.fields)
         self.objects.clear()
+        self._visible_portals.clear()
         own_auras = self._auras.get(self.guid, {})
         self._auras.clear()
         if self.guid is not None:
@@ -1108,18 +1132,34 @@ class HeadlessClient(
             return None
         return self._describe_nearby(obj)
 
+    def _reaction(self, obj: WorldObject):
+        if self.me is None:
+            return None
+        return faction_catalog(self.settings.data_dir).reaction(
+            obj.fields.get(wm.UpdateMaskValue.UNIT_FACTIONTEMPLATE, 0),
+            self.me.fields.get(wm.UpdateMaskValue.UNIT_FACTIONTEMPLATE, 0),
+        )
+
     def _describe_nearby(self, obj: WorldObject) -> dict:
         observation = obj.describe(self.position)
         if obj.is_unit:
+            self.perception.unit_fields(obj, observation)
             observation["auras"] = self.auras(obj.guid)
-        if obj.kind == "creature" and self.me is not None:
-            faction = self.me.unit_stats()["faction_template"]
-            reaction = faction_catalog(self.settings.data_dir).reaction(
-                observation["faction_template"],
-                faction,
+        if obj.kind == "gameobject" or obj.is_unit:
+            blocker = interaction_blocker(obj)
+            observation["interactable"] = blocker is None
+            observation["selectable"] = (
+                blocker != "not_selectable" if obj.is_unit else blocker is None
             )
+            if blocker:
+                observation["interaction_blocked"] = blocker
+        if obj.kind == "creature" and self.me is not None:
+            reaction = self._reaction(obj)
             if reaction is not None:
                 observation["static_faction_reaction"] = reaction
+            observation["attackable"] = observation["alive"] and not combat_target_blocker(
+                observation
+            )
             if self.position is not None and (position := observation.get("position")) is not None:
                 observation["bearing"] = compass_bearing(
                     position["x"] - self.position.x,
@@ -1127,6 +1167,7 @@ class HeadlessClient(
                 )
         if obj.kind == "gameobject" and obj.gameobject_type == 3:
             requirements = self._gathering_requirements(self._gameobject_info.get(obj.entry))
+            observation["lootable"] = not requirements and observation["interactable"]
             if requirements:
                 observation["gathering_requirements"] = requirements
         if obj.guid in self.questgiver_statuses:

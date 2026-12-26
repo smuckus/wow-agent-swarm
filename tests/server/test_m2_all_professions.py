@@ -1453,7 +1453,8 @@ def test_mining_tracks_gathers_smelts_and_verifies_find_minerals(
                     for item in player.tracked_nodes(100)
                     if item.get("name") == "Copper Vein"
                     and item.get("tracked_resource") == "minerals"
-                    and item.get("guid") not in tried_nodes
+                    and item.get("guid")
+                    and item["guid"] not in tried_nodes
                 ]
                 if not observed:
                     character = player.snapshot()["character"]
@@ -1501,7 +1502,9 @@ def test_mining_tracks_gathers_smelts_and_verifies_find_minerals(
                     for tap in range(5):
                         if tap > 0:
                             await asyncio.sleep(0.75)
-                            if node_name not in {item["guid"] for item in player.tracked_nodes(15)}:
+                            if node_name not in {
+                                item.get("guid") for item in player.tracked_nodes(15)
+                            }:
                                 break
                         gathered = None
                         for _attempt in range(10):

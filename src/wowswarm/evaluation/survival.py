@@ -63,6 +63,7 @@ def _hostiles(snapshot):
         and u.get("type") == "creature"
         and u.get("position")
         and u.get("static_faction_reaction") == "hostile"
+        and not combat_target_blocker(u)
     ]
 
 
@@ -74,7 +75,9 @@ def _exposures(snapshot, route):
     for unit in _hostiles(snapshot):
         pos = coordinates(unit["position"])
         # Don't block a way out of an existing hazard.
-        radius = min(30, max(8, 20 + (unit.get("level") or level) - level))
+        radius = (
+            30 if unit.get("skull") else min(30, max(8, 20 + (unit.get("level") or level) - level))
+        )
         if any(
             _distance(pos, edge) < min(radius, math.dist(pos, route[0]) - 0.1) for edge in segments
         ):

@@ -61,7 +61,7 @@ def _visible_risk(snapshot: Mapping, route: Sequence[Point]) -> dict:
         if not unit.get("alive") or unit.get("type") not in {"creature", "player"}:
             continue
         position = unit.get("position")
-        delta = (unit.get("level") or level) - level
+        delta = 10 if unit.get("skull") else (unit.get("level") or level) - level
         attacking = (
             own is not None
             and unit.get("target") == own

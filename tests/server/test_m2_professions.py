@@ -843,7 +843,8 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
                 for node in player.tracked_nodes(HERB_SEARCH_RADIUS)
                 if node.get("name") in needed
                 and node.get("name") not in gathered
-                and node.get("guid") not in travel_seen
+                and node.get("guid")
+                and node["guid"] not in travel_seen
             ]
             if tracked:
                 node = min(tracked, key=lambda item: item.get("distance", math.inf))
@@ -913,7 +914,8 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
                     for item in player.tracked_nodes(HERB_SEARCH_RADIUS)
                     if item.get("name") == name
                     and item.get("tracked_resource") == "herbs"
-                    and item.get("guid") not in tried_nodes
+                    and item.get("guid")
+                    and item["guid"] not in tried_nodes
                 ]
                 if not observed_nodes:
                     character = player.snapshot()["character"]
@@ -951,7 +953,8 @@ def test_professions_learn_gather_and_craft_with_server_verified_state(
                         for item in player.tracked_nodes(HERB_SEARCH_RADIUS)
                         if item.get("name") == name
                         and item.get("tracked_resource") == "herbs"
-                        and item.get("guid") not in tried_nodes
+                        and item.get("guid")
+                        and item["guid"] not in tried_nodes
                     ]
                     if not observed_nodes:
                         gather_failures.append((name, candidate, "inactive or out of visibility"))

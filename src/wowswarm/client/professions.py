@@ -21,6 +21,7 @@ import wow_world_messages.vanilla as wm
 from wowswarm.client import packets
 from wowswarm.client.gameplay import guid_text, reason_name
 from wowswarm.client.objects import F
+from wowswarm.client.perception import TRACK_RANGE, interaction_blocker
 from wowswarm.client.spells import SpellInfo, load_spell_catalog
 
 SKILL_INFO_START = int(F.PLAYER_SKILL_INFO_0_SKILL_0)
@@ -357,8 +358,11 @@ class ProfessionMixin:
             return []
         catalog = self._profession_catalog()
         nodes = []
-        for obj in self.objects.nearby(self.position, radius):
-            if obj.kind != "gameobject" or obj.gameobject_type != 3:
+        # Tracking gives minimap contacts independently of visual line of sight.
+        for obj in self.objects.wire_objects():
+            if obj.gameobject_type != 3 or interaction_blocker(obj) or obj.position is None:
+                continue
+            if self.position.distance_to(obj.position) > min(radius, TRACK_RANGE):
                 continue
             info = self._gameobject_info.get(obj.entry)
             if not info or int(info.get("type") or info.get("info_type") or 0) != 3:
@@ -379,6 +383,17 @@ class ProfessionMixin:
                     continue
                 observation = obj.describe(self.position)
                 observation["tracked_resource"] = resource
+                observation["in_sight"] = self.objects.get(obj.guid) is obj
+                if not observation["in_sight"]:
+                    # Only a minimap pin, with no usable object handle or hidden elevation.
+                    p = obj.position
+                    observation = {
+                        "in_sight": False,
+                        "tracked_resource": resource,
+                        "name": self._gameobject_names.get(obj.entry) or obj.name,
+                        "position": {"x": round(p.x), "y": round(p.y)},
+                        "distance": round(math.hypot(p.x - self.position.x, p.y - self.position.y)),
+                    }
                 observation["required_skill"] = case.required_skill
                 nodes.append(observation)
                 break
@@ -682,9 +697,13 @@ class ProfessionMixin:
             obj = self.objects.get(node)
             if obj is None or obj.kind != "gameobject":
                 return self._failure("gather", "node_not_visible", node=guid_text(node))
+            if reason := interaction_blocker(obj):
+                return self._failure("gather", reason)
             info = await self._ensure_gameobject_info(obj.entry, node)
             if self.objects.get(node) is not obj:
                 return self._failure("gather", "node_not_visible")
+            if reason := interaction_blocker(obj):
+                return self._failure("gather", reason)
             if info is None:
                 return self._failure("gather", "unknown_gameobject", node=guid_text(node))
             catalog = self._profession_catalog()
@@ -729,6 +748,8 @@ class ProfessionMixin:
                     return turned
                 # Movement runs on a separate server queue from spell casts.
                 await asyncio.sleep(0.2)
+            if self.objects.get(node) is not obj or interaction_blocker(obj):
+                return self._failure("gather", "node_not_visible", node=guid_text(node))
             self.loot_window = None
             reply = await self._game_request(
                 "gather",

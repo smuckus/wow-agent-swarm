@@ -21,16 +21,29 @@ await client.logout()
 
 ## What it knows (R4)
 
-Only what the server sends to this client:
+The object stream is private protocol state. `PlayerPerception` publishes
+observations to the client object index. Nearby searches, action resolution,
+mob tags, telemetry and memory consume this filtered view. The client keeps
+inactive objects privately because the server can activate one with a field
+update alone.
 
-- **Objects** (`client.objects`): every creature, player and game object the
-  server reports, with position, level, health and the like. Names come from
-  the same lookups a real client makes: creature, game object and player name
-  queries. Moving creatures are tracked from their announced paths.
-  - The server sends other units' health as a percentage, as it does to real
-    clients.
-  - Transports such as ships and zeppelins are reported even from other
-    continents; `nearby()` filters by distance.
+- **Sight** checks terrain and static collision from the character to nearby
+  objects in one batch every 250 ms. Sight is omnidirectional and limited to
+  130 yards. This approximates player visibility without a camera or dynamic
+  door collision. Missing geometry or a failed request hides the affected
+  objects. Losing sight invalidates current action handles. Previously observed
+  locations can remain in memory.
+- **Creatures** have a separate combat eligibility check. A visible immune
+  NPC can still be useful for dialogue. Health comes from the server as a
+  percentage. Very high enemy levels appear as a skull. Enemy buffs require
+  the server's aura visibility flag. Harmful effects remain visible.
+- **Containers and resources** require the character's activation flags.
+  A visible container may still be locked, in use, or hold restricted loot.
+  Untracked herbs and minerals have a 30-yard detail limit. Matching tracking
+  extends detection to 100 yards. An occluded minimap pin has no usable GUID
+  or elevation. Approach it and acquire sight before gathering.
+- **Transports** use the local animation phase to determine their current
+  map and position before they can generate sightings.
 - **Chat** it hears, with the sender's name.
 - **Its own position**, which it maintains itself, as a real client does. The
   server accepts what clients report, checks it (see "Movement checks") and
@@ -1056,8 +1069,9 @@ destinations and requirements come from server responses rather than preloaded
 tables.
 
 Normal movement checks those client-known volumes. Crossing from outside to
-inside sends `CMSG_AREATRIGGER` automatically and journals
-`area_trigger_entered`; repeated movement inside does not resend it, and leaving
+inside sends `CMSG_AREATRIGGER` automatically. Only a crossing associated with
+portal artwork produces `area_trigger_entered`. Repeated movement inside
+does not resend it, and leaving
 re-arms the trigger for a later entry. Exploration objectives, teleporters and
 scripted triggers therefore work through ordinary `move_to()` without the script
 knowing a trigger ID or coordinates. The server decides whether an entry
@@ -1065,9 +1079,11 @@ completes a quest, teleports the character, returns a requirement message or has
 no visible effect.
 
 The low-level `HeadlessClient` retains `nearby_area_triggers()` and
-`enter_area_trigger()` for protocol tests and diagnostics. They are not part of
-`PlayerAPI`, so scripts do not need trigger geometry or IDs. A server denial
-journals `area_trigger_denied`; a successful automatic traversal journals
+`enter_area_trigger()` for protocol tests and diagnostics. `PlayerAPI.nearby_portals()`
+lists local visible portals matched to the client's own extracted portal art.
+`enter_portal()` accepts a visible portal's ID. Invisible quest and inn triggers
+are excluded. A server denial journals `area_trigger_denied`. A successful
+automatic portal traversal journals
 `portal_traversed` with source and destination maps and positions. `snapshot()`
 exposes the last server requirement message.
 

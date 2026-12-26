@@ -83,7 +83,8 @@ class AuraMixin:
         current = {}
         now = time.monotonic()
         timers = self._aura_timers if obj.guid == self.guid else {}
-        for slot in range(AURA_SLOTS):
+        first_slot = 0 if self.perception.show_buffs(obj) else HELPFUL_SLOTS
+        for slot in range(first_slot, AURA_SLOTS):
             spell = obj.fields.get(F.UNIT_AURA + slot, 0)
             old = previous.get(slot)
             if old is not None and old.spell != spell:

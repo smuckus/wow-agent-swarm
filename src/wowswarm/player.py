@@ -172,7 +172,7 @@ class PlayerAPI:
         client = self._client
         client._sync_transport_position()
         me = client.me
-        character = me.describe() if me is not None else None
+        character = client.perception.unit_fields(me, me.describe()) if me is not None else None
         location = client.current_location()
         if character is not None:
             character["alive"] = not client.dead
@@ -906,7 +906,10 @@ class PlayerAPI:
 
     def nearby_portals(self, radius: float = 20.0) -> list[dict]:
         """Return nearby portal triggers the client can observe."""
-        return self._client.nearby_area_triggers(radius)
+        return [
+            {k: v for k, v in portal.items() if k not in {"shape", "radius", "box"}}
+            for portal in self._client.nearby_area_triggers(radius)
+        ]
 
     async def enter_portal(self, trigger: Reference) -> dict:
         trigger = _id(trigger, "portal trigger")

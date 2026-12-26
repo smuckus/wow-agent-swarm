@@ -4,6 +4,7 @@
 #   scripts/server extract     copy the client's Data/ and extract maps, vmaps, mmaps, dbc (hours)
 #   scripts/server zone-art    compose zone map art for the dashboard from those MPQs (~30s)
 #   scripts/server item-icons  extract item icons and their display-ID manifest (~10s)
+#   scripts/server portals     index visible portal placements from client artwork
 #   scripts/server roads       prebake road segments from the copied terrain MPQs
 #   scripts/server up          start database, realmd and mangosd; wait until they are healthy
 #   scripts/server bootstrap   create the SOAP admin account (once, after the first `up`)
@@ -92,6 +93,11 @@ case "$cmd" in
     cp -u "$WOWSWARM_CLIENT_DIR"/Data/*.MPQ "$WOWSWARM_DATA_DIR/mangosd/client-data/Data/"
     echo "Extracting. This can take hours; output goes to $WOWSWARM_DATA_DIR/mangosd/extracted-data"
     compose run --rm -T extract-client-data "$@"
+    "$repo/scripts/server" portals
+    ;;
+  portals)
+    cd "$repo" && uv run --with mpyq python scripts/bake-portals.py \
+      "$WOWSWARM_DATA_DIR/mangosd/client-data/Data" "$WOWSWARM_DATA_DIR/mangosd/extracted-data"
     ;;
   zone-art)
     source_dir="$WOWSWARM_DATA_DIR/mangosd/client-data/Data"

@@ -1,0 +1,224 @@
+"""Regression tests for the boundary between streamed objects and player observations."""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from wowswarm.client.client import HeadlessClient
+from wowswarm.client.factions import combat_target_blocker
+from wowswarm.client.objects import (
+    GAMEOBJECT_DYN_FLAGS,
+    GAMEOBJECT_FLAGS,
+    GO_DYNFLAG_LO_ACTIVATE,
+    GO_FLAG_INTERACT_COND,
+    F,
+    Position,
+    WorldObject,
+)
+from wowswarm.client.perception import (
+    AURAS_VISIBLE,
+    IMMUNE_TO_PLAYER,
+    NOT_SELECTABLE,
+    TAPPED,
+    TAPPED_BY_PLAYER,
+    interaction_blocker,
+    loot_target,
+    slot_blocker,
+)
+from wowswarm.config import ServerSettings
+from wowswarm.evaluation.mob_labels import MobLabels
+from wowswarm.navigation import NavigationError, Navigator
+
+
+@pytest.fixture
+def client(tmp_path):
+    c = HeadlessClient(ServerSettings(data_dir=str(tmp_path)), "test", "test")
+    c.guid = 1
+    c.map_id = 0
+    c.position = Position(0, 0, 0)
+    c.objects.store(
+        WorldObject(1, "player", {F.UNIT_LEVEL: 2, F.UNIT_FACTIONTEMPLATE: 1}, position=c.position)
+    )
+    c._creature_names[99] = "Wolf"
+    c.perception.online = True
+    c.navigator = SimpleNamespace(sight=lambda m, eye, targets: [True] * len(targets))
+    return c
+
+
+def wolf(guid=2, **kwargs):
+    return WorldObject(
+        guid,
+        "creature",
+        {F.OBJECT_ENTRY: 99, F.UNIT_HEALTH: 100, F.UNIT_LEVEL: 12},
+        position=Position(7, 0, 0),
+        **kwargs,
+    )
+
+
+def test_only_publish_clear_sightings_and_invalidate_stale_tags(client, tmp_path):
+    first, other = wolf(), wolf(3)
+    client.objects.store(first)
+    client.objects.store(other)
+    assert not client.observe(2)
+
+    def snapshot():
+        return {"nearby": client.nearby(100), "character": {"guid": "0x0000000000000001"}}
+
+    labels = MobLabels(tmp_path / "sequence")
+    asyncio.run(client.perception.refresh())
+    tag = labels.offer(snapshot())[0]["tag"]
+    assert labels.resolve(tag, snapshot()) == client.observe(2)["guid"]
+    client.navigator.sight = lambda *args: [False, True]
+    asyncio.run(client.perception.refresh())
+    assert not client.observe(2) and client.observe(3)
+    assert labels.resolve(tag, snapshot()) is None
+    assert (asyncio.run(client.attack(2)))["reason"] == "not_visible"
+    client._forget(2)
+    assert len(client.journal.query(["disappeared"])) == 1
+
+    def fail(*args):
+        raise NavigationError("offline")
+
+    client.navigator.sight = fail
+    for _ in range(2):
+        asyncio.run(client.perception.refresh())
+    assert not client.observe(3)
+    assert len(client.journal.query(["sight_unavailable"])) == 1
+    client.navigator.sight = lambda *args: [True]
+    asyncio.run(client.perception.refresh())
+    assert client.observe(3) and not client.observe(2)
+
+
+def test_out_of_range_helpers_and_late_sight_reply(client):
+    helper = wolf()
+    helper.fields[F.UNIT_FLAGS] = IMMUNE_TO_PLAYER | NOT_SELECTABLE
+    far = wolf(3)
+    far.position = Position(131, 0, 0)
+    for obj in (helper, far, wolf(4)):
+        client.objects.store(obj)
+
+    async def scenario():
+        # Simulate DESTROY arriving while geometry is in flight.
+        loop = asyncio.get_running_loop()
+
+        def reply(m, eye, targets):
+            assert len(targets) == 1
+            loop.call_soon_threadsafe(client._forget, 4)
+            return [True]
+
+        client.navigator.sight = reply
+        await client.perception.refresh()
+
+    asyncio.run(scenario())
+    assert not client.nearby(150)
+    assert not client.journal.query(["appeared", "identified", "disappeared"])
+
+
+def test_conditional_reactivation_requires_a_new_sighting(client):
+    obj = WorldObject(
+        2,
+        "gameobject",
+        {GAMEOBJECT_FLAGS: GO_FLAG_INTERACT_COND, GAMEOBJECT_DYN_FLAGS: GO_DYNFLAG_LO_ACTIVATE},
+        position=Position(1, 2, 3),
+    )
+    client.objects.store(obj)
+    asyncio.run(client.perception.refresh())
+    assert client.observe(2)
+    for dynamic in (0, GO_DYNFLAG_LO_ACTIVATE):
+        client.objects.update_values(2, SimpleNamespace(fields={GAMEOBJECT_DYN_FLAGS: dynamic}))
+        assert not client.observe(2)
+    asyncio.run(client.perception.refresh())
+    assert client.observe(2)
+
+
+def test_detect_magic_debuff_skull_and_tap_changes(client):
+    obj = wolf()
+    obj.fields.update({F.UNIT_AURA: 100, F.UNIT_AURA + 32: 200, F.UNIT_DYNAMIC_FLAGS: TAPPED})
+    client.objects.store(obj)
+    asyncio.run(client.perception.refresh())
+    row = client.observe(2)
+    assert row["level"] is None and row["skull"] and row["claim"] == "other"
+    assert [a["spell"] for a in row["auras"]] == [200]
+    assert [e["spell"] for e in client.journal.query(["aura_observed"])] == [200]
+    obj.fields.update(
+        {F.UNIT_FLAGS: AURAS_VISIBLE, F.UNIT_DYNAMIC_FLAGS: TAPPED | TAPPED_BY_PLAYER}
+    )
+    client._observe_auras(obj)
+    assert [a["spell"] for a in client.auras(2)] == [100, 200]
+    assert client.observe(2)["claim"] == "ours"
+    obj.fields[F.UNIT_FLAGS] = 0
+    client._observe_auras(obj)
+    assert [a["spell"] for a in client.auras(2)] == [200]
+    assert not client.journal.query(["aura_removed"])
+    obj.fields[F.UNIT_FACTIONTEMPLATE] = 1
+    client._observe_auras(obj)
+    assert client.observe(2)["level"] == 12
+    assert [a["spell"] for a in client.auras(2)] == [100, 200]
+
+
+@pytest.mark.parametrize("flag", [0x2, 0x80, IMMUNE_TO_PLAYER, 0x10000, 0x100000, NOT_SELECTABLE])
+def test_unit_flags_prevent_combat_even_with_hostile_reaction(flag):
+    assert combat_target_blocker({"flags": flag, "static_faction_reaction": "hostile"})
+    assert not combat_target_blocker({"flags": 0, "static_faction_reaction": "hostile"})
+
+
+@pytest.mark.parametrize(
+    ("flags", "dynamic", "reason"),
+    [
+        (0, 0, None),
+        (1, 0, "in_use"),
+        (2, 0, "locked"),
+        (16, 0, "not_interactable"),
+        (0, 4, "not_interactable"),
+    ],
+)
+def test_object_interaction_flags(flags, dynamic, reason):
+    obj = WorldObject(2, "gameobject", {GAMEOBJECT_FLAGS: flags, GAMEOBJECT_DYN_FLAGS: dynamic})
+    assert interaction_blocker(obj) == reason
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"), [(1, "roll_pending"), (2, "master_loot"), (3, "locked"), (9, "restricted")]
+)
+def test_restricted_loot_never_sends_autostore(client, kind, reason):
+    client.loot_window = {"items": [{"slot": 1, "slot_type": kind}]}
+    assert asyncio.run(client.loot_item(1))["reason"] == reason
+    assert not client.journal.query(["action_sent"])
+    assert slot_blocker(0) is None and slot_blocker(4) is None
+    assert not loot_target({"type": "creature", "alive": False, "lootable": False})
+
+
+def test_sight_batch_limit_and_malformed_reply(monkeypatch):
+    sizes = []
+
+    def request(self, path, data, timeout):
+        assert path == "/sight"
+        sizes.append(len(data["targets"]))
+        return {"clear": [True] * sizes[-1]}
+
+    monkeypatch.setattr(Navigator, "_post", request)
+    nav = Navigator("http://unused")
+    assert len(nav.sight(0, (0, 0, 0), [(1, 1, 1)] * 514)) == 514
+    assert sizes == [512, 2]
+    monkeypatch.setattr(Navigator, "_post", lambda *args, **kwargs: {"clear": [1]})
+    with pytest.raises(NavigationError):
+        nav.sight(0, (0, 0, 0), [(1, 1, 1)])
+
+
+def test_bystander_spell_cannot_reveal_hidden_containers(client):
+    client.objects.store(wolf())
+    asyncio.run(client.perception.refresh())
+    hidden = 3
+    client.objects.store(WorldObject(hidden, "gameobject"))
+
+    def launch(caster, targets):
+        client._on_SMSG_SPELL_GO(
+            SimpleNamespace(caster=caster, spell=3365, hits=targets, misses=[])
+        )
+
+    launch(4, [hidden])
+    launch(2, [hidden, 2])
+    launch(4, [hidden, client.guid])
+    observed = client.journal.query(["spell_launched"])
+    assert [row["hits"] for row in observed] == [["0x0000000000000002"], ["0x0000000000000001"]]

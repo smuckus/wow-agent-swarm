@@ -7,6 +7,7 @@ from collections import Counter, deque
 from wowswarm.client.factions import combat_target_blocker
 from wowswarm.client.item_context import HEARTHSTONE_ITEM
 from wowswarm.client.items import EQUIPMENT_SLOT_NAMES
+from wowswarm.client.perception import loot_target, slot_blocker
 from wowswarm.navigation import NavigationError
 from wowswarm.reference.matching import numeric_reference, ranked_name_matches
 from wowswarm.roads import DEFAULT_ROAD_SNAP
@@ -193,9 +194,7 @@ def known_spell(rows: list[dict], reference: int | str | None) -> dict | None:
 
 
 def is_loot_target(unit: dict) -> bool:
-    if unit.get("type") == "gameobject":
-        return unit.get("gameobject_type") == 3 and not unit.get("gathering_requirements")
-    return unit.get("alive") is False and unit.get("lootable", True)
+    return loot_target(unit)
 
 
 def action_result(result: dict, expected: str) -> SkillResult:
@@ -1002,6 +1001,9 @@ class QuestSkills:
                     continue
                 stored = 0
                 for row in opened["items"]:
+                    if reason := slot_blocker(row.get("slot_type", 0)):
+                        last_reason = reason
+                        continue
                     result = await ctx.action("loot_item", row["slot"])
                     if result["result"] != "stored":
                         if stored:
@@ -1017,6 +1019,8 @@ class QuestSkills:
                             f"stored {stored} loot slots; {coins.get('reason') or coins['result']}",
                         )
                     return action_result(coins, "collected")
+                if not stored:
+                    return SkillResult("needs_replan", last_reason)
                 return SkillResult("done", f"stored {stored} loot slots")
             finally:
                 await ctx.action("release_loot")

@@ -71,6 +71,8 @@ class MobLabels:
                     "level": unit.get("level"),
                     "reaction": unit.get("static_faction_reaction"),
                     "attacking_you": guid in attackers,
+                    **({"claim": unit["claim"]} if unit.get("claim") else {}),
+                    **({"skull": True} if unit.get("skull") else {}),
                 }
             )
         self._persist_sequence(before)

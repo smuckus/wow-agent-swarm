@@ -10,6 +10,7 @@ facts come from those server responses rather than a preloaded topology.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import struct
@@ -166,14 +167,40 @@ def load_area_trigger_catalog(data_dir: str | None = None) -> dict[int, AreaTrig
     return _cached_area_triggers(str(resolved), mtime)
 
 
+@lru_cache(maxsize=4)
+def portal_art(data_dir: str | None) -> dict[int, tuple[float, float, float]]:
+    """Associate each rendered swirl with the closest local client trigger, if any."""
+    dbc = _dbc_path("AreaTrigger.dbc", data_dir)
+    if not dbc:
+        return {}
+    catalog = load_area_trigger_catalog(data_dir)
+    try:
+        markers = json.loads((dbc.parents[2] / "portal-art.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    result = {}
+    for mid, x, y, z in markers:
+        nearest = min(
+            (t for t in catalog.values() if t.map_id == mid and t.distance_to(mid, x, y, z) <= 3),
+            key=lambda t: math.dist((t.x, t.y, t.z), (x, y, z)),
+            default=None,
+        )
+        if nearest:
+            result[nearest.id] = (x, y, z + 2)
+    return result
+
+
 class PortalMixin:
     def _init_portals(self) -> None:
+        self._portal_art = portal_art(self.settings.data_dir)
+        self._visible_portals: set[int] = set()
         self.last_area_trigger_message: dict | None = None
         self._area_trigger_map_id: int | None = None
         self._area_trigger_inside: set[int] = set()
         self._pending_auto_area_triggers: list[dict] = []
 
     def _reset_portal_observations(self) -> None:
+        self._visible_portals.clear()
         self.last_area_trigger_message = None
         self._area_trigger_map_id = None
         self._area_trigger_inside = set()
@@ -211,6 +238,10 @@ class PortalMixin:
         sent_at = time.monotonic()
         for trigger_id in sorted(entered):
             self.conn.send(packets.CMSG_AREATRIGGER, packets.area_trigger(trigger_id))
+            # All crossings go to the server, including hidden quest/inn triggers.
+            # Only a rendered portal can generate a public discovery event.
+            if trigger_id not in self._portal_art:
+                continue
             self._pending_auto_area_triggers.append(
                 {
                     "trigger": trigger_id,
@@ -295,7 +326,7 @@ class PortalMixin:
             return []
         found = []
         for trigger in self._area_trigger_catalog().values():
-            if trigger.map_id != self.map_id:
+            if trigger.map_id != self.map_id or trigger.id not in self._visible_portals:
                 continue
             distance = trigger.distance_to(
                 self.map_id, self.position.x, self.position.y, self.position.z
@@ -314,7 +345,7 @@ class PortalMixin:
             if isinstance(trigger_id, bool) or not isinstance(trigger_id, int) or trigger_id <= 0:
                 return self._failure("enter_area_trigger", "invalid_trigger", trigger=trigger_id)
             trigger = self._area_trigger_catalog().get(trigger_id)
-            if trigger is None:
+            if trigger is None or trigger_id not in self._visible_portals:
                 return self._failure("enter_area_trigger", "unknown_trigger", trigger=trigger_id)
             if self.conn is None:
                 return self._failure("enter_area_trigger", "not_connected", trigger=trigger_id)

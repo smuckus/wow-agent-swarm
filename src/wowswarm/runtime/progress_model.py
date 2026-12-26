@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from wowswarm.client.perception import loot_target as _loot_target
 from wowswarm.reference.matching import numeric_reference
 
 from .tactic_learning import attributed_choices, similarity
@@ -114,12 +115,6 @@ def _target_rows(snapshot, selector):
             for row in snapshot.get("nearby", ())
             if selector in (_text(row.get("guid")), _text(row.get("name")))
         )
-
-
-def _loot_target(row):
-    if row.get("type") == "gameobject":
-        return row.get("gameobject_type") == 3 and not row.get("gathering_requirements")
-    return row.get("alive") is False and row.get("lootable") is True
 
 
 def _guid(value):

@@ -4,6 +4,7 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from wowswarm.client.factions import combat_target_blocker
 from wowswarm.reference.matching import numeric_reference, ranked_name_matches
 
 from .quest_skills import is_loot_target
@@ -24,6 +25,8 @@ def entity_targets(action, snapshot, choices):
         name = _name(unit.get("name") or "")
         if action in {"fight", "engage", "cast"}:
             eligible = alive and kind in {"creature", "player"}
+            if action in {"fight", "engage"} and combat_target_blocker(unit):
+                continue
         elif action == "use":
             eligible = True
         elif action == "loot":

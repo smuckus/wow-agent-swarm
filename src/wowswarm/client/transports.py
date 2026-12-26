@@ -1102,10 +1102,12 @@ class TransportMixin:
     async def observe_transports(self) -> list[dict]:
         """Return moving transports currently present in the client's world."""
         result = []
-        for obj in self.objects.objects.values():
+        for obj in tuple(self.objects.objects.values()):
             if obj.kind != "gameobject" or obj.gameobject_type not in TRANSPORT_GAMEOBJECT_TYPES:
                 continue
             info = await self._ensure_gameobject_info(obj.entry, obj.guid)
+            if self.objects.get(obj.guid) is not obj:
+                continue
             schedule = self._transport_schedule(obj, info)
             if schedule is None:
                 continue
@@ -1134,7 +1136,13 @@ class TransportMixin:
         return result
 
     def cached_transports(self) -> list[dict]:
-        return copy.deepcopy(self._transport_cache)
+        return copy.deepcopy(
+            [
+                row
+                for row in self._transport_cache
+                if self.objects.get(int(row["transport"], 16)) is not None
+            ]
+        )
 
     async def transport_status(self, guid: int) -> dict | None:
         if self._transport and self._transport["guid"] == guid:

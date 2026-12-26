@@ -17,6 +17,7 @@ import wow_world_messages.vanilla as wm
 from wowswarm.client import packets
 from wowswarm.client.gameplay import guid_text, reason_name
 from wowswarm.client.objects import UNIT_NPC_FLAG_REPAIR, UNIT_NPC_FLAG_VENDOR, F
+from wowswarm.client.perception import interaction_blocker
 from wowswarm.client.spells import load_spell_catalog
 
 ITEM_SPELL_ON_USE = 0
@@ -668,6 +669,8 @@ class ItemMixin:
             if target is not None:
                 observed = self.objects.get(target)
                 if observed is not None and observed.kind == "gameobject":
+                    if (reason := interaction_blocker(observed)) and reason != "locked":
+                        return self._failure("use_item", reason)
                     target_flags = packets.TARGET_FLAG_GAMEOBJECT | packets.TARGET_FLAG_LOCKED
                 elif not self._visible_unit(target):
                     return self._failure(

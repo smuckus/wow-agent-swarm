@@ -17,6 +17,8 @@ import wow_world_messages.vanilla as wm
 from wowswarm.client import packets
 from wowswarm.client.factions import combat_target_blocker
 from wowswarm.client.objects import PLAYER_FLAGS_GHOST, UNIT_FLAG_IN_COMBAT, F, Position
+from wowswarm.client.perception import interaction_blocker, slot_blocker
+from wowswarm.client.spells import load_spell_catalog
 from wowswarm.terrain_water import SUBMERGED_RECLAIM
 
 
@@ -141,6 +143,8 @@ class GameplayMixin:
         if guid is not None and not self._visible_unit(guid):
             return self._failure("target", "not_visible")
         assert self.conn is not None
+        if guid is not None and (reason := interaction_blocker(self.objects.get(guid))):
+            return self._failure("target", reason)
         self.conn.send(packets.CMSG_SET_SELECTION, packets.guid_body(guid or 0))
         await self.conn.drain()
         self.journal.record("targeted", target=guid_text(guid or 0))
@@ -388,6 +392,16 @@ class GameplayMixin:
                 return self._failure("cast", "not_known", spell=spell)
             if guid is not None and not self._visible_unit(guid):
                 return self._failure("cast", "not_visible", spell=spell)
+            if guid is not None and guid != self.guid:
+                if reason := interaction_blocker(self.objects.get(guid)):
+                    return self._failure("cast", reason, spell=spell)
+                info = load_spell_catalog(self.settings.data_dir).get(spell)
+                if info and info.targets_enemy:
+                    blocker = combat_target_blocker(self.observe(guid) or {})
+                    if blocker:
+                        return self._failure(
+                            "cast", "non_combat_target", detail=blocker, spell=spell
+                        )
             p = await self._game_request(
                 "cast",
                 packets.CMSG_CAST_SPELL,
@@ -433,6 +447,8 @@ class GameplayMixin:
                 return self._failure("loot", "not_visible")
             opening_spell = None
             if obj.kind == "gameobject":
+                if reason := interaction_blocker(obj):
+                    return self._failure("loot", reason, target=guid_text(guid))
                 if obj.gameobject_type != 3:
                     return self._failure(
                         "loot",
@@ -443,6 +459,8 @@ class GameplayMixin:
                 info = await self._ensure_gameobject_info(obj.entry, guid)
                 if self.objects.get(guid) is not obj:
                     return self._failure("loot", "not_visible")
+                if reason := interaction_blocker(obj):
+                    return self._failure("loot", reason, target=guid_text(guid))
                 if info is None:
                     return self._failure(
                         "loot",
@@ -459,6 +477,8 @@ class GameplayMixin:
             elif obj.is_unit:
                 if obj.fields.get(F.UNIT_HEALTH, 0) > 0:
                     return self._failure("loot", "target_alive", target=guid_text(guid))
+                if not obj.describe()["lootable"]:
+                    return self._failure("loot", "not_lootable", target=guid_text(guid))
                 opcode = packets.CMSG_LOOT
                 body = packets.guid_body(guid)
             else:
@@ -516,8 +536,11 @@ class GameplayMixin:
                 return self._failure("loot_item", "loot_window_changed")
             if self.loot_window is None:
                 return self._failure("loot_item", "no_loot_window")
-            if not any(i["slot"] == slot for i in self.loot_window["items"]):
+            row = next((i for i in self.loot_window["items"] if i["slot"] == slot), None)
+            if row is None:
                 return self._failure("loot_item", "no_such_slot")
+            if reason := slot_blocker(row.get("slot_type", 0)):
+                return self._failure("loot_item", reason, slot=slot)
             p = await self._game_request(
                 "loot_item",
                 packets.CMSG_AUTOSTORE_LOOT_ITEM,
@@ -610,6 +633,8 @@ class GameplayMixin:
         self.journal.record("spell_removed", spell=m.spell)
 
     def _on_SMSG_ATTACKSTART(self, m):
+        if not self.perception.witness(m.attacker, m.victim):
+            return
         if m.attacker == self.guid:
             self.attacking = m.victim
         self.journal.record(
@@ -617,6 +642,8 @@ class GameplayMixin:
         )
 
     def _on_SMSG_ATTACKSTOP(self, m):
+        if not self.perception.witness(m.player, m.enemy):
+            return
         if m.player == self.guid:
             self.attacking = None
         self.journal.record(
@@ -624,6 +651,8 @@ class GameplayMixin:
         )
 
     def _on_SMSG_ATTACKERSTATEUPDATE(self, m):
+        if not self.perception.witness(m.attacker, m.target):
+            return
         self.journal.record(
             "melee",
             attacker=guid_text(m.attacker),
@@ -636,6 +665,8 @@ class GameplayMixin:
         )
 
     def _on_SMSG_SPELLNONMELEEDAMAGELOG(self, m):
+        if not self.perception.witness(m.attacker, m.target):
+            return
         self.journal.record(
             "spell_damage",
             attacker=guid_text(m.attacker),
@@ -647,6 +678,8 @@ class GameplayMixin:
         )
 
     def _on_SMSG_SPELLHEALLOG(self, m):
+        if not self.perception.witness(m.caster, m.victim):
+            return
         in_combat = (
             bool(self.me.fields.get(F.UNIT_FLAGS, 0) & UNIT_FLAG_IN_COMBAT)
             if self.me is not None and self.guid in (m.caster, m.victim)
@@ -706,6 +739,8 @@ class GameplayMixin:
             self.journal.record("channel_ended", spell=spell)
 
     def _on_SMSG_SPELL_START(self, m):
+        if not self.perception.witness(m.caster):
+            return
         if m.caster == self.guid:
             self._casting_spell = m.spell
             if m.timer > 0:
@@ -720,14 +755,21 @@ class GameplayMixin:
                 m.spell, getattr(m, "cast_item", 0), update_global=self._casting_spell != m.spell
             )
             self._casting_spell = None
+        elif (
+            not self.perception.witness(m.caster)
+            and self.guid not in m.hits
+            and not any(x.target == self.guid for x in m.misses)
+        ):
+            return
         self.journal.record(
             "spell_launched",
             caster=guid_text(m.caster),
             spell=m.spell,
-            hits=[guid_text(g) for g in m.hits],
+            hits=[guid_text(g) for g in m.hits if self.perception.witness(m.caster, g)],
             misses=[
                 {"target": guid_text(x.target), "reason": reason_name(x.miss_info)}
                 for x in m.misses
+                if self.perception.witness(m.caster, x.target)
             ],
         )
 
@@ -736,6 +778,9 @@ class GameplayMixin:
             self._failure("loot", self._loot_reason(m.loot_error), target=guid_text(m.guid))
             return
         self.loot_window = {"guid": m.guid, "gold": m.gold, "items": [asdict(i) for i in m.items]}
+        for row in self.loot_window["items"]:
+            if reason := slot_blocker(row.get("slot_type", 0)):
+                row["loot_blocked"] = reason
         for entry in {row["item"] for row in self.loot_window["items"]} - self._item_info.keys():
             self._query("item", entry, packets.CMSG_ITEM_QUERY_SINGLE, packets.item_query(entry, 0))
         obj = self.objects.get(m.guid)
@@ -814,6 +859,8 @@ class GameplayMixin:
             self.journal.record("breath_stopped")
 
     def _on_SMSG_ENVIRONMENTAL_DAMAGE_LOG(self, m):
+        if not self.perception.witness(m.guid):
+            return
         fields = {
             "target": guid_text(m.guid),
             "damage_type": reason_name(m.damage_type),

@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <array>
 #include <filesystem>
 #include <memory>
@@ -68,6 +70,32 @@ public:
             return vmapHeight;
         }
         return mapHeight;
+    }
+
+    // Test static collision and crossings of the terrain surface. A ray entirely
+    // below the heightfield may be inside a cave. A hole interrupts the surface.
+    bool clear(float x, float y, float z, float tx, float ty, float tz)
+    {
+        std::lock_guard<std::mutex> guard(lock_);
+        const int steps = std::max(2, int(std::ceil(std::hypot(tx - x, ty - y))));
+        bool previous = false, above = false;
+        for (int i = 0; i <= steps; ++i)
+        {
+            const float t = float(i) / steps;
+            const float sx = x + t * (tx - x), sy = y + t * (ty - y);
+            auto* tile = grid(sx, sy);
+            if (!tile) return false;
+            const float floor = tile->getHeight(sx, sy);
+            if (floor <= INVALID_HEIGHT) {
+                previous = false;
+                continue;
+            }
+            const bool current = z + t * (tz - z) >= floor;
+            if (previous && current != above) return false;
+            previous = true;
+            above = current;
+        }
+        return vmaps_.isInLineOfSight(map_id_, x, y, z, tx, ty, tz, false);
     }
 
 private:

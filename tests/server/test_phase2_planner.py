@@ -441,7 +441,9 @@ def test_planner_gathers_spotted_herb(world, settings, tmp_path, query, eventual
 
             def visible_peacebloom(observer_player=observer_player):
                 return [
-                    row for row in observer_player.tracked_nodes(90) if row["name"] == "Peacebloom"
+                    row
+                    for row in observer_player.tracked_nodes(90)
+                    if row.get("guid") and row.get("name") == "Peacebloom"
                 ]
 
             if await observer.wait_until(visible_peacebloom, timeout=5):
@@ -458,7 +460,7 @@ def test_planner_gathers_spotted_herb(world, settings, tmp_path, query, eventual
         assert start
         client = await login(new_client, start)
         player = PlayerAPI(client)
-        assert all(row["guid"] != node["guid"] for row in player.tracked_nodes(130))
+        assert all(row.get("guid") != node["guid"] for row in player.tracked_nodes(130))
         decisions = tmp_path / "agent" / "decisions.jsonl"
 
         def reached():

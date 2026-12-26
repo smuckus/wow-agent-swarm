@@ -358,9 +358,11 @@ class ProfessionSkills(QuestSkills):
 
     @staticmethod
     def resource_nodes(snapshot):
-        nodes = {row["guid"]: row for row in snapshot["tracked_nodes"]}
+        nodes = {row.get("guid", index): row for index, row in enumerate(snapshot["tracked_nodes"])}
         skills = {row["id"]: row["value"] for row in snapshot.get("professions", ())}
         for obj in snapshot.get("nearby", ()):
+            if not obj.get("interactable", True):
+                continue
             for requirement in obj.get("gathering_requirements", ()):
                 level = skills.get(requirement["skill_id"], 0)
                 if level and level >= requirement["required_skill"]:
@@ -383,8 +385,8 @@ class ProfessionSkills(QuestSkills):
             (
                 row
                 for row in ProfessionSkills.resource_nodes(snapshot)
-                if target in (row["guid"].casefold(), (row.get("name") or "").casefold())
-                and (guid is None or row["guid"] == guid)
+                if target in (row.get("guid", "").casefold(), (row.get("name") or "").casefold())
+                and (guid is None or row.get("guid") == guid)
             ),
             None,
         )
@@ -399,6 +401,26 @@ class ProfessionSkills(QuestSkills):
             return SkillResult(
                 "needs_replan", "requested resource is not detected or cannot be gathered"
             )
+        if node.get("in_sight") is False:
+            # A tracked minimap pin gives a bearing, not a usable object or its floor.
+            pin = node["position"]
+            z = ctx.snapshot()["character"]["position"]["z"]
+            ground = await ctx.action("project_walkable", pin["x"], pin["y"], z, search=(6, 6, 30))
+            if not ground:
+                return SkillResult("needs_replan", "No walkable approach to the tracked pin.")
+            result = await ctx.action("move_to", *ground)
+            if result.get("result") not in {"arrived", "partial"}:
+                return action_result(result, "arrived")
+            matches = [
+                row
+                for row in self.resource_nodes(ctx.snapshot(radius=RADIUS))
+                if row.get("guid")
+                and row.get("name") == node.get("name")
+                and all(round(row["position"][axis]) == pin[axis] for axis in ("x", "y"))
+            ]
+            if len(matches) != 1:
+                return SkillResult("needs_replan", "No unique visible resource at the tracked pin.")
+            node = matches[0]
         moved = await self._approach(ctx, node, distance=2)
         if moved.status != "done":
             return moved
@@ -487,7 +509,7 @@ class ProfessionSkills(QuestSkills):
                     dict.fromkeys(
                         label
                         for row in self.resource_nodes(snapshot)
-                        for label in (row.get("name"), row["guid"])
+                        for label in (row.get("name"), row.get("guid"))
                         if label
                     )
                 ),
@@ -563,7 +585,12 @@ class ProfessionSkills(QuestSkills):
             ],
             "nearby_road_headings": inputs["follow_road"][1],
             "visible_resource_nodes": [
-                [node.get("name"), node["guid"], node["distance"], node["required_skill"]]
+                [
+                    node.get("name"),
+                    node.get("guid", "minimap"),
+                    node["distance"],
+                    node["required_skill"],
+                ]
                 for node in self.resource_nodes(snapshot)[:12]
             ],
             "unavailable_resource_nodes": [

@@ -803,7 +803,7 @@ def test_planner_schema_uses_observed_dialog_targets_and_travel_endpoints():
                 "distance": 3,
                 "quest_marker": "yellow_question_mark",
             },
-            {"guid": "0xB", "type": "creature", "name": "Corpse", "alive": False},
+            {"guid": "0xB", "type": "creature", "name": "Corpse", "alive": False, "lootable": True},
             {"guid": "0xC", "type": "gameobject", "name": "Marker"},
             {
                 "guid": "0xD",

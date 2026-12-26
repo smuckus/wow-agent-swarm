@@ -50,6 +50,12 @@ the server at `127.0.0.1`.
    scripts/server extract
    ```
 
+   Extraction also indexes visible portal artwork in `portal-art.json`. For an
+   existing extraction, run `scripts/server portals` once and rebuild the
+   navigation image with `docker build -t wowswarm-navigation:local services/navigation`
+   before starting the stack. Clients use its batched `/sight` endpoint. If the
+   service is unavailable they withhold nearby objects and log `sight_unavailable`.
+
 3. Start the server. The first start also creates and fills the databases,
    which takes a while.
 

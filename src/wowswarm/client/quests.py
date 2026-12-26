@@ -13,6 +13,7 @@ import wow_world_messages.vanilla as wm
 from wowswarm.client import packets
 from wowswarm.client.gameplay import reason_name
 from wowswarm.client.objects import UNIT_NPC_FLAG_QUESTGIVER, WorldObject
+from wowswarm.client.perception import interaction_blocker
 from wowswarm.reference.matching import AmbiguousReference, numeric_reference, resolve_id
 
 QUEST_LOG_START = int(wm.UpdateMaskValue.PLAYER_QUEST_LOG_1_1)
@@ -294,7 +295,7 @@ class QuestMixin:
         obj = self.objects.get(guid)
         if obj is None or obj.kind not in ("creature", "gameobject"):
             return "not_visible"
-        return None
+        return interaction_blocker(obj)
 
     @staticmethod
     def _dialog_guid(m):
@@ -749,6 +750,8 @@ class QuestMixin:
 
     def _on_SMSG_QUESTGIVER_STATUS(self, m):
         status = reason_name(m.status)
+        if self.perception.online and self.objects.get(m.guid) is None:
+            return
         self.questgiver_statuses[m.guid] = status
         self.journal.record("questgiver_status", guid=m.guid, status=status)
 

@@ -39,6 +39,7 @@ class SpellInfo:
     range_id: int = 0
     around_caster: bool = False
     caster_only: bool = False
+    targets_enemy: bool = False
     out_of_combat_only: bool = False
     base_heal: tuple[int, int] | None = None
 
@@ -121,6 +122,7 @@ def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
             power_type=POWER_TYPES.get(int(row[31]), ""),
             power_cost=int(row[32]),
             range_id=int(row[36]),
+            targets_enemy=any(6 in pair for pair in targets),
             around_caster=targets == {(22, 15)},
             # Target 1 is the caster. A secondary target of 9 is their home destination.
             caster_only=bool(targets) and targets <= {(1, 0), (1, 9)},

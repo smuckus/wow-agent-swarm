@@ -50,10 +50,16 @@ def trapper_approach(settings, query, eventually):
         "+ POW(position_y - 90, 2) LIMIT 1",
     )[0]
     navigator = Navigator(settings.navigation_url)
-    floor = navigator.nearest(0, (spawn["x"] + 55, spawn["y"], spawn["z"]), search=(6, 15, 6))
-    assert floor is not None
+
+    def floor_at(offset):
+        return navigator.nearest(
+            0, (spawn["x"] + offset, spawn["y"], spawn["z"]), search=(6, 15, 6)
+        )
 
     def prepare(name, *, scored=False):
+        # Keep the unscored aura probe on the same side of the hill as the Trapper.
+        floor = floor_at(55 if scored else 23)
+        assert floor is not None
         eventually("characters", "SELECT guid FROM characters WHERE name = %s", name)
         resources = "" if scored else "health = 65535, power1 = 65535, "
         query(

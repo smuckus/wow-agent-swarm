@@ -47,8 +47,23 @@ class Navigator:
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode(errors="replace")
             raise NavigationError(f"{endpoint} failed (HTTP {exc.code}): {detail}") from exc
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             raise NavigationError(f"navigation service unreachable at {self.url}: {exc}") from exc
+
+    def sight(self, map_id: int, eye: tuple[float, float, float], targets: list) -> list[bool]:
+        clear = []
+        for start in range(0, len(targets), 512):
+            batch = targets[start : start + 512]
+            result = self._post("/sight", {"map": map_id, "eye": eye, "targets": batch}, timeout=2)
+            flags = result.get("clear") if isinstance(result, dict) else None
+            if (
+                not isinstance(flags, list)
+                or len(flags) != len(batch)
+                or any(type(x) is not bool for x in flags)
+            ):
+                raise NavigationError("invalid sight response")
+            clear.extend(flags)
+        return clear
 
     def path(
         self,

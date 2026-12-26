@@ -975,8 +975,30 @@ def test_conditional_gameobject(
         def dormant():
             return [o for o in client.objects._inactive.values() if o.entry == entry]
 
-        assert await client.wait_until(dormant)
-        obj = min(dormant(), key=lambda o: o.position.distance_to(client.position))
+        # A live player can exhaust the nearby three-minute respawn pool.
+        assert await client.wait_until(dormant, timeout=195)
+        # Only the probe gets to use wire positions to set up a controlled
+        # sight transition. Other players can change the active pool of boxes.
+        candidates = sorted(dormant(), key=lambda o: o.position.distance_to(client.position))
+        targets = [(o.position.x, o.position.y, o.position.z + 0.7) for o in candidates]
+        nav = client.navigator
+        seen = nav.sight(map_id, (*start[:2], start[2] + 1.7), targets)
+        for candidate, point, visible in zip(candidates, targets, seen, strict=True):
+            if visible:
+                continue
+            approach = nav.nearest(map_id, point)
+            if (
+                not approach
+                or not nav.sight(map_id, (*approach[:2], approach[2] + 1.7), [point])[0]
+            ):
+                continue
+            path = nav.path(map_id, start, approach)
+            if path.status == "complete" and path.length < 130:
+                obj = candidate
+                break
+        else:
+            pytest.fail("No occluded, reachable quest object streamed to the probe")
+        assert obj.inactive_for_player
         guid = obj.guid
         ref = f"0x{guid:016X}"
         labels = MobLabels(tmp_path / "sequence")
@@ -999,6 +1021,10 @@ def test_conditional_gameobject(
         await player.quest_details(npc, quest)
         accepted = await player.accept_quest(npc, quest)
         assert accepted["result"] == "accepted", accepted
+        assert await client.wait_until(lambda: not obj.inactive_for_player)
+        await client.perception.refresh()
+        assert client.observe(guid) is None  # active, but still occluded
+        await player.move_to(*approach)
         assert await client.wait_until(lambda: (client.observe(guid) or {}).get("name"))
         assert any(e["guid"] == ref for e in client.journal.query(("appeared",)))
         active = snapshot()
@@ -1010,9 +1036,11 @@ def test_conditional_gameobject(
 
         abandoned = await player.abandon_quest(quest)
         assert abandoned["result"] == "abandoned", abandoned
-        assert await client.wait_until(lambda: guid in client.objects._inactive)
+        assert await client.wait_until(
+            lambda: obj.inactive_for_player and guid in client.objects._inactive
+        )
         await assert_hidden()
         assert labels.resolve_loot(tag, snapshot()) is None
         assert any(e["guid"] == ref for e in client.journal.query(("disappeared",)))
 
-    world(scenario, timeout=50)
+    world(scenario, timeout=250)

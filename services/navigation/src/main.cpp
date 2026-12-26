@@ -15,6 +15,8 @@
 //                 -> {"status":"complete"|"partial"|"no_path","points":[[x,y,z],...],"length":L}
 //   POST /nearest {"map":0,"point":[x,y,z],"search":[5,10,5]}
 //                 -> {"found":true,"point":[x,y,z]}            (nearest point on the mesh)
+//   POST /sight   {"map":0,"eye":[x,y,z],"targets":[[x,y,z],...]}
+//                 -> {"clear":[true,false,...]} in request order
 //   POST /height  {"map":0,"point":[x,y,z],"search":10}
 //                 -> {"found":true,"z":Z}       (the ground or floor under the point)
 //
@@ -325,6 +327,32 @@ int main(int argc, char** argv) {
       ground_points(result, nav.terrain(body.at("map").get<uint32_t>()));
       return result;
     });
+  });
+
+  server.Post("/sight", [&](const httplib::Request& req, httplib::Response& res) {
+    try {
+      const auto body = json::parse(req.body);
+      const auto& targets = body.at("targets");
+      if (!targets.is_array() || targets.size() > 512)
+        return reply(res, 400, {{"error", "expected at most 512 targets"}});
+      auto point = [](const json& row) {
+        Vec3 p = vec_from(row);
+        if (!(std::abs(p.x) <= 17100 && std::abs(p.y) <= 17100 && std::abs(p.z) <= 17100))
+          throw std::invalid_argument("invalid sight coordinate");
+        return p;
+      };
+      const auto eye = point(body.at("eye"));
+      auto& terrain = nav.terrain(body.at("map").get<uint32_t>());
+      auto results = json::array();
+      for (const auto& target : targets) {
+        const auto p = point(target);
+        results.push_back(std::hypot(p.x-eye.x, p.y-eye.y, p.z-eye.z) <= 256 &&
+                          terrain.clear(eye.x, eye.y, eye.z, p.x, p.y, p.z));
+      }
+      reply(res, 200, {{"clear", results}});
+    } catch (const std::exception& e) {
+      reply(res, 400, {{"error", e.what()}});
+    }
   });
 
   server.Post("/height", [&](const httplib::Request& req, httplib::Response& res) {

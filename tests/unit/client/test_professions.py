@@ -680,3 +680,37 @@ def test_item_cast_packet_matches_the_vanilla_target_reader():
         assert reader.at_eof()
 
     asyncio.run(scenario())
+
+
+def test_resource_tracking_without_sight_is_only_a_map_pin(tmp_path):
+    client = profession_client(tmp_path, reagents=False, spells_known=(2383,))
+    client.map_id = 0
+    client.perception.online = True
+    client._observe_gameobject_template(
+        1618,
+        SimpleNamespace(name1="Peacebloom", info_type=3, display_id=1, raw_data=[29] + [0] * 23),
+    )
+    client._gameobject_names[1618] = "Peacebloom"
+    node = WorldObject(
+        NODE,
+        "gameobject",
+        {F.OBJECT_ENTRY: 1618, GAMEOBJECT_TYPE_ID: 3},
+        position=Position(45.2, 2.9, 8),
+    )
+    client.objects.store(node)
+    client.navigator = SimpleNamespace(sight=lambda *args: [True])
+    asyncio.run(client.perception.refresh())
+    assert not client.observe(NODE) and not client.tracked_nodes()
+    client.me.fields[F.PLAYER_TRACK_RESOURCES] = 2
+    client.navigator = SimpleNamespace(sight=lambda *args: [False])
+    asyncio.run(client.perception.refresh())
+    (pin,) = client.tracked_nodes()
+    assert pin["position"] == {"x": 45, "y": 3} and not pin["in_sight"]
+    assert not pin.keys() & {"guid", "entry", "flags"}
+    assert not client.observe(NODE)
+    client.navigator = SimpleNamespace(sight=lambda *args: [True])
+    asyncio.run(client.perception.refresh())
+    assert client.tracked_nodes()[0]["guid"] == client.observe(NODE)["guid"]
+    client.me.fields[F.PLAYER_TRACK_RESOURCES] = 0
+    asyncio.run(client.perception.refresh())
+    assert not client.observe(NODE) and not client.tracked_nodes()

@@ -36,6 +36,8 @@ def write_area_trigger_data(root):
 def portal_client(tmp_path, *, map_id=0, x=0.0, y=0.0, z=0.0):
     write_area_trigger_data(tmp_path)
     client = HeadlessClient(ServerSettings(data_dir=str(tmp_path)), "test", "test")
+    client._portal_art = {78: (-11208.5, 1685.34, 25.76)}
+    client._visible_portals = {78}
     client.guid = 1
     client.map_id = map_id
     client.position = Position(x, y, z)

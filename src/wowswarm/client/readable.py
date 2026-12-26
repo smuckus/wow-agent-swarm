@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from wowswarm.client import packets
 from wowswarm.client.gameplay import guid_text
+from wowswarm.client.perception import interaction_blocker
 
 READABLE_GAMEOBJECT_TYPE = 9
 PAGE_GAMEOBJECT_TYPE = 10
@@ -121,9 +122,13 @@ class ReadableMixin:
             obj = self.objects.get(guid)
             if obj is None or obj.kind != "gameobject":
                 return self._failure("read_object", "object_not_visible", object=guid_text(guid))
+            if reason := interaction_blocker(obj):
+                return self._failure("read_object", reason)
             info = await self._ensure_gameobject_info(obj.entry, guid)
             if self.objects.get(guid) is not obj:
                 return self._failure("read_object", "object_not_visible")
+            if reason := interaction_blocker(obj):
+                return self._failure("read_object", reason)
             if info is None:
                 return self._failure("read_object", "unknown_gameobject", object=guid_text(guid))
             kind = info.get("type")
