@@ -81,6 +81,8 @@ from wowswarm.runtime.replay_protocol import WAITING_FOR_REWARD
 from wowswarm.runtime.scheduler import REACTION_INTERRUPTED, SkillStop
 from wowswarm.runtime.search_learning import VISION_WAYPOINT_SCHEMA, WAYPOINT_SCHEMA, SearchLearner
 from wowswarm.runtime.search_map import (
+    LOCAL_SEARCH_INSTRUCTIONS,
+    LOCAL_SEARCH_REVISION,
     MAP_SEARCH_INSTRUCTIONS,
     MAP_SEARCH_REVISION,
     MAP_SEARCH_SPEC,
@@ -1800,6 +1802,7 @@ class QuestBaseline:
         memory_journal: Path | None = None,
         map_search_backend: ModelBackend | None = None,
         player_view_search: bool = False,
+        local_exploration: bool = False,
         planner_reply_timeout: float = 60.0,
         inference_admission: InferenceAdmission | None = None,
         planner_budget: PlannerBudget = DEFAULT_QUEST_PLANNER_BUDGET,
@@ -1893,11 +1896,14 @@ class QuestBaseline:
         self.inspection_answers: list[InspectionAnswer] = []
         self.stalled_skills: frozenset[str] = frozenset()
         self.rejected_targets = RejectedTargets(self.state_dir / "rejected-targets.json")
+        self.search_revision = LOCAL_SEARCH_REVISION if local_exploration else MAP_SEARCH_REVISION
         self.search_map = (
             SearchMap(
                 player,
                 self.state_dir / "search-map.json",
-                SearchLearner(
+                None
+                if local_exploration
+                else SearchLearner(
                     map_search_backend,
                     self._audit,
                     player_view=player_view_search,
@@ -1905,10 +1911,12 @@ class QuestBaseline:
                     agent=self.character,
                 ),
                 journal_path=memory_journal,
+                local_exploration=local_exploration,
+                record=self._audit,
                 background_learning=True,
                 movement_revision=BUILTIN_SKILL_REVISION,
             )
-            if map_search_backend is not None
+            if local_exploration or map_search_backend is not None
             else None
         )
         self.skill_specs = SKILL_SPECS
@@ -1949,7 +1957,13 @@ class QuestBaseline:
                 **{name: SCENARIO_SKILLS[name] for name in scenario_skills},
             }
         if self.search_map is not None:
-            self.skill_specs = {**self.skill_specs, "map_search": MAP_SEARCH_SPEC}
+            spec = MAP_SEARCH_SPEC
+            if local_exploration:
+                spec = {
+                    **spec,
+                    "description": "Search new ground for an unseen target, using past scans.",
+                }
+            self.skill_specs = {**self.skill_specs, "map_search": spec}
         dream_points = {
             row["waypoint_id"]: row["waypoint"]
             for row in self.dream_candidates
@@ -2011,6 +2025,8 @@ class QuestBaseline:
             quest_skills.rank_retreat_points = self.survival.retreat_points
             if self.encounters.models and use_experience:
                 quest_skills.route_risk = self.encounters.models.route
+                if local_exploration:
+                    self.search_map.exploration.risk = self.encounters.models.route
                 quest_skills.audit_escape = self._audit
                 quest_skills.preview_retreat_routes = getattr(
                     player, "preview_retreat_routes", None
@@ -2071,7 +2087,9 @@ class QuestBaseline:
             + REACTION_INSTRUCTIONS
         )
         if self.search_map is not None:
-            instructions += "\n" + MAP_SEARCH_INSTRUCTIONS
+            instructions += "\n" + (
+                LOCAL_SEARCH_INSTRUCTIONS if local_exploration else MAP_SEARCH_INSTRUCTIONS
+            )
         if dreaming:
             instructions += (
                 "\nWhen upcoming_sleep is present, find a safe place away from active threats. "
@@ -2193,7 +2211,7 @@ class QuestBaseline:
         if dreaming:
             implementations["scout_waypoint"] = self._bind("scout_waypoint", scout_waypoint)
         library = SkillLibrary(self.state_dir / "skills.sqlite", implementations)
-        revisions = {"map_search": MAP_SEARCH_REVISION, "fight": FIGHT_SKILL_REVISION}
+        revisions = {"map_search": self.search_revision, "fight": FIGHT_SKILL_REVISION}
         for action, spec in self.skill_specs.items():
             if action == "fight":
                 library.save(
@@ -2573,7 +2591,7 @@ class QuestBaseline:
         schema_ref = (
             SkillRef(
                 ref.name,
-                MAP_SEARCH_REVISION if ref.name == "map_search" else BUILTIN_SKILL_REVISION,
+                self.search_revision if ref.name == "map_search" else BUILTIN_SKILL_REVISION,
             )
             if ref.revision == "1" and ref.name in self.skill_specs
             else ref
@@ -4149,7 +4167,7 @@ class QuestBaseline:
                                 and self.search_map is not None
                                 and self.search_map.matching_quest(snapshot, value) is not None
                             ):
-                                feedback += " Use map_search to request a waypoint for this target."
+                                feedback += " Use map_search to search for this target."
                             else:
                                 feedback += " Use search for that target along the known bearing."
                         elif action == "travel":

@@ -1,0 +1,298 @@
+"""Paired live search benchmark. Only the search policy differs between arms."""
+
+import asyncio
+import json
+import math
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+from wowswarm.evaluation.quest_skills import QuestSkills, active_attackers
+from wowswarm.inference import InferenceSettings, OpenAICompatibleBackend
+from wowswarm.player import PlayerAPI
+from wowswarm.runtime.library import SkillLibrary
+from wowswarm.runtime.scheduler import ReactionScheduler, Skill, SkillRef, SkillStop
+from wowswarm.runtime.search_learning import VISION_WAYPOINT_SCHEMA, SearchLearner
+from wowswarm.runtime.search_map import SearchMap
+
+pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
+LIMIT = 180
+# Positions are recorded player starts and observed givers only. No target locations.
+CASES = {
+    "sarvis": (
+        0,
+        "warrior",
+        363,
+        "Shadow Priest Sarvis",
+        "undead",
+        1,
+        "Undertaker Mordo",
+        (1678.99, 1667.86),
+        [(1712.99, 1642.86, 124.19), (1879.99, 1784.86, 127.16)],
+    ),
+    "mcbride": (
+        0,
+        "warrior",
+        783,
+        "Marshal McBride",
+        "human",
+        1,
+        "Deputy Willem",
+        (-8933.54, -136.52),
+        [(-8773.54, -136.52, 82.64), (-8773.54, -56.52, 92.81)],
+    ),
+    "talin": (
+        0,
+        "warrior",
+        233,
+        "Talin Keeneye",
+        "dwarf",
+        3,
+        "Sten Stoutarm",
+        (-6214.85, 328.18),
+        [(-6124.85, 538.18, 403.24), (-6221.53, 511.99, 386.23)],
+    ),
+    "fipps": (
+        0,
+        "warrior",
+        6395,
+        "Samuel Fipps",
+        "undead",
+        5,
+        "Novice Elreth",
+        (1847.73, 1638.65),
+        [(2122.32, 1352, 58.41), (1821.62, 1540.88, 93.84)],
+    ),
+    # Held-out cases with one recorded start each.
+    "griknir": (
+        0,
+        "warrior",
+        218,
+        "Grik'nir the Cold",
+        "dwarf",
+        5,
+        "Grelin Whitebeard",
+        (-6363.0, 567.09),
+        [(-6401.02, 228.32, 407.47)],
+    ),
+    "dughan": (
+        0,
+        "warrior",
+        54,
+        "Marshal Dughan",
+        "human",
+        5,
+        "Marshal McBride",
+        (-8902.59, -162.61),
+        [(-9384.02, -89.71, 62.91)],
+    ),
+    "llane": (
+        0,
+        "warrior",
+        3100,
+        "Llane Beshere",
+        "human",
+        1,
+        "Marshal McBride",
+        (-8902.59, -162.61),
+        [(-8750.93, -45.27, 92.29)],
+    ),
+    "iverron": (
+        1,
+        "warrior",
+        4495,
+        "Iverron",
+        "night_elf",
+        4,
+        "Dirania Silvershine",
+        (10407.2, 713.79),
+        [(10641.63, 952.97, 1323.39)],
+    ),
+    "thorgas": (
+        0,
+        "hunter",
+        3108,
+        "Thorgas Grimson",
+        "dwarf",
+        1,
+        "Sten Stoutarm",
+        (-6214.85, 328.18),
+        [(-6214.85, 328.18, 383.49)],
+    ),
+}
+
+
+class CountedBackend(OpenAICompatibleBackend):
+    calls = 0
+
+    async def complete(self, *args, **kwargs):
+        self.calls += 1
+        return await super().complete(*args, **kwargs)
+
+
+@pytest.mark.parametrize("policy", ["vision", "local"])
+@pytest.mark.parametrize(
+    "case,index",
+    [(case, index) for case, settings in CASES.items() for index in range(len(settings[-1]))],
+)
+def test_exploration(world, query, eventually, tmp_path, policy, index, case):
+    if not (report := os.environ.get("WOWSWARM_EXPLORATION_REPORT")):
+        pytest.skip("set WOWSWARM_EXPLORATION_REPORT to run the paired benchmark")
+    map_id, class_, quest, target, race, level, giver, anchor, starts = CASES[case]
+    start = starts[index]
+    output = Path(report) / f"{case}-{index}-{policy}.json"
+    output.parent.mkdir(parents=True, exist_ok=True)
+
+    def prepare(name):
+        guid = eventually(
+            "characters", "SELECT guid FROM characters WHERE name=%s AND online=0", name
+        )[0]["guid"]
+        query(
+            "characters",
+            "UPDATE characters SET level=%s,health=65535,map=%s,"
+            "position_x=%s,position_y=%s,position_z=%s,orientation=0 "
+            "WHERE guid=%s AND online=0",
+            level,
+            map_id,
+            *start,
+            guid,
+        )
+        query(
+            "characters",
+            "INSERT INTO character_queststatus (guid,quest,status) VALUES (%s,%s,3)",
+            guid,
+            quest,
+        )
+
+    async def scenario(new_client):
+        client = await new_client(race=race, class_=class_, before_login=prepare)
+        player = PlayerAPI(client)
+        await player.quest_info(quest)
+        await asyncio.sleep(2)
+        snap = player.snapshot(radius=None)
+        assert quest in snap["quest_log"] and snap["quests"][quest]["details"]
+        assert not SearchMap._seen(target.casefold(), snap), "target already visible at start"
+        assert not any(e.get("name") == target for e in player.events(("appeared", "identified")))
+        assert math.dist(start, (client.position.x, client.position.y, client.position.z)) < 2
+        trace = []
+
+        def record(kind, **fields):
+            trace.append(dict(kind=kind, seconds=round(time.monotonic() - began, 2), **fields))
+
+        backend = None
+        if policy == "vision":
+            backend = CountedBackend(
+                InferenceSettings(
+                    base_url=os.environ.get("WOWSWARM_VISION_URL", "http://127.0.0.1:11434/v1"),
+                    model="qwen2.5vl:3b",
+                    temperature=0,
+                    timeout=40,
+                    reasoning_effort="none",
+                ),
+                response_schema=VISION_WAYPOINT_SCHEMA,
+            )
+            search = SearchMap(
+                player, tmp_path / "map.json", SearchLearner(backend, record, player_view=True)
+            )
+        else:
+            search = SearchMap(player, tmp_path / "map.json", local_exploration=True, record=record)
+        search.anchors[quest] = (map_id, anchor, giver)
+        search.available(snap)
+        skills = QuestSkills({})
+        library = SkillLibrary(
+            tmp_path / "skills.sqlite",
+            {
+                "follow_road": lambda _: Skill("follow_road", skills.follow_road),
+            },
+        )
+        library.save(SkillRef("follow_road", search.movement_revision), "follow_road")
+        scheduler = ReactionScheduler(
+            player,
+            {
+                name: getattr(player, name)
+                for name in ("move_to", "follow_road", "project_walkable", "can_route_to")
+            },
+            library=library,
+            stops={
+                "map_search": SkillStop(
+                    ("attack_started", "unit_changed"),
+                    lambda now, _: now["character"]["in_combat"],
+                    "combat",
+                )
+            },
+        )
+        skill = Skill("map_search", search.search)
+
+        async def drive():
+            while True:
+                if player.snapshot()["character"]["in_combat"]:
+                    await asyncio.sleep(0.2)
+                    continue
+                result = await scheduler.run(skill, target=target, quest=quest)
+                record("result", status=result.status, reason=result.reason)
+                await asyncio.sleep(0.25)
+
+        began = time.monotonic()
+        task = asyncio.create_task(drive())
+        status = "timeout"
+        attacked = None
+        points = [start]
+        try:
+            while time.monotonic() - began < LIMIT:
+                if task.done():
+                    await task
+                assert not client.closed.is_set()
+                now = player.snapshot(radius=None)
+                ch = now["character"]
+                position = tuple(ch["position"][axis] for axis in "xyz")
+                if position != points[-1]:
+                    points.append(position)
+                if not ch["alive"]:
+                    status = "death"
+                    break
+                if search._seen(target.casefold(), now):
+                    status = "discovered"
+                    break
+                # Same basic defense for both arms, never initiate a pull.
+                attackers = active_attackers(now) if ch["in_combat"] else []
+                victim = next(iter(attackers), None)
+                if not victim:
+                    attacked = None
+                elif victim["guid"] != attacked:
+                    attacked = victim["guid"]
+                    await player.attack(int(attacked, 16))
+                await asyncio.sleep(0.1)
+        finally:
+            elapsed = time.monotonic() - began
+            end = (client.position.x, client.position.y, client.position.z)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        points.append(end)
+        row = dict(
+            case=case,
+            index=index,
+            policy=policy,
+            target=target,
+            level=level,
+            status=status,
+            seconds=round(elapsed, 2),
+            distance=round(sum(map(math.dist, points, points[1:])), 2),
+            deaths=int(status == "death"),
+            calls=backend.calls if backend else 0,
+            character=client.character.name,
+            points=points,
+            trace=trace,
+            anchor=anchor,
+            details=snap["quests"][quest]["details"],
+        )
+        if search.exploration:
+            search.exploration.save()
+            row["search_history"] = json.loads(search.exploration.path.read_text())
+        output.write_text(json.dumps(row, indent=2))
+        assert any(t["kind"] == "search_waypoint_proposed" for t in trace), trace[:4]
+        if backend:
+            assert backend.calls
+
+    world(scenario, timeout=LIMIT + 90)

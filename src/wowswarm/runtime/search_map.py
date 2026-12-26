@@ -11,10 +11,12 @@ from contextlib import suppress
 from functools import partial
 from pathlib import Path
 
+from wowswarm.client.client import guard_route
 from wowswarm.inference import InferenceError
 from wowswarm.navigation import NavigationError
 from wowswarm.perception.player_map import player_map_inputs
 from wowswarm.roads import DEFAULT_ROAD_SNAP
+from wowswarm.runtime.exploration import MAX_LEG, Exploration, xyz
 from wowswarm.runtime.replay_protocol import SkillRef, SkillResult
 from wowswarm.runtime.search_learning import ROUTE_HEADINGS, SearchLearner, WaypointLearning
 
@@ -34,6 +36,13 @@ _DIRECTIONS = re.compile(r"\b(" + "|".join(_COMPASS) + r")\b", re.IGNORECASE)
 _ROAD = re.compile(r"\b(?:road|path|trail|highway)\b", re.IGNORECASE)
 _EVENTS = ("move_sample", "move_finished", "entered_world", "teleported", "quest_accepted")
 MAP_SEARCH_REVISION = "47"
+LOCAL_SEARCH_REVISION = "48"
+LOCAL_SEARCH_INSTRUCTIONS = """
+Use map_search(target,quest) for a missing quest target or map_search(target)
+for other unseen targets. Each call walks to one reachable viewpoint and checks
+for the target, remembering earlier scans. Repeat to expand the search if needed.
+When the target is observed, approach it by name.
+"""
 _ROUTE_MAX_YARDS = 170
 _ROUTE_ARRIVAL_TOLERANCE = 12
 
@@ -91,11 +100,21 @@ class SearchMap:
         *,
         journal_path: Path | None = None,
         background_learning: bool = False,
+        local_exploration: bool = False,
+        record=None,
         movement_revision: str = "43",
     ):
         self.player = player
         self.movement_revision = movement_revision
         self.report_path = report_path
+        if local_exploration and learner:
+            raise ValueError("Choose one search policy")
+        self.exploration = (
+            Exploration(player, report_path.with_name("exploration.json") if report_path else None)
+            if local_exploration
+            else None
+        )
+        self.record = learner.record if learner else record
         self.learner = learner
         self.learning = WaypointLearning(learner) if background_learning and learner else None
         self.guesses = defaultdict(list)
@@ -225,7 +244,9 @@ class SearchMap:
         if road_view is None:
             road_view = self.player.nearby_roads(_ROAD_VIEW_YARDS)
         roads = self._roads(road_view, here)
-        if bearing:
+        if self.exploration:
+            waypoints, source = [], "local"
+        elif bearing:
             waypoints, source = self._waypoints(
                 here,
                 origin,
@@ -484,7 +505,7 @@ class SearchMap:
 
     async def search(self, ctx):
         quest, target = ctx.inputs.get("quest"), ctx.inputs["target"].strip()
-        if self.learner is None:
+        if self.learner is None and not self.exploration:
             return SkillResult("needs_replan", "No search learner is configured.")
         snapshot = ctx.snapshot(radius=None)
         character = snapshot["character"]
@@ -519,6 +540,8 @@ class SearchMap:
         else:
             origin = self.origins.setdefault(key, _xy(character["position"]))
             bearing = None
+        if self.exploration:
+            return await self._explore(ctx, key, target, origin, bearing)
         for _ in range(7 if bearing else 1):
             snapshot = ctx.snapshot(radius=None)
             character = snapshot["character"]
@@ -631,12 +654,106 @@ class SearchMap:
                 return outcome
         return SkillResult("needs_replan", "The target is still out of sight. Reassess the area.")
 
-    async def _check_waypoint(self, ctx, key, target, origin, point, ground, image_count):
+    async def _explore(self, ctx, key, target, origin, bearing):
+        engine = self.exploration
+        state = engine.state(key, origin)
+        self.origins[key] = state.origin
+        before = ctx.snapshot(radius=None)
+        stop = self._local_stop(before, key, state)
+        if stop:
+            return stop
+        try:
+            proposal = await engine.propose(before, state, _COMPASS.get(bearing))
+        except NavigationError as exc:
+            return SkillResult("needs_replan", str(exc))
+        fresh = ctx.snapshot(radius=None)
+        stop = self._local_stop(fresh, key, state)
+        if stop:
+            return stop
+        if not proposal:
+            return SkillResult("needs_replan", "No reachable search viewpoint nearby.")
+        if math.dist(xyz(before["character"]["position"]), xyz(fresh["character"]["position"])) > 5:
+            return SkillResult("needs_replan", "Player moved while evaluating search routes.")
+        destination, points = proposal
+        north, west = self._offset(destination[:2], state.origin)
+        point = dict(north=north, west=west, source="local")
+        if self.record:
+            self.record("search_waypoint_proposed", target=target, **point, player_map_images=0)
+        return await self._check_waypoint(
+            ctx, key, target, state.origin, point, destination, 0, local=(state, points)
+        )
+
+    def _local_stop(self, snapshot, key, state):
+        char = snapshot["character"]
+        map_id, quest, name = key
+        if (
+            char["map_id"] != map_id
+            or not char.get("position")
+            or (quest is not None and quest not in snapshot["quest_log"])
+        ):
+            return SkillResult("needs_replan", "The search no longer matches current observations.")
+        if not char["alive"] or char.get("in_combat") or snapshot.get("transport"):
+            return SkillResult("needs_replan", "Search interrupted by combat, death or transit.")
+        if self._remember_sighting(snapshot, name, state):
+            return SkillResult("done", "Search target is now observed. Approach it by name.")
+        return None
+
+    def _remember_sighting(self, snapshot, name, state):
+        for unit in snapshot["nearby"]:
+            if (unit.get("name") or "").casefold() == name:
+                if unit.get("position") and xyz(unit["position"]) != state.sighting:
+                    state.sighting = xyz(unit["position"])
+                    self.exploration.save()
+                return True
+        return False
+
+    async def _local_leg(self, ctx, key, destination, state, points):
+        samples = []
+        stop = None
+
+        def inspect(_route):
+            nonlocal stop
+            snapshot = self.player.snapshot(radius=None)
+            stop = self._local_stop(snapshot, key, state)
+            if stop:
+                return stop.reason
+            position = xyz(snapshot["character"]["position"])
+            if not samples or math.dist(position, samples[-1]) >= 20:
+                samples.append(position)
+            return None
+
+        self.checking = True
+        try:
+            # Keep movement on the scheduler's owning task. This guard composes
+            # with survival checks and can stop mid-leg on first sighting.
+            with guard_route(inspect):
+                result = await ctx.action("move_to", *destination, max_yards=MAX_LEG)
+        finally:
+            snapshot = ctx.snapshot(radius=None)
+            self.observe(snapshot)
+            self.checking = False
+        stop = stop or self._local_stop(snapshot, key, state)
+        if stop:
+            return stop
+        samples.append(xyz(snapshot["character"]["position"]))
+        try:
+            await self.exploration.finish(state, destination, points, samples)
+        except NavigationError as exc:
+            return SkillResult("needs_replan", str(exc))
+        if result["result"] == "arrived":
+            return SkillResult("done", "Checked new ground. The target remains out of sight.")
+        return SkillResult("needs_replan", f"Search interrupted: {result['result']}.")
+
+    async def _check_waypoint(
+        self, ctx, key, target, origin, point, ground, image_count, *, local=None
+    ):
         guess = {**point, "target": target, "status": "checking"}
         self.guesses[key] = [*self.guesses[key][-7:], guess]
         self.observations(ctx.snapshot(), key[1])
         try:
-            if point.get("route"):
+            if local:
+                outcome = await self._local_leg(ctx, key, ground, *local)
+            elif point.get("route"):
                 outcome = await self._follow_search_route(ctx, point, key, origin, guess)
             else:
                 outcome = await self._search(ctx, point, key, origin, ground)
@@ -662,7 +779,11 @@ class SearchMap:
                 ),
                 target_seen=(character["map_id"] == key[0] and self._seen(key[2], snapshot)),
             )
-            self.learner.record("search_waypoint_checked", **guess, player_map_images=image_count)
+            if local and guess["target_seen"]:
+                # An external reaction may have stopped movement before the next heartbeat.
+                self._remember_sighting(snapshot, key[2], local[0])
+            if self.record:
+                self.record("search_waypoint_checked", **guess, player_map_images=image_count)
             self.observations(snapshot, key[1])
 
     @staticmethod

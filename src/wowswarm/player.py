@@ -467,23 +467,42 @@ class PlayerAPI:
     async def can_route_to(
         self, destination: tuple[float, float, float], *, max_yards: float | None = None
     ) -> bool:
+        return await self.walkable_route(destination, max_yards=max_yards) is not None
+
+    async def walkable_route(
+        self, destination: tuple[float, float, float], *, max_yards: float | None = None
+    ) -> list[tuple[float, float, float]] | None:
+        """Preview a complete route with the same water and distance checks as can_route_to."""
         client = self._client
         navigator, map_id, position = client.navigator, client.map_id, client.position
         if navigator is None or map_id is None or position is None:
-            return False
+            return None
         start = (position.x, position.y, position.z)
         path = await navigator.apath(map_id, start, destination)
         if path.status != "complete" or (
             max_yards is not None
             and sum(math.dist(a, b) for a, b in pairwise(path.points)) > max_yards
         ):
-            return False
+            return None
         water = client.terrain_water
-        return (
-            not water
-            or client.ghost
-            or not await asyncio.to_thread(water.blocks_route, map_id, [start, *path.points[1:]])
-        )
+        points = [start, *path.points[1:]]
+        if (
+            water
+            and not client.ghost
+            and await asyncio.to_thread(water.blocks_route, map_id, points)
+        ):
+            return None
+        return points if client.map_id == map_id else None
+
+    async def terrain_visibility(self, viewpoint, points) -> list[bool]:
+        """Static sight lines to ground samples, independent of any object or spawn data."""
+        client = self._client
+        nav, map_id = client.navigator, client.map_id
+        if not nav or map_id is None:
+            raise NavigationError("No map geometry available")
+        eye = (*viewpoint[:2], viewpoint[2] + 1.7)
+        targets = [(*p[:2], p[2] + 1.4) for p in points]
+        return await asyncio.to_thread(nav.sight, map_id, eye, targets)
 
     def unsafe_water_position(self, map_id: int, point: tuple[float, float, float]) -> bool:
         """True when the next living position would be submerged in known terrain water."""

@@ -80,7 +80,18 @@ _route_guard: ContextVar[tuple[RouteGuard | None, RouteStart | None]] = ContextV
 @contextlib.contextmanager
 def guard_route(check: RouteGuard, *, on_start: RouteStart | None = None):
     """Inspect remaining movement and observe a leg once the initial check accepts it."""
-    token = _route_guard.set((check, on_start))
+    outer_check, outer_start = _route_guard.get()
+
+    def inspect(points):
+        return (outer_check and outer_check(points)) or check(points)
+
+    def started(points):
+        if outer_start:
+            outer_start(points)
+        if on_start:
+            on_start(points)
+
+    token = _route_guard.set((inspect, started if on_start or outer_start else None))
     try:
         yield
     finally:

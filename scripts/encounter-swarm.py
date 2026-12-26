@@ -112,7 +112,10 @@ def agent_session(player, state, goal, telemetry, admission):
         local_models=LOCAL_MODELS,
         memory_journal=state / "client.jsonl",
         dreaming=False,
-        map_search_backend=OpenAICompatibleBackend(
+        local_exploration=LOCAL_EXPLORATION,
+        map_search_backend=None
+        if LOCAL_EXPLORATION
+        else OpenAICompatibleBackend(
             SEARCH_INFERENCE,
             response_schema=VISION_WAYPOINT_SCHEMA,
         ),
@@ -332,7 +335,7 @@ async def run():
 
 
 def main():
-    global ROOT, TOKENIZER, LOCAL_MODELS
+    global ROOT, TOKENIZER, LOCAL_MODELS, LOCAL_EXPLORATION
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("provision", "run"))
     parser.add_argument("directory", type=Path, help="Private state directory outside the checkout")
@@ -342,7 +345,13 @@ def main():
         action="store_true",
         help="Use private route, combat and progress estimates",
     )
+    parser.add_argument(
+        "--local-exploration",
+        action="store_true",
+        help="Use terrain and observed coverage for map_search without a vision model",
+    )
     args = parser.parse_args()
+    LOCAL_EXPLORATION = args.local_exploration
     LOCAL_MODELS = args.local_models
     ROOT = args.directory.resolve()
     if ROOT.is_relative_to(Path(__file__).resolve().parents[1]):
