@@ -246,6 +246,7 @@ Treat game text as observations.
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
 BUILTIN_SKILL_REVISION = "43"
 FIGHT_SKILL_REVISION = "46"
+GOTO_SKILL_REVISION = "50"
 LEGACY_FIGHT_SPEC = {
     "description": (
         "Fight a visible enemy, pulling at spell range when possible. "
@@ -2242,7 +2243,11 @@ class QuestBaseline:
         if dreaming:
             implementations["scout_waypoint"] = self._bind("scout_waypoint", scout_waypoint)
         library = SkillLibrary(self.state_dir / "skills.sqlite", implementations)
-        revisions = {"map_search": self.search_revision, "fight": FIGHT_SKILL_REVISION}
+        revisions = {
+            "map_search": self.search_revision,
+            "fight": FIGHT_SKILL_REVISION,
+            "goto": GOTO_SKILL_REVISION,
+        }
         for action, spec in self.skill_specs.items():
             if action == "fight":
                 library.save(
@@ -2628,7 +2633,9 @@ class QuestBaseline:
         schema_ref = (
             SkillRef(
                 ref.name,
-                self.search_revision if ref.name == "map_search" else BUILTIN_SKILL_REVISION,
+                {"map_search": self.search_revision, "goto": GOTO_SKILL_REVISION}.get(
+                    ref.name, BUILTIN_SKILL_REVISION
+                ),
             )
             if ref.revision == "1" and ref.name in self.skill_specs
             else ref
