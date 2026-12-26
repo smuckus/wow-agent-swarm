@@ -876,3 +876,40 @@ def test_scout_only_moves_to_projected_ground():
         assert calls[0][0] == "project_walkable"
 
     asyncio.run(scenario())
+
+
+def test_named_minimap_dot_allows_only_a_coarse_approach_until_visible():
+    async def scenario():
+        dot = {"name": "Guide", "bearing": "W", "approx_yards": 10}
+        snapshot = {
+            "character": {"map_id": 0, "position": {"x": 1, "y": 2, "z": 3}},
+            "nearby": [],
+            "quest_log": {},
+            "minimap_turn_ins": [dot],
+        }
+        options = _observed_skill_inputs(snapshot, {})
+        assert options["goto"] == ("target", ["Guide"])
+        assert not options["talk"][1] and not options["turn_in"][1]
+
+        async def action(command, *args, **kwargs):
+            assert args == pytest.approx((1, 12, 3))
+            if command == "project_walkable":
+                return args
+            assert command == "move_to"
+            snapshot["character"]["position"] = {"x": 1, "y": 12, "z": 3}
+            return {"result": "arrived"}
+
+        ctx = SimpleNamespace(
+            inputs={"target": "Guide"}, snapshot=lambda **_: snapshot, action=action
+        )
+        skills = QuestSkills({})
+        assert (await skills.goto(ctx)).status == "progress"
+        assert not skills.sightings
+        snapshot["minimap_turn_ins"].append(dict(dot, bearing="E"))
+        assert not _observed_skill_inputs(snapshot, {})["goto"][1]
+        assert (await skills.goto(ctx)).status == "needs_replan"
+        snapshot["minimap_turn_ins"].clear()
+        assert (await skills.goto(ctx)).status == "needs_replan"
+        assert not skills.sightings
+
+    asyncio.run(scenario())

@@ -203,7 +203,18 @@ class Exploration:
             for p in [*points, *sorted(road)]
             if 22 <= math.dist(here, p) <= MAX_LEG and cell(p) not in state.recent
         ]
-        shortlist = []
+        # A close, named dot can be on the other side of a wall in the
+        # current grid cell. Test its estimated point with the same route,
+        # exposure and outcome checks as the other candidate viewpoints.
+        marker = None
+        if region and region.evidence == "minimap":
+            point = await self.player.project_walkable(*region.center, here[2], search=(6, 6, 30))
+            if point and 1 <= math.dist(here, point) <= MAX_LEG:
+                marker = point
+                weights[point] = 1.0
+                if point not in points:
+                    points.append(point)
+        shortlist = [marker] if marker else []
         ranked = sorted(pool, key=potential, reverse=True)
         for p in ranked:
             if all(math.dist(p, q) > 37 for q in shortlist):

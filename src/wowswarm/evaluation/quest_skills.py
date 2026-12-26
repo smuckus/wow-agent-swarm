@@ -15,6 +15,7 @@ from wowswarm.runtime import SkillResult
 from wowswarm.runtime.context import learned_directions
 from wowswarm.runtime.replay_protocol import WAITING_FOR_REWARD
 from wowswarm.runtime.route_risk import route_exposure
+from wowswarm.runtime.spatial import dot_location
 
 RADIUS = 130.0
 BASIC_MELEE_SPELL = 6603
@@ -336,6 +337,39 @@ class QuestSkills:
         known = self.sightings.get(key)
         map_id = snapshot["character"]["map_id"]
         if not known or known["map_id"] != map_id:
+            if dot := dot_location(snapshot, key):
+                # The minimap supplies a coarse horizontal estimate only.
+                # Recheck visibility before reporting any actual contact.
+                position = snapshot["character"]["position"]
+                try:
+                    ground = await ctx.action(
+                        "project_walkable", *dot, position["z"], search=(6, 6, 30)
+                    )
+                except NavigationError as exc:
+                    return SkillResult("needs_replan", str(exc))
+                if not ground or math.dist(ground, coordinates(position)) < 1:
+                    return SkillResult(
+                        "needs_replan", "No closer walkable minimap point. Try another viewpoint."
+                    )
+                moved = await ctx.action("move_to", *ground, max_yards=EXPLORATION_MAX_PATH_YARDS)
+                fresh = ctx.snapshot(radius=RADIUS)
+                if unit := visible(fresh, target, alive=True):
+                    return await self._approach(ctx, unit)
+                if moved["result"] not in {"partial", "arrived"}:
+                    return action_result(moved, "arrived")
+                if (
+                    dot_location(fresh, key)
+                    and math.dist(
+                        coordinates(fresh["character"]["position"]), coordinates(position)
+                    )
+                    >= 1
+                ):
+                    return SkillResult(
+                        "progress", f"Moved toward {target}'s minimap dot. No visual contact yet."
+                    )
+                return SkillResult(
+                    "needs_replan", f"{target} was not visible at the estimated minimap point."
+                )
             if any(
                 pin.get("map_id") == map_id and (pin.get("name") or "").casefold() == key
                 for pin in learned_directions(snapshot)

@@ -250,3 +250,19 @@ def test_remote_travel_validates_road_and_respects_exposure():
     risk.side_effect = None
     player.walkable_route.side_effect = lambda p, **kw: None if p == WEST else [HERE, p]
     assert choose() == side
+
+
+def test_close_minimap_contact_can_be_inside_the_current_search_cell():
+    player = terrain()
+    near = (0, 10, 0)
+    player.project_walkable = AsyncMock(return_value=near)
+    engine = Exploration(player)
+    engine._ground = AsyncMock(return_value=[HERE, WEST])
+    state = engine.state((0, 5, "guide"), HERE[:2])
+    region = Region(near[:2], "minimap", 1)
+    destination, _ = asyncio.run(engine.propose(snapshot(), state, None, region))
+    assert destination == near
+    assert not state.sighting
+    player.walkable_route = AsyncMock(side_effect=lambda p, **_: None if p == near else [HERE, p])
+    destination, _ = asyncio.run(engine.propose(snapshot(), state, None, region))
+    assert destination == WEST

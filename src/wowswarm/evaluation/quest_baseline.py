@@ -90,6 +90,7 @@ from wowswarm.runtime.search_map import (
     MAP_SEARCH_SPEC,
     SearchMap,
 )
+from wowswarm.runtime.spatial import dot_location
 from wowswarm.runtime.transitions import Transitions
 
 from .intention_options import IntentionOptions
@@ -218,7 +219,8 @@ Use turn_in only when the quest's recipient appears in visible_reward_npcs.
 If the intended NPC is missing from that list, keep looking for them. A remembered
 quest giver cannot stand in for the recipient.
 minimap_turn_ins are yellow dots with hover names and approximate bearings.
-They can be behind walls. Scout toward them until the recipient is visible.
+For a named dot use goto with its exact hover name, even behind a wall.
+It has no visible GUID. Wait for visual contact before interacting.
 For quest discovery, use visible_quest_markers. A yellow exclamation mark means
 a quest is available. Talk to that NPC, then accept an offered quest that serves
 the goal. A gray question mark means incomplete. A yellow question mark
@@ -301,13 +303,13 @@ SKILL_SPECS = {
         "tags": ("quest", "social"),
     },
     "goto": {
-        "description": "Approach a visible target, remembered target, or learned map pin.",
+        "description": "Approach a visible or remembered target, named minimap dot or learned pin.",
         "input_schema": {
             "target": {
                 "type": "string",
                 "required": True,
                 "minLength": 1,
-                "description": "Visible name, remembered name, or learned local map pin.",
+                "description": "Visible or remembered name, minimap hover name or learned map pin.",
             }
         },
         "expected_effects": ("character moves toward the named target",),
@@ -1188,6 +1190,13 @@ def _observed_skill_inputs(
                     if unit["type"] in {"gameobject", "player"} and unit.get("name")
                 ),
                 *(name for name, sighting in sightings.items() if sighting["map_id"] == map_id),
+                *(
+                    dot["name"]
+                    for dot in snapshot.get("minimap_turn_ins", ())
+                    if dot.get("name")
+                    and dot_location(snapshot, dot["name"].casefold())
+                    and sightings.get(dot["name"].casefold(), {}).get("map_id") != map_id
+                ),
                 *(pin["name"] for pin in pins if pin.get("name") and pin.get("map_id") == map_id),
             ]
         )
@@ -2964,7 +2973,7 @@ class QuestBaseline:
         ]
         descriptions = {
             "read": "Fetch missing quest text. It cannot perform or turn in an objective.",
-            "goto": "Approach a visible or remembered target, or a learned map pin.",
+            "goto": "Approach a visible or remembered target, named minimap dot or learned pin.",
             "follow_road": "Follow a nearby road along the bearing named in directions.",
             "search": "Look for an unseen named target along a clue or bearing.",
             "scout": "Check new ground along a bearing, including beyond the end of a road.",

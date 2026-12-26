@@ -18,13 +18,16 @@ def offset(origin, angle, distance):
 
 def dot_location(snapshot, name):
     """Coarse minimap contact. Never use another dot or look up its spawn."""
-    for dot in snapshot.get("minimap_turn_ins", ()):
-        if (dot.get("name") or "").casefold() == name and dot.get("bearing") in _SHORT:
-            p = snapshot["character"]["position"]
-            return offset(
-                (p["x"], p["y"]), _SHORT.index(dot["bearing"]) * math.pi / 4, dot["approx_yards"]
-            )
-    return None
+    dots = [
+        d for d in snapshot.get("minimap_turn_ins", ()) if (d.get("name") or "").casefold() == name
+    ]
+    p = snapshot["character"].get("position")
+    if len(dots) != 1 or not name or not p:
+        return None
+    dot = dots[0]
+    if dot.get("bearing") not in _SHORT or not isinstance(dot.get("approx_yards"), (int, float)):
+        return None
+    return offset((p["x"], p["y"]), _SHORT.index(dot["bearing"]) * math.pi / 4, dot["approx_yards"])
 
 
 @dataclass
