@@ -1,5 +1,7 @@
 # Decision transfer protocol
 
+> Historical experiment. Use checkout `3fb09ee` for the original predictors and reproduction commands. See the [current controller](encounter-learning.md).
+
 Run the isolated live tests on disposable accounts. Keep the learner, controller, training dose and scoring fixed for the whole comparison. The strategic model call is held by a test double to isolate local choice. This test does not measure quest selection or LLM skill authoring.
 
 * Use the existing six starts, two each for isolated contact, a nominal pack and recovery after a real death. Also use two predeclared cautious starts. These put both level 6 warriors in a real fight near 60% health, where the cautious default is to retreat and fighting remains available. Stage that condition in training too. Leave the six original level 4 starts unchanged.

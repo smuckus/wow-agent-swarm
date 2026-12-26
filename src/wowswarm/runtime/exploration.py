@@ -8,7 +8,7 @@ import math
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from wowswarm.runtime.route_risk import RouteRisk
+from wowswarm.runtime.route_risk import route_exposure
 from wowswarm.runtime.spatial import Hypotheses, Region
 
 _LOG = logging.getLogger(__name__)
@@ -64,7 +64,7 @@ class Exploration:
     def __init__(self, player, path: Path | None = None, risk=None):
         self.player = player
         self.path = path
-        self.risk = risk or RouteRisk()
+        self.risk = risk or route_exposure
         self.states: dict[str, SearchState] = {}
         if path and path.exists():
             try:
@@ -218,7 +218,7 @@ class Exploration:
                 return None
             visible = await self.visible(path[-1], points)
             length = sum(math.dist(a, b) for a, b in itertools.pairwise(path))
-            danger = self.risk.estimate(snapshot, path)["extra_pull"]
+            danger = self.risk(snapshot, path)["extra_pull"]
             gain = sum(weights[q] for q in visible)
             # A road bonus should not outweigh a known pull on a shortcut
             # between two bends. Compare the actual route to visible threats.

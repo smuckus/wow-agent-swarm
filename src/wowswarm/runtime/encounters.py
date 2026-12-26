@@ -1,4 +1,4 @@
-"""Private encounter evidence and an observation-only, CPU tactic comparison."""
+"""Record private encounter evidence for reflection and replay."""
 
 from __future__ import annotations
 
@@ -15,8 +15,6 @@ from pathlib import Path
 from uuid import uuid4
 
 from wowswarm.client.events import ObservationEvent, ObservationGap
-
-from .tactic_learning import TacticHistory, attributed_choices
 
 _LOG = logging.getLogger(__name__)
 _ATTACK_EVENTS = {"attack_started", "melee", "spell_damage"}
@@ -98,68 +96,20 @@ class _Encounter:
     first_attack: dict | None = None
     retreat_legs: list[dict] = field(default_factory=list)
     clearance_state: dict | None = None
-    ready_at: float | None = None
 
 
-def record_hit(choice, own, event, elapsed):
-    """Attribute exchanges with this opponent only, until control changes hands."""
-    damage = event.get("damage") or 0
-    enemy = choice.get("target")
-    if not enemy or damage <= 0 or choice.get("superseded"):
-        return
-    if {event.get("target"), event.get("attacker")} == {own, enemy}:
-        if elapsed - choice.get("last_exchange_at", choice.get("at", elapsed)) > 8:
-            # A leash/reset can leave the same GUID in the encounter. Preserve
-            # lifetime totals, but restart the clock and bar for rate estimates.
-            choice["exchange"] = dict(
-                at=elapsed,
-                initial_health=choice.get("last_target_health"),
-                hits_taken=0,
-                hits_dealt=0,
-                enemy_damage=0,
-                damage_dealt=0,
-            )
-        choice["last_exchange_at"] = elapsed
-        if segment := choice.get("exchange"):
-            _add_damage(segment, own, event, elapsed, damage)
-        _add_damage(choice, own, event, elapsed, damage)
-    elif event.get("target") == enemy:
-        choice["assisted"] = True
-
-
-def _add_damage(choice, own, event, elapsed, damage):
-    if event.get("target") == own:
-        choice["hits_taken"] = choice.get("hits_taken", 0) + 1
-        choice.setdefault("first_hit_at", elapsed)
-        choice["last_hit_at"] = elapsed
-        choice["enemy_damage"] = choice.get("enemy_damage", 0) + damage
-    else:
-        choice["hits_dealt"] = choice.get("hits_dealt", 0) + 1
-        choice["damage_dealt"] = choice.get("damage_dealt", 0) + damage
-
-
-class EncounterLearning:
-    """Collect results of dispatched tactics with per-character storage.
-
-    Selection compares the evidence for options already supplied by the controller.
-    It never dispatches a tactic or constructs a path. Time arguments are
-    monotonic seconds and exist to make recorded observations replayable in tests.
-    """
+class EncounterRecorder:
+    """Observe tactics and outcomes without choosing actions or training a policy."""
 
     def __init__(
         self,
         directory: Path,
         *,
-        use_experience: bool = True,
-        learn: bool = True,
-        local_models: bool = False,
         clearance_seconds: float = 4,
         followup_seconds: float = 45,
         encounter_seconds: float = 240,
     ) -> None:
         self.path = directory / "encounters.sqlite"
-        self.use_experience = use_experience
-        self.learn = learn
         self.clearance_seconds = clearance_seconds
         self.followup_seconds = followup_seconds
         self.encounter_seconds = encounter_seconds
@@ -169,18 +119,8 @@ class EncounterLearning:
         self._alive: bool | None = None
         self._journal_id: str | None = None
         self._event_cursor = 0
-        self.history = TacticHistory()
-        self.models = None
-        if local_models:
-            from .local_models import LocalModels
-
-            self.models = LocalModels(directory if learn or use_experience else None)
-        self._snapshot: Mapping = {}
         self._recent: deque[dict] = deque(maxlen=_HISTORY_PREVIEW)
         self._completed = 0
-        self._changed = 0
-        self._last_comparison: dict | None = None
-        self._last_forecast: dict | None = None
         self._pending: deque[dict] = deque()
         self._persist_ready = asyncio.Event()
         self._storage_lock = asyncio.Lock()
@@ -199,128 +139,7 @@ class EncounterLearning:
             )
         return None
 
-    def _reassess(self, opening, snapshot, target):
-        from .combat_cost import ESCAPE_RESERVE, live_exchange
-
-        if (
-            not self.models
-            or not self.use_experience
-            or not snapshot
-            or opening["tactic"] != "fight"
-            or opening["target"] != target
-        ):
-            return False
-        if opening.get("early_retreat"):
-            return True
-        if opening.get("superseded") or opening.get("target_changed"):
-            return False
-        enemy = next((u for u in snapshot.get("nearby", ()) if u.get("guid") == target), None)
-        if not enemy:
-            return False
-        now = self._elapsed(self._active, time.monotonic())
-        forecast = live_exchange(opening, snapshot["character"], enemy, now)
-        if not forecast:
-            return False
-        hits = opening["hits_taken"]
-        history = opening.setdefault("reassessments", [])
-        prior = history[-1] if history else None
-        if prior and prior["hits_taken"] == hits:
-            return False
-        # Require a second hit to confirm the trend. Do not let a critical
-        # strike or repeated polls of one packet trigger an early retreat.
-        warn = forecast["projected_health_left"] < ESCAPE_RESERVE
-        leave = bool(warn and prior and prior["warning"] and prior["hits_taken"] == hits - 1)
-        history.append(
-            dict(
-                at=now,
-                hits_taken=hits,
-                hits_dealt=opening["hits_dealt"],
-                health=snapshot["character"]["health"],
-                target_health=enemy["health"],
-                warning=warn,
-                without_experience="fight",
-                **forecast,
-            )
-        )
-        del history[:-24]
-        return leave
-
-    def recommend(
-        self,
-        context: EncounterContext,
-        options: Sequence[str],
-        default: str,
-        *,
-        forced_reason: str = "forced_safety",
-        allow_exploration=True,
-        snapshot=None,
-        target=None,
-        exits=(),
-        exposure=None,
-        can_escape=None,
-    ) -> str:
-        """Only select among controller-eligible options. A poll never consumes a trial."""
-        if default not in options:
-            raise ValueError("the default must be one of the offered tactics")
-        if self.models and snapshot:
-            self._snapshot = snapshot
-        stats = self.history.estimates(context, options)
-        best, basis = default, "baseline"
-        opening = self.opening(context.phase)
-        if (
-            self.models
-            and self.use_experience
-            and snapshot
-            and context.phase == "contact"
-            and not opening
-            and set(options) == {"fight", "retreat"}
-        ):
-            self.models.score(stats, context, snapshot, target, exits)
-            if stats["retreat"]["route"].get("exposed_hostiles"):
-                allow_exploration = False
-        if exposure and "proceed" in stats:
-            stats["proceed"]["forecast"] = exposure
-        if len(options) == 1:
-            basis = forced_reason
-        elif context.phase == "contact" and opening is not None:
-            basis = "continuation"
-            # Keep an initial learned commitment stable during skill callbacks
-            # while the emergency and health gates remain in effect.
-            if (
-                opening["basis"] == "estimated_advantage"
-                and opening["tactic"] == "fight"
-                and "fight" in options
-                and (context.health_fraction or 0) > 0.4
-            ):
-                best = "fight"
-            if opening["tactic"] == "fight" and best == "retreat":
-                basis = "forced_safety"
-            elif best == "fight" and self._reassess(opening, snapshot, target):
-                if opening.get("early_retreat") or can_escape is None or can_escape():
-                    opening["early_retreat"] = True
-                    best, basis = (
-                        "retreat",
-                        "risk_avoidance" if not opening.get("superseded") else "continuation",
-                    )
-                    stats["fight"]["forecast"] = opening["reassessments"][-1]
-                else:
-                    opening["reassessments"][-1]["unsafe_exit"] = True
-        elif self.use_experience and exposure and exposure["avoid"] and "defer" in options:
-            best, basis = "defer", "risk_avoidance"
-        elif self.use_experience:
-            best, basis = self.history.select(
-                context, stats, default, explore=self.learn and allow_exploration
-            )
-        self._last_comparison = {
-            "context": asdict(context),
-            "default": default,
-            "selected": best,
-            "basis": basis,
-            "options": stats,
-        }
-        return best
-
-    def choose(
+    def record_choice(
         self,
         context: EncounterContext,
         tactic: str,
@@ -328,7 +147,6 @@ class EncounterLearning:
         target: str | None = None,
         route: Sequence[Sequence[float]] | None = None,
         now: float | None = None,
-        assigned: bool = False,
     ) -> str | None:
         """Record a controller decision at dispatch, including the actual target and route."""
         now = time.monotonic() if now is None else now
@@ -356,14 +174,7 @@ class EncounterLearning:
                 and EncounterContext(**previous["context"]).bucket() == context.bucket()
             ):
                 return None
-        comparison = None if assigned else self._last_comparison
-        basis = (
-            comparison["basis"]
-            if comparison
-            and comparison["selected"] == tactic
-            and comparison["context"] == context_data
-            else "assigned"
-        )
+        basis = "baseline"
         if opening := self.opening(context.phase):
             if (
                 context.phase == "contact"
@@ -381,8 +192,7 @@ class EncounterLearning:
                     opening["health_at_handoff"] = round(
                         context.health_fraction * opening["max_health"]
                     )
-            if basis not in {"failed_fight", "forced_safety", "risk_avoidance"}:
-                basis = "continuation"
+            basis = "continuation"
         if len(active.choices) < _MAX_CHOICES:
             active.choices.append(
                 {
@@ -392,69 +202,24 @@ class EncounterLearning:
                     "route": path,
                     "at": self._elapsed(active, now),
                     "basis": basis,
-                    "offered": list(comparison["options"])
-                    if comparison and basis != "assigned"
-                    else [],
                     "damage_taken": 0,
-                    "max_health": (self._snapshot.get("character") or self._character).get(
-                        "max_health"
-                    ),
+                    "max_health": self._character.get("max_health"),
                     "known_attackers": list(active.attackers),
                     "preceding_deaths": len(active.deaths),
                 }
             )
-            choice = active.choices[-1]
-            if self.models and comparison and basis != "assigned":
-                choice["without_experience"] = comparison["default"]
-                choice["alternatives"] = {
-                    name: {
-                        key: row[key]
-                        for key in (
-                            "utility",
-                            "uncertainty",
-                            "progress_probability",
-                            "death_probability",
-                            "weight",
-                            "escape_weight",
-                            "forecast",
-                        )
-                        if key in row
-                    }
-                    for name, row in comparison["options"].items()
-                }
-            if self.models and context.phase == "contact" and not opening:
-                choice.update(hits_taken=0, hits_dealt=0, enemy_damage=0, damage_dealt=0)
-                choice["combat_features"] = self.models.combat.features(self._snapshot, target)
-                if comparison and basis != "assigned":
-                    self._last_forecast = choice["predictions"] = {
-                        name: row["forecast"]
-                        for name, row in comparison["options"].items()
-                        if "forecast" in row
-                    }
-            if basis in {"estimated_advantage", "exploratory_trial", "risk_avoidance"}:
-                self._changed += 1
             self._tick(now)
             return basis
         self._tick(now)
         return None
 
-    def record_retreat_leg(self, snapshot, route):
+    def record_retreat_leg(self, route):
         active = self._active
-        if self.models and active and len(active.retreat_legs) < _MAX_CHOICES:
+        if active and len(active.retreat_legs) < _MAX_CHOICES:
             active.retreat_legs.append(
                 {
                     "at": self._elapsed(active, time.monotonic()),
-                    "known_attackers": sorted(
-                        set(active.attackers).union(
-                            u["guid"]
-                            for u in snapshot.get("nearby", ())
-                            if u.get("guid")
-                            and u.get("target") == snapshot["character"]["guid"]
-                            and u.get("alive")
-                        )
-                    ),
                     "preceding_deaths": len(active.deaths),
-                    "route_features": self.models.route.features(snapshot, route),
                     "route": [list(point) for point in route[:32]],
                 }
             )
@@ -473,8 +238,6 @@ class EncounterLearning:
             self._last_ended = None
             self._alive = None
         self._character = dict(character)
-        if self.models:
-            self._snapshot = snapshot
         for event in events:
             self._feed(event, now)
         if not character:
@@ -526,20 +289,6 @@ class EncounterLearning:
                 return
             self._event_cursor = sequence
         own = self._character.get("guid")
-        if (
-            self.models
-            and (contact := self.opening("contact"))
-            and not contact.get("superseded")
-            and not contact.get("target_changed")
-        ):
-            if (
-                kind == "unit_changed"
-                and data.get("guid") == contact["target"]
-                and data.get("health") is not None
-            ):
-                contact["last_target_health"] = data["health"]
-            if kind in _ATTACK_EVENTS and own and self._alive:
-                record_hit(contact, own, data, self._elapsed(self._active, now))
         if kind == "disconnected":
             self._finish(now, "disconnected", censored=True)
             self._alive = None
@@ -604,7 +353,7 @@ class EncounterLearning:
         if active.first_contact_at is None:
             active.first_contact_at = now
             active.contact_state = self._position()
-        active.clearance_at = active.ready_at = active.clearance_state = None
+        active.clearance_at = active.clearance_state = None
         for guid in attackers:
             active.attackers.setdefault(guid, now)
         return active
@@ -637,14 +386,7 @@ class EncounterLearning:
         if self._alive and not self._character.get("in_combat") and not recent_attack:
             if active.clearance_at is None:
                 active.clearance_at = now
-                if self.models:
-                    active.clearance_state = self._position()
-            if (
-                self.models
-                and active.ready_at is None
-                and self.models.combat.is_ready(self._character)
-            ):
-                active.ready_at = self._elapsed(active, now)
+                active.clearance_state = self._position()
             if self._cleared(active, now):
                 returned = any(
                     row["at"] >= active.clearance_at - active.started + self.clearance_seconds
@@ -669,7 +411,7 @@ class EncounterLearning:
         first_incoming = min(active.attackers.values(), default=now)
         initial_deadline = first_incoming + _INITIAL_CONTACT_WINDOW
         record = {
-            "schema_version": 2,
+            "schema_version": 3,
             "id": active.id,
             "recorded_at": time.time(),
             "duration_seconds": self._elapsed(active, now),
@@ -696,15 +438,10 @@ class EncounterLearning:
             "progress": active.progress,
             "progress_known": not censored and reason != "next_approach",
             "outcome": reason,
-            "learnable": self.learn,
+            "retreat_legs": active.retreat_legs,
+            "attacker_at": {k: self._elapsed(active, v) for k, v in active.attackers.items()},
+            "combat_clearance_state": active.clearance_state if cleared else None,
         }
-        if self.models:
-            record.update(
-                retreat_legs=active.retreat_legs,
-                attacker_at={k: self._elapsed(active, v) for k, v in active.attackers.items()},
-                combat_clearance_state=active.clearance_state if cleared else None,
-                combat_ready_at=active.ready_at if cleared else None,
-            )
         self._include(record)
         self._pending.append(record)
         self._persist_ready.set()
@@ -724,12 +461,6 @@ class EncounterLearning:
                 "progress": list(dict.fromkeys(row["kind"] for row in record["progress"]))[:8],
             }
         )
-        if not record["learnable"]:
-            return
-        if self.models and self.use_experience:
-            self.models.update(record)
-        for choice, outcome in attributed_choices(record):
-            self.history.add(EncounterContext(**choice["context"]), choice, outcome)
 
     def episode_summary(self, snapshot: Mapping, *, now: float | None = None) -> dict:
         """Attach current encounter evidence to an episode using the same player observation."""
@@ -796,12 +527,7 @@ class EncounterLearning:
     def summary(self) -> dict:
         active = self._active
         return {
-            "learn": self.learn,
-            "use_experience": self.use_experience,
-            "local_models": self.models is not None,
             "completed": self._completed,
-            "contexts": len(self.history.contexts),
-            "changed_tactics": self._changed,
             "active": (
                 {
                     "contact": active.first_contact_at is not None,
@@ -812,8 +538,6 @@ class EncounterLearning:
                 if active is not None
                 else None
             ),
-            "last_comparison": self._last_comparison,
-            "last_forecast": self._last_forecast,
             "recent": list(self._recent),
         }
 
@@ -823,12 +547,14 @@ class EncounterLearning:
         conn.execute("CREATE TABLE IF NOT EXISTS encounters (id TEXT PRIMARY KEY, payload TEXT)")
         return conn
 
-    def _read(self) -> list[dict]:
+    def _read(self) -> tuple[int, list[dict]]:
+        # Historical payloads stay on disk. Only the dashboard preview is needed on login.
         with closing(self._open()) as conn:
-            return [
-                json.loads(row[0])
-                for row in conn.execute("SELECT payload FROM encounters ORDER BY rowid")
-            ]
+            count = conn.execute("SELECT COUNT(*) FROM encounters").fetchone()[0]
+            rows = conn.execute(
+                "SELECT payload FROM encounters ORDER BY rowid DESC LIMIT ?", (_HISTORY_PREVIEW,)
+            )
+            return count, [json.loads(row[0]) for row in rows][::-1]
 
     def _write(self, records: list[dict]) -> None:
         with closing(self._open()) as conn, conn:
@@ -841,7 +567,9 @@ class EncounterLearning:
         async with self._storage_lock:
             if self._loaded:
                 return
-            for record in await asyncio.to_thread(self._read):
+            count, recent = await asyncio.to_thread(self._read)
+            self._completed = count - len(recent)
+            for record in recent:
                 self._include(record)
             self._loaded = True
 

@@ -144,6 +144,8 @@ Keep the same 9B planner for the first comparison. Aim for one strategic call pe
 
 ## Replaying pull decisions after the combat redesign
 
+This section describes the retired predictors. Run the commands below from checkout `3fb09ee`. See the [current baseline](encounter-learning.md#baseline-for-outcome-learning) before planning another experiment.
+
 The three local estimates now distinguish opponent difficulty, escape quality and verified work. A forced break from a fight is evidence against committing at comparable strength. A retreat can clear combat without another pull even when the next work result is unknown. Reaching safety alone supplies no quest, XP or item evidence. The controller checks a lone opponent before offering a pull, at dispatch and along an approach route. It still handles active attackers. The initial deferral threshold is 1.5 effective same-opponent observations and an estimated 60% chance of death or forced withdrawal. This is a policy setting to evaluate in live trials.
 
 Run the replay from the project root with the private client data directory set in WOWSWARM_DATA_DIR.

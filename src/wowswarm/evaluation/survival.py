@@ -10,9 +10,9 @@ from contextlib import contextmanager
 
 from wowswarm.client.client import guard_route
 from wowswarm.client.factions import combat_target_blocker
-from wowswarm.runtime.encounters import EncounterContext, EncounterLearning
+from wowswarm.runtime.encounters import EncounterContext, EncounterRecorder
 
-from .quest_skills import RADIUS, active_attackers, combat_target, coordinates, retreat_points
+from .quest_skills import RADIUS, active_attackers, combat_target, coordinates
 
 POLICIES = ("balanced", "cautious", "avoid_combat")
 _BREATH_ESCAPE_SECONDS = 15
@@ -86,9 +86,9 @@ def _exposures(snapshot, route):
 
 
 class SurvivalPolicy:
-    """A replaceable baseline. Only feasible alternatives participate in learning."""
+    """Starter reactions while the planner is busy. The recorder only observes."""
 
-    def __init__(self, player, history: EncounterLearning, publish, policy="balanced"):
+    def __init__(self, player, history: EncounterRecorder, publish, policy="balanced"):
         self.player = player
         self.history = history
         self.publish = publish
@@ -100,7 +100,6 @@ class SurvivalPolicy:
         self._route_view = {}
         self._fallback_until = 0.0
         self._deferred_targets: set[str] = set()
-        self.pull_forecasts = {}
         self._local_cooldown = 0.0
         self._water_retry_at = 0.0
 
@@ -174,7 +173,7 @@ class SurvivalPolicy:
         )
 
     def _record(self, context, tactic, reason, *, target=None, route=None):
-        basis = self.history.choose(context, tactic, target=target, route=route)
+        basis = self.history.record_choice(context, tactic, target=target, route=route)
         if basis is None:
             return
         row = dict(
@@ -199,7 +198,7 @@ class SurvivalPolicy:
             or (context.health_fraction is not None and context.health_fraction < 0.30)
         )
 
-    def contact(self, snapshot, *, allow_exploration=True):
+    def contact(self, snapshot):
         char = snapshot.get("character") or {}
         attackers = active_attackers(snapshot)
         if not attackers or not char.get("alive"):
@@ -210,47 +209,12 @@ class SurvivalPolicy:
         prefer_escape = emergency or (
             ctx.health_fraction is not None and ctx.health_fraction <= threshold
         )
-        options = ["retreat"] if emergency else ["fight", "retreat"]
-        default = "retreat" if prefer_escape else "fight"
-        fallback = time.monotonic() < self._fallback_until
-        if fallback:
-            default = "retreat"
-            options = [default]
+        tactic = "retreat" if prefer_escape or time.monotonic() < self._fallback_until else "fight"
         target = min(attackers, key=lambda u: u.get("distance", 999))["guid"]
-        exits = ()
-        if (
-            self.history.models
-            and self.history.use_experience
-            and len(options) > 1
-            and char.get("position")
-            and not self.history.opening("contact")
-        ):
-            exits = self.retreat_points(snapshot, retreat_points(char["position"], attackers))
-
-        def can_escape():
-            if not char.get("position"):
-                return False
-            start = coordinates(char["position"])
-            return any(
-                not _exposures(snapshot, (start, point))
-                for point in self.exits(snapshot) + retreat_points(char["position"], attackers)
-            )
-
-        tactic = self.history.recommend(
-            ctx,
-            options,
-            default,
-            can_escape=can_escape,
-            forced_reason="failed_fight" if fallback else "forced_safety",
-            allow_exploration=allow_exploration,
-            snapshot=snapshot,
-            target=target,
-            exits=exits,
-        )
         return tactic, ctx, target
 
     def disengage(self, snapshot, event=None):
-        decision = self.contact(snapshot, allow_exploration=False)
+        decision = self.contact(snapshot)
         if decision is None:
             return False
         tactic, ctx, target = decision
@@ -259,9 +223,6 @@ class SurvivalPolicy:
             if opening and opening["tactic"] == "fight" and not opening.get("superseded"):
                 # Stop attribution at the interrupt, before the next dispatch.
                 reason = "Break off the active fight"
-                if opening.get("early_retreat"):
-                    estimate = opening["reassessments"][-1]
-                    reason = f"Projected {estimate['projected_health_left']:.0%} HP at finish"
                 self._record(ctx, tactic, reason, target=target)
             return True
         if not self.history.opening("contact") or self.last.get("target") != target:
@@ -274,28 +235,13 @@ class SurvivalPolicy:
             and ctx.health_fraction < (0.75 if self.policy == "cautious" else 0.50)
         )
 
-    def _forecast(self, snapshot, threats):
-        if self.history.models and self.history.use_experience and len(threats) == 1:
-            ctx = self._context(snapshot, "contact", threats)
-            return self.history.models.pull(ctx, snapshot, threats[0]["guid"])
-        return None
-
     def _approach(self, snapshot, threats, target, route):
         ctx = self._context(snapshot, "approach", threats)
-        too_risky = self._unsafe_approach(ctx)
-        forecast = self._forecast(snapshot, threats)
-        tactic = self.history.recommend(
-            ctx,
-            ["defer"] if too_risky else ["proceed", "defer"],
-            "defer" if too_risky else "proceed",
-            exposure={**forecast, "opponent": threats[0]["guid"]} if forecast else None,
-        )
+        tactic = "defer" if self._unsafe_approach(ctx) else "proceed"
         names = ", ".join(
             f"{u.get('name') or 'unknown'} L{u.get('level') or '?'}" for u in threats[:3]
         )
         reason = f"{tactic.capitalize()} near {names} at current health"
-        if not too_risky and forecast and forecast["avoid"]:
-            reason += " (repeated unsafe exchanges with this enemy at similar strength)"
         self._record(ctx, tactic, reason, target=target, route=route)
         return reason if tactic == "defer" else None
 
@@ -317,7 +263,6 @@ class SurvivalPolicy:
 
     def deferred_targets(self, snapshot):
         """Compare before planning and re-evaluate at dispatch. Never block defense."""
-        self.pull_forecasts = {}
         if active_attackers(snapshot) or not snapshot["character"].get("alive"):
             self._deferred_targets.clear()
             return frozenset()
@@ -331,32 +276,7 @@ class SurvivalPolicy:
                 self._context(snapshot, "approach", self._target_threats(snapshot, u))
             )
         }
-        if self.history.models and self.history.use_experience:
-            forecasts = {}
-            for unit in snapshot.get("nearby", ()):
-                if (
-                    unit.get("type") != "creature"
-                    or not unit.get("alive")
-                    or not unit.get("position")
-                    or combat_target_blocker(unit)
-                ):
-                    continue
-                guid = unit["guid"]
-                # Isolate the prospective opponent. Pack size and low health
-                # still have their own, unconditional dispatch guards.
-                key = tuple(unit.get(k) for k in ("entry", "name", "level", "health", "max_health"))
-                if key not in forecasts:
-                    forecasts[key] = self._forecast(snapshot, [unit])
-                self.pull_forecasts[guid] = forecasts[key]
-            if self.pull_forecasts:
-                self.publish(
-                    "pull_forecasts",
-                    candidates=self.pull_forecasts,
-                    excluded_without_experience=sorted(self._deferred_targets),
-                )
-        return frozenset(self._deferred_targets).union(
-            guid for guid, forecast in self.pull_forecasts.items() if forecast["avoid"]
-        )
+        return frozenset(self._deferred_targets)
 
     @staticmethod
     def _target_threats(snapshot, target):
@@ -398,16 +318,9 @@ class SurvivalPolicy:
     def guarding(self, action):
         self._route_view = {}
         try:
-
-            def record_leg(points):
-                snapshot = self.player.snapshot(radius=RADIUS)
-                self.history.record_retreat_leg(
-                    {**snapshot, "control": self.observations(snapshot)}, points
-                )
-
             with guard_route(
                 lambda points: self.route(points, escaping=action == "retreat"),
-                on_start=record_leg if action == "retreat" and self.history.models else None,
+                on_start=self.history.record_retreat_leg if action == "retreat" else None,
             ):
                 yield
         finally:
@@ -416,9 +329,7 @@ class SurvivalPolicy:
     def recovery(self, snapshot, unsafe):
         threats = _hostiles(snapshot)
         ctx = self._context(snapshot, "recovery", threats)
-        tactic = self.history.recommend(
-            ctx, ["defer"] if unsafe else ["reclaim", "defer"], "defer" if unsafe else "reclaim"
-        )
+        tactic = "defer" if unsafe else "reclaim"
         self._record(
             ctx,
             tactic,

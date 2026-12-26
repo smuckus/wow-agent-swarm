@@ -1,5 +1,7 @@
 # Encounter learning experiment
 
+> Historical experiment. Use checkout `3fb09ee` for the original predictors and reproduction commands. See the [current controller](encounter-learning.md).
+
 **No deaths were observed with the standing controller. The tests did not establish a benefit from private experience.** The first ten characters using it had fewer deaths, fewer quest rewards and less XP than the earlier cohort. They spent much of the saved time on rejected pulls and repeated inspections. The Phase 3 exit gate is still unmet.
 
 See the [design review](swarm-learning-review.md) and [implementation and reproduction instructions](encounter-learning.md). Private run directories contain credentials and character histories. Keep those out of Git.

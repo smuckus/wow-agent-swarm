@@ -1,5 +1,7 @@
 # Can a character use its own experience after a restart?
 
+> Historical experiment. Use checkout `3fb09ee` for the original predictors and reproduction commands. See the [current controller](encounter-learning.md).
+
 **Yes, in a narrow case.** Saved experience changed three matched cautious retreats into fights. Each earned 30 XP with no additional attacker or death. The [fleet launch criteria](encounter-transfer-protocol.md) were missed. One matched retreat in the experienced arm pulled two more enemies and the character died. A change of tactic did not cause that death. Both arms chose retreat.
 
 ## Memory enabled versus disabled

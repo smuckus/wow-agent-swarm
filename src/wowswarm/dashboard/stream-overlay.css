@@ -130,15 +130,15 @@ h2 {
   overflow: hidden;
   overflow-wrap: anywhere;
 }
-.forecast {
+.encounter {
   padding: 6px 7px;
   margin-top: 5px;
   border: 1px solid var(--line);
   border-radius: 5px;
   background: #102420;
 }
-.forecast strong { color: var(--accent); }
-.forecast p { font-size: 13px; color: var(--muted); }
+.encounter strong { color: var(--accent); }
+.encounter p { font-size: 13px; color: var(--muted); }
 #quest-rows { display: grid; gap: 6px; padding: 6px 0 0; list-style: none; }
 .quest { display: grid; gap: 2px; }
 .quest strong, .quest span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

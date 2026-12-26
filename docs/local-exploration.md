@@ -1,8 +1,7 @@
 # Local exploration
 
-Use `scripts/encounter-swarm.py run ... --local-exploration` to select the local
-implementation of `map_search`. Without the flag the swarm continues using the
-vision learner. The planner picks the target and decides whether to search
+The fleet launcher uses local `map_search` by default. The vision policy
+is available in the separate comparison fixture. The planner picks the target and decides whether to search
 again after each leg. The local implementation never requests an image or
 calls a model. Planning, combat and other learning still run as configured.
 
@@ -28,7 +27,7 @@ calls a model. Planning, combat and other learning still run as configured.
   complete walkable route within 145 yards, checked for water. The engine
   ranks them by visible probability mass divided by 60 plus route yards plus
   180 times estimated additional-pull probability. The constants are
-  heuristics. The existing route model uses private experience when enabled.
+  heuristics. Exposure uses the route and visible enemies.
   The engine remembers 12 recent destinations and up to 4,096 negative
   cells per search for up to 32 searches, saved in `exploration.json`.
 * The scheduler owns movement. The search checks for discoveries while
@@ -182,8 +181,7 @@ check confirmed the disposable characters were removed.
 ## Remote search
 
 Use `--hierarchical-search` on the encounter swarm to enable revision 49 of
-`map_search`. The original local policy remains available with
-`--local-exploration`. Both run one movement leg per planner request.
+`map_search`. The original local policy is the default. Both run one movement leg per planner request.
 
 The new policy first chooses a candidate area, then ranks reachable viewpoints.
 The area proposals come from compass words in the quest text relative to an

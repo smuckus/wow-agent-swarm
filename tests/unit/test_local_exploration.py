@@ -73,7 +73,7 @@ def test_bearing_prefers_new_ground_but_never_forces_an_unreachable_route():
 
 def test_search_uses_route_risk_and_updates_beliefs_from_new_evidence():
     risk = Mock()
-    risk.estimate.side_effect = lambda snap, route: {"extra_pull": float(route[-1] == WEST)}
+    risk.side_effect = lambda snap, route: {"extra_pull": float(route[-1] == WEST)}
     engine = Exploration(terrain(), risk=risk)
     engine._ground = AsyncMock(return_value=[WEST, EAST])
     state = SearchState(HERE[:2])
@@ -243,10 +243,10 @@ def test_remote_travel_validates_road_and_respects_exposure():
     def choose():
         return asyncio.run(engine.propose(snapshot(), SearchState(HERE[:2]), None, region))[0]
 
-    risk.estimate.return_value = {"extra_pull": 0}
+    risk.return_value = {"extra_pull": 0}
     assert choose() == WEST
-    risk.estimate.side_effect = lambda snap, path: {"extra_pull": float(path[-1] == WEST)}
+    risk.side_effect = lambda snap, path: {"extra_pull": float(path[-1] == WEST)}
     assert choose() == side
-    risk.estimate.side_effect = None
+    risk.side_effect = None
     player.walkable_route.side_effect = lambda p, **kw: None if p == WEST else [HERE, p]
     assert choose() == side

@@ -1,10 +1,12 @@
 # What should a Classic agent predict locally?
 
+> Historical experiment. Use checkout `3fb09ee` for the original predictors and reproduction commands. See the [current controller](encounter-learning.md).
+
 The [fleet comparison](encounter-learning-results.md) points to a tradeoff. Multiple sources damaged the player in the last 15 seconds before 57 of 71 deaths in the earlier cohort. The standing controller cohort recorded no deaths, 677 refusals before dispatch, 16 rewards versus 25 and 254 versus 22 agent-minutes beyond a minute without observable action. Those were different characters with different exposure. These figures identify problems to test, not causal effects.
 
 The first experiment should answer **which reachable opponent and approach lets this character make progress and still get away?** A model that only minimizes deaths can succeed by standing still. Record server-observed objective progress per minute alongside deaths, additional attackers, refused opportunities and time to resume work.
 
-The first [implementation](encounter-learning.md#three-local-estimates) covers escape, the fight and recovery cycle, and progress forecasts. The examples below also describe future experiments. In particular, placement for resurrection, spell selection, vendor economics and training decisions have not been validated.
+The first [implementation](encounter-learning.md#baseline-for-outcome-learning) covers escape, the fight and recovery cycle, and progress forecasts. The examples below also describe future experiments. In particular, placement for resurrection, spell selection, vendor economics and training decisions have not been validated.
 
 ## Build three estimators, reuse their predictions
 

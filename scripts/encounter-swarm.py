@@ -32,7 +32,6 @@ from wowswarm.player import PlayerAPI
 from wowswarm.runtime import AgentTelemetry
 from wowswarm.runtime.authoring import WORKSPACE_SCHEMA
 from wowswarm.runtime.learning import REFLECTION_SCHEMA
-from wowswarm.runtime.search_learning import VISION_WAYPOINT_SCHEMA
 
 ROOT: Path
 SETTINGS = replace(ServerSettings.from_env(), avoid_deep_water=True)
@@ -49,13 +48,6 @@ LEARNER = InferenceSettings(
 PLANNER_SLOTS = 3
 INFERENCE = InferenceSettings(
     base_url=f"{OLLAMA}/v1", model=MODEL, temperature=0.2, timeout=180, reasoning_effort="none"
-)
-SEARCH_INFERENCE = InferenceSettings(
-    base_url=os.environ.get("WOWSWARM_VISION_URL", "http://127.0.0.1:11434/v1"),
-    model="qwen2.5vl:3b",
-    temperature=0,
-    timeout=40,
-    reasoning_effort="none",
 )
 CHARACTERS = [
     ("human", "warrior"),
@@ -109,18 +101,10 @@ def agent_session(player, state, goal, telemetry, admission):
         completion_check=complete,
         telemetry=telemetry,
         survival=True,
-        local_models=LOCAL_MODELS,
         memory_journal=state / "client.jsonl",
         dreaming=False,
-        local_exploration=LOCAL_EXPLORATION,
+        local_exploration=True,
         hierarchical_search=HIERARCHICAL_SEARCH,
-        map_search_backend=None
-        if LOCAL_EXPLORATION
-        else OpenAICompatibleBackend(
-            SEARCH_INFERENCE,
-            response_schema=VISION_WAYPOINT_SCHEMA,
-        ),
-        player_view_search=True,
         learning_backends=(
             TimedOllamaBackend(
                 replace(LEARNER, max_tokens=800),
@@ -336,21 +320,11 @@ async def run():
 
 
 def main():
-    global ROOT, TOKENIZER, LOCAL_MODELS, LOCAL_EXPLORATION, HIERARCHICAL_SEARCH
+    global ROOT, TOKENIZER, HIERARCHICAL_SEARCH
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("provision", "run"))
     parser.add_argument("directory", type=Path, help="Private state directory outside the checkout")
     parser.add_argument("--tokenizer", type=Path, help="Local Qwen chat tokenizer")
-    parser.add_argument(
-        "--local-models",
-        action="store_true",
-        help="Use private route, combat and progress estimates",
-    )
-    parser.add_argument(
-        "--local-exploration",
-        action="store_true",
-        help="Use terrain and observed coverage for map_search without a vision model",
-    )
     parser.add_argument(
         "--hierarchical-search",
         action="store_true",
@@ -358,8 +332,6 @@ def main():
     )
     args = parser.parse_args()
     HIERARCHICAL_SEARCH = args.hierarchical_search
-    LOCAL_EXPLORATION = args.local_exploration or HIERARCHICAL_SEARCH
-    LOCAL_MODELS = args.local_models
     ROOT = args.directory.resolve()
     if ROOT.is_relative_to(Path(__file__).resolve().parents[1]):
         parser.error("Choose a private state directory outside the repository")

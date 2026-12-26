@@ -9,7 +9,6 @@ let target;
 let targetSince = 0;
 
 const label = value => (value || "").replaceAll("_", " ");
-const percent = value => Number.isFinite(value) ? `${Math.round(100 * value)}%` : "";
 const seconds = value => Number.isFinite(value) ? `${Math.round(value)}s` : "";
 
 function element(tag, text, className) {
@@ -81,28 +80,24 @@ function updateLoop(character, state) {
     ? `Latest outcome · ${label(result.status)}${result.reason ? ` · ${result.reason}` : ""}` : "";
 }
 
-function updateForecast(encounters) {
-  const rows = Object.entries(encounters?.last_forecast || {});
-  const choice = encounters?.last_comparison?.selected;
-  $("forecast-choice").textContent = rows.length && choice ? `Last chose ${label(choice)}` : "";
-  $("forecast-rows").replaceChildren(...rows.map(([tactic, forecast]) => {
-    const row = element("div", "", "forecast");
-    const chances = [
-      [percent(forecast.survival), "survive"],
-      [percent(forecast.progress), "progress"],
-      [percent(forecast.health_left), "HP left"],
-      [percent(forecast.extra_pull), "extra pull"],
-    ].filter(([value]) => value).map(group => group.join(" "));
-    const timing = [
-      [seconds(forecast.kill_seconds), "to kill"],
-      [seconds(forecast.ready_seconds), "to ready"],
-      [Number.isFinite(forecast.support) ? forecast.support.toFixed(1) : "", "weighted samples"],
-    ].filter(([value]) => value).map(group => group.join(" "));
-    row.append(element("strong", label(tactic)), element("p", chances.join(" · ")),
-      element("p", timing.join(" · ")));
+function updateEncounters(encounters) {
+  const rows = (encounters?.recent || []).slice(-2).reverse();
+  $("encounter-count").textContent = Number.isInteger(encounters?.completed)
+    ? `${encounters.completed} recorded` : "";
+  $("encounter-rows").replaceChildren(...rows.map(outcome => {
+    const row = element("div", "", "encounter");
+    const title = outcome.returned_to_work ? "Work resumed"
+      : outcome.sustained_clearance ? "Combat cleared" : label(outcome.outcome);
+    const facts = [
+      seconds(outcome.duration_seconds),
+      outcome.deaths ? `${outcome.deaths} ${outcome.deaths === 1 ? "death" : "deaths"}` : "",
+      outcome.additional_attackers ? `+${outcome.additional_attackers} attackers` : "",
+      ...(outcome.progress || []).slice(0, 1).map(label),
+    ].filter(Boolean);
+    row.append(element("strong", title), element("p", facts.join(" · "), "truncate"));
     return row;
   }));
-  if (!rows.length) $("forecast-rows").append(element("p", "No estimate reported", "muted"));
+  if (!rows.length) $("encounter-rows").append(element("p", "No encounters recorded", "muted"));
 }
 
 function updateQuests(quests, inventory) {
@@ -173,7 +168,7 @@ function render(character, state) {
   updateMeter("health", "HP", character?.stats?.health, character?.stats?.max_health);
   updateMeter("experience", "XP", character?.xp, character?.next_level_xp);
   updateLoop(character, state);
-  updateForecast(character?.lifecycle?.control?.encounters);
+  updateEncounters(character?.lifecycle?.control?.encounters);
   updateQuests(character?.quests || [], character?.inventory);
   const inventory = character?.inventory;
   const gear = (inventory?.equipment || []).filter(Boolean);

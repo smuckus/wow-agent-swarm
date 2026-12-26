@@ -151,8 +151,6 @@ def test_standing_policy_responds_during_delayed_planner(
                     dreaming=False,
                     death_budget=3,
                     survival=survival,
-                    use_experience=False,
-                    learn_encounters=False,
                 )
                 task = asyncio.create_task(baseline.run(max_decisions=8))
                 await asyncio.wait_for(planner.started.wait(), timeout=10)

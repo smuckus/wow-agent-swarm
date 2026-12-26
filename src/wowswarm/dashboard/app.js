@@ -484,12 +484,7 @@ function renderAgentControl(control) {
     const facts = node("dl", undefined, "control-facts");
     const decision = control.last_decision;
     if (decision?.tactic) {
-      const source = decision.basis === "exploratory_trial" ? "trial"
-        : decision.basis === "estimated_advantage" ? "from experience"
-        : decision.basis === "risk_avoidance" ? "learned risk"
-        : decision.basis === "forced_safety" ? "safety rule"
-        : decision.basis === "failed_fight" ? "failed fight fallback" : "";
-      const response = [decision.phase, decision.tactic, source]
+      const response = [decision.phase, decision.tactic]
         .filter(Boolean).map(lifecycleText).join(" · ");
       controlFact(facts, "Latest response", response);
     }
@@ -508,61 +503,15 @@ function renderAgentControl(control) {
   const encounters = control.encounters;
   if (!encounters) return;
   const section = node("section", undefined, "agent-loop-panel");
-  section.append(node("h4", "Encounter experience"));
-  const comparison = encounters.last_comparison;
-  const basis = comparison?.basis;
-  const mode = encounters.use_experience === false ? "Experience off"
-    : basis === "exploratory_trial" ? "Exploratory trial"
-    : basis === "estimated_advantage" ? "Learned preference"
-    : basis === "risk_avoidance" ? "Avoiding a learned risk"
-    : basis === "failed_fight" ? "Fallback after unfinished fight"
-    : basis === "forced_safety" ? "Required by safety policy"
-    : basis === "continuation" ? "Continuing an encounter"
-    : comparison ? "Baseline tactic" : "Waiting for tactic evidence";
-  const context = comparison?.context;
-  const count = context?.threat_count;
-  const meta = [
-    comparison?.selected && lifecycleText(comparison.selected),
-    context?.phase && lifecycleText(context.phase),
-    Number.isInteger(count) ? `${count >= 3 ? "3+" : count} ${count === 1 ? "threat" : "threats"}` : "",
-  ].filter(Boolean);
-  section.append(node("p", mode, "control-heading"));
-  if (meta.length) section.append(node("p", meta.join(" · ")));
-
-  if (comparison?.options) {
-    const list = node("ul", undefined, "control-tactics");
-    for (const [tactic, data] of Object.entries(comparison.options)) {
-      const row = node("li");
-      const deaths = data.deaths || 0;
-      const results = data.opportunities
-        ? [`${data.resolved || 0} resolved`, `${deaths} ${deaths === 1 ? "death" : "deaths"}`,
-          `${data.safe_progress || 0} with safe progress`,
-          data.interrupted ? `${data.interrupted} interrupted` : "",
-          Number.isFinite(data.weight) ? `${data.weight.toFixed(1)} weighted samples` : "",
-        ].filter(Boolean).join(" · ")
-        : "Untried";
-      row.append(node("strong", lifecycleText(tactic)), document.createTextNode(results));
-      list.append(row);
-    }
-    section.append(list);
-  }
-  if (encounters.local_models && encounters.last_forecast) {
-    const details = node("details");
-    details.append(node("summary", "Latest opening estimates"));
-    for (const [tactic, forecast] of Object.entries(encounters.last_forecast)) {
-      const values = [];
-      for (const [key, label] of [["survival", "survival"], ["progress", "progress"],
-        ["extra_pull", "extra pull"], ["health_left", "health left"]]) {
-        if (Number.isFinite(forecast[key])) values.push(Math.round(100 * forecast[key]) + "% " + label);
-      }
-      for (const [key, label] of [["kill_seconds", "to kill"], ["ready_seconds", "until ready"]]) {
-        if (Number.isFinite(forecast[key])) values.push(Math.round(forecast[key]) + "s " + label);
-      }
-      if (Number.isFinite(forecast.support)) values.push(forecast.support.toFixed(1) + " weighted survival samples");
-      if (forecast.extra_support === 0) values.push("route estimate from visible surroundings only");
-      details.append(node("p", [lifecycleText(tactic), ...values].join(" · ")));
-    }
-    section.append(details);
+  section.append(node("h4", "Encounter history"));
+  const active = encounters.active;
+  if (active) {
+    const count = active.attacker_count;
+    const summary = [
+      active.last_choice && lifecycleText(active.last_choice),
+      Number.isInteger(count) ? `${count} ${count === 1 ? "attacker" : "attackers"} observed` : "",
+    ].filter(Boolean);
+    if (summary.length) section.append(node("p", summary.join(" · "), "control-heading"));
   }
   const recent = encounters.recent?.at(-1);
   const result = recent?.returned_to_work ? "Useful work resumed"
@@ -570,8 +519,6 @@ function renderAgentControl(control) {
     : recent?.deaths ? "" : lifecycleText(recent?.outcome);
   const counters = [
     Number.isInteger(encounters.completed) ? `${encounters.completed} recorded` : "",
-    encounters.changed_tactics > 0 ? `${encounters.changed_tactics} ${encounters.changed_tactics === 1 ? "tactic" : "tactics"} changed` : "",
-    encounters.learn === false ? "Updates off" : "",
     result,
     recent?.deaths ? `${recent.deaths} ${recent.deaths === 1 ? "death" : "deaths"}` : "",
   ].filter(Boolean);

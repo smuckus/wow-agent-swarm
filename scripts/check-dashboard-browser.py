@@ -515,30 +515,9 @@ def run_browser(base, bridge_requests, dream_dir):
                     },
                     "encounters": {
                         "completed": 12,
-                        "changed_tactics": 1,
-                        "use_experience": True,
-                        "local_models": True,
-                        "last_forecast": {
-                            "fight": {"survival": 0.87, "support": 2.5},
-                            "retreat": {"extra_pull": 0.18, "extra_support": 0},
-                        },
-                        "last_comparison": {
-                            "basis": (
-                                "estimated_advantage" if trial_running else "exploratory_trial"
-                            ),
-                            "default": "fight",
-                            "selected": "retreat",
-                            "context": {"phase": "contact", "threat_count": 2},
-                            "options": {
-                                "fight": {
-                                    "opportunities": 4,
-                                    "resolved": 3,
-                                    "deaths": 2,
-                                    "weight": 2.8,
-                                    "interrupted": 1,
-                                },
-                                "retreat": {"opportunities": 0},
-                            },
+                        "active": {
+                            "attacker_count": 1 if trial_running else 2,
+                            "last_choice": "retreat",
                         },
                         "recent": [{"returned_to_work": True, "deaths": 1}],
                     },
@@ -714,13 +693,22 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(control).to_contain_text("Scout the western ford.")
             expect(control).to_contain_text("contact · retreat")
             expect(control).to_contain_text("1 reply superseded")
-            expect(control).to_contain_text("Exploratory trial")
-            expect(control).to_contain_text("Untried")
-            expect(control).to_contain_text("2.8 weighted samples")
-            expect(control).to_contain_text("87% survival")
-            expect(control).to_contain_text("18% extra pull")
-            expect(control).to_contain_text("1 interrupted")
-            expect(control).to_contain_text("1 tactic changed")
+            expect(control).to_contain_text("Encounter history")
+            expect(control).to_contain_text("2 attackers observed")
+            overlay = browser.new_page()
+            overlay.on("pageerror", lambda error: errors.append(str(error)))
+            overlay.route(
+                "**/api/viewer",
+                lambda route: route.fulfill(
+                    json={"status": "attached", "viewer_connected": True, "guid": "99"}
+                ),
+            )
+            overlay.goto(base + "/stream-overlay")
+            expect(overlay.locator("#encounter-count")).to_have_text("12 recorded")
+            expect(overlay.locator("#encounter-rows")).to_contain_text("Work resumed")
+            expect(overlay.locator("#encounter-rows")).to_contain_text("1 death")
+            overlay.close()
+            expect(control).to_contain_text("12 recorded")
             expect(control).to_contain_text("Useful work resumed · 1 death")
             expect(lifecycle).to_contain_text("Deliver the necklace")
             expect(lifecycle).to_contain_text("follow_road → scout")
@@ -740,11 +728,11 @@ def run_browser(base, bridge_requests, dream_dir):
                 "Waiting for a matching action"
             )
             send_lifecycle(trial_running=True)
-            expect(control).to_contain_text("Learned preference")
+            expect(control).to_contain_text("1 attacker observed")
             expect(page.locator("#agent-trial-phase")).to_contain_text("Running candidate")
             expect(lifecycle.locator("#agent-lifecycle-state")).to_have_text("Plan · Act")
             send_lifecycle()
-            expect(control).to_contain_text("Exploratory trial")
+            expect(control).to_contain_text("2 attackers observed")
             expect(page.locator("#agent-trial-phase")).to_contain_text(
                 "Waiting for a matching action"
             )

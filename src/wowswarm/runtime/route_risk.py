@@ -1,30 +1,15 @@
-"""Estimate escape risks from visible geometry and private retreat outcomes."""
+"""Static exposure heuristic for the reference search and retreat skills."""
 
 from __future__ import annotations
 
 import math
-from collections import deque
 from collections.abc import Mapping, Sequence
 from itertools import pairwise
 
 from wowswarm.client.factions import combat_target_blocker
 
 Point = tuple[float, float, float]
-_HISTORY = 512
-_PRIOR_WEIGHT = 3.0
 _REACTION_RISK = {"hostile": 1.0, "neutral": 0.08}
-_WIDTHS = {
-    "pull_pressure": 0.28,
-    "exit_pressure": 0.35,
-    "attacker_count": 0.9,
-    "attacker_level_delta": 3.0,
-    "attacker_exit_distance": 20.0,
-    "attacker_distance_gain": 20.0,
-    "health_fraction": 0.25,
-    "route_yards": 26.0,
-    "detour_fraction": 0.38,
-    "known_exit": 1.0,
-}
 
 
 def _bounded(number: float, lower=0.0, upper=1.0) -> float:
@@ -138,94 +123,12 @@ def _prior(features: Mapping) -> tuple[float, float]:
     return extra, 1 / (1 + math.exp(-clearance))
 
 
-class RouteRisk:
-    """Localized Bernoulli estimates with fractional counts from similar routes."""
-
-    def __init__(self) -> None:
-        self._samples: deque[tuple[dict, bool | None, bool | None]] = deque(maxlen=_HISTORY)
-
-    def features(self, snapshot: Mapping, route: Sequence[Point]) -> dict:
-        """Extract compact features without storing identity or world coordinates."""
-        if not route:
-            position = (snapshot.get("character") or {}).get("position")
-            route = [_xyz(position) if position else (0.0, 0.0, 0.0)]
-        return _visible_risk(snapshot, route)
-
-    def estimate(self, snapshot: Mapping, route: Sequence[Point]) -> dict:
-        return self.estimate_features(self.features(snapshot, route))
-
-    def estimate_features(self, features: Mapping) -> dict:
-        extra, clearance = _prior(features)
-        extra_hits, clearance_hits = extra * _PRIOR_WEIGHT, clearance * _PRIOR_WEIGHT
-        extra_support, clearance_support = 0.0, 0.0
-        for previous, pulled, cleared in self._samples:
-            cost = sum(
-                ((features[key] - previous[key]) / width) ** 2 for key, width in _WIDTHS.items()
-            )
-            weight = math.exp(-0.5 * cost)
-            if pulled is not None:
-                extra_hits += weight * pulled
-                extra_support += weight
-            if cleared is not None:
-                clearance_hits += weight * cleared
-                clearance_support += weight
-        return {
-            "extra_pull": extra_hits / (_PRIOR_WEIGHT + extra_support),
-            "clearance": clearance_hits / (_PRIOR_WEIGHT + clearance_support),
-            "support": max(extra_support, clearance_support),
-            "extra_support": extra_support,
-            "clearance_support": clearance_support,
-            "exposed_hostiles": features["exposed_hostiles"],
-        }
-
-    def update(self, record: Mapping) -> None:
-        """Attribute outcomes within each executed leg's observation window."""
-        if not record.get("learnable", True):
-            return
-        legs = record.get("retreat_legs", ())
-        first_seen = record.get("attacker_at", record.get("additional_attackers", {}))
-        deaths = record.get("deaths", ())
-        for index, leg in enumerate(legs):
-            features = leg.get("route_features") or {}
-            if any(key not in features for key in _WIDTHS):
-                continue
-            start = leg["at"]
-            life = leg.get("preceding_deaths", 0)
-            death = deaths[life]["at"] if life < len(deaths) else math.inf
-            clearance = record.get("clearance_at")
-            if clearance is None or not record.get("survived_clearance") or clearance >= death:
-                clearance = math.inf
-            # A subsequent leg or combat tactic takes credit from its start onward.
-            handoff = legs[index + 1]["at"] if index + 1 < len(legs) else math.inf
-            handoff = min(
-                handoff,
-                min(
-                    (
-                        choice["at"]
-                        for choice in record.get("choices", ())
-                        if choice["at"] > start
-                        and choice["context"]["phase"] == "contact"
-                        and choice["tactic"] != "retreat"
-                    ),
-                    default=math.inf,
-                ),
-            )
-            known_end = min(handoff, death, clearance)
-            # Bound credit after movement ends, including time for slows and clearance lag.
-            horizon = start + 4 + features["route_yards"] / 4
-            end = min(known_end, horizon, record["duration_seconds"])
-            if end < start:
-                continue
-            known_attackers = set(leg.get("known_attackers", ()))
-            pulled = any(
-                guid not in known_attackers and start <= seen <= end and seen < handoff
-                for guid, seen in first_seen.items()
-            )
-            extra = True if pulled else False if known_end <= end else None
-            cleared = None
-            if death <= end and death < handoff:
-                cleared = False
-            elif clearance <= end and clearance < handoff:
-                cleared = True
-            if extra is not None or cleared is not None:
-                self._samples.append((dict(features), extra, cleared))
+def route_exposure(snapshot: Mapping, route: Sequence[Point]) -> dict:
+    """Score a nonempty candidate path against currently visible enemies."""
+    features = _visible_risk(snapshot, route)
+    extra, clearance = _prior(features)
+    return {
+        "extra_pull": extra,
+        "clearance": clearance,
+        "exposed_hostiles": features["exposed_hostiles"],
+    }

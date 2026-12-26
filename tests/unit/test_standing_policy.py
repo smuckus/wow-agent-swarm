@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 from wowswarm.evaluation.survival import SurvivalPolicy
-from wowswarm.runtime.encounters import EncounterLearning
+from wowswarm.runtime.encounters import EncounterRecorder
 
 
 def world(tmp_path):
@@ -32,7 +32,7 @@ def world(tmp_path):
     ]
     snapshot = dict(character=char, nearby=units)
     player = SimpleNamespace(snapshot=lambda **_: snapshot)
-    return SurvivalPolicy(player, EncounterLearning(tmp_path), lambda *a, **k: None), snapshot
+    return SurvivalPolicy(player, EncounterRecorder(tmp_path), lambda *a, **k: None), snapshot
 
 
 def test_assess_the_actual_route_then_recheck_for_new_hostiles(tmp_path):

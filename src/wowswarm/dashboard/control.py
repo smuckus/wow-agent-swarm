@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from itertools import islice
 
 
 def _fields(value, strings=(), counts=(), flags=()):
@@ -73,11 +72,7 @@ def _intention(value):
 
 
 def _encounters(value):
-    counters = _fields(
-        value,
-        counts=("completed", "contexts", "changed_tactics"),
-        flags=("learn", "use_experience", "local_models"),
-    )
+    counters = _fields(value, counts=("completed",))
     if not isinstance(value, dict):
         return counters
     active = _fields(
@@ -88,60 +83,6 @@ def _encounters(value):
     )
     if active:
         counters["active"] = active
-    if (forecasts := value.get("last_forecast")) and isinstance(forecasts, dict):
-        counters["last_forecast"] = {
-            name: {
-                key: v
-                for key, v in forecast.items()
-                if key
-                in {
-                    "survival",
-                    "extra_pull",
-                    "progress",
-                    "ready_seconds",
-                    "kill_seconds",
-                    "health_left",
-                    "support",
-                    "extra_support",
-                }
-                and type(v) in (int, float)
-                and 0 <= v <= 10**6
-            }
-            for name, forecast in forecasts.items()
-            if name in ("fight", "retreat") and isinstance(forecast, dict)
-        }
-    comparison = value.get("last_comparison")
-    if isinstance(comparison, dict):
-        latest = _fields(comparison, (("default", 64), ("selected", 64), ("basis", 48)))
-        if latest:
-            context = _fields(
-                comparison.get("context"), (("phase", 32), ("exit_kind", 32)), ("threat_count",)
-            )
-            if context:
-                latest["context"] = context
-            if isinstance(options := comparison.get("options"), dict):
-                latest["options"] = {}
-                for label, entry in islice(options.items(), 4):
-                    if isinstance(label, str) and isinstance(entry, dict):
-                        stats = _fields(
-                            entry,
-                            (("evidence", 24),),
-                            (
-                                "resolved",
-                                "deaths",
-                                "new_pulls",
-                                "safe_progress",
-                                "opportunities",
-                                "interrupted",
-                                "progress_observations",
-                            ),
-                        )
-                        for key in ("safe_progress_per_minute", "weight", "progress_weight"):
-                            value_number = entry.get(key)
-                            if type(value_number) in (int, float) and 0 <= value_number <= 10**6:
-                                stats[key] = value_number
-                        latest["options"][label[:64]] = stats
-            counters["last_comparison"] = latest
     if isinstance(rows := value.get("recent"), list):
         counters["recent"] = []
         for row in rows[-4:]:

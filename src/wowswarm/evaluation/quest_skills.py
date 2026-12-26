@@ -14,7 +14,7 @@ from wowswarm.roads import DEFAULT_ROAD_SNAP
 from wowswarm.runtime import SkillResult
 from wowswarm.runtime.context import learned_directions
 from wowswarm.runtime.replay_protocol import WAITING_FOR_REWARD
-from wowswarm.runtime.route_risk import RouteRisk
+from wowswarm.runtime.route_risk import route_exposure
 
 RADIUS = 130.0
 BASIC_MELEE_SPELL = 6603
@@ -269,8 +269,6 @@ class QuestSkills:
     def __init__(self, sightings: dict) -> None:
         self.sightings = sightings
         self.rank_retreat_points = None
-        self.route_risk = None
-        self.audit_escape = None
         self.preview_retreat_routes = None
         self._search_key: tuple[int, str, str | None] | None = None
         self._search_center: tuple[float, float, float] | None = None
@@ -588,50 +586,26 @@ class QuestSkills:
                 estimate["extra_pull"] - estimate["clearance"],
             )
 
-        # Use the same preview evidence and tie order in both comparisons.
-        original = list(dict.fromkeys(options))
-        if not original:
-            return [], snapshot
-        prior = RouteRisk()
         candidates = sorted(
-            original, key=lambda p: rank(self.route_risk.estimate(snapshot, (start, p)))
+            dict.fromkeys(options), key=lambda p: rank(route_exposure(snapshot, (start, p)))
         )
-        baseline = sorted(original, key=lambda p: rank(prior.estimate(snapshot, (start, p))))
-        previews = {}
-        if self.preview_retreat_routes:
-            short = [p for p in candidates if math.dist(start, p) < RETREAT_YARDS * 0.75]
-            shortlist = list(dict.fromkeys([candidates[0], baseline[0], *short[:2], *candidates]))[
-                :RETREAT_PREVIEWS
-            ]
-            previews = await self.preview_retreat_routes(shortlist, max_yards=RETREAT_YARDS)
-            snapshot = ctx.snapshot(radius=RADIUS)
-            if not (snapshot.get("character") or {}).get("position"):
-                return [], snapshot
-            start = coordinates(snapshot["character"]["position"])
-        rows = {}
-        for point in original:
+        short = [p for p in candidates if math.dist(start, p) < RETREAT_YARDS * 0.75]
+        shortlist = list(dict.fromkeys([*candidates[:1], *short[:2], *candidates]))[
+            :RETREAT_PREVIEWS
+        ]
+        previews = await self.preview_retreat_routes(shortlist, max_yards=RETREAT_YARDS)
+        snapshot = ctx.snapshot(radius=RADIUS)
+        if not (snapshot.get("character") or {}).get("position"):
+            return [], snapshot
+        start = coordinates(snapshot["character"]["position"])
+        ranks = {}
+        for point in candidates:
             route = previews.get(point, (start, point))
-            if route is not None:
-                rows[point] = {
-                    "point": point,
-                    "verified": point in previews,
-                    "estimate": self.route_risk.estimate(snapshot, route),
-                    "prior": prior.estimate(snapshot, route),
-                }
-
-        def ranked(key):
-            return sorted(rows, key=lambda p: rank(rows[p][key], unverified=p not in previews))
-
-        ordered = ranked("estimate")
-        if self.audit_escape:
-            self.audit_escape(
-                "escape_ranking",
-                options=list(rows.values()),
-                blocked=[p for p in original if p not in rows],
-                selected=ordered[0] if ordered else None,
-                without_experience=ranked("prior")[0] if ordered else None,
-            )
-        return ordered, snapshot
+            if route:
+                ranks[point] = rank(
+                    route_exposure(snapshot, route), unverified=point not in previews
+                )
+        return sorted(ranks, key=ranks.get), snapshot
 
     async def retreat(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
@@ -653,7 +627,7 @@ class QuestSkills:
             options = retreat_points(before, attackers)
             if self.rank_retreat_points:
                 options = self.rank_retreat_points(snapshot, options)
-            if self.route_risk:
+            if self.preview_retreat_routes and options:
                 options, snapshot = await self._rank_escape_routes(ctx, snapshot, options)
                 character = snapshot.get("character") or {}
                 if not character.get("alive"):

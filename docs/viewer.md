@@ -253,7 +253,7 @@ same canvas size. Fit the game capture into a **900 × 554** bounding box at
 **X 0, Y 0** so it can fill the header, side rail, and equipment strip.
 
 The overlay follows the current camera target. It shows the reported agent loop,
-decision and outcome, latest combat forecast, quests, equipment, and inventory.
+decision and outcome, recent encounter outcomes, quests, equipment, and inventory.
 Long lists page through their entries automatically. Switch back to the clean
 SoloCraft scene to restore the full-size game for all viewers.
 

@@ -133,12 +133,9 @@ def test_runtime_report_publishes_journal_and_llm_to_real_dashboard(monkeypatch,
             },
             "metrics": {"local_actions": 4, "superseded": 1, "planner_calls": 2},
             "encounters": {
-                "use_experience": True,
-                "last_comparison": {
-                    "basis": "exploratory_trial",
-                    "selected": "retreat",
-                    "options": {"fight": {"opportunities": 4, "resolved": 4, "deaths": 4}},
-                },
+                "completed": 12,
+                "active": {"attacker_count": 2, "contact": True, "last_choice": "retreat"},
+                "recent": [{"returned_to_work": True, "deaths": 1}],
             },
             "intention": {
                 "objective": "Return with a crafted item.",
