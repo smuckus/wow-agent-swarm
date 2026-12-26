@@ -359,6 +359,21 @@ def _track_receipts(state, snapshot, progress, events):
     ]
 
 
+def transition_progress(progress, before, after, events):
+    """Test one observed interval without advancing the durable intention cursor."""
+    if before["journal_id"] != after["journal_id"] or not progress:
+        return None
+    if "event" in progress:
+        state = {"receipt_cursor": [before["journal_id"], before["event_sequence"]]}
+        return int(bool(_track_receipts(state, after, progress, events)))
+    state = {}
+    _track_state(state, before, progress)
+    if "baseline" not in state:
+        return None
+    proof = _track_state(state, after, progress)
+    return int(bool(proof)) if "baseline" in state else None
+
+
 def _view(state, snapshot, prerequisites, stops):
     spec = state["spec"]
     reason = None

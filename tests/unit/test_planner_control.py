@@ -207,7 +207,8 @@ def test_wait_cannot_reset_identical_inspections_but_new_facts_can(
 
 
 @pytest.mark.parametrize("sibling", [False, True])
-def test_deferred_pulls_limit_the_submitted_schema_by_identity(tmp_path, sibling):
+@pytest.mark.parametrize("defer", [False, True])
+def test_deferred_pulls_limit_the_submitted_schema_by_identity(tmp_path, sibling, defer):
     async def scenario():
         player, character, _ = make_player()
         character.update(position=dict(x=0, y=0, z=0), level=2)
@@ -236,18 +237,21 @@ def test_deferred_pulls_limit_the_submitted_schema_by_identity(tmp_path, sibling
         baseline = QuestBaseline(
             player, Backend(), lambda _: 1, tmp_path, "Observe", survival=True, dreaming=False
         )
-        assert baseline.survival.check_target(snapshot, "fight", {"target": "0x01"})
+        if defer:
+            assert baseline.survival.check_target(snapshot, "fight", {"target": "0x01"})
         await baseline.run(max_decisions=1)
-        assert calls[0]["standing_policy"]["deferred_pulls"] == ["M1"]
+        if defer:
+            assert calls[0]["standing_policy"]["deferred_pulls"] == ["M1"]
         options = {
             props["action"]["const"]: props
             for branch in baseline.response_schema["anyOf"]
             if (props := branch["properties"])["action"]["const"] in ("fight", "engage")
         }
-        if sibling:
+        expected = ([] if defer else ["M1"]) + (["M2"] if sibling else [])
+        if expected:
             assert "fight" in options
             for props in options.values():
-                assert props["target"]["enum"] == ["M2"]
+                assert props["target"]["enum"] == expected
         else:
             assert not options
 

@@ -500,6 +500,25 @@ function renderAgentControl(control) {
     panel.append(section);
   }
 
+  const prediction = control.prediction;
+  if (prediction) {
+    const section = node("section", undefined, "agent-loop-panel");
+    section.append(node("h4", prediction.mode === "shadow" ? "Outcome model · shadow" : "Outcome model"));
+    section.append(node("p", [
+      `${prediction.examples ?? 0} private examples`,
+      `${prediction.decisions ?? 0} decisions`,
+      `${prediction.changed ?? 0} changed vs starter`,
+    ].join(" · "), "hint"));
+    if (prediction.scope && prediction.chosen) {
+      const choice = prediction.chosen === prediction.reference
+        ? `${prediction.chosen} (same as starter)`
+        : `${prediction.chosen} · Starter chose ${prediction.reference}`;
+      section.append(node("p", [lifecycleText(prediction.scope), choice,
+        prediction.explored && "Exploration"].filter(Boolean).join(" · ")));
+    }
+    panel.append(section);
+  }
+
   const encounters = control.encounters;
   if (!encounters) return;
   const section = node("section", undefined, "agent-loop-panel");

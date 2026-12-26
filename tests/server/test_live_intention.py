@@ -55,6 +55,7 @@ def test_real_planner_revisits_an_unsupported_intention(
             state,
             "Make progress on Kobold Camp Cleanup.",
             survival=True,
+            predictive_mode="active",
             dreaming=False,
             completion_check=lambda: "Observed acceptance" if 7 in client.quest_log else None,
         )
@@ -63,6 +64,7 @@ def test_real_planner_revisits_an_unsupported_intention(
         messages = next(r["messages"] for r in rows if r["kind"] == "planner_input")
         context = json.loads(messages[-1]["content"])
         assert context["task_observations"]["current_intention"]["status"] == "reconsider"
+        assert baseline.predictions.history.total > 0
         assert 7 in client.quest_log
         assert not any(r.get("action") in {"fight", "engage"} for r in rows if r["kind"] == "step")
         await asyncio.to_thread(

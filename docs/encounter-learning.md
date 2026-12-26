@@ -20,7 +20,13 @@ flowchart TD
     learner -->|Lessons| planner
     learner -->|Revisions to trial| skills
     game -->|Terrain and observations| search[Local search]
-    search -->|Reachable viewpoint| skills
+    search -->|Reachable viewpoints| controller
+    skills -->|Execution and outcomes| experience[Private transition history]
+    experience -->|Observed examples| model[CPU outcome model]
+    controller -->|Allowed alternatives| model
+    model -->|Predictions and support| controller
+    model -->|Estimates for the shortlist| planner
+    learner -->|Proposed feature for shadow testing| model
 ```
 
 The controller can respond while inference is queued. The starter policy
@@ -30,7 +36,7 @@ evidence to reflection and keeps the dashboard history.
 
 ## Ownership
 
-* **Planner** chooses a milestone, observed prerequisites, evidence of progress, a fallback, stopping conditions and stance. The schema offers selectors from that character's observation. The runtime resolves their identities against the frozen request, including distinct quests with identical titles. The planner still chooses objectives, actions and targets.
+* **Planner** chooses a milestone, observed prerequisites, evidence of progress, a fallback, stopping conditions and stance. The schema offers selectors from that character's observation. The runtime resolves their identities against the frozen request, including distinct quests with identical titles. The planner still chooses objectives and explicit targets. Its stance delegates local defense. Search and retreat delegate waypoint selection within their own scopes.
 * **Intention store** records one private intention across steps, deaths and reconnects. A contradicted premise or observed stop calls for reconsideration. Missing evidence calls for investigation. Six unsuccessful pursuit attempts trigger review by default. The planner can set a different bound. A relevant receipt or observed change triggers renewal. Reaffirming the same milestone preserves the measurement history. A verified signal establishes only the chosen predicate. The model can still choose weak evidence for a broadly worded objective.
 * **Standing policy** is a hand-written agent baseline. It runs during admission and inference, checks observed threats along the actual movement path and rechecks while fighting. It dispatches locally through the skill scheduler. Its proximity estimate cannot guarantee aggro or line of sight. A long path alone is permitted. Emergency rules restrict which tactics are eligible. The planner chooses balanced, cautious or avoid-combat behavior. The shipped policy code and thresholds are separate from sandboxed skill revisions.
 * **Encounter recorder** records approach, contact, resources, additional attackers, clearance, death, resurrection and subsequent useful work. On restart it reads a bounded history preview. The full archive remains in the character's private SQLite file.
@@ -41,26 +47,121 @@ evidence to reflection and keeps the dashboard history.
 
 The last version with weighted tactical selection and the separate combat,
 escape and progress predictors is `3fb09ee`. Use that checkout to reproduce
-the [transfer experiments](encounter-transfer-results.md). The current
-controller uses no fitted predictors. Search and retreat retain their static
-exposure heuristics as a reference policy. Existing model files on disk are
-left untouched. Omit the former `--local-models` and `--local-exploration`
-switches when resuming an existing fleet.
+the [transfer experiments](encounter-transfer-results.md). The launcher now defaults to `--prediction active`. Use
+`--prediction off` for the starter controller, or `--prediction shadow` to log
+predictions while leaving the controller and planner prompts unchanged by
+the estimates. Both use the same movement, visibility and safety checks.
+The old `--local-models` and `--local-exploration` switches are retired.
 
-The next experiment should compare alternative actions using their observed
-consequences. Capture the starting observation, proposed alternatives, chosen
-skill and revision, actual execution and subsequent changes in health,
-resources, position, knowledge and verified progress. Keep interruptions and
-unknown outcomes distinct. In particular, an approach interrupted by a pull
-should retain its own evidence even if retreat takes over. Log what the
-reference policy would have done for the same observation.
+## Generalized outcome learning
 
-Freeze the implementation and inference settings before a comparison.
-Use matched fresh characters and separate private stores. Transfer the
-experienced arm's evidence without transferring gear, XP or quest credit.
-Measure changes in decisions, deaths, verified progress per hour, distance
-and inference cost. Repeat in starting zones withheld from training. These
-are proposed experiments. The current launcher does not run them.
+The scheduler records skill attempts, nested calls and individual actions in
+each character's `transitions.sqlite`. A row starts before dispatch. Its
+parent, journal window, before and after observations, revision, arguments
+and intention are private. A reconnect marks abandoned rows unknown.
+An interrupted approach retains its movement and first contact. A follow-up
+records death or four seconds of sustained clearance. Unresolved combat
+after three minutes stays censored. Follow-up is an association with a
+sequence of decisions and cannot prove which action caused a death.
+
+The model uses similarity-weighted regression for each observed output.
+It compares normalized pre-action inputs within an action, retaining up to
+192 recent examples per action in memory and using the 24 closest. The
+restart replay loads at most 4,096 recent rows. Each label has its own
+weighted mean, spread and support. A previous contact point increases
+similarity for paths crossing the same spot. Missing labels contribute no
+weight. A recent target sighting, a verified intention predicate, credit
+and XP are separate from a skill's return status.
+
+The policy scores eligible choices against the stance and task. The
+starter supplies a reference and an initial preference. Emergency escapes
+remain mandatory. For low-risk search choices within 0.09 of the best
+score, 12% of calls sample among those alternatives with lower support
+favored. The `decisions` table records the alternatives, reference, model
+proposal, selection, exploration flag and actual dispatch link. Deferring a
+pull returns control to the planner without inventing a training example.
+A changed selection can therefore have no associated dispatch. Check the
+link before claiming the agent tried an alternative.
+
+### One starting model, private experience
+
+An optional frozen model trained offline on disposable trials can teach
+general mechanics such as how distance and relative level affect a pull.
+Exclude names, stable entity identifiers, absolute locations, route identities
+and quest-specific answers from that training. Hold out entire areas and
+tasks. Record the training sources and freeze the same model version for
+every arm of a comparison.
+
+Each agent learns its own corrections to the starting predictions and keeps
+its examples, fitted parameters, feature statistics and discoveries private
+across restarts. Never fold live agents' updates back into the common model.
+Agents can pass information through `/say` and in-game mail (R4, R5, R11).
+Keep a report's source and distinguish it from a firsthand observation.
+Test isolation by updating one agent and checking that another agent's
+prediction on the same fixed input stays unchanged.
+
+### Delegated decisions
+
+The planner sets an intention and can delegate a bounded choice to the
+agent's local policy. Specify the permitted actions and targets, desired
+evidence, constraints, stopping conditions and fallback. The policy compares
+feasible alternatives on CPU, rechecks the chosen action against current
+observations and runs through the existing scheduler without waiting for
+inference. Record the delegation, alternatives, predictions, uncertainty,
+choice and actual dispatch. Return control when the scope expires, the
+premise changes or the policy needs a new objective.
+
+For example, the planner can authorize searching a region for a named
+target. The local policy can choose the next viewpoint, pause or withdraw
+within that delegation. A pull interrupts the approach. Record the contact
+against the approach and track the withdrawal separately, linked to the same
+intention. A subsequent death is a delayed outcome of the sequence.
+
+### Feature and outcome contract
+
+Start with a maintained, versioned schema. Keep the original observed
+evidence so new features can be evaluated by replay.
+
+| Layer | Initial fields |
+| --- | --- |
+| Decision inputs | Health and resource amounts and fractions, equipment condition, usable abilities and items, relative levels, nearby threats, visibility, distances, path exposure, search coverage and recent progress |
+| Candidate | Skill, revision, arguments, target features, proposed path and expected duration when available |
+| Observed outcomes | Elapsed time, resource and inventory changes, displacement, discoveries, objective credit, XP, interruption, death and recovery |
+
+Only information available at decision time may become an input. Mark
+unknown values explicitly. Leave unchosen alternatives unlabeled. Keep
+outcome prediction separate from how the agent values those outcomes for
+its current intention. Measure long-term progress against the operator's
+goal so the agent cannot improve its score by redefining success.
+
+Allow new derived features through a versioned, bounded transformation of
+the same private inputs. An agent can propose a feature for its own model.
+Evaluate it on held-out decisions, then compare decisions and server results
+in matched trials before adoption. Keep the previous version for rollback.
+
+A reflector may propose a product or difference of two existing normalized
+inputs. The agent runs up to three private shadow comparisons on subsequent
+observations, up to 100 scored labels each. The `experiments` table records
+the two squared error totals. A proposal cannot execute code, alter the
+operator goal or promote itself to live use.
+
+### Reproducing the search comparison
+
+With the disposable server fixtures configured, point
+`WOWSWARM_EXPLORATION_REPORT` at a new private directory. Select
+`tests/server/test_exploration.py -k "remote and shadow"` first, then
+`-k "remote and experienced"` with the same directory. The latter uses
+only the corresponding previous disposable trial's examples. Character
+progress and gear reset. Use `-k "remote and active"` for an active agent
+starting cold. Each test reports discovery and server-confirmed reward
+separately. Test completion alone does not establish success.
+
+To evaluate a portable model, pass separate sets of disposable SQLite
+files to `scripts/fit-outcomes.py --train ... --test ... --output FILE`.
+Compare held-out squared error against the training mean, including the
+counts and coverage for each output. Supply the frozen result with
+`--foundation FILE`. Only whitelisted numerical mechanics and actions
+are exported. No live history is eligible for this training path.
 
 ## Running the fleet
 

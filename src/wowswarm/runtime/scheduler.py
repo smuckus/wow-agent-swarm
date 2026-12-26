@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sqlite3
 import time
 from collections import deque
@@ -165,19 +166,38 @@ class SkillContext:
             self._capture("raise", "ValueError", (f"action is unavailable: {name}",))
             raise ValueError(f"action is unavailable: {name}")
         request = self._record("action_requested", action=name)
+        parent = self._scheduler._token(self._invocation)
+        token = f"{parent}:{request}"
+        self._scheduler._observe(
+            "start",
+            token,
+            parent,
+            "action:" + name,
+            self._invocation.skill.revision,
+            {"positional": args, **kwargs},
+        )
         try:
             result = await self._scheduler._actions[name](*args, **kwargs)
         except asyncio.CancelledError:
+            self._scheduler._observe("end", token, "action_interrupted")
             self._record("action_interrupted", action=name, request=request)
             raise
         except Exception as exc:
             self._capture("raise", type(exc).__name__, exc.args)
+            self._scheduler._observe("end", token, "action_failed", str(exc))
             self._record("action_failed", action=name, request=request, reason=str(exc))
             raise
         kind = (
             "action_failed"
             if isinstance(result, dict) and result.get("result") == "failed"
             else "action_returned"
+        )
+        self._scheduler._observe(
+            "end",
+            token,
+            kind,
+            result.get("reason") if isinstance(result, dict) else None,
+            result.get("result") if isinstance(result, dict) else None,
         )
         self._record(kind, action=name, request=request, result=deepcopy(result))
         self._capture("return", result)
@@ -222,10 +242,12 @@ class ReactionScheduler:
         max_nesting: int = 8,
         max_pending: int = 256,
         trace_limit: int = 1024,
+        transitions=None,
     ) -> None:
         if max_pending < 1 or trace_limit < 1 or max_nesting < 1:
             raise ValueError("queue, trace and nesting limits must be positive")
         self._player = player
+        self._transitions = transitions
         self._actions = dict(actions)
         self._library = library
         self._wakeups = wakeups
@@ -282,6 +304,20 @@ class ReactionScheduler:
             {"kind": kind, "sequence": self._sequence, "monotonic": time.monotonic(), **data}
         )
         return self._sequence
+
+    def _observe(self, method, *args):
+        if self._transitions is None:
+            return
+        try:
+            if method == "start":
+                self._transitions.start(*args, self._player.snapshot(radius=None))
+            else:
+                self._transitions.end(*args)
+        except Exception:
+            logging.getLogger(__name__).exception("Could not record transition %s", method)
+
+    def _token(self, invocation):
+        return f"{self._run_id}:{invocation.id}:{invocation.attempt}"
 
     def _new_invocation(
         self,
@@ -399,6 +435,14 @@ class ReactionScheduler:
             state_version=snapshot["state_version"],
             event_sequence=snapshot["event_sequence"],
         )
+        self._observe(
+            "start",
+            self._token(invocation),
+            self._token(invocation.parent) if invocation.parent else None,
+            "skill:" + invocation.skill.name,
+            invocation.skill.revision,
+            invocation.inputs,
+        )
         return _Running(invocation, context, asyncio.create_task(execute()))
 
     def _finish_attempt(
@@ -413,7 +457,8 @@ class ReactionScheduler:
         if invocation.finished:
             return
         invocation.finished = True
-        attempt_id = f"{self._run_id}:{invocation.id}:{invocation.attempt}"
+        attempt_id = self._token(invocation)
+        self._observe("end", attempt_id, kind, reason)
         self._record_skill(kind, invocation, attempt_id=attempt_id, reason=reason, **data)
         skill = invocation.skill
         if skill._library is not None:

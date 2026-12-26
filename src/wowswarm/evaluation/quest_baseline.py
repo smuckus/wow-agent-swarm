@@ -90,9 +90,11 @@ from wowswarm.runtime.search_map import (
     MAP_SEARCH_SPEC,
     SearchMap,
 )
+from wowswarm.runtime.transitions import Transitions
 
 from .intention_options import IntentionOptions
 from .mob_labels import MOB_TAG_ACTIONS, MobLabels, is_mob_tag
+from .outcome_policy import PredictivePolicy
 from .planner_targets import (
     ENTITY_ACTIONS,
     OPTIONAL_ENTITY_ACTIONS,
@@ -1812,6 +1814,8 @@ class QuestBaseline:
         inference_admission: InferenceAdmission | None = None,
         planner_budget: PlannerBudget = DEFAULT_QUEST_PLANNER_BUDGET,
         survival: bool = False,
+        predictive_mode: str | None = None,
+        foundation=(),
     ) -> None:
         if required_rewards is not None and required_rewards < 1:
             raise ValueError("required_rewards must be positive")
@@ -1857,6 +1861,18 @@ class QuestBaseline:
         self.control_path = self.state_dir / "control.json"
         self.survival = self.encounters = None
         self.intention = None
+        if predictive_mode and not survival:
+            raise ValueError("Prediction requires standing control")
+        self.predictions = None
+        if predictive_mode:
+            experience = Transitions(
+                self.state_dir / "transitions.sqlite",
+                player,
+                self.character,
+                foundation=foundation,
+                intention=lambda: self.intention,
+            )
+            self.predictions = PredictivePolicy(experience, predictive_mode)
         if survival:
             self.intentions = IntentionStore(self.state_dir / "intention.sqlite", self.character)
             self.intention = self.intentions.observe(snapshot)
@@ -1873,6 +1889,7 @@ class QuestBaseline:
                 player, self.encounters, self._control, previous.get("policy")
             )
             self.survival.last = previous.get("last_decision", {})
+            self.survival.predictions = self.predictions
             self.episodes.encounter_summary = self.encounters.episode_summary
         self.memory_journal = memory_journal
         self.memory = AgentMemory(
@@ -2024,6 +2041,9 @@ class QuestBaseline:
         if self.survival:
             if not {"fight", "retreat"} <= self.skill_specs.keys():
                 raise ValueError("Standing defense needs fight and retreat")
+            quest_skills.predictions = self.predictions
+            if self.search_map and self.search_map.exploration:
+                self.search_map.exploration.predictions = self.predictions
             quest_skills.rank_retreat_points = self.survival.retreat_points
             quest_skills.preview_retreat_routes = getattr(player, "preview_retreat_routes", None)
 
@@ -2187,6 +2207,12 @@ class QuestBaseline:
                 "to check the premise. On reconsider use fallback or replace the intention. "
                 "Omit unchanged intentions. Normally use intention_mode pursue."
             )
+        if self.predictions:
+            instructions += (
+                "\nStance delegates local defense and risky pull checks. "
+                "Map search and retreat delegate route choice. "
+                "Recent estimates describe similar attempts, not guaranteed outcomes."
+            )
         recovery = self.scenario_skills or ScenarioSkills(self.sightings, player, (), None)
         self.recovery = recovery
         implementations = {
@@ -2251,6 +2277,8 @@ class QuestBaseline:
             if learning_backends is not None
             else None
         )
+        if self.predictions and self.learning:
+            self.learning.propose_feature = self.predictions.history.propose
         if self.survival and self.learning:
             self.survival.trials = DefenseTrials(library, player, self._control, self.episodes)
         action_names = GAME_ACTIONS + PROFESSION_ACTIONS if profession_skills else GAME_ACTIONS
@@ -2305,6 +2333,7 @@ class QuestBaseline:
             library=library,
             stops=stops,
             skill_observations=self.survival.observations if self.survival else None,
+            transitions=self.predictions.history if self.predictions else None,
         )
         self.telemetry.track_lifecycle(self.state_dir, self.scheduler)
         self.runner = WorkPlanRunner(
@@ -2468,6 +2497,7 @@ class QuestBaseline:
                 "policy": self.survival.policy,
                 "last_decision": self.survival.last,
                 "encounters": self.encounters.summary(),
+                **({"prediction": self.predictions.summary()} if self.predictions else {}),
                 "intention": self.intention,
                 "metrics": self.control_metrics,
             },
@@ -2835,11 +2865,14 @@ class QuestBaseline:
                     props["target"]["enum"] = loot
                 else:
                     branches.remove(branch)
-            elif self._deferred_pulls and action in MOB_TAG_ACTIONS and "target" in props:
-                allowed = props["target"].get("enum", [])
-                props["target"]["enum"] = [
-                    self.mob_labels.tag_for(guid) or guid for guid in allowed
-                ]
+            elif action in MOB_TAG_ACTIONS and "target" in props:
+                # Bind to the exact visible tags left after prompt trimming.
+                # Reaction placeholders are intentionally a separate schema.
+                eligible = self.mob_labels.eligible_tags(self._deferred_pulls or ())
+                if eligible:
+                    props["target"]["enum"] = eligible
+                else:
+                    branches.remove(branch)
 
     def _remember_position(self, unit: dict, map_id: int | None) -> bool:
         name = unit.get("name")
@@ -3025,6 +3058,10 @@ class QuestBaseline:
             if self.intention:
                 tagged["current_intention"] = self.intention
         skill_choices = self._skill_choices(snapshot)
+        if getattr(self, "predictions", None) and self.predictions.mode == "active":
+            for item in skill_choices["skill_shortlist"]:
+                if estimate := self.predictions.forecast(snapshot, item["skill"], {}):
+                    item["recent_estimates"] = estimate
         recovery = (
             {"resurrection_options": self._resurrection_options(snapshot)}
             if snapshot["character"].get("ghost")
@@ -3543,6 +3580,7 @@ class QuestBaseline:
                 self.player, self.memory_journal, on_events=self._remember_sighting_events
             ),
             self.encounters.watch(self.player) if self.encounters else nullcontext(),
+            self.predictions.history.watch() if self.predictions else nullcontext(),
             learning,
             episodes,
             waypoints.run() if waypoints is not None else nullcontext(),
@@ -3743,8 +3781,9 @@ class QuestBaseline:
                 constrained_pairs = {
                     row.action
                     for row in rejected
-                    if row.identities
-                    and row.field == observed_inputs.get(row.action, ("target", ()))[0]
+                    # An unknown selector has no identities. It still has to
+                    # constrain the next reply until a valid target appears.
+                    if row.action in observed_inputs and row.field == observed_inputs[row.action][0]
                 }
                 for name in ENTITY_ACTIONS | constrained_pairs:
                     key, choices = observed_inputs.get(name, ("target", ()))

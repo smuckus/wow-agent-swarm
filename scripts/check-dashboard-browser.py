@@ -502,6 +502,15 @@ def run_browser(base, bridge_requests, dream_dir):
                         "tactic": "retreat",
                         "reason": "Two attackers closed in.",
                     },
+                    "prediction": dict(
+                        mode="active",
+                        examples=25,
+                        decisions=9,
+                        changed=2,
+                        scope="escape",
+                        reference="A",
+                        chosen="B",
+                    ),
                     "metrics": {"local_actions": 4, "superseded": 1, "planner_calls": 2},
                     "intention": {
                         "objective": "Reach the guide at the river",
@@ -694,6 +703,9 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(control).to_contain_text("contact · retreat")
             expect(control).to_contain_text("1 reply superseded")
             expect(control).to_contain_text("Encounter history")
+            expect(control).to_contain_text("25 private examples")
+            expect(control).to_contain_text("2 changed vs starter")
+            expect(control).to_contain_text("Starter chose A")
             expect(control).to_contain_text("2 attackers observed")
             overlay = browser.new_page()
             overlay.on("pageerror", lambda error: errors.append(str(error)))

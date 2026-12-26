@@ -1,0 +1,464 @@
+"""Private decision and execution evidence, indexed at scheduler boundaries."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import sqlite3
+import time
+from contextlib import asynccontextmanager, suppress
+
+from .intentions import transition_progress
+from .prediction import (
+    VERSION,
+    Example,
+    OutcomeModel,
+    features,
+    fraction,
+    position,
+    power,
+    proposed_feature,
+    target_unit,
+)
+
+_LOG = logging.getLogger(__name__)
+_CREDIT = {
+    "quest_kill",
+    "quest_complete",
+    "quest_item",
+    "quest_rewarded",
+    "quest_accepted",
+    "crafted",
+    "item_equipped",
+    "items_repaired",
+    "spell_learned",
+    "item_bought",
+    "item_sold",
+}
+_EVENTS = _CREDIT | {
+    "xp_gained",
+    "area_discovered",
+    "home_bound",
+    "trade_completed",
+    "attack_started",
+    "resurrected",
+    "disconnected",
+}
+CLEAR_SECONDS = 4
+MAX_FOLLOW_UP = 180
+
+
+def _encode(data):
+    return json.dumps(data, default=str, separators=(",", ":"), allow_nan=False)
+
+
+def _view(snapshot):
+    # Keep the observed facts behind the features. The full private client journal
+    # is addressable by journal id and sequence range.
+    return {
+        k: snapshot[k]
+        for k in (
+            "journal_id",
+            "event_sequence",
+            "state_version",
+            "character",
+            "equipment",
+            "inventory",
+            "storage_capacity",
+            "quest_log",
+        )
+        if k in snapshot
+    } | {
+        "nearby": [
+            {
+                k: u[k]
+                for k in (
+                    "guid",
+                    "name",
+                    "type",
+                    "level",
+                    "distance",
+                    "health",
+                    "max_health",
+                    "alive",
+                    "position",
+                    "target",
+                    "in_combat",
+                    "static_faction_reaction",
+                )
+                if k in u
+            }
+            for u in snapshot.get("nearby", ())[:64]
+        ]
+    }
+
+
+def _delta(before, after, key):
+    if before.get(key) is not None and after.get(key) is not None:
+        return after[key] - before[key]
+    return None
+
+
+def outcomes(before, after, events, kind, seconds, *, target=None, result=None):
+    a, b = before["character"], after["character"]
+
+    def items(s):
+        return sum(i.get("count", 1) for i in s.get("inventory", ()))
+
+    def gear(s):
+        return [i and i.get("entry") for i in s.get("equipment", ())]
+
+    def attacked(s):
+        return {
+            u["guid"]
+            for u in s.get("nearby", ())
+            if u.get("alive")
+            and u.get("target") == a["guid"]
+            and (u.get("in_combat") or s["character"].get("in_combat"))
+        }
+
+    incoming = {
+        e["attacker"]
+        for e in events
+        if e["kind"] == "attack_started" and e.get("target") == a["guid"] and e.get("attacker")
+    }
+    contact = ((incoming | attacked(after)) - attacked(before)) or (
+        not a.get("in_combat") and b.get("in_combat")
+    )
+    interrupted = (
+        kind in {"action_interrupted", "skill_interrupted", "skill_timed_out"}
+        or result == "interrupted"
+    )
+    labels = dict(
+        death=int(not b["alive"]) if a["alive"] else None,
+        recovery=int(b["alive"]) if not a["alive"] else None,
+        contact=int(bool(contact)),
+        cleared=int(b["alive"] and not b.get("in_combat")) if a.get("in_combat") else None,
+        completed=None
+        if interrupted
+        else int(kind in ("skill_completed", "action_returned") and result != "failed"),
+        interrupted=int(interrupted),
+        credit=int(any(e["kind"] in _CREDIT for e in events)),
+        xp=sum(e.get("total_exp") or 0 for e in events if e["kind"] == "xp_gained"),
+        discovery=int(any(e["kind"] == "area_discovered" for e in events)),
+        health=fraction(b, "health"),
+        power=fraction(b, power(b)),
+        health_delta=_delta(a, b, "health"),
+        power_delta=_delta(a, b, power(a)) if power(a) == power(b) else None,
+        level=_delta(a, b, "level"),
+        money=_delta(a, b, "money"),
+        displacement=math.dist(position(a), position(b))
+        if position(a) and position(b) and a.get("map_id") == b.get("map_id")
+        else None,
+        seconds=seconds,
+        inventory=items(after) - items(before),
+        equipment=int(gear(after) != gear(before)),
+        found=int(target_unit(after, target) is not None)
+        if target and not target_unit(before, target)
+        else None,
+        arrived=int(result == "arrived")
+        if result in ("arrived", "blocked", "partial", "interrupted", "unreachable")
+        else None,
+    )
+    return {k: round(v, 4) for k, v in labels.items() if v is not None}
+
+
+def examples(db, limit=4096):
+    rows = db.execute(
+        """SELECT action,inputs,labels,revision,location,followup,
+        json_extract(details,'$.contact_point') FROM transitions
+        WHERE labels IS NOT NULL AND version=? ORDER BY id DESC LIMIT ?""",
+        (VERSION, limit),
+    ).fetchall()
+    for action, x, y, revision, loc, later, contact in reversed(rows):
+        yield Example(
+            action,
+            json.loads(x),
+            json.loads(y) | json.loads(later or "{}"),
+            revision,
+            tuple(json.loads(loc)),
+            tuple(json.loads(contact)) if contact else (),
+        )
+
+
+class Transitions:
+    """One writer per agent, no fleet training, including normalization statistics."""
+
+    def __init__(self, path, player, owner, *, foundation=(), intention=lambda: None):
+        self.player = player
+        self.owner = owner
+        self.intention = intention
+        self.model = OutcomeModel(foundation)
+        self.db = sqlite3.connect(path, isolation_level=None)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS identity(singleton INTEGER PRIMARY KEY, guid TEXT);
+            CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY, stamp REAL, scope TEXT,
+                reference TEXT, chosen TEXT, details TEXT, dispatched INTEGER);
+            CREATE TABLE IF NOT EXISTS experiments(version INTEGER,proposal TEXT,episode TEXT,
+                n INTEGER DEFAULT 0, baseline_loss REAL DEFAULT 0, trial_loss REAL DEFAULT 0,
+                PRIMARY KEY(version,proposal));
+            CREATE TABLE IF NOT EXISTS transitions(id INTEGER PRIMARY KEY, stamp REAL,
+                version INTEGER, token TEXT, parent TEXT, decision INTEGER, action TEXT,
+                revision TEXT, args TEXT, intention TEXT, inputs TEXT, location TEXT,
+                before TEXT, status TEXT, details TEXT, labels TEXT, followup TEXT);
+        """)
+        self.db.execute("INSERT OR IGNORE INTO identity VALUES(1,?)", (owner,))
+        if self.db.execute("SELECT guid FROM identity").fetchone()[0] != owner:
+            self.db.close()
+            raise ValueError("Experience belongs to another character")
+        self.db.execute("UPDATE transitions SET status='unknown' WHERE status IS NULL")
+        self.trials = {}
+        for (proposal,) in self.db.execute(
+            "SELECT proposal FROM experiments WHERE version=? AND n<100 LIMIT 3",
+            (VERSION,),
+        ):
+            self.trials[proposal] = proposed_feature(json.loads(proposal))
+        self.open = {}
+        self.pending = {}
+        self.staged = None
+        self.total = self.db.execute(
+            "SELECT count(*) FROM transitions WHERE labels IS NOT NULL"
+        ).fetchone()[0]
+        for row in examples(self.db):
+            self.model.learn(row)
+
+    def propose(self, spec, episode):
+        """Start a shadow comparison against future examples only."""
+        feature = proposed_feature(spec)
+        if len(self.trials) >= 3:
+            return "trial_limit"
+        key = json.dumps(spec, sort_keys=True)
+        added = self.db.execute(
+            "INSERT OR IGNORE INTO experiments(version,proposal,episode) VALUES(?,?,?)",
+            (VERSION, key, episode),
+        )
+        if not added.rowcount:
+            return "already_proposed"
+        self.trials[key] = feature
+        return "shadow"
+
+    def _forecasts(self, action, inputs, revision, loc):
+        forecasts = {}
+        if not self.trials or not action.startswith("skill:") and action != "action:move_to":
+            return forecasts
+        baseline = self.model.predict(action, inputs, revision, loc)
+        for name, feature in self.trials.items():
+            key = json.loads(name)["predict"]
+            if feature.apply(inputs) is not None and baseline.support.get(key, 0) > 0.5:
+                alt = self.model.predict(action, inputs, revision, loc, trial=feature)
+                forecasts[name] = (key, baseline.adjusted(key, 0.5), alt.adjusted(key, 0.5))
+        return forecasts
+
+    def _score_trials(self, forecasts, labels):
+        for spec, (k, a, b) in forecasts.items():
+            if k not in labels or spec not in self.trials:
+                continue
+            row = self.db.execute(
+                """UPDATE experiments SET n=n+1,
+                baseline_loss=baseline_loss+?,trial_loss=trial_loss+?
+                WHERE version=? AND proposal=? RETURNING n""",
+                ((labels[k] - a) ** 2, (labels[k] - b) ** 2, VERSION, spec),
+            ).fetchone()
+            if row[0] >= 100:
+                del self.trials[spec]
+
+    def _events(self, snapshot):
+        return self.player.events(_EVENTS, after=snapshot["event_sequence"])
+
+    def start(self, token, parent, action, revision, args, snapshot):
+        if not snapshot.get("character") or snapshot["character"]["guid"] != self.owner:
+            return
+        intention = self.intention()
+        decision = None
+        target = args.get("target")
+        if action == "action:move_to" and parent in self.open:
+            # The destination is tactical. Sightings belong to the actual search target.
+            origin = self.open[parent]
+            if origin[3] in {"skill:map_search", "skill:search"}:
+                target = origin[-1]
+        loc = ()
+        route = None
+        if action == "action:move_to" and (p := position(snapshot["character"])):
+            dest = tuple(args.get("positional", ())[:3])
+            if len(dest) == 3 and all(isinstance(n, (float, int)) for n in dest):
+                route = (p, dest)
+                loc = (snapshot["character"]["map_id"], *dest)
+        inputs = None
+        if self.staged and self.staged[0] == action:
+            _, expected, values, decision, stamp = self.staged
+            self.staged = None
+            if time.monotonic() - stamp < 3 and (expected in (loc, target)):
+                inputs = values
+            else:
+                decision = None
+        if inputs is None:
+            inputs = features(snapshot, target=target, route=route, intention=intention)
+        row = self.db.execute(
+            """INSERT INTO transitions
+            (stamp,version,token,parent,decision,action,revision,args,intention,inputs,location,before)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                time.time(),
+                VERSION,
+                token,
+                parent,
+                decision,
+                action,
+                revision,
+                _encode(args),
+                _encode(intention),
+                _encode(inputs),
+                _encode(loc),
+                _encode(_view(snapshot)),
+            ),
+        ).lastrowid
+        if decision:
+            self.db.execute("UPDATE decisions SET dispatched=? WHERE id=?", (row, decision))
+        self.open[token] = (
+            row,
+            time.monotonic(),
+            snapshot,
+            action,
+            revision,
+            inputs,
+            loc,
+            self._forecasts(action, inputs, revision, loc),
+            intention,
+            target,
+        )
+
+    def end(self, token, kind, reason=None, result=None):
+        item = self.open.pop(token, None)
+        if not item:
+            return
+        row, began, before, action, revision, inputs, loc, forecasts, intention, target = item
+        after = self.player.snapshot(radius=None)
+        char = after.get("character") or {}
+        same = char.get("guid") == self.owner and before.get("journal_id") == after.get(
+            "journal_id"
+        )
+        events = self._events(before) if same else []
+        labels = None
+        if same and not any(e["kind"] == "disconnected" for e in events):
+            labels = outcomes(
+                before,
+                after,
+                events,
+                kind,
+                time.monotonic() - began,
+                target=target,
+                result="interrupted" if reason == "interrupted" else result,
+            )
+            proof = transition_progress((intention or {}).get("progress"), before, after, events)
+            if proof is not None:
+                labels["proof"] = proof
+        if (
+            labels
+            and labels.get("interrupted")
+            and not (labels.get("contact") or labels.get("death"))
+            and (
+                labels.get("found") or reason == "scheduler_stopped" or kind == "action_interrupted"
+            )
+        ):
+            # Stopping on first sight, test teardown and external cancellation
+            # are not failed approaches. Keep the observed partial effects.
+            labels.pop("interrupted", None)
+        contact_point = ()
+        if (
+            loc
+            and labels
+            and labels.get("contact")
+            and labels.get("interrupted")
+            and char.get("map_id") == loc[0]
+        ):
+            contact_point = position(char) or ()
+        self.db.execute(
+            "UPDATE transitions SET status=?,details=?,labels=? WHERE id=?",
+            (
+                kind if labels else "unknown",
+                _encode(
+                    dict(
+                        reason=reason,
+                        result=result,
+                        events=events,
+                        after=_view(after),
+                        contact_point=contact_point,
+                        forecasts=forecasts,
+                    )
+                ),
+                _encode(labels) if labels else None,
+                row,
+            ),
+        )
+        if labels:
+            self._score_trials(forecasts, labels)
+            self.total += 1
+            sample = Example(action, inputs, labels, revision, loc, contact_point)
+            self.model.learn(sample)
+            # A skill can finish before the first combat packet arrives.
+            if char.get("alive") and (
+                action.startswith("skill:") or labels.get("contact") or char.get("in_combat")
+            ):
+                self.pending[row] = (
+                    time.monotonic(),
+                    after["journal_id"],
+                    after["event_sequence"],
+                    sample,
+                    None,
+                )
+
+    def follow(self, after):
+        # Observe through the fight. A long unresolved encounter is censored,
+        # never marked safe just because an arbitrary timer expired.
+        char = after.get("character") or {}
+        now = time.monotonic()
+        for row, (stamp, journal, cursor, sample, clear) in list(self.pending.items()):
+            if (
+                char.get("guid") != self.owner
+                or journal != after.get("journal_id")
+                or now - stamp > MAX_FOLLOW_UP
+            ):
+                del self.pending[row]
+                continue
+            if char.get("alive"):
+                clear = None if char.get("in_combat") else clear or now
+                if clear is None or now - clear < CLEAR_SECONDS:
+                    self.pending[row] = (stamp, journal, cursor, sample, clear)
+                    continue
+            del self.pending[row]
+            events = self.player.events(_EVENTS, after=cursor)
+            if not any(e["kind"] == "disconnected" for e in events):
+                later = dict(
+                    delayed_death=int(not char["alive"]),
+                    delayed_credit=int(any(e["kind"] in _CREDIT for e in events)),
+                )
+                self.db.execute(
+                    "UPDATE transitions SET followup=? WHERE id=?", (_encode(later), row)
+                )
+                sample.outcomes.update(later)
+
+    @asynccontextmanager
+    async def watch(self):
+        async def monitor():
+            while True:
+                await asyncio.sleep(0.5)
+                if self.pending:
+                    try:
+                        self.follow(self.player.snapshot())
+                    except Exception:
+                        _LOG.exception("Could not resolve delayed outcomes")
+                        self.pending.clear()
+
+        worker = asyncio.create_task(monitor())
+        try:
+            yield
+        finally:
+            worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker
+            self.db.execute("UPDATE transitions SET status='unknown' WHERE status IS NULL")
+            self.db.close()

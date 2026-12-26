@@ -1106,7 +1106,16 @@ def test_unseen_goto_returns_its_own_error_without_starting_map_search(tmp_path)
                 }
             },
             "dialog": None,
-            "nearby": [],
+            "nearby": [
+                {
+                    "type": "creature",
+                    "name": "Other",
+                    "guid": "0xff",
+                    "alive": True,
+                    "distance": 6,
+                    "npc_flags": 2,
+                }
+            ],
             "spellbook": [],
             "inventory": [],
         }
@@ -1118,8 +1127,15 @@ def test_unseen_goto_returns_its_own_error_without_starting_map_search(tmp_path)
             ]
         )
 
+        offered = []
+
         class Planner:
             async def complete(self, messages, **_options):
+                props = {
+                    x["properties"]["action"]["const"]: x["properties"]
+                    for x in baseline.response_schema["anyOf"]
+                }
+                offered.append(props["goto"]["target"].get("enum"))
                 return ModelReply(json.dumps(next(replies)))
 
         class MapLearner:
@@ -1140,6 +1156,7 @@ def test_unseen_goto_returns_its_own_error_without_starting_map_search(tmp_path)
         rejection, alias = [row for row in rows if row["kind"] == "invalid_action"]
         assert rejection["reason"].startswith("goto cannot use target 'Shadow Priest Sarvis'")
         assert "Use map_search" in rejection["reason"]
+        assert offered == [None, ["Other"], ["Other"]]
         assert "unknown skill: gossip" in alias["reason"]
         assert all(row.get("action") != "map_search" for row in rows)
 

@@ -125,6 +125,9 @@ class MobLabels:
             return guid
         return None
 
+    def eligible_tags(self, deferred=()):
+        return [tag for tag, guid in self._offered.items() if guid not in deferred]
+
     def tag_for(self, guid: str) -> str | None:
         tag = self._labels.get(guid)
         return tag if tag in self._offered else None

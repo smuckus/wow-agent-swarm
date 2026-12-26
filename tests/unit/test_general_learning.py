@@ -1,0 +1,344 @@
+import asyncio
+import json
+import math
+import random
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+
+from wowswarm.client.journal import Journal
+from wowswarm.dashboard.control import control_summary
+from wowswarm.evaluation.outcome_policy import PredictivePolicy
+from wowswarm.player import PlayerAPI
+from wowswarm.runtime.outcome_replay import compare, pack, unpack
+from wowswarm.runtime.prediction import Example, Feature, OutcomeModel, features
+from wowswarm.runtime.scheduler import ReactionScheduler, Skill, SkillResult, SkillStop
+from wowswarm.runtime.transitions import Transitions, examples, outcomes
+
+
+def scene():
+    char = dict(
+        guid="me",
+        map_id=1,
+        level=3,
+        position=dict(x=0, y=0, z=0),
+        alive=True,
+        in_combat=False,
+        health=100,
+        max_health=100,
+        mana=20,
+        max_mana=40,
+    )
+    unit = dict(
+        type="creature",
+        alive=True,
+        level=4,
+        name="Boar",
+        guid="0xaa",
+        distance=20,
+        health=130,
+        max_health=140,
+        static_faction_reaction="hostile",
+        position=dict(x=20, y=0, z=0),
+    )
+    return dict(
+        character=char,
+        nearby=[unit],
+        journal_id="session",
+        event_sequence=0,
+        inventory=[],
+        equipment=[],
+        state_version=0,
+    )
+
+
+def store(tmp_path):
+    s = scene()
+    player = SimpleNamespace(snapshot=lambda **_: deepcopy(s), events=lambda *a, **kw: [])
+    return s, Transitions(tmp_path / "memory.sqlite", player, "me")
+
+
+def test_unselected_outcomes_are_unknown_and_support_is_per_label():
+    model = OutcomeModel()
+    for x in (0, 1):
+        model.learn(Example("skill:craft", {"health_fraction": x}, {"completed": x}))
+    model.learn(Example("skill:craft", {"health_fraction": 0}, {"death": 1}))
+    estimate = model.predict("skill:craft", {"health_fraction": 1})
+    assert estimate.mean["completed"] == pytest.approx(1 / (1 + math.exp(-0.32 * 4)))
+    assert estimate.support["death"] < estimate.support["completed"]
+    assert estimate.adjusted("death") == pytest.approx(math.exp(-1.28) / (2 + math.exp(-1.28)))
+    assert estimate.deviation["completed"] > 0
+    assert not model.predict("skill:talk", {}).mean
+    assert estimate.adjusted("credit", 0.3) == 0.3
+
+
+def test_receipts_and_inventory_are_independent_of_success():
+    start = scene()
+    end = deepcopy(start)
+    end["inventory"].append({"count": 3})
+    end["character"].update(mana=4, health=50)
+    end["character"]["position"]["x"] += 8
+    y = outcomes(
+        start,
+        end,
+        [dict(kind="crafted"), dict(kind="xp_gained", total_exp=12)],
+        "skill_needs_replan",
+        3,
+    )
+    assert y["completed"] == 0 and y["credit"] == 1 and y["xp"] == 12
+    assert y["power_delta"] == -16 and y["inventory"] == 3
+    assert y["displacement"] == 8 and y["health"] == 0.5
+    assert "recovery" not in y
+    end["character"]["map_id"] = 2
+    assert "displacement" not in outcomes(start, end, [], "skill_completed", 4)
+
+
+def test_interrupt_search_learns_contact_then_death(tmp_path):
+    async def run():
+        s = scene()
+        journal = Journal()
+        player = PlayerAPI(SimpleNamespace(journal=journal))
+        player.snapshot = lambda **_: dict(deepcopy(s), event_sequence=journal.sequence)
+        history = Transitions(tmp_path / "memory.sqlite", player, "me")
+
+        async def move(*_):
+            s["character"].update(in_combat=True)
+            s["nearby"][0].update(target="me", in_combat=True)
+            journal.record("attack_started", attacker="0xaa", target="me")
+            await asyncio.sleep(10)
+
+        async def search(ctx):
+            await ctx.action("move_to", 20, 0, 0)
+            return SkillResult("done")
+
+        scheduler = ReactionScheduler(
+            player,
+            {"move_to": move},
+            transitions=history,
+            stops={
+                "search": SkillStop(
+                    ("attack_started",), lambda snap, _: snap["character"]["in_combat"], "combat"
+                )
+            },
+        )
+        async with history.watch():
+            await scheduler.run(
+                Skill("search", search, interruptible=True, revision="4"), target="missing"
+            )
+            assert len(history.pending) == 2
+            s["character"].update(alive=False, health=0)
+            history.follow(s)
+            rows = list(examples(history.db))
+            assert [r.action for r in rows] == ["skill:search", "action:move_to"]
+            assert rows[1].location == (1, 20, 0, 0)
+            assert all(
+                r.revision == "4"
+                and r.outcomes["contact"]
+                and r.outcomes["interrupted"]
+                and not r.outcomes["death"]
+                and r.outcomes["delayed_death"]
+                for r in rows
+            )
+            assert history.db.execute(
+                "SELECT count(*) FROM transitions a JOIN transitions b ON a.parent=b.token"
+            ).fetchone() == (1,)
+
+    asyncio.run(asyncio.wait_for(run(), 3))
+
+
+def test_saved_experience_changes_live_policy_but_not_neighbor_or_shadow(tmp_path):
+    s, h = store(tmp_path)
+    cold = PredictivePolicy(h, "active")
+    assert not cold.approach(s, "fight", "0xaa", "balanced")
+    h.start("a", None, "skill:fight", "1", {"target": "0xaa"}, deepcopy(s))
+    s["character"].update(alive=False, health=0)
+    h.end("a", "skill_needs_replan")
+    assert h.db.execute("SELECT dispatched FROM decisions").fetchone() == (1,)
+    h.db.close()
+    with pytest.raises(ValueError, match="another character"):
+        Transitions(tmp_path / "memory.sqlite", h.player, "other")
+    s, h = store(tmp_path)
+    s["nearby"][0].update(guid="0xab")
+    shadow = PredictivePolicy(h, "shadow")
+    assert not shadow.approach(s, "fight", "0xab", "balanced")
+    assert (
+        json.loads(h.db.execute("SELECT details FROM decisions ORDER BY id DESC").fetchone()[0])[
+            "proposal"
+        ]
+        == "defer"
+    )
+    active = PredictivePolicy(h, "active")
+    assert active.approach(s, "fight", "0xab", "balanced")
+    assert active.summary()["changed"] == 1 and h.total == 1
+    neighbor = Transitions(tmp_path / "other.sqlite", h.player, "other")
+    assert not neighbor.model.predict("skill:fight", features(s)).mean
+    assert not active.approach(s, "fight", "0xmissing", "balanced")
+    assert control_summary({"prediction": active.summary()})["prediction"]["changed"] == 1
+    h.db.close()
+    neighbor.db.close()
+
+
+def test_censored_restart_and_disconnect(tmp_path):
+    s, h = store(tmp_path)
+    h.start("a", None, "skill:craft", "1", {}, s)
+    h.db.close()
+    s, h = store(tmp_path)
+    h.start("b", None, "skill:craft", "1", {}, deepcopy(s))
+    s["journal_id"] = "different"
+    h.end("b", "skill_completed")
+    assert (
+        h.db.execute("SELECT status,labels FROM transitions").fetchall() == [("unknown", None)] * 2
+    )
+    assert not list(examples(h.db))
+    h.db.close()
+
+
+def test_held_out_mechanics_never_export_identity_or_world(tmp_path):
+    ex = [
+        Example(
+            "action:move_to",
+            {"pull_pressure": x, "coverage": x},
+            {"contact": x, "credit": 1},
+            "private",
+            (1, 555, 999, 4),
+        )
+        for x in (0, 1)
+    ] * 6
+    data = pack([*ex, Example("skill:find_person", {}, {})])
+    encoded = json.dumps(data)
+    for k in ("coverage", "credit", "private", "555", "999", "find_person"):
+        assert k not in encoded
+    baseline = unpack(data)
+    metrics = compare(baseline, ex[:2], portable=True)["contact"]
+    assert metrics["kernel_mse"] < metrics["mean_mse"]
+    data["samples"]["action:move_to"][0][0]["target_guid"] = 22
+    with pytest.raises(ValueError):
+        unpack(data)
+    with pytest.raises(ValueError):
+        OutcomeModel(ex)
+    with pytest.raises(ValueError):
+        Feature("health", "death", "product")
+    assert Feature("health", "level", "difference").apply({}) is None
+
+
+def test_safe_exploration_changes_route_and_logs_actual_dispatch(tmp_path):
+    s, h = store(tmp_path)
+    policy = PredictivePolicy(h, "active", rng=random.Random(2))
+    a, b = (20, 0, 0), (-20, 0, 0)
+    choices = [(p, [(0, 0, 0), p], v, 0.9) for p, v in ((a, 1), (b, 0.9))]
+    assert policy.routes("search", s, choices) == a
+    h.start("leg", None, "action:move_to", "2", {"positional": a}, deepcopy(s))
+    s["character"]["in_combat"] = True
+    h.end("leg", "action_interrupted")
+    s["character"]["in_combat"] = False
+    assert policy.routes("search", s, choices) == b
+    assert policy.summary()["changed"] == 1
+    assert h.db.execute("SELECT count(*) FROM decisions WHERE dispatched IS NULL").fetchone() == (
+        1,
+    )
+    h.db.close()
+
+
+def test_delegated_defense_respects_private_evidence(tmp_path):
+    s, h = store(tmp_path)
+    s["character"]["in_combat"] = True
+    s["nearby"][0].update(target="me")
+    policy = PredictivePolicy(h, "active")
+    assert policy.defense(s, "0xaa", "fight") == "fight"
+    h.start("a", None, "skill:fight", "1", {"target": "0xaa"}, deepcopy(s))
+    s["character"].update(health=0, alive=False)
+    h.end("a", "skill_needs_replan")
+    s["character"].update(health=100, alive=True)
+    assert policy.defense(s, "0xaa", "fight") == "retreat"
+    h.db.close()
+
+
+def test_survival_followup_waits_for_clearance(tmp_path, monkeypatch):
+    s, h = store(tmp_path)
+    now = 10
+    monkeypatch.setattr("wowswarm.runtime.transitions.time.monotonic", lambda: now)
+    for i in range(3):
+        s["character"].update(in_combat=False, alive=True)
+        h.start(str(i), None, "skill:search", "1", {}, deepcopy(s))
+        s["character"].update(in_combat=True)
+        h.end(str(i), "skill_interrupted", "combat")
+        now += 50
+        h.follow(s)
+        assert h.pending
+        if i == 0:
+            s["character"].update(alive=False)
+        elif i == 1:
+            s["character"].update(in_combat=False)
+            h.follow(s)
+            now += 5
+        else:
+            now += 200
+        h.follow(s)
+        assert not h.pending
+    assert [e.outcomes.get("delayed_death") for e in examples(h.db)] == [1, 0, None]
+    h.db.close()
+
+
+def test_candidate_interactions_are_scored_on_later_data_only(tmp_path):
+    s, h = store(tmp_path)
+    spec = dict(left="level", right="health", operation="product", predict="completed")
+    with pytest.raises(ValueError):
+        h.propose({**spec, "right": "death"}, "episode")
+    h.start("old", None, "skill:craft", "1", {}, deepcopy(s))
+    assert h.propose(spec, "episode") == "shadow"
+    h.end("old", "skill_completed")
+    assert h.db.execute("select n from experiments").fetchone() == (0,)
+    h.db.close()
+    s, h = store(tmp_path)
+    h.start("next", None, "skill:craft", "1", {}, deepcopy(s))
+    h.end("next", "skill_needs_replan")
+    n, baseline, trial = h.db.execute(
+        "select n,baseline_loss,trial_loss from experiments"
+    ).fetchone()
+    assert n == 1 and baseline == trial and baseline > 0
+    assert not h.model.extensions
+    h.db.close()
+
+
+def test_observed_intention_proof_distinguishes_other_receipts(tmp_path):
+    s, h = store(tmp_path)
+    h.intention = lambda: dict(progress=dict(event="quest_kill", match={"quest_id": 5}))
+    for i in (4, 5):
+        h.start(str(i), None, "skill:fight", "1", {}, deepcopy(s))
+        s["event_sequence"] += 1
+        receipt = dict(
+            kind="quest_kill",
+            quest_id=i,
+            sequence=s["event_sequence"],
+            journal_id="session",
+            event_source="SMSG_EVENT",
+        )
+        h.player.events = lambda *a, event=receipt, **kw: [event]
+        h.end(str(i), "skill_completed")
+    assert [(r.outcomes["credit"], r.outcomes["proof"]) for r in examples(h.db)] == [(1, 0), (1, 1)]
+    h.db.close()
+
+
+def test_private_contact_point_precedes_unreached_destination(tmp_path):
+    s, h = store(tmp_path)
+    s["nearby"] = []
+    far = (140, 0, 0)
+    other = (0, 140, 0)
+    unsafe = (50, 0, 0)
+    good = (0, 50, 0)
+    h.start("leg", None, "action:move_to", "1", {"positional": far}, deepcopy(s))
+    s["character"]["position"]["x"] = 45
+    s["character"].update(in_combat=True)
+    h.end("leg", "action_interrupted")
+    h.db.close()
+    s, h = store(tmp_path)
+    s["nearby"] = []
+    policy = PredictivePolicy(h, "active")
+    path1 = [(0, 0, 0), unsafe, far]
+    path2 = [(0, 0, 0), good, other]
+    assert policy.routes("search", s, [(far, path1, 1, None), (other, path2, 0.8, None)]) == other
+    seen = list(examples(h.db))[0]
+    assert seen.contact_point == (45, 0, 0)
+    assert unpack(pack([seen]))[0].contact_point == ()
+    h.db.close()

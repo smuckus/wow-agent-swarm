@@ -93,13 +93,14 @@ class SurvivalPolicy:
         self.history = history
         self.publish = publish
         self.trials = None
+        self.predictions = None
         self.policy = policy if policy in POLICIES else "balanced"
         self.last = {}
         self.safe = deque(maxlen=24)
         self._last_map = None
         self._route_view = {}
         self._fallback_until = 0.0
-        self._deferred_targets: set[str] = set()
+        self._deferred_targets: dict[str, str] = {}
         self._local_cooldown = 0.0
         self._water_retry_at = 0.0
 
@@ -235,13 +236,20 @@ class SurvivalPolicy:
             and ctx.health_fraction < (0.75 if self.policy == "cautious" else 0.50)
         )
 
-    def _approach(self, snapshot, threats, target, route):
+    def _approach(self, snapshot, threats, target, route, *, request=None):
         ctx = self._context(snapshot, "approach", threats)
         tactic = "defer" if self._unsafe_approach(ctx) else "proceed"
         names = ", ".join(
             f"{u.get('name') or 'unknown'} L{u.get('level') or '?'}" for u in threats[:3]
         )
         reason = f"{tactic.capitalize()} near {names} at current health"
+        if (
+            request
+            and self.predictions
+            and tactic == "proceed"
+            and (risk := self.predictions.approach(snapshot, *request, self.policy))
+        ):
+            tactic, reason = "defer", risk
         self._record(ctx, tactic, reason, target=target, route=route)
         return reason if tactic == "defer" else None
 
@@ -256,9 +264,11 @@ class SurvivalPolicy:
         if target is None or not target.get("position"):
             return None
         threats = self._target_threats(snapshot, target)
-        reason = self._approach(snapshot, threats, target["guid"], None)
+        reason = self._approach(
+            snapshot, threats, target["guid"], None, request=(action, args["target"])
+        )
         if reason:
-            self._deferred_targets.add(target["guid"])
+            self._deferred_targets[target["guid"]] = action
         return reason
 
     def deferred_targets(self, snapshot):
@@ -267,13 +277,19 @@ class SurvivalPolicy:
             self._deferred_targets.clear()
             return frozenset()
         self._deferred_targets = {
-            u["guid"]
+            u["guid"]: self._deferred_targets[u["guid"]]
             for u in snapshot["nearby"]
             if u["guid"] in self._deferred_targets
             and u.get("alive")
             and u.get("position")
-            and self._unsafe_approach(
-                self._context(snapshot, "approach", self._target_threats(snapshot, u))
+            and (
+                self._unsafe_approach(
+                    self._context(snapshot, "approach", self._target_threats(snapshot, u))
+                )
+                or self.predictions
+                and self.predictions.avoid(
+                    snapshot, self._deferred_targets[u["guid"]], u["guid"], self.policy
+                )
             )
         }
         return frozenset(self._deferred_targets)
@@ -378,6 +394,12 @@ class SurvivalPolicy:
         if not decision:
             return None
         tactic, ctx, target = decision
+        if (
+            self.predictions
+            and not self._must_escape(ctx)
+            and time.monotonic() >= self._fallback_until
+        ):
+            tactic = self.predictions.defense(snapshot, target, tactic)
         args = {"target": target} if tactic == "fight" else {}
         hp = snapshot["character"].get("health")
         reason = f"{ctx.threat_count} active attacker(s), health {hp}"

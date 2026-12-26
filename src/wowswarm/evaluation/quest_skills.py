@@ -270,6 +270,7 @@ class QuestSkills:
         self.sightings = sightings
         self.rank_retreat_points = None
         self.preview_retreat_routes = None
+        self.predictions = None
         self._search_key: tuple[int, str, str | None] | None = None
         self._search_center: tuple[float, float, float] | None = None
         self._search_index = 0
@@ -605,7 +606,16 @@ class QuestSkills:
                 ranks[point] = rank(
                     route_exposure(snapshot, route), unverified=point not in previews
                 )
-        return sorted(ranks, key=ranks.get), snapshot
+        ordered = sorted(ranks, key=ranks.get)
+        if self.predictions and ordered:
+            safe = [p for p in ordered if previews.get(p) and ranks[p][:2] == ranks[ordered[0]][:2]]
+            if len(safe) > 1:
+                chosen = self.predictions.routes(
+                    "escape", snapshot, [(p, previews[p], -ranks[p][2], None) for p in safe]
+                )
+                ordered.remove(chosen)
+                ordered.insert(0, chosen)
+        return ordered, snapshot
 
     async def retreat(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)

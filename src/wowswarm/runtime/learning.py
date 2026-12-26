@@ -22,6 +22,7 @@ from .encounters import EncounterContext
 from .hypothesis import snapshot_proves_nearby
 from .library import SkillLibrary, validate_skill_inputs
 from .memory import AgentMemory, pending_quest_items
+from .prediction import FEATURE_SCHEMA, proposed_feature
 from .replay_protocol import SkillRef, SkillResult
 from .skill_workspace import SkillWorkspace, SkillWorkspaceTrial
 
@@ -36,6 +37,7 @@ REFLECTION_SCHEMA = {
         "event_sequences": {"type": "array", "items": {"type": "integer"}, "maxItems": 6},
         "author_skill": {"type": "boolean"},
         "dependency_to_revise": {"type": ["string", "null"]},
+        "feature": {"anyOf": [FEATURE_SCHEMA, {"type": "null"}]},
     },
     "required": ["observation", "strategy", "event_sequences", "author_skill"],
     "additionalProperties": False,
@@ -322,6 +324,8 @@ async def _reflect(
     goal: str,
     evidence: dict,
     cards: list[dict],
+    *,
+    allow_feature=False,
 ) -> dict:
     dependencies = {row["definition"]["name"] for row in evidence.get("authored_dependencies", [])}
     sequences = {event["sequence"] for event in evidence["events"]}
@@ -366,6 +370,12 @@ async def _reflect(
     if "active_quest_log" in evidence.get("observations", {}):
         task += (
             " Use active_quest_log to identify accepted quests. Offers do not establish progress."
+        )
+    if allow_feature:
+        task += (
+            " Optionally propose a feature if two observed factors together may predict a "
+            "failure better. Choose their product or difference and the outcome to predict. "
+            "This runs only as a private shadow test. Otherwise omit feature."
         )
     messages = [
         {
@@ -439,6 +449,8 @@ async def _reflect(
                 )
             ):
                 raise ValueError("reflection did not match the available evidence")
+            if reflection.get("feature") is not None:
+                proposed_feature(reflection["feature"])
             return reflection
         except ValueError:
             if attempt:
@@ -598,6 +610,7 @@ class LearningLoop:
         prioritize_recent: bool = False,
         recurring_only: bool = False,
     ):
+        self.propose_feature = None
         self.episodes = episodes
         self.outputs = episodes.parent / "learning"
         self.library = library
@@ -1204,7 +1217,10 @@ class LearningLoop:
                     episode["goal"],
                     reflection_evidence,
                     cards,
+                    allow_feature=self.propose_feature is not None,
                 )
+                if self.propose_feature and reflection.get("feature"):
+                    record["feature_trial"] = self.propose_feature(reflection["feature"], path.name)
                 record.update(reflection=reflection, status="reflected")
                 if reflection["author_skill"]:
                     self._report_activity(path.name, "authoring")

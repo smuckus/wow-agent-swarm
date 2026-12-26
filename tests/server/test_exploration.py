@@ -4,18 +4,25 @@ import asyncio
 import json
 import math
 import os
+import random
+import shutil
+import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
+from wowswarm.evaluation.outcome_policy import PredictivePolicy
 from wowswarm.evaluation.quest_skills import QuestSkills, active_attackers
 from wowswarm.inference import InferenceSettings, OpenAICompatibleBackend
 from wowswarm.player import PlayerAPI
 from wowswarm.runtime.library import SkillLibrary
+from wowswarm.runtime.outcome_replay import load_foundation
 from wowswarm.runtime.scheduler import ReactionScheduler, Skill, SkillRef, SkillStop
 from wowswarm.runtime.search_learning import VISION_WAYPOINT_SCHEMA, SearchLearner
 from wowswarm.runtime.search_map import SearchMap
+from wowswarm.runtime.transitions import Transitions, examples
 
 pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
 LIMIT = 180
@@ -183,7 +190,7 @@ REMOTE = {
 }
 
 
-@pytest.mark.parametrize("policy", ["local", "hierarchical"])
+@pytest.mark.parametrize("policy", ["local", "hierarchical", "shadow", "active", "experienced"])
 @pytest.mark.parametrize("case", REMOTE)
 def test_remote(world, query, eventually, tmp_path, policy, case, saveall):
     run_search(world, query, eventually, tmp_path, policy, 0, case, saveall)
@@ -192,6 +199,9 @@ def test_remote(world, query, eventually, tmp_path, policy, case, saveall):
 def run_search(world, query, eventually, tmp_path, policy, index, case, saveall=None):
     if not (report := os.environ.get("WOWSWARM_EXPLORATION_REPORT")):
         pytest.skip("set WOWSWARM_EXPLORATION_REPORT to run the paired benchmark")
+    training = Path(report) / f"{case}-{index}-shadow.sqlite"
+    if policy == "experienced" and not training.is_file():
+        pytest.skip("run the disposable shadow trial for this case first")
     remote = case in REMOTE
     limit = 300 if remote else LIMIT
     if remote:
@@ -275,12 +285,36 @@ def run_search(world, query, eventually, tmp_path, policy, index, case, saveall=
             search = SearchMap(
                 player, tmp_path / "map.json", SearchLearner(backend, record, player_view=True)
             )
-        elif policy == "hierarchical":
+        elif policy in {"hierarchical", "active", "shadow", "experienced"}:
             search = SearchMap(
                 player, tmp_path / "map.json", hierarchical_search=True, record=record
             )
         else:
             search = SearchMap(player, tmp_path / "map.json", local_exploration=True, record=record)
+        history = None
+        if policy in ("active", "shadow", "experienced"):
+            prior = os.environ.get("WOWSWARM_TEST_FOUNDATION")
+            history = Transitions(
+                tmp_path / "transitions.sqlite",
+                player,
+                snap["character"]["guid"],
+                foundation=load_foundation(Path(prior) if prior else None),
+            )
+            history.db.execute("PRAGMA application_id=0x54524941")
+            # This is the same experimental agent after a character reset.
+            # Only the offline fixture may restore the earlier disposable arm.
+            if policy == "experienced":
+                with closing(
+                    sqlite3.connect(training.resolve().as_uri() + "?mode=ro", uri=True)
+                ) as db:
+                    assert db.execute("PRAGMA application_id").fetchone()[0] == 0x54524941
+                    prior_examples = list(examples(db))
+                    assert prior_examples
+                    for sample in prior_examples:
+                        history.model.learn(sample)
+            search.exploration.predictions = PredictivePolicy(
+                history, "shadow" if policy == "shadow" else "active", rng=random.Random(42)
+            )
         if not remote:
             search.anchors[quest] = (map_id, anchor, giver)
         search.available(snap)
@@ -302,6 +336,7 @@ def run_search(world, query, eventually, tmp_path, policy, index, case, saveall=
                 for name in ("move_to", "follow_road", "project_walkable", "can_route_to")
             },
             library=library,
+            transitions=history,
             stops={
                 "map_search": SkillStop(
                     ("attack_started", "unit_changed"),
@@ -333,6 +368,8 @@ def run_search(world, query, eventually, tmp_path, policy, index, case, saveall=
                     await task
                 assert not client.closed.is_set()
                 now = player.snapshot(radius=None)
+                if history and history.pending:
+                    history.follow(now)
                 ch = now["character"]
                 position = tuple(ch["position"][axis] for axis in "xyz")
                 if position != points[-1]:
@@ -408,6 +445,17 @@ def run_search(world, query, eventually, tmp_path, policy, index, case, saveall=
         if search.exploration:
             search.exploration.save()
             row["search_history"] = json.loads(search.exploration.path.read_text())
+        if history:
+            row["prediction"] = search.exploration.predictions.summary()
+            if policy == "experienced":
+                row["saved_examples"] = len(prior_examples)
+            assert history.total > 0
+            assert history.db.execute(
+                "SELECT count(*) FROM decisions WHERE dispatched IS NOT NULL"
+            ).fetchone()[0]
+            history.db.close()
+
+            shutil.copyfile(tmp_path / "transitions.sqlite", output.with_suffix(".sqlite"))
         output.write_text(json.dumps(row, indent=2))
         assert any(t["kind"] == "search_waypoint_proposed" for t in trace), trace[:4]
         if backend:

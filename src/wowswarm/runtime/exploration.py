@@ -65,6 +65,7 @@ class Exploration:
         self.player = player
         self.path = path
         self.risk = risk or route_exposure
+        self.predictions = None
         self.states: dict[str, SearchState] = {}
         if path and path.exists():
             try:
@@ -224,7 +225,8 @@ class Exploration:
             # between two bends. Compare the actual route to visible threats.
             if region:
                 gain *= math.exp(-4 * danger)
-            return preference(p) * gain / (60 + length + 180 * danger), p
+            coverage = sum(cell(q) not in state.misses for q in visible) / max(1, len(visible))
+            return preference(p) * gain / (60 + length + 180 * danger), p, path, coverage
 
         scores = []
         for batch in itertools.batched(shortlist, 4):
@@ -239,7 +241,27 @@ class Exploration:
                     break
         if not scores:
             return None
-        _, dest = max(scores)
+        scores.sort(key=lambda row: row[:2], reverse=True)
+        top, dest, _, _ = scores[0]
+        if self.predictions and len(scores) > 1:
+            fresh = self.player.snapshot(radius=None)
+            char = fresh.get("character") or {}
+            if (
+                char.get("map_id") != snapshot["character"]["map_id"]
+                or not char.get("position")
+                or not char.get("alive")
+                or char.get("in_combat")
+                or math.dist(xyz(char["position"]), here) > 5
+            ):
+                return None
+            dest = self.predictions.routes(
+                "search",
+                fresh,
+                [
+                    (p, path, value / max(1e-12, top), coverage)
+                    for value, p, path, coverage in scores
+                ],
+            )
         return dest, points
 
     async def finish(self, state, destination, points, samples, *, blocked=False):

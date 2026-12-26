@@ -151,6 +151,7 @@ def test_standing_policy_responds_during_delayed_planner(
                     dreaming=False,
                     death_budget=3,
                     survival=survival,
+                    predictive_mode="active" if survival else None,
                 )
                 task = asyncio.create_task(baseline.run(max_decisions=8))
                 await asyncio.wait_for(planner.started.wait(), timeout=10)
@@ -212,6 +213,7 @@ def test_standing_policy_responds_during_delayed_planner(
         assert not baseline["local_receipts"], report
         assert standing["local_receipts"], report
         assert standing["control"].get("metrics", {}).get("local_actions"), report
+        assert standing["control"]["prediction"]["examples"] > 0, report
         assert standing["before_reply"]["alive"], report
         assert not standing["before_reply"]["in_combat"], report
 

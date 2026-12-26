@@ -32,6 +32,7 @@ from wowswarm.player import PlayerAPI
 from wowswarm.runtime import AgentTelemetry
 from wowswarm.runtime.authoring import WORKSPACE_SCHEMA
 from wowswarm.runtime.learning import REFLECTION_SCHEMA
+from wowswarm.runtime.outcome_replay import load_foundation
 
 ROOT: Path
 SETTINGS = replace(ServerSettings.from_env(), avoid_deep_water=True)
@@ -101,6 +102,8 @@ def agent_session(player, state, goal, telemetry, admission):
         completion_check=complete,
         telemetry=telemetry,
         survival=True,
+        predictive_mode=PREDICTIVE_MODE,
+        foundation=FOUNDATION,
         memory_journal=state / "client.jsonl",
         dreaming=False,
         local_exploration=True,
@@ -287,6 +290,15 @@ async def run():
         background_timeout=60,
         observe=record_admission,
     )
+    save(
+        "policy.json",
+        dict(
+            mode=PREDICTIVE_MODE,
+            foundation_examples=len(FOUNDATION),
+            hierarchical=HIERARCHICAL_SEARCH,
+            started=time.time(),
+        ),
+    )
     launch = time.time()
     tasks = []
     ready = []
@@ -320,7 +332,7 @@ async def run():
 
 
 def main():
-    global ROOT, TOKENIZER, HIERARCHICAL_SEARCH
+    global ROOT, TOKENIZER, HIERARCHICAL_SEARCH, PREDICTIVE_MODE, FOUNDATION
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("provision", "run"))
     parser.add_argument("directory", type=Path, help="Private state directory outside the checkout")
@@ -330,7 +342,13 @@ def main():
         action="store_true",
         help="Use persistent area hypotheses and local terrain search without vision",
     )
+    parser.add_argument("--prediction", choices=("active", "shadow", "off"), default="active")
+    parser.add_argument(
+        "--foundation", type=Path, help="Frozen mechanics model from disposable trials"
+    )
     args = parser.parse_args()
+    PREDICTIVE_MODE = None if args.prediction == "off" else args.prediction
+    FOUNDATION = load_foundation(args.foundation)
     HIERARCHICAL_SEARCH = args.hierarchical_search
     ROOT = args.directory.resolve()
     if ROOT.is_relative_to(Path(__file__).resolve().parents[1]):

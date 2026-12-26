@@ -114,6 +114,13 @@ def control_summary(value) -> dict:
     )
     if decision:
         summary["last_decision"] = decision
+    if prediction := _fields(
+        value.get("prediction"),
+        (("mode", 12), ("scope", 24), ("reference", 80), ("chosen", 80)),
+        ("examples", "decisions", "changed"),
+        ("explored",),
+    ):
+        summary["prediction"] = prediction
     if encounters := _encounters(value.get("encounters")):
         summary["encounters"] = encounters
     if intentions := _intention(value.get("intention")):
