@@ -130,15 +130,17 @@ class PredictivePolicy:
         if losses < 3:
             return False
         # A planner round-trip after resurrection can exceed an entire life.
-        # Compare a bounded local escape with leaving recovery to the planner.
+        # Compare against the actual default reclaim risk. A neutral
+        # fallback would make repeated lethal reclaims look harmless.
         x = features(snapshot, intention=self.history.intention())
         action = "skill:recover_and_hearth"
         est = self.history.model.predict(action, x)
+        ordinary = self.history.model.predict("skill:recover_corpse", x)
         value = min(1, losses / 4) - _harm(est) - 0.5 * (1 - est.adjusted("completed", 1))
         pick = self._choose(
             "recovery",
             [
-                dict(name="ask_planner", action=None, support=losses, value=0),
+                self._option(None, None, x, ordinary, -_harm(ordinary), "standard_recovery"),
                 self._option(
                     action, None, x, est, value, "recover_and_hearth", nearby_deaths=losses
                 ),

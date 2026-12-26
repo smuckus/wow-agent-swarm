@@ -407,3 +407,28 @@ def test_successful_but_unproductive_cycle_survives_restart_and_resets_on_credit
     h.end("accept", "skill_completed")
     assert h.plateau() is None
     h.db.close()
+
+
+def test_death_during_combined_recovery_is_distinct_from_waiting_as_a_ghost():
+    ghost = scene()
+    ghost["character"].update(ghost=True, alive=False)
+    assert "death" not in outcomes(ghost, ghost, [], "skill_needs_replan", 2)
+    failed = outcomes(ghost, ghost, [dict(kind="resurrected")], "skill_needs_replan", 10)
+    assert failed["death"] == 1 and failed["recovery"] == 0
+
+
+def test_return_compares_risk_with_actual_reclaims(tmp_path):
+    s, h = store(tmp_path)
+    s["character"].update(ghost=True, alive=False, health=1, map_id=1)
+    s["home_travel"] = dict(cooldown_ms=0, destination=dict(map_id=1, position=dict(x=500, y=50)))
+    s["corpse"] = dict(result="found", map=1, x=0, y=0)
+    sites = [dict(map=1, x=i, y=3) for i in range(4)]
+    x = features(s, intention=h.intention())
+    for _ in range(6):
+        h.model.learn(Example("skill:recover_and_hearth", x, dict(delayed_death=1, completed=0)))
+    policy = PredictivePolicy(h, "active")
+    assert not policy.emergency_return(s, sites)
+    for _ in range(6):
+        h.model.learn(Example("skill:recover_corpse", x, dict(delayed_death=1, completed=1)))
+    assert policy.emergency_return(s, sites)
+    h.db.close()

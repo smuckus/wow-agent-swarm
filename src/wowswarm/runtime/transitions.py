@@ -132,8 +132,9 @@ def outcomes(before, after, events, kind, seconds, *, target=None, result=None):
         kind in {"action_interrupted", "skill_interrupted", "skill_timed_out"}
         or result == "interrupted"
     )
+    lived = a["alive"] or any(e["kind"] == "resurrected" for e in events)
     labels = dict(
-        death=int(not b["alive"]) if a["alive"] else None,
+        death=int(not b["alive"]) if lived else None,
         recovery=int(b["alive"]) if not a["alive"] else None,
         contact=int(bool(contact)),
         cleared=int(b["alive"] and not b.get("in_combat")) if a.get("in_combat") else None,

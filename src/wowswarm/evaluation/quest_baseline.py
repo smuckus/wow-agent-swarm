@@ -3804,6 +3804,8 @@ class QuestBaseline:
                         feedback = local
                         continue
                 elif not character["ghost"]:
+                    # A resurrection and a new death can both happen inside a single skill.
+                    attempted_home = recovery_choice = False
                     release = await self.scheduler.run(self.release_for_recovery)
                     self._audit("corpse_recovery", status=release.status, result=release.reason)
                     if release.status != "done":
