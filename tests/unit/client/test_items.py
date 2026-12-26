@@ -722,3 +722,38 @@ def test_sell_item_allows_an_empty_bag_container_in_the_backpack():
         assert sent == [(packets.CMSG_SELL_ITEM, packets.sell_item(vendor.guid, pouch_guid, 1))]
 
     asyncio.run(scenario())
+
+
+def test_client_repair_estimate_uses_armor_subclass_and_current_wear(tmp_path, monkeypatch):
+    from wowswarm.client.items import repair_rate
+    from wowswarm.runtime.services import service_context
+
+    dbc = tmp_path / "5875/dbc"
+    dbc.mkdir(parents=True)
+    monkeypatch.setenv("WOWSWARM_DATA_DIR", str(tmp_path))
+    costs = [0] * 29
+    costs[22] = 2
+    (dbc / "DurabilityCosts.dbc").write_bytes(
+        struct.pack("<4s4I30I", b"WDBC", 1, 30, 120, 0, 1, *costs)
+    )
+    item = ItemQueryResponse(
+        item=25,
+        name1="Cap",
+        class_and_sub_class=wm.ItemClassAndSubClass.CLOTH_ARMOR,
+        quality=1,
+        item_level=1,
+    )
+    assert repair_rate(item, str(tmp_path)) is None
+    (dbc / "DurabilityQuality.dbc").write_bytes(struct.pack("<4s4IIf", b"WDBC", 1, 2, 8, 0, 4, 0.8))
+    client, _, _, guid = item_client()
+    client._on_SMSG_ITEM_QUERY_SINGLE_RESPONSE(item)
+    assert client.equipment[0]["base_repair_copper"] == 21
+    client.objects.get(guid).fields[F.ITEM_DURABILITY] = 0
+    s = dict(
+        character=dict(money=8, alive=True, position=dict(x=0, y=0)), equipment=client.equipment
+    )
+    info = service_context(s, {})
+    assert info["broken_slots_base_copper"] == {"head": 32}
+    assert "8 copper" in info["repair_cost"] and "sell" in info
+    client.objects.get(guid).fields[F.ITEM_DURABILITY] = 20
+    assert "base_repair_copper" not in client.equipment[0]

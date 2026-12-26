@@ -4639,6 +4639,7 @@ class QuestBaseline:
                                 "scout",
                                 "scout_waypoint",
                                 "search",
+                                "repair",
                                 "wait_for_transport",
                             }
                             and result.status == "progress"

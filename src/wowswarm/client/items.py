@@ -8,13 +8,16 @@ never accepted from the policy.
 from __future__ import annotations
 
 import asyncio
+import math
 import struct
 import time
 from dataclasses import dataclass
+from functools import lru_cache
 
 import wow_world_messages.vanilla as wm
 
 from wowswarm.client import packets
+from wowswarm.client.dbc import dbc_version
 from wowswarm.client.gameplay import guid_text, reason_name
 from wowswarm.client.objects import UNIT_NPC_FLAG_REPAIR, UNIT_NPC_FLAG_VENDOR, F
 from wowswarm.client.perception import interaction_blocker
@@ -97,6 +100,50 @@ SELL_RESULT_REASONS = {
     5: "unknown_sell_error",
     6: "only_empty_bag",
 }
+
+
+@lru_cache(maxsize=8)
+def _durability_table(version, format):
+    if not version:
+        return {}
+    try:
+        data = version[0].read_bytes()
+        tag, n, fields, size, strings = struct.unpack_from("<4s4I", data)
+        row = struct.Struct(format)
+        if (
+            tag != b"WDBC"
+            or size != row.size
+            or size != fields * 4
+            or len(data) != 20 + n * size + strings
+        ):
+            return {}
+        return {key: values for key, *values in row.iter_unpack(data[20 : 20 + n * size])}
+    except (OSError, struct.error):
+        return {}
+
+
+def repair_rate(item, data_dir):
+    """Undiscounted copper per point from the two build-5875 client tables."""
+    raw = getattr(item.class_and_sub_class, "value", item.class_and_sub_class)
+    quality = getattr(item.quality, "value", item.quality)
+    if not isinstance(raw, int) or not isinstance(quality, int):
+        return None
+    category, subtype = raw & 0xFFFFFFFF, raw >> 32
+    if category == 2 and 0 <= subtype < 21:
+        column = subtype
+    elif category == 4 and 0 <= subtype < 8:
+        column = subtype + 21
+    else:
+        return None
+    costs = _durability_table(dbc_version("DurabilityCosts.dbc", data_dir), "<30I").get(
+        item.item_level
+    )
+    modifier = _durability_table(dbc_version("DurabilityQuality.dbc", data_dir), "<If").get(
+        (quality + 1) * 2
+    )
+    if costs and modifier and math.isfinite(modifier[0]) and modifier[0] >= 0:
+        return costs[column] * modifier[0]
+    return None
 
 
 def _item_wear(obj) -> dict:
@@ -410,6 +457,8 @@ class ItemMixin:
             "required_level": _unsigned(m.required_level),
             "container_slots": min(_unsigned(m.container_slots), MAX_BAG_SLOTS),
         }
+        if (rate := repair_rate(m, self.settings.data_dir)) is not None:
+            info["repair_rate"] = rate
         for key in ("requirements", "weapon_delay_ms"):
             if (value := getattr(m, key, None)) is not None:
                 info[key] = value
@@ -552,6 +601,10 @@ class ItemMixin:
                 **_item_wear(obj),
                 **self._item_metadata(obj.entry),
             }
+            rate = self._item_info.get(obj.entry, {}).get("repair_rate")
+            lost = slots[slot]["max_durability"] - slots[slot]["durability"]
+            if rate is not None and lost > 0:
+                slots[slot]["base_repair_copper"] = max(1, int(rate * lost + 0.5))
         return slots
 
     @property

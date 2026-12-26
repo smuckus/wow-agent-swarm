@@ -35,7 +35,16 @@ def service_context(snapshot, sightings, recent=()):
     broken = any(i and i.get("broken") for i in snapshot.get("equipment", ()))
     if not (full or broken):
         return {}
-    unfunded = broken and char.get("money") == 0
+    prices = {
+        i["slot_name"]: i.get("base_repair_copper")
+        for i in snapshot.get("equipment", ())
+        if i and i.get("broken") and i.get("slot_name")
+    }
+    balance = char.get("money")
+    short = bool(
+        prices and all(prices.values()) and balance is not None and min(prices.values()) > balance
+    )
+    unfunded = broken and (balance == 0 or short)
     # The server can leave a repair unanswered. Do not assert a price or
     # insufficiency without confirmation. Offer alternatives to another retry.
     unanswered = (
@@ -91,7 +100,15 @@ def service_context(snapshot, sightings, recent=()):
             if storage.get("bags_to_equip")
             else "Selling an entire stack frees a slot. Empty bag slots only hold bags."
         )
-    if unfunded:
+    if prices and any(prices.values()):
+        options["broken_slots_base_copper"] = {k: v for k, v in prices.items() if v}
+    if short:
+        options["repair_cost"] = (
+            f"You have {balance} copper. Cheapest broken slot costs about {min(prices.values())} "
+            "before discounts. Earn money from other work or loot. Broken gear only loses "
+            "its own bonuses. No need to unequip it."
+        )
+    elif unfunded:
         options["repair_cost"] = "You have 0 copper. Earn money before paying for repairs."
     elif unanswered:
         options["repair_cost"] = (

@@ -1079,7 +1079,10 @@ class PlannerContext:
         yield (
             "equipment_issues",
             [
-                _pick(item, "slot_name guid entry name broken durability max_durability")
+                _pick(
+                    item,
+                    "slot_name guid entry name broken durability max_durability base_repair_copper",
+                )
                 for item in worn[:4]
             ],
         )
