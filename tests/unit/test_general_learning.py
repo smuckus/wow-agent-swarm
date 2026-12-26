@@ -489,3 +489,71 @@ def test_full_bags_and_broken_gear_recall_contacts_without_granting_interaction(
     assert service_context(s, sightings)["sell"] == {"visible_targets": ["0x1", "0x2"]}
     s["character"]["in_combat"] = True
     assert not service_context(s, sightings)
+
+
+@pytest.mark.parametrize("action", ["turn_in", "sell", "custom_trade", "recover_corpse", "retreat"])
+def test_repeat_pause_tracks_failure_across_menus_but_expires_and_respects_revision(
+    tmp_path, action
+):
+    from wowswarm.evaluation.quest_baseline import QuestBaseline
+
+    s, h = store(tmp_path)
+    policy = PredictivePolicy(h, "active")
+    revision = "1"
+    agent = SimpleNamespace(
+        predictions=policy,
+        intention=None,
+        recent=[],
+        sightings={},
+        library=SimpleNamespace(
+            latest=lambda name: SimpleNamespace(ref=SimpleNamespace(revision=revision))
+        ),
+    )
+
+    def run(i, skill, failure=None):
+        h.start(str(i), None, "skill:" + skill, "1", {"choice": i}, deepcopy(s))
+        h.end(str(i), "skill_needs_replan" if failure else "skill_completed", reason=failure)
+
+    for i in range(10):
+        if i in (1, 5, 9):
+            run(i, action, "No space")
+        else:
+            run(i, "menu")
+
+    def paused():
+        return QuestBaseline._stalled_attempts(agent, s)["try_other_skills"]
+
+    assert h.plateau()["repeated_failures"] == [
+        dict(skill=action, reason="No space", revision="1", count=3)
+    ]
+    assert (action in paused()) == (action not in {"recover_corpse", "retreat"})
+    revision = "2"
+    assert action not in paused()
+    revision = "1"
+    s["character"]["in_combat"] = True
+    assert QuestBaseline._stalled_attempts(agent, s) is None
+    s["character"]["in_combat"] = False
+    for i in range(10, 13):
+        run(i, "menu")
+    assert action not in paused()
+    run(13, action, "No space")
+    h.player.events = lambda *args, **kw: [dict(kind="item_sold")]
+    run(14, "other")
+    assert not h.plateau()
+    h.db.close()
+
+
+def test_broken_equipment_without_money_shows_possible_income_with_room_in_bags():
+    from wowswarm.runtime.services import service_context
+
+    s = scene()
+    s["character"]["money"] = 0
+    s["storage_capacity"] = {"free_slots": 8}
+    s["equipment"] = [dict(broken=True)]
+    s["inventory"] = [dict(name="Pelt", count=1, quality="poor", guid="0xf", sell_price=4)]
+    info = service_context(s, {})
+    assert "0 copper" in info["repair_cost"]
+    assert "sell" in info and "free_space" not in info
+    assert info["poor_quality_stacks"][0]["stack"] == "0xf"
+    s["character"]["money"] = 40
+    assert set(service_context(s, {})) == {"repair"}

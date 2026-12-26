@@ -2975,14 +2975,19 @@ class QuestBaseline:
         available = {
             option["properties"]["action"]["const"] for option in self.response_schema["anyOf"]
         }
+        broken = any(row and row.get("broken") for row in snapshot.get("equipment", ()))
+        unfunded = broken and snapshot["character"].get("money") == 0
         ready = [
             action
             for action, check in (
                 ("fight", active_attackers(snapshot)),
                 ("retreat", snapshot["character"].get("in_combat")),
                 ("equip", (snapshot.get("storage_capacity") or {}).get("bags_to_equip")),
-                ("sell", (snapshot.get("storage_capacity") or {}).get("free_slots") == 0),
-                ("repair", any(row and row.get("broken") for row in snapshot.get("equipment", ()))),
+                (
+                    "sell",
+                    unfunded or (snapshot.get("storage_capacity") or {}).get("free_slots") == 0,
+                ),
+                ("repair", broken and not unfunded),
                 (DIALOG_OPTION_SKILL, inputs.get(DIALOG_OPTION_SKILL, ("option", ()))[1]),
                 ("loot", inputs["loot"][1]),
                 ("turn_in", inputs["turn_in"][1]),
@@ -3060,6 +3065,21 @@ class QuestBaseline:
             and evidence["areas_sampled"] <= 4
             and not (name == "talk" and _visible_quest_markers(snapshot))
         ]
+        if evidence["areas_sampled"] <= 4:
+            for failure in evidence.get("repeated_failures", ()):
+                skill = failure["skill"]
+                if (
+                    skill in RECOVERY_SKILLS
+                    or skill in {"fight", "retreat", "wait_for_transport"}
+                    or skill in evidence["try_other_skills"]
+                ):
+                    continue
+                try:
+                    current = self.library.latest(skill)
+                except KeyError:
+                    continue
+                if current.ref.revision == failure["revision"]:
+                    evidence["try_other_skills"].append(skill)
         evidence["review"] = (
             "No verified gain over these attempts. Reconsider the current intention. "
             "Try another place, target or way to make progress."
@@ -3178,7 +3198,16 @@ class QuestBaseline:
             tagged["stalled_attempts"] = self.plateau
         skill_choices = self._skill_choices(snapshot)
         if getattr(self, "predictions", None) and self.predictions.mode == "active":
-            if services := service_context(snapshot, self.sightings):
+            services = service_context(snapshot, self.sightings)
+            space = (snapshot.get("storage_capacity") or {}).get("free_slots")
+            if space and any(
+                r["action"] == "sell" and r.get("result") == "sold" for r in self.recent[-12:]
+            ):
+                services["confirmed"] = (
+                    f"Sale completed. {space} inventory slots are now free. "
+                    "If making room was the purpose, resume the blocked task."
+                )
+            if services:
                 tagged["service_options"] = services
             for item in skill_choices["skill_shortlist"]:
                 if estimate := self.predictions.forecast(snapshot, item["skill"], {}):

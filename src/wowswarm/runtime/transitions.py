@@ -274,8 +274,13 @@ class Transitions:
         """Use actual outer skills. A new planner intention cannot reset this history."""
         attempts = Counter()
         places = set()
-        for action, labels, location in self.db.execute(
-            """SELECT action, labels, json_extract(before,'$.character.position') FROM transitions
+        failures = Counter()
+        recent = set()
+        for action, labels, location, revision, failure in self.db.execute(
+            """SELECT action, labels, json_extract(before,'$.character.position'), revision,
+                      CASE WHEN status='skill_needs_replan'
+                      THEN json_extract(details,'$.reason') END
+               FROM transitions
                WHERE parent IS NULL AND action LIKE 'skill:%'
                ORDER BY id DESC LIMIT 12"""
         ):
@@ -296,12 +301,26 @@ class Transitions:
                 )
             ):
                 break
-            attempts[action.removeprefix("skill:")] += 1
+            name = action.removeprefix("skill:")
+            # An intervening menu or a different argument does not make an
+            # unchanged failure new. Pause for at most three other attempts.
+            if isinstance(failure, str) and failure:
+                key = (name, revision, failure)
+                failures[key] += 1
+                if attempts.total() < 3:
+                    recent.add(key)
+            attempts[name] += 1
             if loc := json.loads(location or "null"):
                 places.add((round(loc["x"] / 40), round(loc["y"] / 40)))
         if attempts.total() < 10:
             return None
+        blocked = [
+            dict(skill=name, revision=revision, reason=reason[:120], count=n)
+            for (name, revision, reason), n in failures.most_common()
+            if n >= 3 and (name, revision, reason) in recent
+        ]
         return {
+            **({"repeated_failures": blocked} if blocked else {}),
             "attempts": attempts.total(),
             "repeated": dict(attempts.most_common(4)),
             "areas_sampled": len(places),

@@ -35,11 +35,12 @@ def service_context(snapshot, sightings):
     broken = any(i and i.get("broken") for i in snapshot.get("equipment", ()))
     if not (full or broken):
         return {}
+    unfunded = broken and char.get("money") == 0
     visible = snapshot.get("nearby", ())
     options = {}
     for action, flag, bit, needed in (
         ("repair", "can_repair", UNIT_NPC_FLAG_REPAIR, broken),
-        ("sell", "is_vendor", UNIT_NPC_FLAG_VENDOR, full),
+        ("sell", "is_vendor", UNIT_NPC_FLAG_VENDOR, full or unfunded),
     ):
         if not needed:
             continue
@@ -80,6 +81,9 @@ def service_context(snapshot, sightings):
             if storage.get("bags_to_equip")
             else "Selling an entire stack frees a slot. Empty bag slots only hold bags."
         )
+    if unfunded:
+        options["repair_cost"] = "You have 0 copper. Earn money before paying for repairs."
+    if full or unfunded:
         options["poor_quality_stacks"] = [
             dict(item=i["name"], count=i["count"], stack=i["guid"], copper_each=i["sell_price"])
             for i in snapshot.get("inventory", ())
