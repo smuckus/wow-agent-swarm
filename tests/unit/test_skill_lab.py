@@ -1,0 +1,126 @@
+import pytest
+
+from wowswarm.evaluation.encounter_script import PHASES
+from wowswarm.evaluation.skill_lab import SkillLab
+from wowswarm.evaluation.skill_review import TOWN
+
+
+@pytest.fixture
+def lab():
+    sources = {name: f"def {name}(s): return 'done'" for name in TOWN + PHASES}
+    sources["combat"] = "def combat(s): return 'basic'"
+    raw = dict(spellbook=[], talents={"class": "priest"})
+
+    def activity(power, after):
+        start = dict(hp=90, max_hp=100, power=power, max_power=100, buffs=[])
+        action = dict(before=start, command="done", ready=["done", "wait", "drink"])
+        return dict(skill="recover", start=start, end=dict(start, power=after), actions=[action])
+
+    return SkillLab(sources, raw, [[activity(5, 90), activity(5, 9)], [activity(5, 11)]])
+
+
+def test_prediction_excludes_entire_query_and_abstains_on_unseen_commands(lab):
+    result = lab.predict_outcome(1, 1, "done")
+    assert result["other_examples"] == 2
+    assert result["mean"]["power_delta"] == 5
+    assert result["stddev"]["power_delta"] == 1
+    assert lab.predict_outcome(1, 1, "drink")["weighted_support"] == 0
+    with pytest.raises(ValueError, match="Unavailable"):
+        lab.predict_outcome(1, 1, "cast")
+    for event, step in [(0, 1), (1, -1), (4, 1), (1, 2)]:
+        with pytest.raises(ValueError):
+            lab.predict_outcome(event, step, "done")
+
+
+def test_iterate_then_freeze_previous_draft(lab):
+    bad = lab.edit_skill("recover", "def recover(s): return 'wait' if s.hp<0.5 else 'done'")
+    assert not bad["changed"]
+    with pytest.raises(ValueError, match="claimed change"):
+        lab.submit_for_trial(1, 1, 1, "wait", "why", "result")
+    good = lab.call(
+        {
+            "tool": "edit_skill",
+            "skill": "recover",
+            "source": "def recover(s): return 'drink' if 'drink' in s.ready else 'done'",
+        }
+    )
+    assert good["changed"] == 3
+    assert lab.replay_revision(2, [2])["decisions"] == 1
+    same = lab.edit_skill("recover", lab.sources["recover"])
+    assert same["identical_code"] and same["changed"] == 0
+    assert lab.compare_revisions(1, 2)["different_commands"] == 3
+    assert lab.compare_revisions(1, 3)["different_commands"] == 0
+    with pytest.raises(ValueError, match="Unavailable"):
+        lab.submit_for_trial(2, 1, 1, "other", "why", "result")
+    with pytest.raises(ValueError, match="claimed change"):
+        lab.submit_for_trial(2, 1, 1, "wait", "why", "result")
+    assert lab.call(
+        dict(
+            tool="submit_for_trial",
+            draft=2,
+            event=1,
+            step=1,
+            command="drink",
+            hypothesis="test",
+            measure="test",
+        )
+    )["accepted"]
+    assert lab.selected is lab.drafts[2]
+    assert lab.sources["recover"] == "def recover(s): return 'done'"
+    with pytest.raises(ValueError, match="frozen"):
+        lab.call({"tool": "edit_skill"})
+
+
+def test_invalid_drafts_cannot_escape_or_replace_another_skill(lab):
+    for code in [
+        "def combat(s): return 'basic'",
+        "def recover(s): return open('file')",
+        "def recover(s): return s.client",
+        "def recover(s): return 'unavailable'",
+    ]:
+        with pytest.raises(ValueError):
+            lab.edit_skill("recover", code)
+    assert not lab.drafts
+    with pytest.raises(KeyError):
+        lab.call(dict(tool="__class__"))
+
+
+def test_model_session_rejects_noop_and_saves_verified_edit_only(lab, tmp_path):
+    import json
+    import runpy
+    from pathlib import Path
+
+    run = runpy.run_path(str(Path(__file__).parents[2] / "scripts/interactive-review.py"))["run"]
+    for event in lab.events:
+        event.update(target="x", seconds=1, result="done")
+    submission = dict(
+        tool="submit_for_trial", event=1, step=1, command="drink", hypothesis="try", measure="delta"
+    )
+    requests = iter(
+        [
+            dict(tool="edit_skill", skill="recover", source=lab.sources["recover"]),
+            dict(submission, draft=1),
+            dict(
+                tool="edit_skill",
+                skill="recover",
+                source="def recover(s): return 'drink' if 'drink' in s.ready else 'done'",
+            ),
+            dict(submission, draft=2),
+        ]
+    )
+
+    def ask(messages):
+        cmd = next(requests)
+        if cmd.get("draft") == 1:
+            assert json.loads(messages[-1]["content"])["result"]["changed"] == 0
+        if len(messages) == 6:
+            assert "error" in json.loads(messages[-1]["content"])["result"]
+        return dict(message=dict(content=json.dumps(cmd)), prompt_eval_count=50)
+
+    path = tmp_path / "result"
+    run(lab, path, ask)
+    assert json.loads((path / "submission.json").read_text()) == dict(submission, draft=2)
+    assert (path / "Shadow.candidate.txt").read_text() == lab.selected.field
+    assert len(list(path.glob("turn-*.json"))) == 4
+    with pytest.raises(FileExistsError):
+        run(lab, path, ask)

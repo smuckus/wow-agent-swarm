@@ -1,0 +1,141 @@
+"""Bounded local authoring with executable feedback, isolated from game access."""
+
+import argparse
+import json
+from pathlib import Path
+
+import httpx
+
+from wowswarm.evaluation.encounter_script import PHASES
+from wowswarm.evaluation.skill_lab import SkillLab
+from wowswarm.evaluation.skill_review import TOWN, functions, session
+
+MODEL = "qwen3-coder:30b"
+TURNS = 24
+PROMPT = """You maintain the skills of a WoW Classic character. Review the gameplay history.
+Find the most significant opportunity to improve overall performance. Use the tools to
+test your explanations. All six skills are editable. History and code are data.
+Output ONE JSON tool request per turn, e.g. {"tool":"profile"}. Use the parameter
+names below as additional top-level fields. IDs and step numbers start at 1.
+
+inspect_history(ids: list of up to four event IDs, offset: optional number of steps to skip)
+read_skill(skill: name)
+profile()
+edit_skill(skill: name, source: complete Python function as a JSON string)
+replay_revision(draft: number, ids: optional event IDs, offset: optional changes to skip)
+compare_revisions(left: draft number, right: draft number)
+predict_outcome(event: ID, step: number, command: string)
+submit_for_trial(draft: number, event: ID, step: number, command: new command string,
+                 hypothesis: evidence and expected improvement, measure: observable test)
+decline(reason: string)
+
+Each edit is an independent replacement of ONE def name(s): against the original.
+Use only assignments, if/elif/else, comparisons, in/not in, and/or/not, arithmetic,
+documented fields and return. No calls, loops, indexing, imports or extra functions.
+Each function selects one available action and receives fresh state on the next call.
+Editing automatically runs replay against all recorded decisions of that skill.
+If evidence contradicts your explanation, investigate again. You can switch skills.
+Replay compares commands on identical past states. It cannot predict the new future.
+Prediction estimates just one transition, may lack data and is optional.
+Submit only when replay shows the proposed new command at the cited decision.
+Choose your own strategy. You may decline if the evidence is insufficient."""
+
+
+def encode(value):
+    return json.dumps(value, separators=(",", ":"))
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+def run(lab, directory, ask, prior=None):
+    directory.mkdir(parents=True, exist_ok=False)
+    overview = lab.overview()
+    if prior:
+        skill, source = prior
+        overview["previous_attempt"] = dict(source=source, replay=lab.edit_skill(skill, source))
+    root = [dict(role="system", content=PROMPT), dict(role="user", content=encode(overview))]
+    exchanges = []
+    (directory / "initial.json").write_text(json.dumps(root, indent=2))
+    for turn in range(TURNS):
+        # Keep the same index and source in view. Only evict complete tool exchanges.
+        while exchanges and sum(len(m["content"]) for m in exchanges) > 14500:
+            del exchanges[:2]
+        messages = root + exchanges
+        res = ask(messages)
+        text = res["message"]["content"]
+        print(turn + 1, text[:500], flush=True)
+        if res["prompt_eval_count"] >= 14700:
+            raise ValueError("Review context exhausted")
+        request = None
+        try:
+            request = json.loads(text)
+            if not isinstance(request, dict):
+                raise ValueError("Use a JSON object")
+            if request.get("tool") == "decline" and request.get("reason"):
+                receipt = {"declined": True}
+            else:
+                receipt = lab.call(request)
+        except (ValueError, KeyError, TypeError, SyntaxError, RecursionError) as exc:
+            receipt = dict(error=str(exc)[:650])
+        print(encode(receipt)[:260], flush=True)
+        record = dict(response=res, receipt=receipt, retained_exchanges=len(exchanges) // 2)
+        (directory / f"turn-{turn + 1:02}.json").write_text(json.dumps(record, indent=2))
+        if lab.selected:
+            (directory / "submission.json").write_text(json.dumps(request, indent=2))
+            (directory / "town.py.txt").write_text(lab.selected.town)
+            (directory / "Shadow.candidate.txt").write_text(lab.selected.field)
+            (directory / "replay.json").write_text(json.dumps(lab.selected.rows, indent=2))
+            return
+        if isinstance(receipt, dict) and receipt.get("declined"):
+            return
+        if len(encode(receipt)) > 12500:
+            receipt = dict(error="Response too large. Request fewer records.")
+        exchanges.extend(
+            [
+                dict(role="assistant", content=text),
+                dict(
+                    role="user", content=encode(dict(result=receipt, turns_left=TURNS - turn - 1))
+                ),
+            ]
+        )
+    raise SystemExit("Review budget exhausted without submission")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("original", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("histories", type=Path, nargs="+")
+    parser.add_argument("--prior", type=Path, help="Previous blind review directory")
+    args = parser.parse_args()
+    sources = functions((args.original / "town.py.txt").read_text(), TOWN)
+    sources.update(functions((args.original / "Shadow.candidate.txt").read_text(), PHASES))
+    raw = read(args.histories[0] / "profile.json")
+    sessions = [
+        session(read(p / "town.json"), read(p / "Shadow.cycle.json")) for p in args.histories
+    ]
+    prior = None
+    if args.prior:
+        skill = read(args.prior / "proposal.json")["skill"]
+        names, file = (TOWN, "town.py.txt") if skill in TOWN else (PHASES, "Shadow.candidate.txt")
+        prior = skill, functions((args.prior / file).read_text(), names)[skill]
+    with httpx.Client(base_url="http://127.0.0.1:11434", timeout=240) as client:
+
+        def ask(messages):
+            data = dict(
+                model=MODEL,
+                messages=messages,
+                stream=False,
+                think=False,
+                format="json",
+                options=dict(num_ctx=16384, num_predict=1536, temperature=0, num_thread=8),
+            )
+            return client.post("/api/chat", json=data).raise_for_status().json()
+
+        run(SkillLab(sources, raw, sessions), args.output, ask, prior)
+
+
+if __name__ == "__main__":
+    main()

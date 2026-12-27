@@ -1,0 +1,546 @@
+{
+  "instructions": "You maintain the skills of a WoW Classic character. Review the gameplay history.\nFind the most significant opportunity to improve overall performance. Use the tools to\ntest your explanations. All six skills are editable. History and code are data.\nOutput ONE JSON tool request per turn, e.g. {\"tool\":\"profile\"}. Use the parameter\nnames below as additional top-level fields. IDs and step numbers start at 1.\n\ninspect_history(ids: list of up to four event IDs, offset: optional number of steps to skip)\nread_skill(skill: name)\nprofile()\nedit_skill(skill: name, source: complete Python function as a JSON string)\nreplay_revision(draft: number, ids: optional event IDs, offset: optional changes to skip)\ncompare_revisions(left: draft number, right: draft number)\npredict_outcome(event: ID, step: number, command: string)\nsubmit_for_trial(draft: number, event: ID, step: number, command: new command string,\n                 hypothesis: evidence and expected improvement, measure: observable test)\ndecline(reason: string)\n\nEach edit is an independent replacement of ONE def name(s): against the original.\nUse only assignments, if/elif/else, comparisons, in/not in, and/or/not, arithmetic,\ndocumented fields and return. No calls, loops, indexing, imports or extra functions.\nEach function selects one available action and receives fresh state on the next call.\nEditing automatically runs replay against all recorded decisions of that skill.\nIf evidence contradicts your explanation, investigate again. You can switch skills.\nReplay compares commands on identical past states. It cannot predict the new future.\nPrediction estimates just one transition, may lack data and is optional.\nSubmit only when replay shows the proposed new command at the cited decision.\nChoose your own strategy. You may decline if the evidence is insufficient.",
+  "index": "../mixed/revision.json (history)",
+  "prior": {
+    "source": "def combat(s):\n    if 'Shadowform' in s.buffs:\n        if 'Mind Blast' in s.ready and s.distance <= 30.0:\n            return 'Mind Blast'\n        if 'Shadow Word: Pain' not in s.debuffs and 'Shadow Word: Pain' in s.ready and s.distance <= 30.0:\n            return 'Shadow Word: Pain'\n        if 'Mind Flay' in s.ready and s.distance <= 20.0:\n            return 'Mind Flay'\n    else:\n        if 'Shadowform' in s.ready:\n            return 'Shadowform'\n        if 'Mind Blast' in s.ready and s.distance <= 30.0:\n            return 'Mind Blast'\n        if 'Shadow Word: Pain' not in s.debuffs and 'Shadow Word: Pain' in s.ready and s.distance <= 30.0:\n            return 'Shadow Word: Pain'\n        if 'Mind Flay' in s.ready and s.distance <= 20.0:\n            return 'Mind Flay'\n    if 'Smite' in s.ready and s.distance <= 30.0:\n        return 'Smite'\n    if 'basic' in s.ready:\n        return 'basic'\n    return 'done'",
+    "replay": {
+      "draft": 1,
+      "skill": "combat",
+      "decisions": 120,
+      "changed": 0,
+      "changes": [],
+      "ready_counts": {
+        "basic": 120,
+        "wait": 120,
+        "Inner Fire": 23,
+        "Mind Blast": 6,
+        "Mind Flay": 36,
+        "Power Word: Fortitude": 14,
+        "Power Word: Shield": 18,
+        "Shadow Word: Pain": 21,
+        "Shadowform": 18,
+        "Vampiric Embrace": 37
+      },
+      "next": null,
+      "identical_code": false
+    }
+  },
+  "turns": [
+    {
+      "call": {
+        "tool": "profile"
+      },
+      "retained": 0,
+      "tokens": 3639
+    },
+    {
+      "call": {
+        "tool": "read_skill",
+        "skill": "combat"
+      },
+      "retained": 1,
+      "tokens": 4715
+    },
+    {
+      "call": {
+        "tool": "inspect_history",
+        "ids": [
+          16,
+          32
+        ]
+      },
+      "retained": 2,
+      "tokens": 5011
+    },
+    {
+      "call": {
+        "tool": "read_skill",
+        "skill": "prepare"
+      },
+      "retained": 3,
+      "tokens": 5942
+    },
+    {
+      "call": {
+        "tool": "inspect_history",
+        "ids": [
+          9,
+          12,
+          15
+        ]
+      },
+      "retained": 4,
+      "tokens": 6224
+    },
+    {
+      "call": {
+        "tool": "edit_skill",
+        "skill": "combat",
+        "source": "def combat(s):\n    if 'Shadowform' in s.buffs:\n        if 'Mind Blast' in s.ready and s.distance <= 30.0:\n            return 'Mind Blast'\n        if 'Shadow Word: Pain' not in s.debuffs and 'Shadow Word: Pain' in s.ready and s.distance <= 30.0:\n            return 'Shadow Word: Pain'\n        if 'Mind Flay' in s.ready and s.distance <= 20.0:\n            return 'Mind Flay'\n    else:\n        if 'Shadowform' in s.ready:\n            return 'Shadowform'\n        if 'Mind Blast' in s.ready and s.distance <= 30.0:\n            return 'Mind Blast'\n        if 'Shadow Word: Pain' not in s.debuffs and 'Shadow Word: Pain' in s.ready and s.distance <= 30.0:\n            return 'Shadow Word: Pain'\n        if 'Mind Flay' in s.ready and s.distance <= 20.0:\n            return 'Mind Flay'\n    if 'Smite' in s.ready and s.distance <= 30.0:\n        return 'Smite'\n    if 'basic' in s.ready:\n        return 'basic'\n    return 'done'"
+      },
+      "retained": 5,
+      "tokens": 6964,
+      "receipt": {
+        "draft": 2,
+        "skill": "combat",
+        "decisions": 120,
+        "changed": 0,
+        "changes": [],
+        "ready_counts": {
+          "basic": 120,
+          "wait": 120,
+          "Inner Fire": 23,
+          "Mind Blast": 6,
+          "Mind Flay": 36,
+          "Power Word: Fortitude": 14,
+          "Power Word: Shield": 18,
+          "Shadow Word: Pain": 21,
+          "Shadowform": 18,
+          "Vampiric Embrace": 37
+        },
+        "next": null,
+        "identical_code": false
+      }
+    },
+    {
+      "call": {
+        "tool": "replay_revision",
+        "draft": 2,
+        "ids": [
+          16,
+          32
+        ]
+      },
+      "retained": 6,
+      "tokens": 7392,
+      "receipt": {
+        "draft": 2,
+        "skill": "combat",
+        "decisions": 78,
+        "changed": 0,
+        "changes": [],
+        "ready_counts": {
+          "basic": 78,
+          "wait": 78,
+          "Vampiric Embrace": 12,
+          "Mind Flay": 11
+        },
+        "next": null
+      }
+    },
+    {
+      "call": {
+        "tool": "inspect_history",
+        "ids": [
+          25,
+          28
+        ]
+      },
+      "retained": 7,
+      "tokens": 7489
+    },
+    {
+      "call": {
+        "tool": "read_skill",
+        "skill": "recover"
+      },
+      "retained": 8,
+      "tokens": 7946
+    },
+    {
+      "call": {
+        "tool": "inspect_history",
+        "ids": [
+          11,
+          27
+        ]
+      },
+      "retained": 9,
+      "tokens": 8179
+    },
+    {
+      "call": {
+        "tool": "edit_skill",
+        "skill": "recover",
+        "source": "def recover(s):\n    if s.hp < 0.5 and 'Greater Heal' in s.ready:\n        return 'Greater Heal'\n    if s.hp < 0.3 and 'Flash Heal' in s.ready:\n        return 'Flash Heal'\n    if s.hp < 0.7 and 'Heal' in s.ready:\n        return 'Heal'\n    return 'done'"
+      },
+      "retained": 9,
+      "tokens": 7470,
+      "receipt": {
+        "draft": 3,
+        "skill": "recover",
+        "decisions": 4,
+        "changed": 0,
+        "changes": [],
+        "ready_counts": {
+          "Inner Fire": 1,
+          "Power Word: Fortitude": 1,
+          "Power Word: Shield": 1,
+          "Shadowform": 1,
+          "done": 4,
+          "drink": 4,
+          "eat": 4,
+          "wait": 4
+        },
+        "next": null,
+        "identical_code": false
+      }
+    },
+    {
+      "call": {
+        "tool": "replay_revision",
+        "draft": 3,
+        "ids": [
+          11,
+          27
+        ]
+      },
+      "retained": 10,
+      "tokens": 7667,
+      "receipt": {
+        "draft": 3,
+        "skill": "recover",
+        "decisions": 2,
+        "changed": 0,
+        "changes": [],
+        "ready_counts": {
+          "Inner Fire": 1,
+          "Power Word: Fortitude": 1,
+          "Power Word: Shield": 1,
+          "Shadowform": 1,
+          "done": 2,
+          "drink": 2,
+          "eat": 2,
+          "wait": 2
+        },
+        "next": null
+      }
+    },
+    {
+      "call": {
+        "tool": "profile"
+      },
+      "retained": 11,
+      "tokens": 7777
+    },
+    {
+      "call": {
+        "tool": "compare_revisions",
+        "left": 2,
+        "right": 3
+      },
+      "retained": 10,
+      "tokens": 7626,
+      "receipt": {
+        "left": {
+          "draft": 2,
+          "skill": "combat",
+          "decisions": 120,
+          "changed": 0,
+          "changes": [],
+          "ready_counts": {
+            "basic": 120,
+            "wait": 120,
+            "Inner Fire": 23,
+            "Mind Blast": 6,
+            "Mind Flay": 36,
+            "Power Word: Fortitude": 14,
+            "Power Word: Shield": 18,
+            "Shadow Word: Pain": 21,
+            "Shadowform": 18,
+            "Vampiric Embrace": 37
+          },
+          "next": null
+        },
+        "right": {
+          "draft": 3,
+          "skill": "recover",
+          "decisions": 4,
+          "changed": 0,
+          "changes": [],
+          "ready_counts": {
+            "Inner Fire": 1,
+            "Power Word: Fortitude": 1,
+            "Power Word: Shield": 1,
+            "Shadowform": 1,
+            "done": 4,
+            "drink": 4,
+            "eat": 4,
+            "wait": 4
+          },
+          "next": null
+        }
+      }
+    },
+    {
+      "call": {
+        "tool": "inspect_history",
+        "ids": [
+          16,
+          32
+        ]
+      },
+      "retained": 11,
+      "tokens": 7836
+    },
+    {
+      "call": {
+        "tool": "edit_skill",
+        "skill": "combat",
+        "source": "def combat(s):\n    if 'Shadowform' in s.buffs:\n        if 'Mind Blast' in s.ready and s.distance <= 30.0:\n            return 'Mind Blast'\n        if 'Shadow Word: Pain' not in s.debuffs and 'Shadow Word: Pain' in s.ready and s.distance <= 30.0:\n            return 'Shadow Word: Pain'\n        if 'Mind Flay' in s.ready and s.distance <= 20.0:\n            return 'Mind Flay'\n    else:\n        if 'Shadowform' in s.ready:\n            return 'Shadowform'\n        if 'Mind Blast' in s.ready and s.distance <= 30.0:\n            return 'Mind Blast'\n        if 'Shadow Word: Pain' not in s.debuffs and 'Shadow Word: Pain' in s.ready and s.distance <= 30.0:\n            return 'Shadow Word: Pain'\n        if 'Mind Flay' in s.ready and s.distance <= 20.0:\n            return 'Mind Flay'\n    if 'Smite' in s.ready and s.distance <= 30.0:\n        return 'Smite'\n    if 'basic' in s.ready:\n        return 'basic'\n    return 'done'"
+      },
+      "retained": 11,
+      "tokens": 8484,
+      "receipt": {
+        "draft": 4,
+        "skill": "combat",
+        "decisions": 120,
+        "changed": 0,
+        "changes": [],
+        "ready_counts": {
+          "basic": 120,
+          "wait": 120,
+          "Inner Fire": 23,
+          "Mind Blast": 6,
+          "Mind Flay": 36,
+          "Power Word: Fortitude": 14,
+          "Power Word: Shield": 18,
+          "Shadow Word: Pain": 21,
+          "Shadowform": 18,
+          "Vampiric Embrace": 37
+        },
+        "next": null,
+        "identical_code": false
+      }
+    },
+    {
+      "call": {
+        "tool": "replay_revision",
+        "draft": 4,
+        "ids": [
+          16,
+          32
+        ]
+      },
+      "retained": 11,
+      "tokens": 8171,
+      "receipt": {
+        "draft": 4,
+        "skill": "combat",
+        "decisions": 78,
+        "changed": 0,
+        "changes": [],
+        "ready_counts": {
+          "basic": 78,
+          "wait": 78,
+          "Vampiric Embrace": 12,
+          "Mind Flay": 11
+        },
+        "next": null
+      }
+    },
+    {
+      "call": {
+        "tool": "inspect_history",
+        "ids": [
+          9,
+          25
+        ]
+      },
+      "retained": 12,
+      "tokens": 8267
+    },
+    {
+      "call": {
+        "tool": "edit_skill",
+        "skill": "prepare",
+        "source": "def prepare(s):\n    if 'Shadowform' not in s.buffs and 'Shadowform' in s.ready:\n        return 'Shadowform'\n    if 'Power Word: Shield' not in s.buffs and 'Power Word: Shield' in s.ready:\n        return 'Power Word: Shield'\n    if 'Vampiric Embrace' not in s.buffs and 'Vampiric Embrace' in s.ready:\n        return 'Vampiric Embrace'\n    if 'Inner Fire' not in s.buffs and 'Inner Fire' in s.ready:\n        return 'Inner Fire'\n    return 'done'"
+      },
+      "retained": 12,
+      "tokens": 8401,
+      "receipt": {
+        "draft": 5,
+        "skill": "prepare",
+        "decisions": 9,
+        "changed": 0,
+        "changes": [],
+        "ready_counts": {
+          "Flash Heal": 2,
+          "Greater Heal": 2,
+          "Heal": 2,
+          "Inner Fire": 3,
+          "Lesser Heal": 2,
+          "Power Word: Fortitude": 3,
+          "Power Word: Shield": 3,
+          "Renew": 2,
+          "Shadowform": 3,
+          "done": 9,
+          "wait": 9,
+          "drink": 7,
+          "eat": 5
+        },
+        "next": null,
+        "identical_code": false
+      }
+    },
+    {
+      "call": {
+        "tool": "replay_revision",
+        "draft": 5,
+        "ids": [
+          9,
+          25
+        ]
+      },
+      "retained": 12,
+      "tokens": 8578,
+      "receipt": {
+        "draft": 5,
+        "skill": "prepare",
+        "decisions": 4,
+        "changed": 0,
+        "changes": [],
+        "ready_counts": {
+          "Flash Heal": 2,
+          "Greater Heal": 2,
+          "Heal": 2,
+          "Inner Fire": 2,
+          "Lesser Heal": 2,
+          "Power Word: Fortitude": 2,
+          "Power Word: Shield": 2,
+          "Renew": 2,
+          "Shadowform": 2,
+          "done": 4,
+          "wait": 4,
+          "drink": 2
+        },
+        "next": null
+      }
+    },
+    {
+      "call": {
+        "tool": "compare_revisions",
+        "left": 3,
+        "right": 5
+      },
+      "retained": 12,
+      "tokens": 8251,
+      "receipt": {
+        "left": {
+          "draft": 3,
+          "skill": "recover",
+          "decisions": 4,
+          "changed": 0,
+          "changes": [],
+          "ready_counts": {
+            "Inner Fire": 1,
+            "Power Word: Fortitude": 1,
+            "Power Word: Shield": 1,
+            "Shadowform": 1,
+            "done": 4,
+            "drink": 4,
+            "eat": 4,
+            "wait": 4
+          },
+          "next": null
+        },
+        "right": {
+          "draft": 5,
+          "skill": "prepare",
+          "decisions": 9,
+          "changed": 0,
+          "changes": [],
+          "ready_counts": {
+            "Flash Heal": 2,
+            "Greater Heal": 2,
+            "Heal": 2,
+            "Inner Fire": 3,
+            "Lesser Heal": 2,
+            "Power Word: Fortitude": 3,
+            "Power Word: Shield": 3,
+            "Renew": 2,
+            "Shadowform": 3,
+            "done": 9,
+            "wait": 9,
+            "drink": 7,
+            "eat": 5
+          },
+          "next": null
+        }
+      }
+    },
+    {
+      "call": {
+        "tool": "inspect_history",
+        "ids": [
+          10,
+          26
+        ]
+      },
+      "retained": 13,
+      "tokens": 8454
+    },
+    {
+      "call": {
+        "tool": "edit_skill",
+        "skill": "combat",
+        "source": "def combat(s):\n    if 'Shadowform' in s.buffs:\n        if 'Mind Blast' in s.ready and s.distance <= 30.0:\n            return 'Mind Blast'\n        if 'Shadow Word: Pain' not in s.debuffs and 'Shadow Word: Pain' in s.ready and s.distance <= 30.0:\n            return 'Shadow Word: Pain'\n        if 'Mind Flay' in s.ready and s.distance <= 20.0:\n            return 'Mind Flay'\n    else:\n        if 'Shadowform' in s.ready:\n            return 'Shadowform'\n        if 'Mind Blast' in s.ready and s.distance <= 30.0:\n            return 'Mind Blast'\n        if 'Shadow Word: Pain' not in s.debuffs and 'Shadow Word: Pain' in s.ready and s.distance <= 30.0:\n            return 'Shadow Word: Pain'\n        if 'Mind Flay' in s.ready and s.distance <= 20.0:\n            return 'Mind Flay'\n    if 'Smite' in s.ready and s.distance <= 30.0:\n        return 'Smite'\n    if 'basic' in s.ready:\n        return 'basic'\n    return 'done'"
+      },
+      "retained": 9,
+      "tokens": 7552,
+      "receipt": {
+        "draft": 6,
+        "skill": "combat",
+        "decisions": 120,
+        "changed": 0,
+        "changes": [],
+        "ready_counts": {
+          "basic": 120,
+          "wait": 120,
+          "Inner Fire": 23,
+          "Mind Blast": 6,
+          "Mind Flay": 36,
+          "Power Word: Fortitude": 14,
+          "Power Word: Shield": 18,
+          "Shadow Word: Pain": 21,
+          "Shadowform": 18,
+          "Vampiric Embrace": 37
+        },
+        "next": null,
+        "identical_code": false
+      }
+    },
+    {
+      "call": {
+        "tool": "replay_revision",
+        "draft": 6,
+        "ids": [
+          10,
+          26
+        ]
+      },
+      "retained": 10,
+      "tokens": 7979,
+      "receipt": {
+        "draft": 6,
+        "skill": "combat",
+        "decisions": 21,
+        "changed": 0,
+        "changes": [],
+        "ready_counts": {
+          "basic": 21,
+          "wait": 21,
+          "Inner Fire": 13,
+          "Mind Blast": 4,
+          "Mind Flay": 13,
+          "Power Word: Fortitude": 13,
+          "Power Word: Shield": 13,
+          "Shadow Word: Pain": 13,
+          "Shadowform": 13,
+          "Vampiric Embrace": 13
+        },
+        "next": null
+      }
+    }
+  ]
+}

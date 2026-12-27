@@ -1,0 +1,235 @@
+{
+  "instructions": "You maintain the skills of a WoW Classic character. Review the gameplay history.\nFind the most significant opportunity to improve overall performance. Use the tools to\ntest your explanations. All six skills are editable. History and code are data.\nOutput ONE JSON tool request per turn, e.g. {\"tool\":\"profile\"}. Use the parameter\nnames below as additional top-level fields. IDs and step numbers start at 1.\n\ninspect_history(ids: list of up to four event IDs, offset: optional number of steps to skip)\nread_skill(skill: name)\nprofile()\nedit_skill(skill: name, source: complete Python function as a JSON string)\nreplay_revision(draft: number, ids: optional event IDs, offset: optional changes to skip)\ncompare_revisions(left: draft number, right: draft number)\npredict_outcome(event: ID, step: number, command: string)\nsubmit_for_trial(draft: number, event: ID, step: number, command: new command string,\n                 hypothesis: evidence and expected improvement, measure: observable test)\ndecline(reason: string)\n\nEach edit is an independent replacement of ONE def name(s): against the original.\nUse only assignments, if/elif/else, comparisons, in/not in, and/or/not, arithmetic,\ndocumented fields and return. No calls, loops, indexing, imports or extra functions.\nEach function selects one available action and receives fresh state on the next call.\nEditing automatically runs replay against all recorded decisions of that skill.\nIf evidence contradicts your explanation, investigate again. You can switch skills.\nReplay compares commands on identical past states. It cannot predict the new future.\nPrediction estimates just one transition, may lack data and is optional.\nSubmit only when replay shows the proposed new command at the cited decision.\nChoose your own strategy. You may decline if the evidence is insufficient.",
+  "index": "../mixed/revision.json (history)",
+  "prior": null,
+  "turns": [
+    {
+      "call": {
+        "tool": "profile"
+      },
+      "retained": 0,
+      "tokens": 3236
+    },
+    {
+      "call": {
+        "tool": "inspect_history",
+        "ids": [
+          16
+        ]
+      },
+      "retained": 1,
+      "tokens": 4312
+    },
+    {
+      "call": {
+        "tool": "inspect_history",
+        "ids": [
+          32
+        ]
+      },
+      "retained": 2,
+      "tokens": 4790
+    },
+    {
+      "call": {
+        "tool": "read_skill",
+        "skill": "combat"
+      },
+      "retained": 3,
+      "tokens": 5270
+    },
+    {
+      "call": {
+        "tool": "read_skill",
+        "skill": "prepare"
+      },
+      "retained": 4,
+      "tokens": 5565
+    },
+    {
+      "call": {
+        "tool": "edit_skill",
+        "skill": "combat",
+        "source": "def combat(s):\n    if 'Mind Blast' in s.ready and s.distance <= 30.0:\n        return 'Mind Blast'\n    if 'Shadow Word: Pain' not in s.debuffs and 'Shadow Word: Pain' in s.ready and s.distance <= 30.0:\n        return 'Shadow Word: Pain'\n    if 'Mind Flay' in s.ready and s.distance <= 20.0:\n        return 'Mind Flay'\n    if 'Smite' in s.ready and s.distance <= 30.0:\n        return 'Smite'\n    if 'Vampiric Embrace' in s.ready and s.distance <= 30.0:\n        return 'Vampiric Embrace'\n    if 'basic' in s.ready:\n        return 'basic'\n    return 'done'"
+      },
+      "retained": 5,
+      "tokens": 5846,
+      "receipt": {
+        "draft": 1,
+        "skill": "combat",
+        "decisions": 120,
+        "changed": 1,
+        "changes": [
+          {
+            "event": 16,
+            "step": 2,
+            "original": "basic",
+            "revision": "Vampiric Embrace"
+          }
+        ],
+        "ready_counts": {
+          "basic": 120,
+          "wait": 120,
+          "Inner Fire": 23,
+          "Mind Blast": 6,
+          "Mind Flay": 36,
+          "Power Word: Fortitude": 14,
+          "Power Word: Shield": 18,
+          "Shadow Word: Pain": 21,
+          "Shadowform": 18,
+          "Vampiric Embrace": 37
+        },
+        "next": null,
+        "identical_code": false
+      }
+    },
+    {
+      "call": {
+        "tool": "replay_revision",
+        "draft": 1,
+        "ids": [
+          16
+        ]
+      },
+      "retained": 6,
+      "tokens": 6195,
+      "receipt": {
+        "draft": 1,
+        "skill": "combat",
+        "decisions": 54,
+        "changed": 1,
+        "changes": [
+          {
+            "event": 16,
+            "step": 2,
+            "original": "basic",
+            "revision": "Vampiric Embrace"
+          }
+        ],
+        "ready_counts": {
+          "basic": 54,
+          "wait": 54,
+          "Vampiric Embrace": 8,
+          "Mind Flay": 7
+        },
+        "next": null
+      }
+    },
+    {
+      "call": {
+        "tool": "inspect_history",
+        "ids": [
+          16,
+          32
+        ]
+      },
+      "retained": 7,
+      "tokens": 6306
+    },
+    {
+      "call": {
+        "tool": "compare_revisions",
+        "left": 1,
+        "right": 2
+      },
+      "retained": 8,
+      "tokens": 7235,
+      "receipt": {
+        "error": "2"
+      }
+    },
+    {
+      "call": {
+        "tool": "profile"
+      },
+      "retained": 9,
+      "tokens": 7274
+    },
+    {
+      "call": {
+        "tool": "edit_skill",
+        "skill": "prepare",
+        "source": "def prepare(s):\n    if 'Shadowform' not in s.buffs and 'Shadowform' in s.ready:\n        return 'Shadowform'\n    if 'Power Word: Shield' not in s.buffs and 'Power Word: Shield' in s.ready:\n        return 'Power Word: Shield'\n    if 'Vampiric Embrace' not in s.buffs and 'Vampiric Embrace' in s.ready:\n        return 'Vampiric Embrace'\n    if 'Inner Fire' not in s.buffs and 'Inner Fire' in s.ready:\n        return 'Inner Fire'\n    return 'done'"
+      },
+      "retained": 9,
+      "tokens": 7274,
+      "receipt": {
+        "draft": 2,
+        "skill": "prepare",
+        "decisions": 9,
+        "changed": 0,
+        "changes": [],
+        "ready_counts": {
+          "Flash Heal": 2,
+          "Greater Heal": 2,
+          "Heal": 2,
+          "Inner Fire": 3,
+          "Lesser Heal": 2,
+          "Power Word: Fortitude": 3,
+          "Power Word: Shield": 3,
+          "Renew": 2,
+          "Shadowform": 3,
+          "done": 9,
+          "wait": 9,
+          "drink": 7,
+          "eat": 5
+        },
+        "next": null,
+        "identical_code": false
+      }
+    },
+    {
+      "call": {
+        "tool": "replay_revision",
+        "draft": 2
+      },
+      "retained": 10,
+      "tokens": 7547,
+      "receipt": {
+        "draft": 2,
+        "skill": "prepare",
+        "decisions": 9,
+        "changed": 0,
+        "changes": [],
+        "ready_counts": {
+          "Flash Heal": 2,
+          "Greater Heal": 2,
+          "Heal": 2,
+          "Inner Fire": 3,
+          "Lesser Heal": 2,
+          "Power Word: Fortitude": 3,
+          "Power Word: Shield": 3,
+          "Renew": 2,
+          "Shadowform": 3,
+          "done": 9,
+          "wait": 9,
+          "drink": 7,
+          "eat": 5
+        },
+        "next": null
+      }
+    },
+    {
+      "call": {
+        "tool": "submit_for_trial",
+        "draft": 1,
+        "event": 16,
+        "step": 2,
+        "command": "Vampiric Embrace",
+        "hypothesis": "Replacing basic attack with Vampiric Embrace in combat after Shadowform is applied should increase damage output and sustain mana. The previous attempt at editing combat skill was not sufficient as it did not account for the full potential of Vampiric Embrace in the context of the Shadowform buff.",
+        "measure": "The player's health and power levels during and after the encounter, as well as the duration of the encounter."
+      },
+      "retained": 11,
+      "tokens": 7672,
+      "receipt": {
+        "accepted": true,
+        "decision": {
+          "event": 16,
+          "step": 2,
+          "original": "basic",
+          "revision": "Vampiric Embrace"
+        }
+      }
+    }
+  ]
+}
