@@ -69,8 +69,8 @@ def field_history(candidate, histories, build):
     return sessions
 
 
-def trial_history(candidate, histories):
-    sessions = field_history(candidate, histories, "Shadow")
+def trial_history(candidate, histories, build="Shadow"):
+    sessions = field_history(candidate, histories, build)
     submission = read(candidate / "submission.json")
     return sessions, {k: submission[k] for k in ("hypothesis", "measure")}
 
@@ -225,25 +225,27 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.max_output <= 8192:
         parser.error("--max-output must be 1 to 8192")
-    if args.build != "Shadow" and not args.field_profile:
-        parser.error("Non-Shadow builds require --field-profile")
+    if args.build != "Shadow" and not (args.field_profile or args.trial_profile):
+        parser.error("Non-Shadow builds require --field-profile or --trial-profile")
     program = (args.original / f"{args.build}.candidate.txt").read_text()
-    sources = (
-        {} if args.field_profile else functions((args.original / "town.py.txt").read_text(), TOWN)
+    field_only = args.field_profile or (
+        args.trial_profile and not (args.original / "town.py.txt").exists()
     )
+    sources = {} if field_only else functions((args.original / "town.py.txt").read_text(), TOWN)
     sources.update(functions(program, PHASES))
     raw = read(args.field_profile or args.trial_profile or args.histories[0] / "profile.json")
     trial = None
-    if args.field_profile:
+    if args.trial_profile:
+        sessions, trial = trial_history(args.original, args.histories, args.build)
+    elif args.field_profile:
         sessions = field_history(args.original, args.histories, args.build)
-        for name in PHASES:
-            compare_decisions(program, program, sessions, name)
-    elif args.trial_profile:
-        sessions, trial = trial_history(args.original, args.histories)
     else:
         sessions = [
             session(read(p / "town.json"), read(p / "Shadow.cycle.json")) for p in args.histories
         ]
+    if field_only:
+        for name in PHASES:
+            compare_decisions(program, program, sessions, name)
     prior = None
     if args.prior:
         skill = read(args.prior / "proposal.json")["skill"]

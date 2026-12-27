@@ -6,6 +6,7 @@ import math
 import os
 import time
 from contextlib import asynccontextmanager
+from unittest.mock import patch
 
 from wowswarm.client.objects import F
 from wowswarm.evaluation.rotation_trial import abilities, outside_ready
@@ -167,21 +168,54 @@ async def opponent(admin, client, player, tree, entry):
         assert guid not in nearby(), "referee cleanup"
 
 
+def pull_count():
+    pulls = int(os.environ.get("WOWSWARM_ROTATION_PULLS", "3"))
+    if not 1 <= pulls <= 12:
+        raise ValueError("Expected 1 to 12 consecutive pulls")
+    return pulls
+
+
 async def run_series(client, player, admin, tree, script, series, path, fight):
+    # Record every observed change, including gains and losses between decisions.
+    # Keep the recorder on this disposable client and outside the skill state.
+    update = client.objects.update_values
+    mana = []
+
+    def observe(guid, mask):
+        obj, changed = update(guid, mask)
+        if guid == client.guid and F.UNIT_POWER1 in changed and tree != "Arms":
+            mana.append(changed[F.UNIT_POWER1])
+        return obj, changed
+
+    with patch.object(client.objects, "update_values", observe):
+        await _run_series(client, player, admin, tree, script, series, path, fight, mana)
+
+
+async def _run_series(client, player, admin, tree, script, series, path, fight, mana):
     entry = int(os.environ.get("WOWSWARM_ROTATION_ENEMY", "2559"))
     if entry not in {2559, 1150, 2248}:
         raise ValueError("Unknown rotation trial opponent")
     cycle = series == "cycle"
     path.parent.mkdir(parents=True, exist_ok=True)
-    report = dict(entry=entry, tree=tree, series=series, cycle=cycle, site=SITES[tree], rounds=[])
+    pulls = pull_count()
+    report = dict(
+        entry=entry, tree=tree, series=series, cycle=cycle, site=SITES[tree], pulls=pulls, rounds=[]
+    )
+    evocation = abilities(player.spellbook()).get("Evocation")
     start = time.monotonic()
 
     def save():
+        if tree != "Arms" and report["rounds"]:
+            report["rounds"][-1]["mana_updates"].extend(mana)
+            mana.clear()
         report["seconds"] = round(time.monotonic() - start, 2)
         path.write_text(json.dumps(report, indent=2))
 
-    for number in range(1, 4):
+    for number in range(1, pulls + 1):
         row = dict(number=number, start=resources(client, player, tree))
+        if tree != "Arms":
+            row["mana_updates"] = [row["start"]["power"]]
+            mana.clear()
         report["rounds"].append(row)
         save()
         if cycle:
@@ -191,6 +225,8 @@ async def run_series(client, player, admin, tree, script, series, path, fight):
                 break
         async with opponent(admin, client, player, tree, entry) as guid:
             row["pull"] = resources(client, player, tree)
+            if evocation:
+                row["evocation_at_pull"] = client.cooldown(evocation["id"], include_global=False)
             then = time.monotonic()
             result = await fight(client, player, tree, script, expected=guid, entry=entry)
             row["combat"] = dict(result, seconds=round(time.monotonic() - then, 2))
@@ -203,7 +239,7 @@ async def run_series(client, player, admin, tree, script, series, path, fight):
             ]
             row["end"] = resources(client, player, tree)
             save()
-        if not result["dead"] or not result["alive"] or number == 3:
+        if not result["dead"] or not result["alive"] or number == pulls:
             break
         assert await client.wait_until(
             lambda: not player.snapshot()["character"]["in_combat"], timeout=10

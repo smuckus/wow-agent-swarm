@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from live_gear import deliver_kit
-from rotation_series import SITES, maximum_power, run_series
+from rotation_series import SITES, maximum_power, pull_count, run_series
 
 from wowswarm.client.factions import combat_target_blocker
 from wowswarm.evaluation.encounter_script import EncounterScript
@@ -240,7 +240,7 @@ def test_rotation_profile(tree, world, db, eventually, query, gm, temp_account, 
             dest.mkdir(exist_ok=True, parents=True)
             (dest / f"{tree}.json").write_text(json.dumps(profile, indent=2))
 
-    world(run, timeout=480 if series else 120)
+    world(run, timeout=90 + 210 * pull_count() if series else 120)
 
 
 async def fight(client, player, tree, rotation, *, expected=None, entry=2559):
@@ -268,6 +268,7 @@ async def fight(client, player, tree, rotation, *, expected=None, entry=2559):
         int(os.environ.get("WOWSWARM_ROTATION_COMBAT_SECONDS", 48)) if expected is not None else 48
     )
     assert 0 < seconds <= 120
+    allow_stuns = expected is not None and os.environ.get("WOWSWARM_ROTATION_ALLOW_STUNS") == "1"
     deadline = start + seconds
     dead = False
     me = player.snapshot()["character"]
@@ -363,7 +364,9 @@ async def fight(client, player, tree, rotation, *, expected=None, entry=2559):
         if any(a["spell"] == spell["id"] for a in player.auras(receiver)):
             effects.append(cmd)
         if len(trace) >= 4 and all(
-            t["command"] == cmd and t.get("receipt", {}).get("result") == "failed"
+            t["command"] == cmd
+            and t.get("receipt", {}).get("result") == "failed"
+            and not (allow_stuns and t["receipt"].get("reason") == "stunned")
             for t in trace[-4:]
         ):
             break
@@ -382,4 +385,5 @@ async def fight(client, player, tree, rotation, *, expected=None, entry=2559):
         dead=dead,
         alive=me["alive"],
         limit_seconds=seconds,
+        allow_stuns=allow_stuns,
     )
