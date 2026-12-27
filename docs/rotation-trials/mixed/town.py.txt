@@ -1,0 +1,24 @@
+def navigate(s):
+    if s.distance <= 2:
+        return 'done'
+    if 'move' in s.ready:
+        return 'move'
+    return 'step'
+
+def quest(s):
+    if 'claim' in s.ready:
+        return 'claim'
+    if 'complete' in s.ready:
+        return 'complete'
+    if 'accept' in s.ready:
+        return 'accept'
+    if 'details' in s.ready:
+        return 'details'
+    if 'talk' in s.ready:
+        return 'talk'
+    return 'done'
+
+def browse(s):
+    if 'list_stock' in s.ready:
+        return 'list_stock'
+    return 'done'

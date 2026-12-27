@@ -1,0 +1,229 @@
+"""Review a history through a small read-only interface. Never execute generated Python."""
+
+import ast
+
+from .encounter_script import EncounterScript
+
+TOWN = ("navigate", "quest", "browse")
+
+
+def functions(source, expected):
+    nodes = ast.parse(source).body
+    if any(not isinstance(n, ast.FunctionDef) or n.decorator_list for n in nodes):
+        raise ValueError("Only function definitions are allowed")
+    if len(nodes) != len(expected) or {n.name for n in nodes} != set(expected):
+        raise ValueError(f"Expected {list(expected)}")
+    return {n.name: ast.get_source_segment(source, n) for n in nodes}
+
+
+def town_scripts(source):
+    # Reuse the bounded, ready-set checked single-function interpreter.
+    scripts = {}
+    for name, code in functions(source, TOWN).items():
+        node = ast.parse(code).body[0]
+        if any(
+            isinstance(n, ast.Attribute) and n.attr not in {"distance", "ready"}
+            for n in ast.walk(node)
+        ):
+            raise ValueError("Town functions have only s.distance and s.ready")
+        node.name = "rotation"
+        scripts[name] = EncounterScript(ast.unparse(node), rotation=True)
+    return scripts
+
+
+def session(town, field):
+    """Flatten all activities, including no-op decisions, without ranking them."""
+    rows = list(town)
+    for r in field["rounds"]:
+        for key in ("prepare", "combat", "recover"):
+            if key not in r:
+                continue
+            step = r[key]
+            if key == "combat":
+                outcome = "died" if not step["alive"] else "kill" if step["dead"] else "unfinished"
+                start, end = r["pull"], r["end"]
+                actions = step["trace"]
+            else:
+                outcome = step["status"]
+                actions = step["actions"]
+                start, end = actions[0]["before"], step["end"]
+            rows.append(
+                dict(
+                    skill=key,
+                    level=r["combat"]["level"] if key == "combat" else None,
+                    target=f"encounter {r['number']}",
+                    start=start,
+                    end=end,
+                    result=outcome,
+                    seconds=step["seconds"],
+                    actions=actions,
+                )
+            )
+    return rows
+
+
+def index(sessions, *, expanded=False):
+    rows = []
+
+    def state(s):
+        return [s[k] for k in ("hp", "power")]
+
+    for number, events in enumerate(sessions, 1):
+        for event in events:
+            rows.append(
+                [
+                    len(rows) + 1,
+                    number,
+                    event["skill"],
+                    event["target"],
+                    round(event["seconds"], 2),
+                    len(event["actions"]),
+                    state(event["start"]),
+                    state(event["end"]),
+                    event["result"],
+                ]
+            )
+            if expanded:
+                first = event["actions"][0]
+                rows[-1].extend([event.get("level"), first["command"], first["ready"]])
+    extra = ["opponent level", "first command", "ready then"] if expanded else []
+    return dict(
+        columns=[
+            "id",
+            "session",
+            "skill",
+            "target",
+            "seconds",
+            "commands",
+            "before [hp,power]",
+            "after [hp,power]",
+            "outcome",
+        ]
+        + extra,
+        history=rows,
+    )
+
+
+CONTRACT = {
+    "navigate": "Travel to a point. move follows the route, "
+    "step follows up to 20 yards. done ends navigation.",
+    "quest": "Interact at a quest objective. "
+    "Commands include talk, details, accept, complete (request offer), "
+    "claim. done ends the interaction.",
+    "browse": "Inspect a vendor. list_stock opens its inventory. done ends browsing.",
+    "prepare": "Invoked before a pull. done begins the pull.",
+    "combat": "Invoked to open and continue until the target or player dies. "
+    "basic starts melee, closing distance as needed.",
+    "recover": "Invoked between pulls. done proceeds to the next activity.",
+}
+
+
+def interface(name):
+    info = CONTRACT[name] + " Return one exact string from s.ready per call. s.distance is yards."
+    if name not in TOWN:
+        info += (
+            " s.hp and s.enemy_hp are fractions. s.power and s.max_power are points. "
+            "s.buffs and s.debuffs are active effect sets on self and enemy "
+            "respectively. s.combat and s.casting mean engaged and enemy casting. s.enemies "
+            "is a count. Guard each spell by "
+            "membership in s.ready. wait pauses briefly."
+        )
+        if name != "combat":
+            info += (
+                " Up to 40 seconds per invocation. Options include ready self spells, done, wait, "
+                "eat and drink. The latter two consume a limited item "
+                "if ready and wait for its effect."
+            )
+    return info
+
+
+def inspect(ids, events, offset=0):
+    if offset < 0 or not ids or len(ids) > 4 or any(not 1 <= i <= len(events) for i in ids):
+        raise ValueError("Read 1-4 valid record IDs with nonnegative offset")
+    records = []
+    for i in ids:
+        event = events[i - 1]
+        actions = event["actions"]
+        page = actions[offset : offset + 5]
+        records.append(
+            dict(
+                id=i,
+                skill=event["skill"],
+                start=event["start"],
+                end=event["end"],
+                actions=page,
+                next=offset + 5 if offset + 5 < len(actions) else None,
+            )
+        )
+    return records
+
+
+def unchanged(original, draft):
+    return ast.dump(ast.parse(original)) == ast.dump(ast.parse(draft))
+
+
+def replace_skill(sources, name, draft, raw):
+    """Accept exactly one definition, then check it in its original interpreter."""
+    from .encounter_script import PHASES
+    from .rotation_trial import check
+
+    functions(draft, (name,))
+    if unchanged(sources[name], draft):
+        raise ValueError("Same code as incumbent. No behavior can change.")
+    updated = {**sources, name: draft.strip()}
+    town = "\n\n".join(updated[n] for n in TOWN) + "\n"
+    field = "\n\n".join(updated[n] for n in PHASES) + "\n"
+    town_scripts(town)
+    report = check(raw, field, cycle=True)
+    if report["errors"]:
+        raise ValueError(str(report["errors"]))
+    return town, field
+
+
+def compare_decisions(original, revision, sessions, name):
+    """Replay identical observations. Never impute missing inputs or later outcomes."""
+
+    def build(source):
+        if name in TOWN:
+            return town_scripts(source)[name]
+        return EncounterScript(source, cycle=True)
+
+    old, new = build(original), build(revision)
+    rows = []
+    for event_id, event in enumerate((e for s in sessions for e in s), 1):
+        if event["skill"] != name:
+            continue
+        for action_id, action in enumerate(event["actions"], 1):
+            state = dict(ready=set(action["ready"]))
+            if name in TOWN:
+                state.update(distance=action["distance"])
+            elif name == "combat":
+                state.update(
+                    hp=action["hp"] / event["start"]["max_hp"],
+                    power=action["power"],
+                    max_power=event["start"]["max_power"],
+                    distance=action["distance"],
+                    buffs=set(action["buffs"]),
+                    debuffs=set(action["debuffs"]),
+                )
+            else:
+                before = action["before"]
+                state.update(
+                    hp=before["hp"] / before["max_hp"],
+                    power=before["power"],
+                    max_power=before["max_power"],
+                    buffs=set(before["buffs"]),
+                    debuffs=set(),
+                    distance=0,
+                    enemies=0,
+                    enemy_hp=0,
+                    casting=False,
+                    combat=False,
+                )
+            phase = "combat" if name in TOWN else name
+            previous = old.decide(state, phase=phase)
+            if previous != action["command"]:
+                raise ValueError(f"Original action mismatch at {event_id}.{action_id}")
+            proposed = new.decide(state, phase=phase)
+            rows.append(dict(event=event_id, step=action_id, original=previous, revision=proposed))
+    return rows

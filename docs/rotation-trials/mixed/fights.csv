@@ -1,0 +1,37 @@
+enemy,site,arm,series_seconds,pull,level,result,prepare,hp_at_pull,mana_at_pull,fight_seconds,last_decision_target_hp,end_hp,end_mana,recovery,recovery_status,recovery_seconds,recovered_hp,recovered_mana
+Highland Strider,A,original,87.94,1,30,kill,Shadowform,1137,1623,17.26,20,861,845,,done,0.0,861,845
+Highland Strider,A,original,87.94,2,31,kill,Power Word: Shield,877,595,21.14,3,894,34,,done,0.0,894,34
+Highland Strider,A,original,87.94,3,30,death,,910,34,44.57,55,0,0,,,,,
+Highland Strider,A,revised,83.81,1,31,kill,Shadowform,1137,1623,15.97,35,789,808,,done,0.0,789,808
+Highland Strider,A,revised,83.81,2,30,kill,Power Word: Shield,805,558,21.48,1,697,42,,done,0.0,697,116
+Highland Strider,A,revised,83.81,3,30,death,,713,153,36.94,54,0,0,,,,,
+Highland Strider,B,original,79.52,1,31,kill,Shadowform,1137,1623,15.06,34,833,808,,done,0.0,833,808
+Highland Strider,B,original,79.52,2,30,kill,Power Word: Shield,849,558,17.9,14,866,5,,done,0.0,866,5
+Highland Strider,B,original,79.52,3,31,death,,882,5,40.38,63,0,0,,,,,
+Highland Strider,B,revised,79.71,1,31,kill,Shadowform,1137,1623,14.96,34,902,808,,done,0.0,902,808
+Highland Strider,B,revised,79.71,2,30,kill,Power Word: Shield,918,558,21.1,1,797,5,,done,0.0,797,5
+Highland Strider,B,revised,79.71,3,30,death,,813,42,38.54,68,0,31,,,,,
+River Crocolisk,C,original,111.84,1,31,kill,Shadowform,1137,1623,16.26,33,846,845,,done,0.0,846,845
+River Crocolisk,C,original,111.84,2,31,kill,Power Word: Shield,862,595,20.98,1,879,34,,done,0.0,879,34
+River Crocolisk,C,original,111.84,3,30,death,,895,34,68.69,25,0,20,,,,,
+River Crocolisk,C,revised,79.2,1,31,kill,Shadowform,1137,1623,17.07,28,872,800,,done,0.0,872,800
+River Crocolisk,C,revised,79.2,2,30,kill,,872,800,15.16,5,619,120,,done,0.0,619,120
+River Crocolisk,C,revised,79.2,3,31,death,,635,120,41.87,54,0,0,,,,,
+River Crocolisk,D,original,105.08,1,31,kill,Shadowform,1137,1623,16.57,27,950,845,,done,0.0,966,845
+River Crocolisk,D,original,105.08,2,30,kill,Power Word: Shield,966,595,18.48,3,983,42,,done,0.0,983,42
+River Crocolisk,D,original,105.08,3,31,death,,983,42,65.17,41,0,0,,,,,
+River Crocolisk,D,revised,104.96,1,31,kill,Shadowform,1137,1623,14.66,34,973,808,,done,0.0,973,808
+River Crocolisk,D,revised,104.96,2,31,kill,Power Word: Shield,973,558,21.11,2,1006,5,,done,0.0,1006,5
+River Crocolisk,D,revised,104.96,3,31,death,,1022,42,64.07,38,0,0,,,,,
+Cave Yeti,E,original,90.62,1,31,kill,Shadowform,1137,1623,14.66,35,905,808,,done,0.0,905,808
+Cave Yeti,E,original,90.62,2,31,kill,Power Word: Shield,921,558,21.41,2,938,5,,done,0.0,938,5
+Cave Yeti,E,original,90.62,3,30,death,,954,42,48.99,54,0,15,,,,,
+Cave Yeti,E,revised,69.9,1,30,kill,Shadowform,1137,1623,15.37,5,914,763,,done,0.0,914,763
+Cave Yeti,E,revised,69.9,2,30,kill,,914,763,15.06,3,614,83,,done,0.0,614,83
+Cave Yeti,E,revised,69.9,3,30,death,,630,83,34.55,58,0,0,,,,,
+Cave Yeti,F,original,99.43,1,30,kill,Shadowform,1137,1623,16.16,31,942,845,,done,0.0,942,845
+Cave Yeti,F,original,99.43,2,31,kill,Power Word: Shield,942,595,21.08,5,945,34,,done,0.0,945,34
+Cave Yeti,F,original,99.43,3,30,death,,945,34,56.76,45,0,0,,,,,
+Cave Yeti,F,revised,70.17,1,31,kill,Shadowform,1137,1623,17.06,27,900,800,,done,0.0,900,800
+Cave Yeti,F,revised,70.17,2,30,kill,,900,800,12.32,2,639,165,,done,0.01,639,165
+Cave Yeti,F,revised,70.17,3,30,death,,639,165,36.13,52,0,0,,,,,

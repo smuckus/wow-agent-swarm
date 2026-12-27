@@ -18,16 +18,18 @@ SITES = {
     "Arms": (-8825, -365, 70.86),
 }
 FIELD = os.environ.get("WOWSWARM_ROTATION_FIELD", "A")
-if FIELD in {"B", "D"}:
+if FIELD in {"B", "D", "F"}:
     SITES = {
         "Fire": (-9645, -815, 44.04),
         "Frost": (-9570, -965, 48.45),
         "Shadow": (-9765, -425, 44.72),
         "Arms": (-9600, -140, 59.10),
     }
-# Extra Shadow-only fields for two concurrent held-out enemy comparisons.
+# Extra Shadow-only fields for concurrent comparisons at separated locations.
 if FIELD in {"C", "D"}:
     SITES = {"Shadow": SITES["Fire"]}
+elif FIELD in {"E", "F"}:
+    SITES = {"Shadow": SITES["Arms"]}
 SUPPLIES = {3927: "eat", 1645: "drink"}
 
 
@@ -81,7 +83,12 @@ async def outside(client, player, tree, script, phase):
         )
         state["ready"] = outside_ready(book, state, supplies, live=True)
         cmd = script.decide(state, phase=phase)
-        row = dict(command=cmd, before=res, at=round(time.monotonic() - start, 2))
+        row = dict(
+            command=cmd,
+            before=res,
+            ready=sorted(state["ready"]),
+            at=round(time.monotonic() - start, 2),
+        )
         actions.append(row)
         if cmd == "done":
             result = "done"

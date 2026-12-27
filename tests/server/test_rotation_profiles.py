@@ -91,6 +91,11 @@ PROFILES = {
 @pytest.mark.parametrize("tree", PROFILES)
 def test_rotation_profile(tree, world, db, eventually, query, gm, temp_account, settings):
     series = os.environ.get("WOWSWARM_ROTATION_SERIES")
+    mixed = os.environ.get("WOWSWARM_MIXED_HISTORY") == "1"
+    if mixed:
+        from mixed_history import START, errands
+
+        assert series == "cycle" and tree == "Shadow"
     cycle = series in {"cycle", "combat_only"}
     if series:
         assert series in {"original", "cycle", "combat_only"}
@@ -104,7 +109,7 @@ def test_rotation_profile(tree, world, db, eventually, query, gm, temp_account, 
     if scripts:
         source = (Path(scripts) / f"{tree}.candidate.txt").read_text()
         if series:
-            pos = dict(zip(("x", "y", "z"), SITES[tree], strict=True))
+            pos = dict(zip(("x", "y", "z"), START if mixed else SITES[tree], strict=True))
         else:
             # Distinct Highland Striders on the isolated realm. Setup only.
             groups = (
@@ -207,6 +212,13 @@ def test_rotation_profile(tree, world, db, eventually, query, gm, temp_account, 
                 }
             assert not check(profile, source, cycle=cycle)["errors"]
             if series:
+                if mixed:
+                    folder = Path(os.environ["WOWSWARM_ROTATION_RESULTS"])
+                    folder.mkdir(parents=True, exist_ok=True)
+                    (folder / "profile.json").write_text(json.dumps(profile))
+                    await errands(
+                        client, player, tree, Path(scripts), folder / "town.json", SITES[tree]
+                    )
                 account = temp_account()
                 gm.execute(f"account set gmlevel {account} 4")
                 admin = await new_client(account=account)
