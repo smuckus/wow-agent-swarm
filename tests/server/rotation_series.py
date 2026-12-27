@@ -5,6 +5,7 @@ import json
 import math
 import os
 import time
+from collections import Counter
 from contextlib import asynccontextmanager
 from unittest.mock import patch
 
@@ -39,8 +40,14 @@ def maximum_power(client, tree):
 
 
 def resources(client, player, tree):
-    me = player.snapshot()["character"]
+    snapshot = player.snapshot()
+    me = snapshot["character"]
+    counts = Counter()
+    for item in snapshot["inventory"]:
+        counts[str(item["entry"])] += item["count"]
     return dict(
+        inventory_counts=dict(counts),
+        money=me["money"],
         hp=me["health"],
         max_hp=me["max_health"],
         power=me["rage"] / 10 if tree == "Arms" else me["mana"],

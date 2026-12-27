@@ -1,0 +1,13 @@
+arm,site,pull,level,power_at_pull,cast_result,elapsed,hp,power,enemy_hp_fraction,after_time,after_hp,after_power,outcome,remaining_seconds
+parent,A,5,30,118,launched,49.41,245,38,0.64,59.5,245,95,death,19.14
+parent,B,4,31,250,launched,57.01,187,43,0.16,67.0,187,136,death,17.93
+parent,C,5,30,8,launched,56.62,240,48,0.3,66.92,240,141,death,27.35
+parent,D,5,31,15,launched,67.51,226,16,0.61,77.58,226,73,death,23.99
+parent,E,4,30,38,launched,41.64,235,34,0.25,51.68,235,91,death,21.27
+parent,F,5,30,109,launched,66.12,277,74,0.56,76.41,277,167,death,28.0
+revision,A,3,30,171,launched,55.12,367,43,0.07,65.4,367,136,kill,22.71
+revision,B,4,31,764,launched,38.04,404,110,0.11,48.41,404,203,kill,18.99
+revision,C,5,31,85,launched,37.02,443,73,0.54,47.01,443,130,death,37.85
+revision,D,5,31,423,launched,40.57,442,37,0.13,50.61,442,130,kill,22.11
+revision,E,5,30,250,launched,41.82,423,24,0.11,51.86,423,81,kill,23.29
+revision,F,5,31,37,launched,35.26,430,97,0.53,45.25,430,190,death,44.05

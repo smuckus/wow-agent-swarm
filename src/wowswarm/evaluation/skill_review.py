@@ -1,6 +1,7 @@
 """Review a history through a small read-only interface. Never execute generated Python."""
 
 import ast
+from collections import Counter
 
 from .encounter_script import EncounterScript
 from .skill_types import FIELD_DOCS, SUPPLY_DOCS, TOWN_ACTIONS, action_docs, validate
@@ -68,7 +69,46 @@ def session(town, field):
     return rows
 
 
-def index(sessions, *, expanded=False):
+def observed_changes(event):
+    """Separate gross changes between observations from confirmed inventory deltas."""
+    start, end = event["start"], event["end"]
+    previous = start.copy()
+    changes = Counter()
+    uses = Counter()
+
+    def observe(state):
+        for field in ("hp", "power", "money"):
+            if field not in state:
+                continue
+            if field in previous:
+                diff = state[field] - previous[field]
+                if diff:
+                    direction = "gained" if diff > 0 else "lost"
+                    changes[f"{field}_{direction}"] += abs(diff)
+            previous[field] = state[field]
+
+    for action in event["actions"]:
+        if not isinstance(action, dict):
+            continue
+        observe(action.get("before", action))
+        receipt = action.get("receipt") or {}
+        if receipt.get("item") and receipt.get("result") in {"started", "launched"}:
+            uses[action["command"]] += 1
+    observe(end)
+    result = dict(changes)
+    if uses:
+        result["item_uses"] = dict(uses)
+    if "inventory_counts" in start and "inventory_counts" in end:
+        before, after = start["inventory_counts"], end["inventory_counts"]
+        result["inventory_delta"] = {
+            key: after.get(key, 0) - before.get(key, 0)
+            for key in sorted(before.keys() | after.keys())
+            if before.get(key, 0) != after.get(key, 0)
+        }
+    return result
+
+
+def index(sessions, *, expanded=False, deltas=True):
     rows = []
 
     def state(s):
@@ -89,6 +129,8 @@ def index(sessions, *, expanded=False):
                     event["result"],
                 ]
             )
+            if deltas:
+                rows[-1].append(observed_changes(event))
             if expanded:
                 first = event["actions"][0]
                 rows[-1].extend([event.get("level"), first["command"], first["ready"]])
@@ -105,6 +147,7 @@ def index(sessions, *, expanded=False):
             "after [hp,power]",
             "outcome",
         ]
+        + (["observed changes"] if deltas else [])
         + extra,
         history=rows,
     )

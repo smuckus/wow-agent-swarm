@@ -119,3 +119,58 @@ def recover(s): return 'done'
     del action["casting"]
     with pytest.raises(ValueError, match="invalid decision"):
         compare_decisions(source, source, [[event]], "combat")
+
+
+def test_successful_activity_retains_gross_changes_and_item_starts_without_inferring_stock():
+    full = dict(hp=100, power=75)
+    use = dict(
+        command="eat", before=dict(hp=60, power=70), receipt=dict(item="one", result="started")
+    )
+    actions = [
+        dict(
+            command="buff", ready=["buff"], before=full, receipt=dict(spell=12, result="launched")
+        ),
+        use,
+        dict(command="eat", before=full, receipt=dict(item="two", result="failed")),
+        dict(use, receipt=dict(item="two", result="launched")),
+    ]
+    event = dict(
+        skill="prepare",
+        start=full,
+        end=full,
+        actions=actions,
+        target="first",
+        seconds=5,
+        result="done",
+    )
+    view = index([[event]], expanded=True)
+    changes = view["history"][0][view["columns"].index("observed changes")]
+    assert changes == dict(
+        hp_lost=80, hp_gained=80, power_lost=10, power_gained=10, item_uses={"eat": 2}
+    )
+    assert "observed changes" not in index([[event]], deltas=False)["columns"]
+
+
+def test_inventory_delta_uses_observed_counts_and_handles_partial_observations():
+    start = dict(hp=100, power=5, money=50, inventory_counts={"123": 3, "321": 2, "1": 1})
+    end = dict(hp=90, power=5, money=43, inventory_counts={"123": 1, "9": 2, "1": 1})
+    event = dict(
+        skill="combat",
+        start=start,
+        end=end,
+        target="x",
+        seconds=2,
+        result="kill",
+        actions=[dict(command="basic", hp=75, power=15), dict(command="wait")],
+    )
+    view = index([[event]])
+    assert view["history"][0][-1] == dict(
+        hp_lost=25,
+        hp_gained=15,
+        power_gained=10,
+        power_lost=10,
+        money_lost=7,
+        inventory_delta={"123": -2, "321": -2, "9": 2},
+    )
+    del end["inventory_counts"]
+    assert "inventory_delta" not in index([[event]])["history"][0][-1]

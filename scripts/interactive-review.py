@@ -133,7 +133,14 @@ def run(
     build="Shadow",
 ):
     directory.mkdir(parents=True, exist_ok=False)
-    overview = lab.overview()
+    # Historical resumes must reproduce the original index and prompt exactly.
+    saved = resume_from or replay_until_error
+    deltas = True
+    if saved:
+        messages = read(saved / "initial.json")
+        if len(messages) == 2:
+            deltas = "observed changes" in json.loads(messages[1]["content"])["columns"]
+    overview = lab.overview(deltas=deltas)
     if trial is not None:
         overview["your_previous_proposal_before_these_trials"] = trial
     if prior:

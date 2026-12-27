@@ -96,9 +96,9 @@ class SkillLab:
         self.drafts = {}
         self.selected = None
 
-    def overview(self):
+    def overview(self, *, deltas=True):
         return dict(
-            index(self.sessions, expanded=True),
+            index(self.sessions, expanded=True, deltas=deltas),
             implementations={n: self.read_skill(n) for n in sorted(self.sources)},
         )
 

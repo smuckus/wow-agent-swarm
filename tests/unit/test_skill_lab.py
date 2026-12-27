@@ -367,3 +367,23 @@ def test_review_guards_the_configured_context_and_replays_old_limits(lab, tmp_pa
     response["prompt_eval_count"] = 24000
     with pytest.raises(ValueError, match="context exhausted"):
         run(lab, tmp_path / "full", lambda _: response)
+
+
+def test_old_review_resumes_with_its_original_index(lab, tmp_path):
+    import json
+    import runpy
+    from pathlib import Path
+
+    run = runpy.run_path(str(Path(__file__).parents[2] / "scripts/interactive-review.py"))["run"]
+    for event in lab.events:
+        event.update(target="encounter", seconds=1, result="done")
+    result = dict(message=dict(content='{"tool":"decline","reason":"done"}'), prompt_eval_count=50)
+    old = tmp_path / "previous"
+    run(lab, old, lambda _: result)
+    path = old / "initial.json"
+    prompt = json.loads(path.read_text())
+    prompt[1]["content"] = json.dumps(lab.overview(deltas=False), separators=(",", ":"))
+    path.write_text(json.dumps(prompt))
+    replay = tmp_path / "restored"
+    run(lab, replay, lambda _: pytest.fail("unexpected inference"), resume_from=old)
+    assert json.loads((replay / "initial.json").read_text()) == prompt

@@ -1,0 +1,5 @@
+# Blind Frost review with changes in the activity index
+
+Repeat the third review from the same parent and the same eight histories. Change only the history index in the prompt. Include observed resource gains and losses and item use receipts even on successful activities. No inventory snapshots exist for those histories. Record counts in new live trials for independent verification. Use the previous final budget from turn one (32,768 context, 16,384 output), Qwen3.8 27B xhigh, temperature zero, 24 turns. This budget difference limits causal conclusions about the index. Freeze the first replay-supported submission without coaching or resampling.
+
+Repeat the third comparison with fresh disposable Frost mages, six consecutive pulls at six paired sites, parent first at A/C/E and revision first at B/D/F. Same supplies, builds, enemies, stun settings and timeouts. Retain all valid failures and rerun any fixture contaminated by outside attacks. Compare pre-pull and later drink use, resource costs per kill including failures, late fights, survival, six-kill completions and kills per elapsed minute including downtime.
