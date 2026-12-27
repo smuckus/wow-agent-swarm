@@ -55,11 +55,16 @@ def replay(db, start, end):
             switch = previous[3] if previous else None
             previous = None
             checkpoints = [(stamp, before)]
-            for when, state in db.execute(
-                "SELECT stamp,before FROM transitions WHERE parent=? AND stamp<=? ORDER BY stamp",
+            for when, state, duration, child in db.execute(
+                """SELECT stamp,before,json_extract(labels,'$.seconds'),
+                   json_extract(details,'$.after')
+                   FROM transitions WHERE parent=? AND stamp<=? ORDER BY stamp""",
                 (token, finish),
             ):
                 checkpoints.append((when, json.loads(state)))
+                if child and duration is not None and when + duration <= finish:
+                    checkpoints.append((when + duration, json.loads(child)))
+            checkpoints.sort(key=lambda x: x[0])
             checkpoints.append((finish, after))
             for when, snapshot in checkpoints:
                 unit = target_unit(snapshot, target)
