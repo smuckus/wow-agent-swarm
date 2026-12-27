@@ -22,6 +22,7 @@ from .library import Outcome, SkillLibrary
 from .planner import PlannerWakeups, WakeupCause
 from .replay_capture import ReplayCapture
 from .replay_protocol import WAITING_FOR_REWARD, SkillRef, SkillResult, Status
+from .skill_effects import EVENTS, Effect, measure
 
 type Action = Callable[..., Awaitable[Any]]
 type Condition = Callable[[ObservationEvent, dict], bool]
@@ -41,6 +42,7 @@ class Skill:
     recheck_on: tuple[str, ...] | None = None
     expected_effects: tuple[str, ...] = ()
     can_resume_after_reaction_failure: Callable[[dict], bool] | None = None
+    effects: tuple[Effect, ...] = ()
     _library: SkillLibrary | None = field(default=None, repr=False, compare=False)
     _source_digest: str | None = field(default=None, repr=False, compare=False)
 
@@ -217,6 +219,7 @@ class _Invocation:
     started_at: float = 0.0
     finished: bool = False
     capture: ReplayCapture | None = None
+    effect_start: dict | None = None
 
 
 @dataclass(slots=True)
@@ -298,6 +301,26 @@ class ReactionScheduler:
     async def refresh_snapshot(self) -> dict:
         return await self._player.refresh_snapshot()
 
+    @property
+    def sequence(self):
+        return self._sequence
+
+    def foreground_effects(self, ref, after):
+        """Only the last attempt of this step, excluding reactions and children."""
+        for row in reversed(self._trace):
+            if row["sequence"] <= after:
+                break
+            if (
+                row.get("skill") == ref.name
+                and row.get("revision") == ref.revision
+                and row.get("parent_invocation") is None
+                and row.get("cause_sequence") is None
+                and row["kind"].startswith("skill_")
+                and row["kind"] not in {"skill_metrics_failed", "skill_replay_unavailable"}
+            ):
+                return deepcopy(row.get("effects", []))
+        return []
+
     def _record(self, kind: str, **data: Any) -> int:
         self._sequence += 1
         self._trace.append(
@@ -305,14 +328,14 @@ class ReactionScheduler:
         )
         return self._sequence
 
-    def _observe(self, method, *args):
+    def _observe(self, method, *args, **kwargs):
         if self._transitions is None:
             return
         try:
             if method == "start":
-                self._transitions.start(*args, self._player.snapshot(radius=None))
+                self._transitions.start(*args, self._player.snapshot(radius=None), **kwargs)
             else:
-                self._transitions.end(*args)
+                return self._transitions.end(*args)
         except Exception:
             logging.getLogger(__name__).exception("Could not record transition %s", method)
 
@@ -426,6 +449,8 @@ class ReactionScheduler:
         invocation.attempt += 1
         invocation.started_at = time.monotonic()
         invocation.finished = False
+        if invocation.skill.effects and self._transitions is None:
+            invocation.effect_start = self._player.snapshot(radius=None)
         if invocation.skill._source_digest is not None:
             invocation.capture = ReplayCapture()
             invocation.capture.start(invocation.inputs, invocation.cause, snapshot)
@@ -442,6 +467,7 @@ class ReactionScheduler:
             "skill:" + invocation.skill.name,
             invocation.skill.revision,
             invocation.inputs,
+            contract=invocation.skill.effects,
         )
         return _Running(invocation, context, asyncio.create_task(execute()))
 
@@ -458,7 +484,18 @@ class ReactionScheduler:
             return
         invocation.finished = True
         attempt_id = self._token(invocation)
-        self._observe("end", attempt_id, kind, reason)
+        observations = self._observe("end", attempt_id, kind, reason)
+        if before := invocation.effect_start:
+            try:
+                after = self._player.snapshot(radius=None)
+                events = self._player.events(EVENTS, after=before["event_sequence"])
+                observations = measure(
+                    invocation.skill.effects, invocation.inputs, before, after, events
+                )
+            except Exception:
+                logging.getLogger(__name__).exception("Could not measure skill effects")
+        if observations:
+            data["effects"] = observations
         self._record_skill(kind, invocation, attempt_id=attempt_id, reason=reason, **data)
         skill = invocation.skill
         if skill._library is not None:

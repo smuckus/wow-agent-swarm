@@ -99,10 +99,19 @@ def test_consequence_planner(
             sale=bool(sale),
             calls=calls,
             forecasts=[p["task_observations"].get("action_consequences") for p in prompts],
+            effects=[r.get("effects", []) for r in records if r["kind"] == "step"],
             steps=[(r["action"], r["result"]) for r in records if r["kind"] == "step"],
         )
         (directory / f"{case}-{arm}.json").write_text(json.dumps(result, indent=2))
         assert calls and any(result["forecasts"])
+        assert all("intention" not in call and "intention_mode" not in call for call in calls)
+        if result["verified"]:
+            assert any(
+                e["kind"] == "repaired" and e["slot"] == "main_hand" and e["durability_gain"] > 0
+                for rows in result["effects"]
+                for e in rows
+                if e["status"] == "verified"
+            )
         if arm == "fresh":
             with closing(
                 sqlite3.connect(

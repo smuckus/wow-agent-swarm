@@ -123,6 +123,20 @@ def control_summary(value) -> dict:
         summary["prediction"] = prediction
     if encounters := _encounters(value.get("encounters")):
         summary["encounters"] = encounters
+    effects = value.get("last_skill_effects")
+    if isinstance(effects, dict) and isinstance(effects.get("observations"), list):
+        rows = [
+            _fields(
+                row, (("kind", 36), ("status", 16), ("slot", 32)), ("durability_gain", "sequence")
+            )
+            for row in effects["observations"][:3]
+            if isinstance(row, dict) and row.get("status") in ("verified", "unconfirmed", "unknown")
+        ]
+        if rows:
+            summary["last_skill_effects"] = {
+                **_fields(effects, (("action", 64), ("revision", 64))),
+                "observations": rows,
+            }
     if intentions := _intention(value.get("intention")):
         summary["intention"] = intentions
     if metrics := _fields(

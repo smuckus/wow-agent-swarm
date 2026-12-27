@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from .authoring import IMPLEMENTATION, bind_authored, child_calls, validate_definition
 from .hypothesis import assess_hypothesis, comparable, has_escape_outcome
 from .replay_protocol import MAX_SOURCE_BYTES, SkillRef, bind_source
+from .skill_effects import STARTER_EFFECTS, Effect, authored_effects
 
 if TYPE_CHECKING:
     from .scheduler import Skill
@@ -62,6 +63,7 @@ class SkillRevision:
     input_schema: dict[str, Any] | None = None
     tags: tuple[str, ...] = ()
     guidance: dict[str, str] | None = None
+    effects: tuple[Effect, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1011,6 +1013,7 @@ class SkillLibrary:
         with closing(sqlite3.connect(self._path)) as db:
             implementation, defaults, effects, description, schema, tags = self._lookup(db, ref)
             source = self._source(db, ref) if implementation == IMPLEMENTATION else None
+        program = json.loads(source) if source else None
         return SkillRevision(
             ref,
             implementation,
@@ -1019,7 +1022,8 @@ class SkillLibrary:
             description,
             json.loads(schema) if schema is not None else None,
             tuple(json.loads(tags)),
-            json.loads(source).get("guidance") if source else None,
+            program.get("guidance") if program else None,
+            authored_effects(program) if program else STARTER_EFFECTS.get(implementation, ()),
         )
 
     def card(self, ref: SkillRef) -> SkillCard:
@@ -1247,6 +1251,7 @@ class SkillLibrary:
                 name=ref.name,
                 revision=ref.revision,
                 expected_effects=revision.expected_effects,
+                effects=revision.effects,
                 _library=self,
                 _source_digest=digest,
             ),

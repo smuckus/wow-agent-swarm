@@ -71,7 +71,6 @@ from wowswarm.runtime.dream_cycle import dream_proposals, upcoming_sleep
 from wowswarm.runtime.encounters import EncounterRecorder
 from wowswarm.runtime.episodes import LearningEpisodes
 from wowswarm.runtime.hypothesis import TRIAL_EVENT_KINDS, capture_sustained_escape, observe_trial
-from wowswarm.runtime.intentions import IntentionStore
 from wowswarm.runtime.learning import REFLECTION_SCHEMA, LearningLoop
 from wowswarm.runtime.memory import MEMORY_SECTIONS, AgentMemory
 from wowswarm.runtime.navigation_recovery import (
@@ -103,7 +102,6 @@ from wowswarm.runtime.survey import TownSurvey
 from wowswarm.runtime.transitions import Transitions
 
 from .action_choices import rank as rank_actions
-from .intention_options import IntentionOptions, gear_proofs
 from .mob_labels import MOB_TAG_ACTIONS, MobLabels, is_mob_tag
 from .outcome_policy import PredictivePolicy
 from .planner_targets import (
@@ -672,9 +670,7 @@ def _planner_response_schema(
     turn_in_quests: list[int] | None = None,
     reward_choice_quest: int | None = None,
     quest_names: Mapping[int, str] | None = None,
-    control: IntentionOptions | None = None,
-    need_intention: bool = False,
-    reconsider: bool = False,
+    control: bool = False,
 ) -> dict:
     """Constrain the reply format while leaving the action and values to the model."""
     choices = []
@@ -707,18 +703,6 @@ def _planner_response_schema(
         required = ["reason", "action"]
         if control and action in specs and action not in RECOVERY_SKILLS:
             properties["stance"] = {"type": "string", "enum": list(POLICIES)}
-            properties["intention"] = {"$ref": "#/$defs/intention"}
-            if reconsider:
-                properties["intention_mode"] = {"enum": ["investigate", "fallback"]}
-                required.append("intention_mode")
-            else:
-                properties["intention_mode"] = {"enum": ["pursue", "investigate", "fallback"]}
-            if (
-                need_intention
-                and action not in {"rest", "retreat", "use"}
-                and (action != "wait" or reconsider)
-            ):
-                required += ["stance", "intention"]
         if action in INTERRUPTIBLE_ACTIONS:
             properties["reaction"] = REACTION_SCHEMA
         for name, schema in inputs.items():
@@ -804,10 +788,7 @@ def _planner_response_schema(
                 "additionalProperties": False,
             }
         )
-    schema = {"anyOf": choices}
-    if control:
-        schema["$defs"] = {"intention": control.schema()}
-    return schema
+    return {"anyOf": choices}
 
 
 def _resolve_quest_label(value: str, labels: Mapping[int, str]) -> int:
@@ -1514,6 +1495,8 @@ def decision(content: str) -> PlannerDecision:
     value = json.loads(content)
     if not isinstance(value, dict):
         raise ValueError("planner reply must be an object")
+    if {"intention", "intention_mode"} & value.keys():
+        raise ValueError("Skill evidence is measured by the runtime")
     reason = value.pop("reason", "")
     if not isinstance(reason, str):
         raise ValueError("reason must be a string")
@@ -1884,7 +1867,7 @@ class QuestBaseline:
         self.character = character["guid"]
         self.control_path = self.state_dir / "control.json"
         self.survival = self.encounters = None
-        self.intention = None
+        self.last_effects = None
         if predictive_mode and not survival:
             raise ValueError("Prediction requires standing control")
         self.plateau = None
@@ -1895,12 +1878,9 @@ class QuestBaseline:
                 player,
                 self.character,
                 foundation=foundation,
-                intention=lambda: self.intention,
             )
             self.predictions = PredictivePolicy(experience, predictive_mode)
         if survival:
-            self.intentions = IntentionStore(self.state_dir / "intention.sqlite", self.character)
-            self.intention = self.intentions.observe(snapshot)
             previous = (
                 json.loads(self.control_path.read_text()) if self.control_path.exists() else {}
             )
@@ -2064,7 +2044,7 @@ class QuestBaseline:
             specs=self.skill_specs,
             inspection_sections=self.inspection_sections,
             quest_names={},
-            control=IntentionOptions(snapshot) if survival else None,
+            control=bool(survival),
         )
         quest_skills = self.professions or QuestSkills(self.sightings)
         if self.survival:
@@ -2227,24 +2207,15 @@ class QuestBaseline:
                 "\nSet stance before travel or combat. balanced fights isolated opponents, "
                 "cautious disengages earlier, avoid_combat escapes. Your stance persists during "
                 "inference. If a route was deferred, choose another approach or safer work."
-                "\nKeep one intention across actions until the next measurable milestone. "
-                "When review_due or blocked, choose a new milestone or explicitly renew it. "
-                "Give observable prerequisites, progress proof, reconsider_when conditions and a "
-                "fallback. Prerequisites must already hold. Use [] for no conditions. "
-                "Progress must prove that milestone. Use 'repair <slot>' for a durability "
-                "increase, 'replace <slot>' for changing that slot, 'money increased' for income. "
-                "Opening a dialog only proves conversation. "
-                "Use a specific receipt for acceptance, credit, reward or crafting. "
-                "An offer does not prove acceptance. Use intention_mode investigate "
-                "to check the premise. On reconsider use fallback or replace the intention. "
-                "Omit unchanged intentions. Normally use intention_mode pursue."
+                "\nExplain how the action serves the goal. last_skill_effects are immediate "
+                "client observations only. Check progress toward the goal separately."
             )
         if self.predictions and self.predictions.mode == "active":
             instructions += (
-                "\nChoose a measurable milestone directly with intention.progress. Explain "
-                "why in reason. Compare action_consequences for that priority. They are "
+                "\nCompare action_consequences. They are "
                 "ranked possibilities, not commands. Estimates summarize similar experiences. "
-                "work means verified progress, horizon covers up to three actions including "
+                "effect:<name> estimates the chance of that immediate change. work measures "
+                "verified gains. Horizon covers up to three actions including "
                 "this one. Missing estimates are unknown. A completed call alone is not "
                 "progress. Avoid same_state_returns until the relevant state changes."
             )
@@ -2440,7 +2411,7 @@ class QuestBaseline:
                 "standing_policy",
                 "service_options",
                 "stalled_attempts",
-                "current_intention",
+                "last_skill_effects",
                 "same_state_returns",
                 "action_consequences",
                 "combat_situation",
@@ -2506,39 +2477,6 @@ class QuestBaseline:
         if self.search_map is not None and self.search_map.learning is not None:
             self.search_map.learning.notify = self._waypoint_published
 
-    def _observe_intention(self, snapshot, *, step_id=None, before=None):
-        if not self.survival:
-            return
-        pending = self.intentions.pending_receipts(snapshot["journal_id"])
-        events = self.player.events((pending[0],), after=pending[1]) if pending else None
-        old = self.intention
-        if step_id:
-            self.intention = self.intentions.record_attempt(
-                snapshot, events, attempt_id=step_id, started_sequence=before["event_sequence"]
-            )
-        else:
-            self.intention = self.intentions.observe(snapshot, events)
-        if self.intention and (
-            not old
-            or old["status"] != self.intention["status"]
-            or old["progress"] != self.intention["progress"]
-        ):
-            self._control("intention_updated", intention=self.intention)
-
-    def _commit_intention(self, snapshot, proposal, mode):
-        self._observe_intention(snapshot)
-        if proposal:
-            self.intention = self.intentions.replace(proposal, snapshot)
-            self._control("intention_selected", intention=self.intention)
-        if not self.intention or mode != "pursue":
-            return None
-        if self.intention["status"] != "ready":
-            return (
-                f"Intention requires {self.intention['status']}. "
-                "Check the evidence, select a fallback or choose a new objective."
-            )
-        return None
-
     def _control(self, kind=None, **data):
         if not self.survival:
             return
@@ -2559,7 +2497,7 @@ class QuestBaseline:
                 "last_decision": self.survival.last,
                 "encounters": self.encounters.summary(),
                 **({"prediction": self.predictions.summary()} if self.predictions else {}),
-                "intention": self.intention,
+                "last_skill_effects": self.last_effects,
                 "metrics": self.control_metrics,
             },
         )
@@ -3117,11 +3055,11 @@ class QuestBaseline:
                 if current.ref.revision == failure["revision"]:
                     evidence["try_other_skills"].append(skill)
         evidence["review"] = (
-            "No verified gain over these attempts. Reconsider the current intention. "
+            "No verified gain over these attempts. Reconsider the approach. "
             "Try another place, target or way to make progress."
         )
         # Recall locations only from this character's own visual history.
-        words = json.dumps([self.intention, [r.get("args") for r in self.recent[-6:]]]).casefold()
+        words = json.dumps([r.get("args") for r in self.recent[-6:]]).casefold()
         broken = any(row and row.get("broken") for row in snapshot.get("equipment", ()))
 
         broken = broken and not repair_shortfall(snapshot)
@@ -3230,8 +3168,8 @@ class QuestBaseline:
                 tagged["standing_policy"]["deferred_pulls"] = [
                     self.mob_labels.tag_for(guid) or guid for guid in sorted(deferred)[:12]
                 ]
-            if self.intention:
-                tagged["current_intention"] = self.intention
+        if getattr(self, "last_effects", None):
+            tagged["last_skill_effects"] = self.last_effects
         if getattr(self, "plateau", None):
             tagged["stalled_attempts"] = self.plateau
         skill_choices = self._skill_choices(snapshot)
@@ -3248,10 +3186,6 @@ class QuestBaseline:
                     "If making room was the purpose, resume the blocked task."
                 )
             if services:
-                if self.survival and (slots := services.get("broken_slots_base_copper")):
-                    services["intention_progress_options"] = [
-                        label for label, _, _ in gear_proofs(snapshot, slots)
-                    ][:8] + ["money increased"]
                 tagged["service_options"] = services
             if self.survival and not snapshot["character"].get("ghost"):
                 available = {
@@ -4166,15 +4100,6 @@ class QuestBaseline:
                     )
                 )
                 inspection_sections = () if inspection_limit else self.inspection_sections
-                self._observe_intention(snapshot)
-                options = (
-                    IntentionOptions(
-                        snapshot,
-                        grounded=bool(self.predictions and self.predictions.mode == "active"),
-                    )
-                    if self.survival
-                    else None
-                )
                 self.response_schema = _planner_response_schema(
                     stalled
                     | unavailable_actions.keys()
@@ -4191,15 +4116,7 @@ class QuestBaseline:
                     turn_in_quests=turn_in_quests,
                     reward_choice_quest=reward_choice_quest,
                     quest_names=quest_names,
-                    control=options,
-                    need_intention=self.survival is not None
-                    and not ghost_choice
-                    and (
-                        not self.intention
-                        or self.intention.get("review_due")
-                        or self.intention["status"] != "ready"
-                    ),
-                    reconsider=bool(self.intention and self.intention["status"] != "ready"),
+                    control=bool(self.survival),
                 )
                 version = self.store.load().version
                 reply = await self._decide(feedback, version)
@@ -4231,12 +4148,6 @@ class QuestBaseline:
                         raw = json.loads(reply.content)
                         if not isinstance(raw, dict):
                             raise ValueError("Expected an object")
-                        proposal = (
-                            options.resolve(raw.pop("intention")) if "intention" in raw else None
-                        )
-                        mode = raw.pop("intention_mode", "pursue")
-                        if mode not in ("pursue", "investigate", "fallback"):
-                            raise ValueError("Invalid intention mode")
                         stance = raw.pop("stance", self.survival.policy)
                         if stance not in POLICIES:
                             raise ValueError("Invalid survival stance")
@@ -4657,11 +4568,6 @@ class QuestBaseline:
                     review_pending = False
                 if self.survival and not ghost_choice:
                     self.survival.policy = stance
-                    if reason := self._commit_intention(snapshot, proposal, mode):
-                        feedback = reason
-                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
-                        self._audit("intention_blocked", action=action, args=args, reason=feedback)
-                        continue
                     if risk := self.survival.check_target(snapshot, action, args):
                         feedback = risk + ". Reconsider the target or approach."
                         self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
@@ -4700,8 +4606,7 @@ class QuestBaseline:
                     ),
                     replace_after=current.version,
                 )
-                trace = self.scheduler.trace if reaction else []
-                after = trace[-1]["sequence"] if trace else 0
+                after = self.scheduler.sequence
                 if reaction:
                     self._audit(
                         "reaction_armed",
@@ -4907,7 +4812,13 @@ class QuestBaseline:
                             "Choose another skill using the current observations."
                         )
                 self.recent.append(recent)
-                self._audit("step", **recent, gameplay_changed=gameplay_changed)
+                measured = self.scheduler.foreground_effects(ref, after)
+                self.last_effects = (
+                    {"action": action, "revision": ref.revision, "observations": measured}
+                    if measured
+                    else None
+                )
+                self._audit("step", **recent, effects=measured, gameplay_changed=gameplay_changed)
                 observation = None
                 # Each installed plan starts with no result. A reconciled step can
                 # complete without executing, and completion resets its attempt counter.
@@ -5018,12 +4929,6 @@ class QuestBaseline:
                 if evidence is not None:
                     self.episodes.verified_progress(evidence)
                 if self.survival:
-                    pursuing = (
-                        mode == "pursue" and not ghost_choice and executed and not interrupted
-                    )
-                    self._observe_intention(
-                        snapshot, step_id=step_id if pursuing else None, before=trial_before
-                    )
                     self._control()
                 measured_attempt = {**recent, "step_id": step_id}
                 if observation:

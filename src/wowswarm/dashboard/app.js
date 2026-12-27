@@ -436,6 +436,20 @@ function renderAgentControl(control) {
   panel.replaceChildren();
   if (panel.hidden) return;
 
+  const effects = control.last_skill_effects;
+  if (effects?.observations?.length) {
+    const section = node("section", undefined, "agent-loop-panel");
+    section.append(node("h4", "Last skill effects"), node("p", effects.action, "control-heading"));
+    const facts = node("dl", undefined, "control-facts");
+    for (const row of effects.observations) {
+      const detail = [row.status, lifecycleText(row.slot),
+        row.durability_gain && `+${row.durability_gain} durability`,
+        row.sequence && `journal #${row.sequence}`].filter(Boolean).join(" · ");
+      controlFact(facts, lifecycleText(row.kind), detail);
+    }
+    section.append(facts);
+    panel.append(section);
+  }
   const intention = control.intention;
   if (intention) {
     const section = node("section", undefined, "agent-loop-panel");

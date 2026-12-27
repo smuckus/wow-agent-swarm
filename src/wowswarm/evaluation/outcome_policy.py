@@ -22,7 +22,7 @@ def _harm(est):
 def _work(est):
     return (
         0.25 * est.adjusted("credit")
-        + 0.35 * est.adjusted("proof")
+        + 0.35 * est.adjusted("work")
         + 0.25 * est.adjusted("delayed_credit")
         + 0.2 * est.adjusted("completed", 0.5)
         - 0.15 * min(1, est.adjusted("seconds") / 45)
@@ -69,7 +69,6 @@ class PredictivePolicy:
             proposal=best["name"],
             exploration=sampled,
             alternatives=options,
-            intention=self.history.intention(),
         )
         key = self.history.db.execute(
             "INSERT INTO decisions(stamp,scope,reference,chosen,details) VALUES(?,?,?,?,?)",
@@ -132,7 +131,7 @@ class PredictivePolicy:
         # A planner round-trip after resurrection can exceed an entire life.
         # Compare against the actual default reclaim risk. A neutral
         # fallback would make repeated lethal reclaims look harmless.
-        x = features(snapshot, intention=self.history.intention())
+        x = features(snapshot)
         action = "skill:recover_and_hearth"
         est = self.history.model.predict(action, x)
         ordinary = self.history.model.predict("skill:recover_corpse", x)
@@ -152,7 +151,7 @@ class PredictivePolicy:
         options = []
         for name in (starter, "fight" if starter == "retreat" else "retreat"):
             bind = target if name == "fight" else None
-            x = features(snapshot, target=bind, intention=self.history.intention())
+            x = features(snapshot, target=bind)
             key = "skill:" + name
             est = self.history.model.predict(key, x)
             value = (
@@ -182,7 +181,7 @@ class PredictivePolicy:
 
     def _pull_estimate(self, snapshot, action, target, stance):
         key = "skill:" + action
-        x = features(snapshot, target=target, intention=self.history.intention())
+        x = features(snapshot, target=target)
         est = self.history.model.predict(key, x)
         value = _work(est) - _harm(est) + (0.20 if stance == "cautious" else 0.36)
         return value, self._option(key, target, x, est, value, "proceed")
@@ -194,9 +193,7 @@ class PredictivePolicy:
         char = snapshot["character"]
         for point, path, base, coverage in candidates:
             loc = (char["map_id"], *point)
-            x = features(
-                snapshot, route=path, coverage=coverage, intention=self.history.intention()
-            )
+            x = features(snapshot, route=path, coverage=coverage)
             est = self.history.model.predict("action:move_to", x, location=loc, route=path)
             value = (
                 base

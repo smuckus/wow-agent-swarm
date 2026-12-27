@@ -59,15 +59,6 @@ def opportunities(snapshot, tags, loot, services, markers):
 
 def rank(policy, snapshot, available, tags, loot, services, markers, identities):
     """Facts and estimates stay separate. Unsupported estimates stay absent."""
-    intention = policy.history.intention()
-    proof = (intention or {}).get("progress", {})
-    path = proof.get("path", [])
-    primary = {
-        "money": "money",
-        "xp": "xp",
-        "health": "health_delta",
-        "durability": "durability_gain",
-    }.get(path[-1] if path else "", "work")
     blocked = policy.history.repeats(snapshot)
     options = []
     model = policy.history.model
@@ -77,7 +68,7 @@ def rank(policy, snapshot, available, tags, loot, services, markers, identities)
             continue
         action = "skill:" + name
         target = identities.get(call.get("target"), call.get("target"))
-        x = features(snapshot, target=target, intention=intention) | context(snapshot, action, call)
+        x = features(snapshot, target=target) | context(snapshot, action, call)
         est = model.predict(action, x)
         y = est.adjusted
         score = (
@@ -91,15 +82,15 @@ def rank(policy, snapshot, available, tags, loot, services, markers, identities)
             - 0.4 * y("interrupted")
             - 0.12 * min(1, y("seconds") / 40)
         )
-        score += 0.45 * min(1, max(-1, y(primary)))
         if "copper_if_sold" in facts:
-            score += 0.6 if primary == "money" else 0.2
+            score += 0.2
         if "repair" in facts:
-            score += 0.6 if primary == "durability_gain" else 0.15
+            score += 0.15
         if "changes_only" in facts and (facts.get("stat_change") or {}).get("armor", 0) < 0:
             score -= 0.25
         multi = ("horizon_gain", "horizon_death")
         keys = (
+            *(k for k in est.mean if k.startswith("effect:")),
             "work",
             "money",
             "durability_gain",
@@ -113,7 +104,8 @@ def rank(policy, snapshot, available, tags, loot, services, markers, identities)
         learned = {
             k: round(est.mean[k], 2)
             for k in keys
-            if est.support.get(k, 0) >= 0.4 and (est.mean[k] or k in (primary, "work", "death"))
+            if est.support.get(k, 0) >= 0.4
+            and (est.mean[k] or k.startswith("effect:") or k in ("work", "death"))
         }
         if not facts and not learned:
             continue

@@ -105,6 +105,16 @@ def _stats(item):
     return stats
 
 
+def item_stat_changes(previous, current):
+    """Compare the visible tooltip stats of two items in one slot."""
+    old_stats, new_stats = _stats(previous or {}), _stats(current)
+    return {
+        stat: round(new_stats.get(stat, 0) - old_stats.get(stat, 0), 2)
+        for stat in sorted(new_stats.keys() | old_stats.keys())
+        if old_stats.get(stat, 0) != new_stats.get(stat, 0)
+    }
+
+
 def equipment_options(inventory, equipment, storage, character, skills, spells):
     equipped = {row["guid"] for row in equipment if row}
     by_slot = {row["slot_name"]: row for row in equipment if row}
@@ -161,12 +171,7 @@ def equipment_options(inventory, equipment, storage, character, skills, spells):
             if item.get("inventory_type") == 17 and (off_hand := by_slot.get("off_hand")):
                 row["also_replaces_off_hand"] = off_hand["name"]
             elif len(current) == 1 and (current[0] is None or current[0].get("requirements")):
-                old_stats = _stats(current[0]) if current[0] else {}
-                row["stat_changes"] = {
-                    stat: round(new_stats.get(stat, 0) - old_stats.get(stat, 0), 2)
-                    for stat in sorted(new_stats.keys() | old_stats.keys())
-                    if old_stats.get(stat, 0) != new_stats.get(stat, 0)
-                }
+                row["stat_changes"] = item_stat_changes(current[0], item)
         if not blockers:
             row["call"] = {"action": "equip", "item": item["name"]}
         result.append(row)

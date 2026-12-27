@@ -109,3 +109,32 @@ Same five objectives, same active policy in both arms. The local controller has 
 | Village | Reward, 132 s | Death, 188 s | 0 |
 
 Distance across the five runs increased from 2,918 to 3,862 yards. Rescoring each experienced slate without its horizon contribution changed the winner on only one of 48 dispatched choices. This holds the observed trajectory fixed and cannot establish a different game outcome. The lost Village reward happened without any changed choice relative to the local reference on that trajectory. Shadow earned two rewards in a separate run. No repeatable improvement has been established.
+
+### Runtime measurement of skill effects, December 26
+
+The planner keeps the goal and chooses an action, inputs, optional reaction and standing stance. The response schema no longer requests an intention, a progress predicate or a fallback. The runtime ignores legacy proof labels when loading private training data. The separate goal check, slow skill trial hypothesis and longer-term outcome measurements still apply.
+
+The library resolves observable effects with the exact skill revision. A replacement for a starter inherits its checks. A new authored skill can bind up to three checks to its own input names. For example, a wrapper with an integer argument named `assignment` can declare `"effects":[{"kind":"read","input":"assignment"}]`. The corresponding check requires a fresh quest information receipt for that assignment. A skill without an effect contract gets no inferred milestone. A child's result or a successful return cannot verify its parent.
+
+The scheduler measures each attempt using the character, journal interval, bound inputs and client observations. It records each effect separately. Missing evidence stays unknown and an interruption alone supplies no negative training example. The planner sees the latest foreground observations and supported estimates such as `effect:approached` alongside independent work and survival estimates. A slot change can be verified even if its stat change is harmful.
+
+**Recorded replays**
+
+Use `scripts/replay-skill-effects.py PATH/TO/transitions.sqlite` with optional `--first`, `--last` and `--skill` filters. It reads the database without executing a skill. Old traces omitted some observation types, including dialogue packets.
+
+* Tezomika, transitions 8–19. The first approach to Gornek closed from 65.6 to 0.2 yards. Both approaches verified movement and entry into range. Only the turn-in had the reward receipt for quest 4641, sequence 294. The previous “replace legs” selection supplied no evidence.
+* Mifezoka, transitions 8733–8749. Eight swaps changed boots, alternating −7 and +7 armor. No legs repair or quest completion followed from a swap. Across the entire recording, 11 of 242 foreground repair attempts increased durability on 17 items. The exact item sets agreed with the recorded repair receipts on every attempt. Only one of those items was in the legs slot.
+* A separate Qwen3.5 9B prompt probe used the recorded observations, removed the old milestone instructions and used the new general action schema. The exact per-turn constraints were unavailable. Tezomika chose Gornek again. Mifezoka proposed no shoe swaps on calls 23, 24, 25, 26, 29 and 32 of run 22, but twice proposed Marshal Dughan for repairs. Those proposals were never dispatched. The probe cannot establish a successful recovery.
+
+**Disposable live trials**
+
+A 9B planner accepted Kobold Camp Cleanup and the server confirmed the quest log update. A separately scheduled authored wrapper and its pinned starter read then cited the same new quest information packet. Unit tests also cover a replacement that reports success without moving.
+
+Two runs of each repair case used temperature zero. The second run used the refined per-effect estimates. Each experienced arm inherited only the matching fresh arm's numeric examples. Each successful repair restored 20 main-hand durability and consumed the 16 copper fee. In unfunded runs the planner sold the supplied item first. One initial fixture timed out at login and was retried in isolation.
+
+| Scenario | First run, fresh / experienced calls | Second run, fresh / experienced calls |
+|---|---:|---:|
+| Funded | 2 / 1 | 1 / 2 |
+| Unfunded | 3 / 2 | 2 / 2 |
+
+All eight repairs were server-confirmed. The extra calls were redundant approaches. These small trials verify attribution and show no consistent reduction in planner calls.

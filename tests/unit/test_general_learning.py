@@ -301,14 +301,13 @@ def test_candidate_interactions_are_scored_on_later_data_only(tmp_path):
     h.db.close()
 
 
-def test_observed_intention_proof_distinguishes_other_receipts(tmp_path):
+def test_bound_effect_distinguishes_other_receipts(tmp_path):
     s, h = store(tmp_path)
-    h.intention = lambda: dict(progress=dict(event="quest_kill", match={"quest_id": 5}))
     for i in (4, 5):
-        h.start(str(i), None, "skill:fight", "1", {}, deepcopy(s))
+        h.start(str(i), None, "skill:turn_in", "1", {"quest": 5}, deepcopy(s))
         s["event_sequence"] += 1
         receipt = dict(
-            kind="quest_kill",
+            kind="quest_rewarded",
             quest_id=i,
             sequence=s["event_sequence"],
             journal_id="session",
@@ -316,7 +315,10 @@ def test_observed_intention_proof_distinguishes_other_receipts(tmp_path):
         )
         h.player.events = lambda *a, event=receipt, **kw: [event]
         h.end(str(i), "skill_completed")
-    assert [(r.outcomes["credit"], r.outcomes["proof"]) for r in examples(h.db)] == [(1, 0), (1, 1)]
+    assert [(r.outcomes["credit"], r.outcomes["effect"]) for r in examples(h.db)] == [
+        (1, 0),
+        (1, 1),
+    ]
     h.db.close()
 
 
@@ -423,7 +425,7 @@ def test_return_compares_risk_with_actual_reclaims(tmp_path):
     s["home_travel"] = dict(cooldown_ms=0, destination=dict(map_id=1, position=dict(x=500, y=50)))
     s["corpse"] = dict(result="found", map=1, x=0, y=0)
     sites = [dict(map=1, x=i, y=3) for i in range(4)]
-    x = features(s, intention=h.intention())
+    x = features(s)
     for _ in range(6):
         h.model.learn(Example("skill:recover_and_hearth", x, dict(delayed_death=1, completed=0)))
     policy = PredictivePolicy(h, "active")
@@ -502,7 +504,6 @@ def test_repeat_pause_tracks_failure_across_menus_but_expires_and_respects_revis
     revision = "1"
     agent = SimpleNamespace(
         predictions=policy,
-        intention=None,
         recent=[],
         sightings={},
         library=SimpleNamespace(
@@ -567,7 +568,7 @@ def test_reversible_progress_does_not_hide_a_cycle(tmp_path, name):
         h.end(str(i), "skill_completed")
         h.db.execute(
             "UPDATE transitions SET labels=? WHERE id=(select max(id) from transitions)",
-            ('{"credit":1,"equipment":1}' if name == "equip" else '{"proof":1}',),
+            ('{"credit":1,"equipment":1}' if name == "equip" else '{"effect":1}',),
         )
     assert h.plateau()["attempts"] == 12
     h.db.execute(
@@ -598,24 +599,6 @@ def test_broken_equipment_does_not_keep_recommending_unfunded_repairs():
     assert not info["poor_quality_stacks"]
     del legs["base_repair_copper"]
     assert "repair" in service_context(s, {})
-
-
-def test_milestone_cannot_have_an_unrelated_description():
-    from wowswarm.evaluation.intention_options import IntentionOptions
-
-    options = IntentionOptions(scene(), grounded=True)
-    assert "objective" not in options.schema()["properties"]
-    proposal = options.resolve(
-        dict(
-            objective="repair",
-            progress="money increased",
-            prerequisites=[],
-            reconsider_when=[],
-            fallback="explore",
-        )
-    )
-    assert proposal["objective"] == "money increased"
-    assert proposal["progress"]["path"] == ["character", "money"]
 
 
 def test_durability_gain_is_observable_without_a_planner_proof():

@@ -14,6 +14,7 @@ from heapq import nlargest
 from itertools import pairwise
 
 from .route_risk import _segment_distance, _visible_risk
+from .skill_effects import BOUND, UNBOUND
 
 VERSION = 1
 # One bandwidth per input in natural units. Keep both current and relative HP.
@@ -45,8 +46,6 @@ SCALES = dict(
     detour_fraction=0.5,
     climb=25,
     coverage=1,
-    recent_progress=1,
-    failures=4,
     copper=30,
     free_slots=4,
     price_gap=8,
@@ -59,7 +58,8 @@ OUTCOMES = frozenset(
         "interrupted",
         "completed",
         "credit",
-        "proof",
+        "effect",
+        *("effect:" + kind for kind in (*BOUND, *UNBOUND)),
         "xp",
         "health",
         "power",
@@ -118,7 +118,7 @@ def target_unit(snapshot, selector):
     )
 
 
-def features(snapshot, *, target=None, route=None, coverage=None, intention=None):
+def features(snapshot, *, target=None, route=None, coverage=None):
     char = snapshot["character"]
     level = char.get("level")
     units = snapshot.get("nearby", ())
@@ -183,9 +183,6 @@ def features(snapshot, *, target=None, route=None, coverage=None, intention=None
         ):
             row[k] = risk[k]
         row["climb"] = route[-1][2] - route[0][2]
-    if intention:
-        row["failures"] = intention.get("unproven_attempts", 0)
-        row["recent_progress"] = int(bool((intention.get("progress") or {}).get("verified_count")))
     return {k: round(v, 4) for k, v in row.items() if v is not None and math.isfinite(v)}
 
 
@@ -318,7 +315,7 @@ TRIAL_LABELS = (
     "interrupted",
     "death",
     "cleared",
-    "proof",
+    "effect",
     "completed",
     "found",
     "arrived",

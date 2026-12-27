@@ -10,9 +10,9 @@ import sqlite3
 import time
 from collections import Counter
 from contextlib import asynccontextmanager, suppress
+from dataclasses import asdict
 
 from .consequences import Horizon, context, effects, state_key
-from .intentions import transition_progress
 from .prediction import (
     VERSION,
     Example,
@@ -24,6 +24,7 @@ from .prediction import (
     proposed_feature,
     target_unit,
 )
+from .skill_effects import EVENTS, STARTER_EFFECTS, measure
 
 _LOG = logging.getLogger(__name__)
 _CREDIT = {
@@ -179,8 +180,8 @@ def examples(db, limit=4096):
     for action, x, y, revision, loc, later, contact in reversed(rows):
         yield Example(
             action,
-            json.loads(x),
-            json.loads(y) | json.loads(later or "{}"),
+            {k: v for k, v in json.loads(x).items() if k not in ("recent_progress", "failures")},
+            {k: v for k, v in json.loads(y).items() if k != "proof"} | json.loads(later or "{}"),
             revision,
             tuple(json.loads(loc)),
             tuple(json.loads(contact)) if contact else (),
@@ -190,10 +191,9 @@ def examples(db, limit=4096):
 class Transitions:
     """One writer per agent, no fleet training, including normalization statistics."""
 
-    def __init__(self, path, player, owner, *, foundation=(), intention=lambda: None):
+    def __init__(self, path, player, owner, *, foundation=()):
         self.player = player
         self.owner = owner
-        self.intention = intention
         self.model = OutcomeModel(foundation)
         self.db = sqlite3.connect(path, isolation_level=None)
         self.db.execute("PRAGMA journal_mode=WAL")
@@ -207,7 +207,7 @@ class Transitions:
                 PRIMARY KEY(version,proposal));
             CREATE TABLE IF NOT EXISTS transitions(id INTEGER PRIMARY KEY, stamp REAL,
                 version INTEGER, token TEXT, parent TEXT, decision INTEGER, action TEXT,
-                revision TEXT, args TEXT, intention TEXT, inputs TEXT, location TEXT,
+                revision TEXT, args TEXT, inputs TEXT, location TEXT,
                 before TEXT, status TEXT, details TEXT, labels TEXT, followup TEXT);
             CREATE INDEX IF NOT EXISTS recent_fights ON transitions(id)
                 WHERE action='skill:fight' AND status='skill_completed';
@@ -222,7 +222,9 @@ class Transitions:
             "SELECT proposal FROM experiments WHERE version=? AND n<100 LIMIT 3",
             (VERSION,),
         ):
-            self.trials[proposal] = proposed_feature(json.loads(proposal))
+            # Old trials for planner-written proof have no new labels.
+            with suppress(ValueError):
+                self.trials[proposal] = proposed_feature(json.loads(proposal))
         self.open = {}
         self.pending = {}
         self.horizon = Horizon()
@@ -316,7 +318,7 @@ class Transitions:
         return matches
 
     def plateau(self):
-        """Use actual outer skills. A new planner intention cannot reset this history."""
+        """Use actual outer skills. Immediate effects alone do not establish progress."""
         attempts = Counter()
         places = set()
         failures = Counter()
@@ -336,11 +338,13 @@ class Transitions:
             y = json.loads(labels)
             # Repeating the same request and returning to a prior state is
             # not progress, even when an intermediate step met its proof.
-            if pairs[action, args] >= 2 and not (y.get("work") or y.get("durability_gain")):
-                y.pop("proof", None)
-                if y.get("equipment"):
-                    y.pop("equipment", None)
-                    y.pop("credit", None)
+            if (
+                pairs[action, args] >= 2
+                and y.get("equipment")
+                and not (y.get("work") or y.get("durability_gain"))
+            ):
+                y.pop("equipment", None)
+                y.pop("credit", None)
             if any(
                 y.get(k)
                 for k in (
@@ -353,7 +357,6 @@ class Transitions:
                     "equipment",
                     "discovery",
                     "found",
-                    "proof",
                     "recovery",
                 )
             ):
@@ -437,13 +440,51 @@ class Transitions:
             q: dict((name, n) for name, n in c.most_common(3) if n >= 2) for q, c in counts.items()
         }
 
-    def _events(self, snapshot):
-        return self.player.events(_EVENTS, after=snapshot["event_sequence"])
+    def _events(self, snapshot, contract):
+        events = self.player.events(
+            _EVENTS | EVENTS if contract else _EVENTS, after=snapshot["event_sequence"]
+        )
+        # Receipts are replay inputs. Keep identities and confirmation fields
+        # without copying entire quest texts or vendor catalogs on every action.
+        compact = []
+        for event in events:
+            if event["kind"] in (
+                "vendor_stock",
+                "trainer_offers",
+                "quest_info",
+                "dialog",
+                "loot_opened",
+            ):
+                row = {
+                    k: event[k]
+                    for k in (
+                        "kind",
+                        "sequence",
+                        "journal_id",
+                        "event_source",
+                        "guid",
+                        "quest_id",
+                        "trainer",
+                        "vendor",
+                    )
+                    if k in event
+                }
+                if event["kind"] == "dialog":
+                    row["dialog"] = {"guid": event["dialog"].get("guid")}
+                compact.append(row)
+            else:
+                compact.append(event)
+        return compact
 
-    def start(self, token, parent, action, revision, args, snapshot):
+    def start(self, token, parent, action, revision, args, snapshot, *, contract=None):
         if not snapshot.get("character") or snapshot["character"]["guid"] != self.owner:
             return
-        intention = self.intention()
+        if contract is None:
+            contract = (
+                STARTER_EFFECTS.get(action.removeprefix("skill:"), ())
+                if action.startswith("skill:")
+                else ()
+            )
         decision = None
         target = args.get("target")
         if action == "action:move_to" and parent in self.open:
@@ -467,12 +508,12 @@ class Transitions:
             else:
                 decision = None
         if inputs is None:
-            inputs = features(snapshot, target=target, route=route, intention=intention)
+            inputs = features(snapshot, target=target, route=route)
         inputs = inputs | context(snapshot, action, args)
         row = self.db.execute(
             """INSERT INTO transitions
-            (stamp,version,token,parent,decision,action,revision,args,intention,inputs,location,before)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (stamp,version,token,parent,decision,action,revision,args,inputs,location,before)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 time.time(),
                 VERSION,
@@ -482,7 +523,6 @@ class Transitions:
                 action,
                 revision,
                 _encode(args),
-                _encode(intention),
                 _encode(inputs),
                 _encode(loc),
                 _encode(_view(snapshot)),
@@ -499,7 +539,7 @@ class Transitions:
             inputs,
             loc,
             self._forecasts(action, inputs, revision, loc),
-            intention,
+            (contract, dict(args)),
             target,
         )
 
@@ -507,13 +547,16 @@ class Transitions:
         item = self.open.pop(token, None)
         if not item:
             return
-        row, began, before, action, revision, inputs, loc, forecasts, intention, target = item
+        row, began, before, action, revision, inputs, loc, forecasts, (contract, args), target = (
+            item
+        )
         after = self.player.snapshot(radius=None)
         char = after.get("character") or {}
         same = char.get("guid") == self.owner and before.get("journal_id") == after.get(
             "journal_id"
         )
-        events = self._events(before) if same else []
+        events = self._events(before, contract) if same else []
+        observations = measure(contract, args, before, after, events)
         labels = None
         if same and not any(e["kind"] == "disconnected" for e in events):
             labels = outcomes(
@@ -525,9 +568,21 @@ class Transitions:
                 target=target,
                 result="interrupted" if reason == "interrupted" else result,
             )
-            proof = transition_progress((intention or {}).get("progress"), before, after, events)
-            if proof is not None:
-                labels["proof"] = proof
+            for observed in observations:
+                if (
+                    observed["status"] == "verified"
+                    or observed["status"] == "unconfirmed"
+                    and not labels.get("interrupted")
+                ):
+                    labels["effect:" + observed["kind"]] = int(observed["status"] == "verified")
+            if any(r["status"] == "verified" for r in observations):
+                labels["effect"] = 1
+            elif (
+                observations
+                and all(r["status"] == "unconfirmed" for r in observations)
+                and not labels.get("interrupted")
+            ):
+                labels["effect"] = 0
         if (
             labels
             and labels.get("interrupted")
@@ -557,6 +612,8 @@ class Transitions:
                         reason=reason,
                         result=result,
                         events=events,
+                        contract=[asdict(e) for e in contract],
+                        effects=observations,
                         after=_view(after),
                         contact_point=contact_point,
                         forecasts=forecasts,
@@ -601,6 +658,8 @@ class Transitions:
                     sample,
                     None,
                 )
+
+        return observations
 
     def _merge_followup(self, row, values):
         self.db.execute(

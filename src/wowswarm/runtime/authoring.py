@@ -14,6 +14,7 @@ from wowswarm.inference import ModelBackend
 
 from .hypothesis import EVENT_FIELDS, METRICS, validate_hypothesis
 from .replay_protocol import SkillRef, SkillResult
+from .skill_effects import EFFECT_SCHEMA, authored_effects
 
 if TYPE_CHECKING:
     from .scheduler import Skill
@@ -36,6 +37,9 @@ _SPECIAL = {"count", "get", "all", "any", "not"}
 _CONTROL_NAMES = {"finish", "describe_skill", "inspect_state", "remember_social"}
 _REPLY_FIELDS = {
     "action",
+    "intention",
+    "intention_mode",
+    "stance",
     "args",
     "inputs",
     "reason",
@@ -155,6 +159,7 @@ AUTHOR_SCHEMA = {
             },
         },
         "body": _BODY_SCHEMA,
+        "effects": EFFECT_SCHEMA,
         "hypothesis": _closed_object(
             {
                 "claim": {"type": "string", "minLength": 1, "maxLength": 240},
@@ -231,6 +236,10 @@ WORKSPACE_DRAFT_TOKENS = 1200
 
 AUTHOR_CONTRACT = """
 Return a skill as JSON with name, description, input_schema, body, and guidance.
+For a new skill declare up to three observable effects, e.g.
+"effects":[{"kind":"sighted","input":"enemy"}]
+where enemy is a declared argument. For a starter revision omit effects to inherit them.
+These immediate checks are separate from the improvement hypothesis.
 Guidance is three short strings. episode_observation states what actually happened
 in the supplied evidence. when_to_use describes comparable conditions the player
 can observe now. how_to_use explains what inputs to supply and what the skill
@@ -599,6 +608,7 @@ def validate_definition(
         ):
             raise ValueError("invalid authored skill guidance")
     _validate_body(definition["body"], path=f"{path}body")
+    authored_effects(definition)
     if "hypothesis" in definition:
         validate_hypothesis(definition["hypothesis"], definition["input_schema"])
     serialized = json.dumps(definition, allow_nan=False, sort_keys=True)

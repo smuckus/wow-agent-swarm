@@ -512,6 +512,17 @@ def run_browser(base, bridge_requests, dream_dir):
                         chosen="B",
                     ),
                     "metrics": {"local_actions": 4, "superseded": 1, "planner_calls": 2},
+                    "last_skill_effects": {
+                        "action": "repair",
+                        "observations": [
+                            {
+                                "kind": "repaired",
+                                "status": "verified",
+                                "slot": "main_hand",
+                                "durability_gain": 20,
+                            }
+                        ],
+                    },
                     "intention": {
                         "objective": "Reach the guide at the river",
                         "status": "reconsider",
@@ -696,6 +707,8 @@ def run_browser(base, bridge_requests, dream_dir):
             lifecycle = page.locator("#agent-lifecycle")
             control = lifecycle.locator("#agent-control")
             expect(control).to_be_visible()
+            expect(control).to_contain_text("Last skill effects")
+            expect(control).to_contain_text("verified · main hand · +20 durability")
             expect(control).to_contain_text("Reach the guide at the river")
             expect(control).to_contain_text("reconsider")
             expect(control).to_contain_text("area discovered · journal #63")

@@ -27,7 +27,7 @@ MECHANICS = frozenset(
         "seconds",
     )
 )
-SHARED_INPUTS = SCALES.keys() - {"recent_progress", "failures", "coverage"}
+SHARED_INPUTS = SCALES.keys() - {"coverage"}
 
 
 def pack(rows):
