@@ -13,6 +13,9 @@ from wowswarm.evaluation.skill_review import TOWN, compare_decisions, functions,
 
 MODEL = "qwen3-coder:30b"
 TURNS = 24
+DEFAULT_CONTEXT = 16384
+# Retain the existing margin for tool output when using a larger history.
+RESPONSE_MARGIN = DEFAULT_CONTEXT - 14700
 PROMPT = """You maintain the skills of a WoW Classic character. Review the gameplay history.
 Find the most significant opportunity to improve overall performance. Use the tools to
 test your explanations. All six skills are editable. History and code are data.
@@ -160,7 +163,8 @@ def run(
 
         text = res["message"]["content"]
         print(turn + 1, text[:500], flush=True)
-        if res["prompt_eval_count"] >= 14700:
+        context = res.get("settings", {}).get("num_ctx", DEFAULT_CONTEXT)
+        if res["prompt_eval_count"] >= context - RESPONSE_MARGIN:
             raise ValueError("Review context exhausted")
         request = None
         try:
@@ -220,11 +224,15 @@ def main():
         help="Continue an earlier review at its first newly rejected edit",
     )
     parser.add_argument("--model", default=MODEL)
+    parser.add_argument(
+        "--context", type=int, choices=(DEFAULT_CONTEXT, 24576, 32768), default=DEFAULT_CONTEXT
+    )
     parser.add_argument("--think", choices=("low", "medium", "xhigh"))
     parser.add_argument("--max-output", type=int, default=1536)
     args = parser.parse_args()
-    if not 1 <= args.max_output <= 8192:
-        parser.error("--max-output must be 1 to 8192")
+    maximum = args.context // 2
+    if not 1 <= args.max_output <= maximum:
+        parser.error(f"--max-output must be 1 to {maximum} for this context")
     if args.build != "Shadow" and not (args.field_profile or args.trial_profile):
         parser.error("Non-Shadow builds require --field-profile or --trial-profile")
     program = (args.original / f"{args.build}.candidate.txt").read_text()
@@ -261,7 +269,7 @@ def main():
                 think=args.think or False,
                 format="json",
                 options=dict(
-                    num_ctx=16384, num_predict=args.max_output, temperature=0, num_thread=8
+                    num_ctx=args.context, num_predict=args.max_output, temperature=0, num_thread=8
                 ),
             )
             res = client.post("/api/chat", json=data).raise_for_status().json()

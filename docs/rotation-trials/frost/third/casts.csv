@@ -1,0 +1,23 @@
+arm,site,pull,seconds,action,other_on_same_state,hp,mana,target_hp_pct,result,observed_aura,outcome
+parent,A,3,2.86,Evocation,Evocation,1110,95,100,launched,True,kill
+parent,A,4,55.2,Ice Block,Ice Block,185,46,14,launched,True,died
+parent,B,3,2.77,Evocation,Evocation,1110,59,100,launched,True,kill
+parent,B,5,46.73,Ice Block,Ice Block,100,41,42,launched,True,died
+parent,C,3,2.79,Evocation,Evocation,1110,95,100,launched,True,kill
+parent,C,5,56.58,Ice Block,Ice Block,247,49,8,launched,True,kill
+parent,D,3,2.82,Evocation,Evocation,1110,95,100,launched,True,kill
+parent,D,5,49.23,Ice Block,Ice Block,239,46,16,launched,True,kill
+parent,E,3,2.78,Evocation,Evocation,1110,95,100,launched,True,kill
+parent,E,5,46.59,Ice Block,Ice Block,263,46,39,launched,True,died
+parent,F,3,2.82,Evocation,Evocation,1110,95,100,launched,True,kill
+parent,F,5,72.07,Ice Block,Ice Block,119,38,58,launched,True,died
+revision,A,2,10.28,Evocation,Frostbolt,1110,183,6,launched,True,kill
+revision,A,5,52.75,Ice Block,basic,299,48,17,launched,True,kill
+revision,B,2,10.3,Evocation,Frostbolt,1110,183,11,launched,True,kill
+revision,B,5,40.26,Ice Block,basic,278,40,33,launched,True,died
+revision,C,2,10.21,Evocation,Frost Nova,1110,298,16,launched,True,kill
+revision,C,5,65.87,Ice Block,Ice Block,241,58,51,launched,True,died
+revision,D,5,56.71,Ice Block,Ice Block,264,48,32,launched,True,died
+revision,E,2,10.15,Evocation,Frostbolt,1110,183,1,launched,True,kill
+revision,E,5,44.11,Ice Block,basic,278,69,41,launched,True,died
+revision,F,5,48.56,Ice Block,basic,306,35,32,launched,True,died

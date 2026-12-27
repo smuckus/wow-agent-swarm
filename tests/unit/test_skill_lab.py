@@ -347,3 +347,23 @@ def test_blind_field_review_has_only_field_skills_and_no_previous_advice(lab, tm
     assert proposal in (out / "Frost.candidate.txt").read_text()
     assert not (out / "Shadow.candidate.txt").exists()
     assert not (out / "town.py.txt").exists()
+
+
+def test_review_guards_the_configured_context_and_replays_old_limits(lab, tmp_path):
+    import runpy
+    from pathlib import Path
+
+    run = runpy.run_path(str(Path(__file__).parents[2] / "scripts/interactive-review.py"))["run"]
+    for event in lab.events:
+        event.update(target="encounter", seconds=1, result="done")
+    response = dict(
+        message=dict(content='{"tool":"decline","reason":"done"}'), prompt_eval_count=15000
+    )
+    with pytest.raises(ValueError, match="context exhausted"):
+        run(lab, tmp_path / "default", lambda _: response)
+    response["settings"] = dict(num_ctx=24576)
+    run(lab, tmp_path / "extended", lambda _: response)
+    assert (tmp_path / "extended" / "turn-01.json").is_file()
+    response["prompt_eval_count"] = 24000
+    with pytest.raises(ValueError, match="context exhausted"):
+        run(lab, tmp_path / "full", lambda _: response)
