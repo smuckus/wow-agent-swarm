@@ -68,7 +68,51 @@ def trial_history(candidate, histories):
     return sessions, {k: submission[k] for k in ("hypothesis", "measure")}
 
 
-def run(lab, directory, ask, prior=None, resume_from=None, trial=None):
+def feedback_prefix(directory, root, ask):
+    """Replay old requests until the new checker rejects a formerly accepted edit."""
+    saved = read(directory / "initial.json")
+    if saved[0] != root[0]:
+        raise ValueError("Different reviewer instructions")
+
+    def inputs(messages):
+        view = json.loads(messages[1]["content"])
+        for skill in view["implementations"].values():
+            # API descriptions may differ between checker versions.
+            skill.pop("api")
+        return view
+
+    if inputs(saved) != inputs(root):
+        raise ValueError("Different source or gameplay history")
+
+    turn = 0
+    replaying = True
+
+    def next_request(messages):
+        nonlocal turn, replaying
+        if replaying and turn:
+            result = json.loads(messages[-1]["content"])["result"]
+            previous = read(directory / f"turn-{turn:02}.json")
+            if previous["receipt"] != result:
+                request = json.loads(previous["response"]["message"]["content"])
+                if not (
+                    request.get("tool") == "edit_skill"
+                    and "draft" in previous["receipt"]
+                    and "error" in result
+                ):
+                    raise ValueError("Unexpected change before compiler rejection")
+                replaying = False
+        if not replaying:
+            return ask(messages)
+        turn += 1
+        prior = read(directory / f"turn-{turn:02}.json")
+        if isinstance(prior["receipt"], dict) and prior["receipt"].get("accepted"):
+            raise ValueError("Previous submission had no compiler rejection")
+        return dict(prior["response"], replayed_turn=turn)
+
+    return next_request
+
+
+def run(lab, directory, ask, prior=None, resume_from=None, trial=None, replay_until_error=None):
     directory.mkdir(parents=True, exist_ok=False)
     overview = lab.overview()
     if trial is not None:
@@ -77,6 +121,8 @@ def run(lab, directory, ask, prior=None, resume_from=None, trial=None):
         skill, source = prior
         overview["previous_attempt"] = dict(source=source, replay=lab.edit_skill(skill, source))
     root = [dict(role="system", content=PROMPT), dict(role="user", content=encode(overview))]
+    if replay_until_error:
+        ask = feedback_prefix(replay_until_error, root, ask)
     if resume_from and read(resume_from / "initial.json") != root:
         raise ValueError("Cannot resume a different prompt or history")
     exchanges = []
@@ -146,7 +192,13 @@ def main():
         "--trial-profile", type=Path, help="Profile JSON for reviewing a submission's field trials"
     )
     mode.add_argument("--prior", type=Path, help="Previous blind review directory")
-    parser.add_argument("--resume-from", type=Path, help="Replay prior turns into a new directory")
+    replay = parser.add_mutually_exclusive_group()
+    replay.add_argument("--resume-from", type=Path, help="Replay prior turns into a new directory")
+    replay.add_argument(
+        "--replay-until-error",
+        type=Path,
+        help="Continue an earlier review at its first newly rejected edit",
+    )
     parser.add_argument("--model", default=MODEL)
     parser.add_argument("--think", choices=("low", "medium", "xhigh"))
     parser.add_argument("--max-output", type=int, default=1536)
@@ -187,7 +239,15 @@ def main():
             res["settings"] = {"think": data["think"], **data["options"]}
             return res
 
-        run(SkillLab(sources, raw, sessions), args.output, ask, prior, args.resume_from, trial)
+        run(
+            SkillLab(sources, raw, sessions),
+            args.output,
+            ask,
+            prior,
+            args.resume_from,
+            trial,
+            args.replay_until_error,
+        )
 
 
 if __name__ == "__main__":

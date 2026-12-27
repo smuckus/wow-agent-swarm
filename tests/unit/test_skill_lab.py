@@ -237,3 +237,65 @@ def test_type_error_reaches_reviewer_before_any_draft_is_saved(lab, tmp_path):
     run(lab, path, ask)
     assert "power_fraction" in (path / "Shadow.candidate.txt").read_text()
     assert list(lab.drafts) == [1]
+
+
+def test_continue_at_first_new_rejection_only(lab, tmp_path):
+    import json
+    import runpy
+    from pathlib import Path
+
+    driver = runpy.run_path(str(Path(__file__).parents[2] / "scripts/interactive-review.py"))
+    for event in lab.events:
+        event.update(target="x", seconds=1, result="done")
+    history = lab.overview()
+    history["implementations"]["recover"]["api"] = "old description"
+    saved = [
+        dict(role="system", content=driver["PROMPT"]),
+        dict(role="user", content=json.dumps(history)),
+    ]
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "initial.json").write_text(json.dumps(saved))
+    bad_source = "def recover(s): return 'drink' if s.power < 1.0 else 'done'"
+
+    def response(**cmd):
+        return dict(prompt_eval_count=50, message=dict(content=json.dumps(cmd)))
+
+    first = dict(
+        response=response(tool="edit_skill", skill="recover", source=bad_source),
+        receipt=dict(draft=1, changed=1),
+    )
+    (old / "turn-01.json").write_text(json.dumps(first))
+    (old / "turn-02.json").write_text("must never read past rejection")
+
+    def ask(messages):
+        result = json.loads(messages[-1]["content"])["result"]
+        if len(messages) == 4:
+            assert "s.power_fraction" in result["error"]
+            assert not lab.drafts
+            return response(
+                tool="edit_skill",
+                skill="recover",
+                source="def recover(s): return 'drink' if 'drink' in s.ready else 'done'",
+            )
+        assert len(messages) == 6 and result["draft"] == 1
+        return response(
+            tool="submit_for_trial",
+            draft=1,
+            event=1,
+            step=1,
+            command="drink",
+            hypothesis="A different action",
+            measure="delta",
+        )
+
+    out = tmp_path / "new"
+    driver["run"](lab, out, ask, replay_until_error=old)
+    assert lab.selected == lab.drafts[1]
+    assert json.loads((out / "turn-01.json").read_text())["response"]["replayed_turn"] == 1
+    assert "replayed_turn" not in json.loads((out / "turn-02.json").read_text())["response"]
+    history["history"] = []
+    saved[1]["content"] = json.dumps(history)
+    (old / "initial.json").write_text(json.dumps(saved))
+    with pytest.raises(ValueError, match="Different source or gameplay"):
+        driver["run"](lab, tmp_path / "different", ask, replay_until_error=old)
