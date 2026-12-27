@@ -8,9 +8,10 @@ from pathlib import Path
 import httpx
 
 from wowswarm.evaluation.rotation_trial import (
-    CYCLE_CONTRACT,
     check,
     complete,
+    initial_messages,
+    probe,
     profile,
     replace_recovery,
 )
@@ -48,7 +49,7 @@ def main():
     args = parser.parse_args()
     raw = json.loads(args.profile.read_text())
     source = args.script.read_text()
-    if check(raw, source, cycle=True)["errors"]:
+    if probe(raw, source, cycle=True)["errors"]:
         parser.error("Expected a valid three-phase incumbent ending with recover")
     args.output.mkdir(parents=True, exist_ok=False)
     task = """Review your program's recorded series. Diagnose its performance using concrete
@@ -58,8 +59,8 @@ the replacement function. Output only those comments and def recover(s)."""
     messages = [
         dict(
             role="system",
-            content=CYCLE_CONTRACT.split("Output Python only.")[0]
-            + "For this review return only the requested function and comments.",
+            content=initial_messages(raw, cycle=True)[0]["content"]
+            + "\nFor this review return only the requested function and comments.",
         ),
         dict(
             role="user",
@@ -80,7 +81,7 @@ the replacement function. Output only those comments and def recover(s)."""
             draft, response = complete(client, MODEL, messages)
             try:
                 candidate = replace_recovery(source, draft)
-                report = check(raw, candidate, cycle=True)
+                report = check(raw, candidate, cycle=True, edited="recover")
             except (SyntaxError, ValueError) as error:
                 report = dict(errors=[str(error)])
             (args.output / f"draft-{i}.json").write_text(

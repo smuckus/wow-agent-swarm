@@ -8,6 +8,7 @@ import re
 from copy import deepcopy
 
 from .encounter_script import EncounterScript
+from .skill_types import FIELD_DOCS, action_docs, command_spells, validate
 
 CONTRACT = """Write a solo combat rotation for this level 40 WoW Classic character. Inspect the
 learned talents and spellbook. Use the build's synergies and keep dealing damage until
@@ -134,9 +135,23 @@ def matched_mages(fire, frost):
     return result
 
 
+def command_docs(raw, name):
+    spells = command_spells(name, abilities(raw["spellbook"]), SELF)
+    groups = {"self": spells & SELF, "target": spells - SELF - AREA, "area": spells & AREA}
+    return action_docs(name) + "".join(
+        f". Spell enum ({scope}): {', '.join(sorted(names))}"
+        for scope, names in groups.items()
+        if names
+    )
+
+
 def initial_messages(raw, *, cycle=False):
+    contract = CYCLE_CONTRACT if cycle else CONTRACT
+    contract += "\n" + FIELD_DOCS + "\nCombat: " + command_docs(raw, "combat")
+    if cycle:
+        contract += "\nPrepare and recover: " + command_docs(raw, "recover")
     return [
-        dict(role="system", content=CYCLE_CONTRACT if cycle else CONTRACT),
+        dict(role="system", content=contract),
         dict(role="user", content=json.dumps(profile(raw), separators=(",", ":"))),
     ]
 
@@ -250,6 +265,7 @@ def probes(raw):
                         hp=hp,
                         enemy_hp=enemy,
                         power=power,
+                        max_power=100 if warrior else 1800,
                         enemies=1,
                         casting=False,
                         combat=True,
@@ -282,11 +298,11 @@ def cycle_probes(raw):
     warrior = raw["talents"]["class"] == "warrior"
     maximum = 100 if warrior else 1800
     for state in probes(raw):
-        yield "combat", dict(state, max_power=maximum)
+        yield "combat", state
     book = abilities(raw["spellbook"])
     for phase in ("prepare", "recover"):
         for hp in (0.25, 1):
-            for power in (0, maximum):
+            for power in (0, 1, maximum // 2, maximum - 1, maximum):
                 # Probe refreshable effects only. Instant heals and cooldowns such as
                 # Cold Snap cannot be active, repeatable buffs.
                 refreshable = {
@@ -320,20 +336,43 @@ def cycle_probes(raw):
                         yield phase, dict(state, ready={"wait", "done"})
 
 
-def check(raw, source, *, cycle=False):
-    from collections import Counter
+def check(raw, source, *, cycle=False, edited=None):
+    """Type-check new code, then probe the entire executable, including frozen functions."""
+    try:
+        script = EncounterScript(source, rotation=not cycle, cycle=cycle)
+        book = abilities(raw["spellbook"])
+        if edited is not None and edited not in script.functions:
+            raise ValueError(f"Unknown function {edited!r}")
+        for name, body in script.functions.items():
+            if edited is None or name == edited:
+                offset = script.function_lines[name] - 1 if edited else 0
+                validate(name, body, book=book, self_spells=SELF, area=AREA, line_offset=offset)
+    except (ValueError, RecursionError) as exc:
+        return dict(errors=[str(exc)])
+    return _probe(raw, script, cycle)
 
+
+def probe(raw, source, *, cycle=False):
+    """Run the original sandbox and mechanical checks even for archived programs."""
     try:
         script = EncounterScript(source, rotation=not cycle, cycle=cycle)
     except ValueError as exc:
         return dict(errors=[str(exc)])
+    return _probe(raw, script, cycle)
+
+
+def _probe(raw, script, cycle):
+    from collections import Counter
+
     legal = set(abilities(raw["spellbook"])) | {"basic", "wait"}
     if cycle:
         legal.update(("done", "eat", "drink"))
     impossible = sorted(
         {
             node.value.value
-            for node in ast.walk(ast.parse(source))
+            for body in script.functions.values()
+            for statement in body
+            for node in ast.walk(statement)
             if isinstance(node, ast.Return)
             and isinstance(node.value, ast.Constant)
             and isinstance(node.value.value, str)

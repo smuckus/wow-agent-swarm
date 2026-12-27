@@ -12,7 +12,7 @@ from rotation_series import SITES, maximum_power, run_series
 
 from wowswarm.client.factions import combat_target_blocker
 from wowswarm.evaluation.encounter_script import EncounterScript
-from wowswarm.evaluation.rotation_trial import AREA, SELF, abilities, available, check
+from wowswarm.evaluation.rotation_trial import AREA, SELF, abilities, available, probe
 from wowswarm.player import PlayerAPI
 
 pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
@@ -210,7 +210,9 @@ def test_rotation_profile(tree, world, db, eventually, query, gm, temp_account, 
                 assert set(gear) <= {
                     (it["slot"], it["entry"]) for it in player.snapshot()["equipment"] if it
                 }
-            assert not check(profile, source, cycle=cycle)["errors"]
+            # This fixture also replays historical controls. New code is type-checked
+            # at authoring, and the full program always runs the mechanical probes here.
+            assert not probe(profile, source, cycle=cycle)["errors"]
             if series:
                 if mixed:
                     folder = Path(os.environ["WOWSWARM_ROTATION_RESULTS"])

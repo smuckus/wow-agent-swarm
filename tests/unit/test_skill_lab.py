@@ -191,3 +191,49 @@ def test_field_retry_loads_only_verified_trials_of_the_submission(tmp_path):
     digest.write_text("unrelated")
     with pytest.raises(ValueError, match="different program"):
         load(tmp_path, [tmp_path])
+
+
+def test_type_error_reaches_reviewer_before_any_draft_is_saved(lab, tmp_path):
+    import json
+    import runpy
+    from pathlib import Path
+
+    run = runpy.run_path(str(Path(__file__).parents[2] / "scripts/interactive-review.py"))["run"]
+    for event in lab.events:
+        event.update(target="x", seconds=1, result="done")
+    script = """def recover(s):
+    if s.power < 1.0 and Action.DRINK in s.ready:
+        return Action.DRINK
+    return Action.DONE"""
+
+    def ask(messages):
+        if len(messages) == 2:
+            cmd = dict(tool="edit_skill", skill="recover", source=script)
+        elif len(messages) == 4:
+            error = json.loads(messages[-1]["content"])["result"]["error"]
+            assert "recover line 2" in error and "s.power < 1.0" in error
+            assert "s.power_fraction" in error and "s.power_points" in error
+            assert not lab.drafts
+            cmd = dict(
+                tool="edit_skill",
+                skill="recover",
+                source=script.replace("s.power", "s.power_fraction"),
+            )
+        else:
+            assert len(messages) == 6
+            assert json.loads(messages[-1]["content"])["result"]["changed"] == 3
+            cmd = dict(
+                tool="submit_for_trial",
+                draft=1,
+                event=1,
+                step=1,
+                command="drink",
+                hypothesis="restore spent resource",
+                measure="next observation",
+            )
+        return dict(message=dict(content=json.dumps(cmd)), prompt_eval_count=50)
+
+    path = tmp_path / "result"
+    run(lab, path, ask)
+    assert "power_fraction" in (path / "Shadow.candidate.txt").read_text()
+    assert list(lab.drafts) == [1]

@@ -7,6 +7,8 @@ execution, object access, or binding to a game client.
 import ast
 import operator
 
+from .skill_types import ALIASES, FIELDS, Action
+
 STATE = {
     "combat",
     "escaping",
@@ -26,20 +28,8 @@ STATE = {
     "melee_on",
     "shot_on",
 }
-ROTATION = {
-    "hp",
-    "enemy_hp",
-    "distance",
-    "enemies",
-    "combat",
-    "power",
-    "ready",
-    "buffs",
-    "debuffs",
-    "casting",
-}
 PHASES = ("prepare", "combat", "recover")
-CYCLE = ROTATION | {"max_power"}
+ROTATION = set(FIELDS)
 ROUTE = {"id", "length", "gain", "pressure", "exit_pressure", "detour", "climb", "death"}
 
 CONTRACT = """Write a complete autonomous Python encounter script for this hunter after two deaths.
@@ -135,6 +125,14 @@ def _validate(node, fields):
     )
     if not isinstance(node, _ALLOWED):
         raise ValueError(error)
+    if (
+        fields is not STATE
+        and isinstance(node, ast.Attribute)
+        and (isinstance(node.value, ast.Name) and node.value.id == "Action")
+    ):
+        if node.attr not in Action.__members__:
+            raise ValueError(f"line {node.lineno}: unknown Action.{node.attr}")
+        return
     if fields is not STATE and (
         isinstance(node, (ast.Call, ast.Continue, ast.For))
         or (isinstance(node, ast.Name) and node.id == "routes")
@@ -161,13 +159,18 @@ def _validate(node, fields):
         ):
             raise ValueError(f"{error} {node.attr}")
     elif isinstance(node, ast.AugAssign):
-        if not isinstance(node.target, ast.Name) or node.target.id in ("r", "s", "routes"):
+        if not isinstance(node.target, ast.Name) or node.target.id in (
+            "r",
+            "s",
+            "routes",
+            "Action",
+        ):
             raise ValueError(error)
     elif isinstance(node, ast.Assign):
         if (
             len(node.targets) != 1
             or not isinstance(node.targets[0], ast.Name)
-            or node.targets[0].id in ("r", "s", "routes")
+            or node.targets[0].id in ("r", "s", "routes", "Action")
         ):
             raise ValueError(error)
     elif isinstance(node, ast.For):
@@ -208,6 +211,7 @@ class EncounterScript:
         elif single:
             signatures = {"decide": "s, routes"}
         self.functions = {}
+        self.function_lines = {}
         for fn in tree.body:
             if (
                 not isinstance(fn, ast.FunctionDef)
@@ -225,10 +229,11 @@ class EncounterScript:
                 raise ValueError(f"expected def {fn.name}({args}):")
             for statement in fn.body:
                 for node in ast.walk(statement):
-                    _validate(node, CYCLE if cycle else ROTATION if rotation else STATE)
+                    _validate(node, ROTATION if cycle or rotation else STATE)
                     if isinstance(node, ast.For) and fn.name not in ("escape", "decide"):
                         raise ValueError("route previews only available in escape")
             self.functions[fn.name] = fn.body
+            self.function_lines[fn.name] = fn.lineno
         if self.functions.keys() != signatures.keys():
             raise ValueError(
                 f"missing definitions: {sorted(signatures.keys() - self.functions.keys())}"
@@ -258,6 +263,12 @@ class EncounterScript:
                 case ast.Name(id=k):
                     return values[k]
                 case ast.Attribute(value=ast.Name(id=k), attr=a):
+                    if k == "Action":
+                        return Action[a].value
+                    if k == "s" and ("rotation" in self.functions or "prepare" in self.functions):
+                        if a == "power_fraction":
+                            return state["power"] / state["max_power"]
+                        a = ALIASES.get(a, a)
                     row = values[k]
                     if k != "s" and not any(row is route for route in routes):
                         raise ValueError("expected route reference")

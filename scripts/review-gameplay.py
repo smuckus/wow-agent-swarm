@@ -105,7 +105,7 @@ command in the diagnosis. Choose any skill or decline. You have eight more tool 
         ]
 
     def code(name):
-        return dict(source=sources[name], api=interface(name))
+        return dict(source=sources[name], api=interface(name, raw))
 
     if expanded:
         overview["implementations"] = {n: code(n) for n in sorted(sources)}

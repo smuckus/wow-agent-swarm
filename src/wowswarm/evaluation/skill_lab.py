@@ -103,7 +103,7 @@ class SkillLab:
         )
 
     def read_skill(self, skill):
-        return dict(source=self.sources[skill], api=interface(skill))
+        return dict(source=self.sources[skill], api=interface(skill, self.raw))
 
     def edit_skill(self, skill, source):
         """Keep separate drafts against the same original, even for failed hypotheses."""

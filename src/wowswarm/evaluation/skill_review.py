@@ -3,8 +3,9 @@
 import ast
 
 from .encounter_script import EncounterScript
+from .skill_types import FIELD_DOCS, TOWN_ACTIONS, action_docs, validate
 
-TOWN = ("navigate", "quest", "browse")
+TOWN = tuple(TOWN_ACTIONS)
 
 
 def functions(source, expected):
@@ -16,18 +17,23 @@ def functions(source, expected):
     return {n.name: ast.get_source_segment(source, n) for n in nodes}
 
 
-def town_scripts(source):
+def town_scripts(source, *, edited=None):
     # Reuse the bounded, ready-set checked single-function interpreter.
     scripts = {}
     for name, code in functions(source, TOWN).items():
         node = ast.parse(code).body[0]
         if any(
-            isinstance(n, ast.Attribute) and n.attr not in {"distance", "ready"}
+            isinstance(n, ast.Attribute)
+            and isinstance(n.value, ast.Name)
+            and n.value.id == "s"
+            and n.attr not in {"distance", "distance_yards", "ready"}
             for n in ast.walk(node)
         ):
-            raise ValueError("Town functions have only s.distance and s.ready")
+            raise ValueError("Town functions have only s.distance_yards and s.ready")
         node.name = "rotation"
         scripts[name] = EncounterScript(ast.unparse(node), rotation=True)
+        if name == edited:
+            validate(name, node.body)
     return scripts
 
 
@@ -118,22 +124,17 @@ CONTRACT = {
 }
 
 
-def interface(name):
-    info = CONTRACT[name] + " Return one exact string from s.ready per call. s.distance is yards."
-    if name not in TOWN:
-        info += (
-            " s.hp and s.enemy_hp are fractions. s.power and s.max_power are points. "
-            "s.buffs and s.debuffs are active effect sets on self and enemy "
-            "respectively. s.combat and s.casting mean engaged and enemy casting. s.enemies "
-            "is a count. Guard each spell by "
-            "membership in s.ready. wait pauses briefly."
-        )
-        if name != "combat":
-            info += (
-                " Up to 40 seconds per invocation. Options include ready self spells, done, wait, "
-                "eat and drink. The latter two consume a limited item "
-                "if ready and wait for its effect."
-            )
+def interface(name, raw=None):
+    from .rotation_trial import command_docs
+
+    info = CONTRACT[name] + " Return one command from s.ready per call."
+    if name in TOWN_ACTIONS:
+        return info + " s.distance_yards is in yards. " + action_docs(name)
+    info += " " + FIELD_DOCS
+    if raw is not None:
+        info += " " + command_docs(raw, name) + "."
+    if name != "combat":
+        info += " 40 seconds per invocation. Eating and drinking wait for the effect."
     return info
 
 
@@ -165,7 +166,7 @@ def unchanged(original, draft):
 def replace_skill(sources, name, draft, raw):
     """Accept exactly one definition, then check it in its original interpreter."""
     from .encounter_script import PHASES
-    from .rotation_trial import check
+    from .rotation_trial import check, probe
 
     functions(draft, (name,))
     if unchanged(sources[name], draft):
@@ -173,10 +174,14 @@ def replace_skill(sources, name, draft, raw):
     updated = {**sources, name: draft.strip()}
     town = "\n\n".join(updated[n] for n in TOWN) + "\n"
     field = "\n\n".join(updated[n] for n in PHASES) + "\n"
-    town_scripts(town)
-    report = check(raw, field, cycle=True)
+    town_scripts(town, edited=name)
+    report = (
+        probe(raw, field, cycle=True)
+        if name in TOWN
+        else check(raw, field, cycle=True, edited=name)
+    )
     if report["errors"]:
-        raise ValueError(str(report["errors"]))
+        raise ValueError("\n".join(report["errors"]))
     return town, field
 
 
