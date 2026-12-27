@@ -1,0 +1,46 @@
+def prepare(s):
+    if 'Shadowform' not in s.buffs and 'Shadowform' in s.ready:
+        return 'Shadowform'
+    if 'Power Word: Shield' not in s.buffs and 'Power Word: Shield' in s.ready:
+        return 'Power Word: Shield'
+    if 'Vampiric Embrace' not in s.buffs and 'Vampiric Embrace' in s.ready:
+        return 'Vampiric Embrace'
+    return 'done'
+
+def combat(s):
+    if 'Mind Blast' in s.ready and s.distance <= 30.0:
+        return 'Mind Blast'
+    if 'Shadow Word: Pain' not in s.debuffs and 'Shadow Word: Pain' in s.ready and s.distance <= 30.0:
+        return 'Shadow Word: Pain'
+    if 'Mind Flay' in s.ready and s.distance <= 20.0:
+        return 'Mind Flay'
+    if 'Smite' in s.ready and s.distance <= 30.0:
+        return 'Smite'
+    if 'basic' in s.ready:
+        return 'basic'
+    return 'done'
+
+# Diagnosis:
+# The character died in the third fight of both series, indicating insufficient health recovery between fights.
+# In series 1, the character had very low mana (5) at the start of fight 3, and no healing was attempted.
+# In series 2, similar issue occurred with low mana and no healing.
+# The recover function should prioritize healing when hp is low, especially before the third fight.
+# Also, mana recovery is critical - the character should use mana-regenerating abilities or items if available.
+# The current recover only heals when hp < 0.5 or < 0.3, but doesn't consider mana depletion.
+# We need to ensure sufficient healing and mana restoration between fights.
+
+def recover(s):
+    # Heal when health is low
+    if s.hp < 0.5 and 'Greater Heal' in s.ready:
+        return 'Greater Heal'
+    if s.hp < 0.3 and 'Flash Heal' in s.ready:
+        return 'Flash Heal'
+    # Ensure mana is restored before next fight
+    if s.power < 500 and 'Power Word: Shield' in s.ready:
+        return 'Power Word: Shield'
+    # If we have no healing spells ready, try to eat/drink if available
+    if 'eat' in s.ready:
+        return 'eat'
+    if 'drink' in s.ready:
+        return 'drink'
+    return 'done'

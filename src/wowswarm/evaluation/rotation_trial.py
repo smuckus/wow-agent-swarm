@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from copy import deepcopy
@@ -138,6 +139,20 @@ def initial_messages(raw, *, cycle=False):
         dict(role="system", content=CYCLE_CONTRACT if cycle else CONTRACT),
         dict(role="user", content=json.dumps(profile(raw), separators=(",", ":"))),
     ]
+
+
+def replace_recovery(source: str, draft: str) -> str:
+    """Preserve the original prepare and combat text, including comments."""
+    EncounterScript(source, cycle=True)
+    original = ast.parse(source).body[-1]
+    if original.name != "recover":
+        raise ValueError("Expected recover last in the incumbent")
+    body = ast.parse(draft).body
+    if len(body) != 1 or not isinstance(body[0], ast.FunctionDef) or body[0].name != "recover":
+        raise ValueError("Return only the replacement recover(s) and diagnosis comments.")
+    candidate = "".join(source.splitlines(keepends=True)[: original.lineno - 1]) + draft + "\n"
+    EncounterScript(candidate, cycle=True)
+    return candidate
 
 
 def complete(client, model, messages):
@@ -306,7 +321,6 @@ def cycle_probes(raw):
 
 
 def check(raw, source, *, cycle=False):
-    import ast
     from collections import Counter
 
     try:

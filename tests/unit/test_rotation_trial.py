@@ -170,3 +170,31 @@ def test_cycle_rejects_nonterminating_preparation_and_wrong_phase():
         CYCLE.replace("return 'basic'", "return 'done'"),
     ):
         assert check(raw, source, cycle=True)["errors"]
+
+
+def test_review_changes_only_recovery_and_keeps_diagnosis():
+    from wowswarm.evaluation.rotation_trial import replace_recovery
+
+    original = "# def recover(s) is last\n" + CYCLE
+    draft = "# diagnosis\ndef recover(s): return 'done'"
+    revised = replace_recovery(original, draft)
+    assert revised == original.rsplit("def recover(", 1)[0] + draft + "\n"
+    state = dict(power=0, max_power=100, ready={"drink", "done"})
+    assert EncounterScript(original, cycle=True).decide(state, phase="recover") == "drink"
+    assert EncounterScript(revised, cycle=True).decide(state, phase="recover") == "done"
+
+
+@pytest.mark.parametrize(
+    "draft",
+    [
+        "def combat(s): return 'wait'",
+        "def recover(s): return 'done'\ndef prepare(s): return 'done'",
+        "def recover(s): return s.client",
+        "def recover(s): return open('anything')",
+    ],
+)
+def test_review_rejects_changes_outside_recovery_sandbox(draft):
+    from wowswarm.evaluation.rotation_trial import replace_recovery
+
+    with pytest.raises(ValueError):
+        replace_recovery(CYCLE, draft)

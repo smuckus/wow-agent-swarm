@@ -229,12 +229,12 @@ def test_rotation_profile(tree, world, db, eventually, query, gm, temp_account, 
     world(run, timeout=480 if series else 120)
 
 
-async def fight(client, player, tree, rotation, *, expected=None):
+async def fight(client, player, tree, rotation, *, expected=None, entry=2559):
     def candidates():
         return [
             u
             for u in player.snapshot(radius=55)["nearby"]
-            if u.get("entry") == 2559
+            if u.get("entry") == entry
             and u.get("alive")
             and not combat_target_blocker(u)
             and (expected is None or int(u["guid"], 16) == expected)
@@ -249,7 +249,12 @@ async def fight(client, player, tree, rotation, *, expected=None):
     trace = []
     effects = []
     start = time.monotonic()
-    deadline = start + 48
+    # Longer supplemental series can distinguish slow kills from deaths.
+    seconds = (
+        int(os.environ.get("WOWSWARM_ROTATION_COMBAT_SECONDS", 48)) if expected is not None else 48
+    )
+    assert 0 < seconds <= 120
+    deadline = start + seconds
     dead = False
     me = player.snapshot()["character"]
     while time.monotonic() < deadline:
@@ -352,5 +357,11 @@ async def fight(client, player, tree, rotation, *, expected=None):
         if h["attacker"] == me["guid"] and h["target"] == target and h["damage"] > 0
     ]
     return dict(
-        level=level, trace=trace, damage=damage, effects=effects, dead=dead, alive=me["alive"]
+        level=level,
+        trace=trace,
+        damage=damage,
+        effects=effects,
+        dead=dead,
+        alive=me["alive"],
+        limit_seconds=seconds,
     )

@@ -17,13 +17,17 @@ SITES = {
     "Shadow": (-9320, -50, 67.15),
     "Arms": (-8825, -365, 70.86),
 }
-if os.environ.get("WOWSWARM_ROTATION_FIELD") == "B":
+FIELD = os.environ.get("WOWSWARM_ROTATION_FIELD", "A")
+if FIELD in {"B", "D"}:
     SITES = {
         "Fire": (-9645, -815, 44.04),
         "Frost": (-9570, -965, 48.45),
         "Shadow": (-9765, -425, 44.72),
         "Arms": (-9600, -140, 59.10),
     }
+# Extra Shadow-only fields for two concurrent held-out enemy comparisons.
+if FIELD in {"C", "D"}:
+    SITES = {"Shadow": SITES["Fire"]}
 SUPPLIES = {3927: "eat", 1645: "drink"}
 
 
@@ -117,7 +121,7 @@ async def outside(client, player, tree, script, phase):
 
 
 @asynccontextmanager
-async def strider(admin, client, player, tree):
+async def opponent(admin, client, player, tree, entry):
     pos = client.position
     yards = 3 if tree == "Arms" else 18
     direction = 1 if pos.x <= SITES[tree][0] + yards / 2 else -1
@@ -133,11 +137,11 @@ async def strider(admin, client, player, tree):
         return {
             o.guid
             for o in admin.objects.objects.values()
-            if o.kind == "creature" and o.entry == 2559
+            if o.kind == "creature" and o.entry == entry
         }
 
     existing = nearby()
-    await admin.say(".npc summon 2559")
+    await admin.say(f".npc summon {entry}")
     assert await admin.wait_until(lambda: nearby() - existing, 5), "referee summon"
     (guid,) = nearby() - existing
     try:
@@ -156,9 +160,12 @@ async def strider(admin, client, player, tree):
 
 
 async def run_series(client, player, admin, tree, script, series, path, fight):
+    entry = int(os.environ.get("WOWSWARM_ROTATION_ENEMY", "2559"))
+    if entry not in {2559, 1150, 2248}:
+        raise ValueError("Unknown rotation trial opponent")
     cycle = series == "cycle"
     path.parent.mkdir(parents=True, exist_ok=True)
-    report = dict(tree=tree, series=series, cycle=cycle, site=SITES[tree], rounds=[])
+    report = dict(entry=entry, tree=tree, series=series, cycle=cycle, site=SITES[tree], rounds=[])
     start = time.monotonic()
 
     def save():
@@ -174,10 +181,10 @@ async def run_series(client, player, admin, tree, script, series, path, fight):
             save()
             if row["prepare"]["status"] != "done":
                 break
-        async with strider(admin, client, player, tree) as guid:
+        async with opponent(admin, client, player, tree, entry) as guid:
             row["pull"] = resources(client, player, tree)
             then = time.monotonic()
-            result = await fight(client, player, tree, script, expected=guid)
+            result = await fight(client, player, tree, script, expected=guid, entry=entry)
             row["combat"] = dict(result, seconds=round(time.monotonic() - then, 2))
             # Any assistance from a local guard invalidates this series.
             row["external_hits"] = [

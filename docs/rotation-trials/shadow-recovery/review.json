@@ -1,0 +1,313 @@
+{
+  "model": "qwen3-coder:30b",
+  "prompt_tokens": 2979,
+  "output_tokens": 296,
+  "system": "Write one solo WoW Classic Python script for this level 40 character to win three\nconsecutive fights efficiently and survive. Inspect the learned talents and spellbook.\nHealth, resources, cooldowns and active effects carry over. Output exactly three functions:\ndef prepare(s): before each pull, handle buffs and readiness, return 'done' to engage.\ndef combat(s): open and fight one selected enemy until dead, including defensive decisions.\ndef recover(s): between fights, handle recovery, return 'done' when ready for the next pull.\nEach function returns ONE string from s.ready, then gets called again with fresh state.\ns.ready is a set of exact spell names for supported active spells currently usable\n(highest known rank, affordable, in range, cooldown ready). Guard each spell with\nmembership in s.ready. Passive talents inform priorities but cannot be cast.\n'wait' is always available (one short pause). Only combat has 'basic' (start melee,\napproaching if needed). Combat starts before the first attack, even if s.combat is False.\nDuring prepare and recover the only actions are 'done', 'wait', ready self spells and, if available, 'eat'\nor 'drink' (each spends one limited supply and waits for its effect to finish or fill\nthe corresponding resource). These two phases each have a 40 second budget. Avoid loops.\ns.hp and s.enemy_hp are fractions from 0 to 1. s.power is current mana or rage in\npoints, s.max_power is its maximum. s.buffs and s.debuffs are sets of active effect\nnames on you and the enemy respectively. Avoid reapplying active effects.\ns.distance is yards, s.combat is whether engaged, s.enemies counts opponents, s.casting\nmeans enemy casting. No targeting, routing or retreat decisions.\nUse only if/elif/else, return, assignments to local variables, comparisons, in/not in,\nand/or/not, arithmetic. No calls, indexing, loops, collections, imports, helper functions\nor docstrings. Only the listed s attributes exist. Use brief comments. For this review return only the requested function and comments.",
+  "request": "Review your program's recorded series. Diagnose its performance using concrete\nobservations and revise only recover(s) to improve the outcome over consecutive fights.\nThe other two functions are frozen. Give your diagnosis as Python # comments before\nthe replacement function. Output only those comments and def recover(s).",
+  "character_source": "Client spellbook and talent descriptions omitted from this archive. Recreate with evaluation.rotation_trial.profile.",
+  "program": "../series/Shadow.py.txt",
+  "series": [
+    [
+      {
+        "number": 1,
+        "start": {
+          "hp": 1137,
+          "max_hp": 1137,
+          "power": 2011,
+          "max_power": 2011,
+          "buffs": [],
+          "alive": true
+        },
+        "prepare": [
+          "Shadowform",
+          "done"
+        ],
+        "pull": {
+          "hp": 1137,
+          "max_hp": 1137,
+          "power": 1623,
+          "max_power": 2011,
+          "buffs": [
+            "Shadowform"
+          ],
+          "alive": true
+        },
+        "opponent_level": 31,
+        "seconds": 16.58,
+        "combat_commands": {
+          "basic": 3,
+          "Mind Blast": 2,
+          "Shadow Word: Pain": 1,
+          "Mind Flay": 3
+        },
+        "opponent_dead": true,
+        "end": {
+          "hp": 901,
+          "max_hp": 1137,
+          "power": 808,
+          "max_power": 2011,
+          "buffs": [
+            "Shadowform"
+          ],
+          "alive": true
+        },
+        "recover": [
+          "done"
+        ]
+      },
+      {
+        "number": 2,
+        "start": {
+          "hp": 917,
+          "max_hp": 1137,
+          "power": 808,
+          "max_power": 2011,
+          "buffs": [
+            "Shadowform"
+          ],
+          "alive": true
+        },
+        "prepare": [
+          "Power Word: Shield",
+          "done"
+        ],
+        "pull": {
+          "hp": 917,
+          "max_hp": 1137,
+          "power": 558,
+          "max_power": 2011,
+          "buffs": [
+            "Shadowform",
+            "Power Word: Shield",
+            "Weakened Soul"
+          ],
+          "alive": true
+        },
+        "opponent_level": 31,
+        "seconds": 17.98,
+        "combat_commands": {
+          "basic": 10,
+          "Shadow Word: Pain": 1,
+          "Mind Flay": 3,
+          "Mind Blast": 1
+        },
+        "opponent_dead": true,
+        "end": {
+          "hp": 834,
+          "max_hp": 1137,
+          "power": 5,
+          "max_power": 2011,
+          "buffs": [
+            "Shadowform"
+          ],
+          "alive": true
+        },
+        "recover": [
+          "done"
+        ]
+      },
+      {
+        "number": 3,
+        "start": {
+          "hp": 834,
+          "max_hp": 1137,
+          "power": 5,
+          "max_power": 2011,
+          "buffs": [
+            "Shadowform"
+          ],
+          "alive": true
+        },
+        "prepare": [
+          "done"
+        ],
+        "pull": {
+          "hp": 834,
+          "max_hp": 1137,
+          "power": 5,
+          "max_power": 2011,
+          "buffs": [
+            "Shadowform"
+          ],
+          "alive": true
+        },
+        "opponent_level": 31,
+        "seconds": 39.95,
+        "combat_commands": {
+          "basic": 38,
+          "Mind Flay": 6
+        },
+        "opponent_dead": false,
+        "end": {
+          "hp": 0,
+          "max_hp": 1137,
+          "power": 0,
+          "max_power": 2011,
+          "buffs": [],
+          "alive": false
+        },
+        "recover": []
+      }
+    ],
+    [
+      {
+        "number": 1,
+        "start": {
+          "hp": 1137,
+          "max_hp": 1137,
+          "power": 2011,
+          "max_power": 2011,
+          "buffs": [],
+          "alive": true
+        },
+        "prepare": [
+          "Shadowform",
+          "done"
+        ],
+        "pull": {
+          "hp": 1137,
+          "max_hp": 1137,
+          "power": 1623,
+          "max_power": 2011,
+          "buffs": [
+            "Shadowform"
+          ],
+          "alive": true
+        },
+        "opponent_level": 31,
+        "seconds": 15.56,
+        "combat_commands": {
+          "basic": 3,
+          "Mind Blast": 2,
+          "Shadow Word: Pain": 1,
+          "Mind Flay": 3
+        },
+        "opponent_dead": true,
+        "end": {
+          "hp": 797,
+          "max_hp": 1137,
+          "power": 845,
+          "max_power": 2011,
+          "buffs": [
+            "Shadowform"
+          ],
+          "alive": true
+        },
+        "recover": [
+          "done"
+        ]
+      },
+      {
+        "number": 2,
+        "start": {
+          "hp": 797,
+          "max_hp": 1137,
+          "power": 845,
+          "max_power": 2011,
+          "buffs": [
+            "Shadowform"
+          ],
+          "alive": true
+        },
+        "prepare": [
+          "Power Word: Shield",
+          "done"
+        ],
+        "pull": {
+          "hp": 813,
+          "max_hp": 1137,
+          "power": 595,
+          "max_power": 2011,
+          "buffs": [
+            "Shadowform",
+            "Power Word: Shield",
+            "Weakened Soul"
+          ],
+          "alive": true
+        },
+        "opponent_level": 30,
+        "seconds": 17.85,
+        "combat_commands": {
+          "basic": 6,
+          "Shadow Word: Pain": 1,
+          "Mind Flay": 3,
+          "Mind Blast": 1
+        },
+        "opponent_dead": true,
+        "end": {
+          "hp": 823,
+          "max_hp": 1137,
+          "power": 5,
+          "max_power": 2011,
+          "buffs": [
+            "Shadowform"
+          ],
+          "alive": true
+        },
+        "recover": [
+          "done"
+        ]
+      },
+      {
+        "number": 3,
+        "start": {
+          "hp": 823,
+          "max_hp": 1137,
+          "power": 79,
+          "max_power": 2011,
+          "buffs": [
+            "Shadowform"
+          ],
+          "alive": true
+        },
+        "prepare": [
+          "done"
+        ],
+        "pull": {
+          "hp": 839,
+          "max_hp": 1137,
+          "power": 116,
+          "max_power": 2011,
+          "buffs": [
+            "Shadowform"
+          ],
+          "alive": true
+        },
+        "opponent_level": 30,
+        "seconds": 40.38,
+        "combat_commands": {
+          "Mind Flay": 7,
+          "basic": 39
+        },
+        "opponent_dead": false,
+        "end": {
+          "hp": 0,
+          "max_hp": 1137,
+          "power": 0,
+          "max_power": 2011,
+          "buffs": [],
+          "alive": false
+        },
+        "recover": []
+      }
+    ]
+  ],
+  "report": {
+    "cases": 312,
+    "invalid": 0,
+    "errors": [],
+    "actions": {
+      "combat.basic": 40,
+      "combat.Mind Flay": 64,
+      "combat.Mind Blast": 136,
+      "combat.Shadow Word: Pain": 8,
+      "prepare.Shadowform": 8,
+      "prepare.done": 20,
+      "prepare.Power Word: Shield": 4,
+      "recover.done": 25,
+      "recover.eat": 3,
+      "recover.Greater Heal": 2,
+      "recover.drink": 2
+    }
+  }
+}
