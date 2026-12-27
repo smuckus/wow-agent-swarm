@@ -157,3 +157,20 @@ def test_town_enums_and_build_specific_prompt():
     assert "Vampiric Embrace" not in docs["prepare"]["api"]
     assert "Action.DRINK" in docs["recover"]["api"]
     assert "power_fraction" in initial_messages(RAW, cycle=True)[0]["content"]
+
+
+def test_supply_effects_reach_cycle_and_review_prompts():
+    lab = SkillLab(TOWN_SRC | functions(TYPED, PHASES), RAW, [])
+    overview = lab.overview()["implementations"]
+    for text in (
+        initial_messages(RAW, cycle=True)[0]["content"],
+        overview["prepare"]["api"],
+        overview["recover"]["api"],
+        lab.call(dict(tool="read_skill", skill="recover"))["api"],
+    ):
+        assert "Action.EAT ('eat') consumes food to restore health" in text
+        assert "Action.DRINK ('drink') consumes water or juice to restore mana" in text
+        assert "Drinks do not restore rage" in text
+        assert "31 seconds" in text
+    assert "Action.DRINK" not in overview["combat"]["api"]
+    assert "Action.EAT" not in initial_messages(RAW)[0]["content"]

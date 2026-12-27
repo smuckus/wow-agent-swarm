@@ -3,7 +3,7 @@
 import ast
 
 from .encounter_script import EncounterScript
-from .skill_types import FIELD_DOCS, TOWN_ACTIONS, action_docs, validate
+from .skill_types import FIELD_DOCS, SUPPLY_DOCS, TOWN_ACTIONS, action_docs, validate
 
 TOWN = tuple(TOWN_ACTIONS)
 
@@ -134,7 +134,7 @@ def interface(name, raw=None):
     if raw is not None:
         info += " " + command_docs(raw, name) + "."
     if name != "combat":
-        info += " 40 seconds per invocation. Eating and drinking wait for the effect."
+        info += " " + SUPPLY_DOCS
     return info
 
 

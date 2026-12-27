@@ -8,7 +8,7 @@ import re
 from copy import deepcopy
 
 from .encounter_script import EncounterScript
-from .skill_types import FIELD_DOCS, action_docs, command_spells, validate
+from .skill_types import FIELD_DOCS, SUPPLY_DOCS, action_docs, command_spells, validate
 
 CONTRACT = """Write a solo combat rotation for this level 40 WoW Classic character. Inspect the
 learned talents and spellbook. Use the build's synergies and keep dealing damage until
@@ -42,10 +42,8 @@ s.ready is a set of exact spell names for supported active spells currently usab
 membership in s.ready. Passive talents inform priorities but cannot be cast.
 'wait' is always available (one short pause). Only combat has 'basic' (start melee,
 approaching if needed). Combat starts before the first attack, even if s.combat is False.
-During prepare and recover the only actions are 'done', 'wait', ready self spells and, if \
-available, 'eat'
-or 'drink' (each spends one limited supply and waits for its effect to finish or fill
-the corresponding resource). These two phases each have a 40 second budget. Avoid loops.
+During prepare and recover the only actions are 'done', 'wait', ready self spells and
+available supplies. Avoid loops.
 s.hp and s.enemy_hp are fractions from 0 to 1. s.power is current mana or rage in
 points, s.max_power is its maximum. s.buffs and s.debuffs are sets of active effect
 names on you and the enemy respectively. Avoid reapplying active effects.
@@ -149,7 +147,7 @@ def initial_messages(raw, *, cycle=False):
     contract = CYCLE_CONTRACT if cycle else CONTRACT
     contract += "\n" + FIELD_DOCS + "\nCombat: " + command_docs(raw, "combat")
     if cycle:
-        contract += "\nPrepare and recover: " + command_docs(raw, "recover")
+        contract += "\nPrepare and recover: " + command_docs(raw, "recover") + ". " + SUPPLY_DOCS
     return [
         dict(role="system", content=contract),
         dict(role="user", content=json.dumps(profile(raw), separators=(",", ":"))),

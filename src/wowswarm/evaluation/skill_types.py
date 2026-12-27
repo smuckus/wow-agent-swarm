@@ -96,6 +96,17 @@ def action_docs(name):
     return "Built-ins: " + ", ".join(f"Action.{a.name} ('{a}')" for a in sorted(actions(name)))
 
 
+SUPPLY_DOCS = (
+    "Action.EAT ('eat') consumes food to restore health (HP, s.health_fraction). "
+    "Action.DRINK ('drink') consumes water or juice to restore mana "
+    "(s.power_points, s.power_fraction). Drinks do not restore rage. "
+    "Each is in s.ready only with a supply and the corresponding resource below maximum. "
+    "After starting either, the runner waits up to 31 seconds within the 40-second phase, "
+    "stopping early when that resource fills. Check fresh state for the actual gain. "
+    "The other resource may regenerate naturally during the wait."
+)
+
+
 FIELD_DOCS = (
     "Use s.health_fraction, s.enemy_health_fraction and s.power_fraction (0..1), "
     "s.power_points and s.max_power_points (points), and s.distance_yards. "
