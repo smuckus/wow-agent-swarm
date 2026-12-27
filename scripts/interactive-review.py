@@ -3,11 +3,15 @@
 import argparse
 import hashlib
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import httpx
 
 from wowswarm.evaluation.encounter_script import PHASES
+from wowswarm.evaluation.simulation import INSTRUCTIONS, SimulationLab
 from wowswarm.evaluation.skill_lab import SkillLab
 from wowswarm.evaluation.skill_review import TOWN, compare_decisions, functions, session
 
@@ -78,7 +82,7 @@ def trial_history(candidate, histories, build="Shadow"):
     return sessions, {k: submission[k] for k in ("hypothesis", "measure")}
 
 
-def feedback_prefix(directory, root, ask):
+def feedback_prefix(directory, root, ask, *, simulation=False):
     """Replay old requests until the new checker rejects a formerly accepted edit."""
     saved = read(directory / "initial.json")
     if saved[0] != root[0]:
@@ -104,18 +108,29 @@ def feedback_prefix(directory, root, ask):
             previous = read(directory / f"turn-{turn:02}.json")
             if previous["receipt"] != result:
                 request = json.loads(previous["response"]["message"]["content"])
-                if not (
+                edit_rejected = (
                     request.get("tool") == "edit_skill"
                     and "draft" in previous["receipt"]
                     and "error" in result
-                ):
+                )
+                untested = (
+                    simulation
+                    and request.get("tool") == "submit_for_trial"
+                    and previous["receipt"].get("accepted")
+                    and result.get("error", "").startswith("No changed decision exercised.")
+                )
+                if not (edit_rejected or untested):
                     raise ValueError("Unexpected change before compiler rejection")
                 replaying = False
         if not replaying:
             return ask(messages)
         turn += 1
         prior = read(directory / f"turn-{turn:02}.json")
-        if isinstance(prior["receipt"], dict) and prior["receipt"].get("accepted"):
+        if (
+            not simulation
+            and isinstance(prior["receipt"], dict)
+            and prior["receipt"].get("accepted")
+        ):
             raise ValueError("Previous submission had no compiler rejection")
         return dict(prior["response"], replayed_turn=turn)
 
@@ -131,6 +146,7 @@ def run(
     trial=None,
     replay_until_error=None,
     build="Shadow",
+    experiments=None,
 ):
     directory.mkdir(parents=True, exist_ok=False)
     # Historical resumes must reproduce the original index and prompt exactly.
@@ -141,15 +157,21 @@ def run(
         if len(messages) == 2:
             deltas = "observed changes" in json.loads(messages[1]["content"])["columns"]
     overview = lab.overview(deltas=deltas)
+    if experiments is not None:
+        overview["previous_experiments"] = experiments
     if trial is not None:
         overview["your_previous_proposal_before_these_trials"] = trial
     if prior:
         skill, source = prior
         overview["previous_attempt"] = dict(source=source, replay=lab.edit_skill(skill, source))
     prompt = PROMPT if len(lab.sources) == 6 else PROMPT.replace("All six", "All listed")
+    if isinstance(lab, SimulationLab):
+        prompt += INSTRUCTIONS
     root = [dict(role="system", content=prompt), dict(role="user", content=encode(overview))]
     if replay_until_error:
-        ask = feedback_prefix(replay_until_error, root, ask)
+        ask = feedback_prefix(
+            replay_until_error, root, ask, simulation=isinstance(lab, SimulationLab)
+        )
     if resume_from and read(resume_from / "initial.json") != root:
         raise ValueError("Cannot resume a different prompt or history")
     exchanges = []
@@ -211,6 +233,89 @@ def run(
     raise SystemExit("Review budget exhausted without submission")
 
 
+def simulator(directory, *, cached_only=False):
+    """Fixed disposable fixture. No model-provided paths, commands or server settings."""
+
+    def execute(number, source, scenario):
+        folder = directory / f"trial-{number:02}"
+        request = dict(source_sha256=hashlib.sha256(source.encode()).hexdigest(), **scenario)
+        if folder.exists():
+            if read(folder / "request.json") != request:
+                raise RuntimeError("Different draft or conditions for a saved simulation")
+        elif cached_only:
+            raise RuntimeError("Missing simulation during replay")
+        else:
+            folder.mkdir(parents=True)
+            (folder / "request.json").write_text(json.dumps(request, indent=2))
+            (folder / "Frost.candidate.txt").write_text(source)
+        if (folder / "Frost.candidate.txt").read_text() != source:
+            raise RuntimeError("Simulation source changed")
+        for attempt in range(3):
+            result = folder / f"run-{attempt + 1}"
+            log = result / "pytest.log"
+            if not result.exists():
+                if cached_only:
+                    raise RuntimeError("Missing result during replay")
+                if any(
+                    os.getenv(k) != "127.0.0.2" for k in ("WOWSWARM_HOST", "WOWSWARM_WORLD_HOST")
+                ):
+                    raise RuntimeError("Use the isolated realm")
+                env = dict(
+                    os.environ,
+                    WOWSWARM_REQUIRE_SERVER="1",
+                    WOWSWARM_PHASE2_AUDIT="1",
+                    WOWSWARM_ROTATION_EQUIPPED="1",
+                    WOWSWARM_ROTATION_SERIES="cycle",
+                    WOWSWARM_MIXED_HISTORY="0",
+                    WOWSWARM_ROTATION_FIELD="A",
+                    WOWSWARM_ROTATION_COMBAT_SECONDS="120",
+                    WOWSWARM_ROTATION_ALLOW_STUNS="1",
+                    WOWSWARM_ROTATION_ENEMY=str(scenario["entry"]),
+                    WOWSWARM_ROTATION_PULLS=str(scenario["fights"]),
+                    WOWSWARM_ROTATION_DISTANCE=str(scenario["distance"]),
+                    WOWSWARM_ROTATION_RESULTS=str(result.resolve()),
+                    WOWSWARM_ROTATION_SCRIPTS=str(folder.resolve()),
+                )
+                result.mkdir()
+                with log.open("w") as out:
+                    rc = subprocess.run(
+                        [
+                            sys.executable,
+                            "-m",
+                            "pytest",
+                            "-q",
+                            "-n",
+                            "0",
+                            "--long-scenarios",
+                            "tests/server/test_rotation_profiles.py::test_rotation_profile[Frost]",
+                        ],
+                        env=env,
+                        stdout=out,
+                        stderr=subprocess.STDOUT,
+                    ).returncode
+                (result / "exit").write_text(str(rc))
+            report = result / "Frost.cycle.json"
+            text = log.read_text()
+            if not report.exists() or "ERROR at teardown" in text:
+                raise RuntimeError(f"Check simulation fixture at {log}")
+            data = read(report)
+            if any(r.get("external_hits") for r in data["rounds"]) or "in opponent" in text:
+                continue
+            if (
+                (result / "exit").read_text() != "0"
+                or "1 passed" not in text
+                or data["tree"] != "Frost"
+                or not data["cycle"]
+                or data["entry"] != scenario["entry"]
+                or data["pulls"] != scenario["fights"]
+            ):
+                raise RuntimeError(f"Invalid simulation at {log}")
+            return data
+        raise RuntimeError(f"No uncontaminated trial at {folder}")
+
+    return execute
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("original", type=Path)
@@ -231,6 +336,15 @@ def main():
         help="Continue an earlier review at its first newly rejected edit",
     )
     parser.add_argument("--model", default=MODEL)
+    parser.add_argument("--experiments", type=Path, help="Saved experimental memory")
+    parser.add_argument(
+        "--simulate", type=Path, help="Enable live isolated Frost trials, recording here"
+    )
+    parser.add_argument(
+        "--cached-only", action="store_true", help="Forbid fresh inference and trials"
+    )
+    parser.add_argument("--temperature", type=float, default=0)
+    parser.add_argument("--seed", type=int)
     parser.add_argument(
         "--context", type=int, choices=(DEFAULT_CONTEXT, 24576, 32768), default=DEFAULT_CONTEXT
     )
@@ -266,9 +380,19 @@ def main():
         skill = read(args.prior / "proposal.json")["skill"]
         names, file = (TOWN, "town.py.txt") if skill in TOWN else (PHASES, "Shadow.candidate.txt")
         prior = skill, functions((args.prior / file).read_text(), names)[skill]
+    if args.simulate:
+        if args.build != "Frost" or not field_only:
+            parser.error("Simulation requires a Frost field profile")
+        lab = SimulationLab(
+            sources, raw, sessions, simulator(args.simulate, cached_only=args.cached_only)
+        )
+    else:
+        lab = SkillLab(sources, raw, sessions)
     with httpx.Client(base_url="http://127.0.0.1:11434", timeout=600) as client:
 
         def ask(messages):
+            if args.cached_only:
+                raise RuntimeError("No recorded response")
             data = dict(
                 model=args.model,
                 messages=messages,
@@ -276,9 +400,14 @@ def main():
                 think=args.think or False,
                 format="json",
                 options=dict(
-                    num_ctx=args.context, num_predict=args.max_output, temperature=0, num_thread=8
+                    num_ctx=args.context,
+                    num_predict=args.max_output,
+                    temperature=args.temperature,
+                    num_thread=8,
                 ),
             )
+            if args.seed is not None:
+                data["options"]["seed"] = args.seed
             res = client.post("/api/chat", json=data).raise_for_status().json()
             # Never persist reasoning or feed it back to a subsequent tool turn.
             res["reasoning_chars"] = len(res["message"].pop("thinking", ""))
@@ -286,7 +415,7 @@ def main():
             return res
 
         run(
-            SkillLab(sources, raw, sessions),
+            lab,
             args.output,
             ask,
             prior,
@@ -294,6 +423,7 @@ def main():
             trial,
             args.replay_until_error,
             args.build,
+            experiments=read(args.experiments) if args.experiments else None,
         )
 
 

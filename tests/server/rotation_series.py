@@ -140,6 +140,9 @@ async def outside(client, player, tree, script, phase):
 async def opponent(admin, client, player, tree, entry):
     pos = client.position
     yards = 3 if tree == "Arms" else 18
+    if tree == "Frost":
+        yards = int(os.environ.get("WOWSWARM_ROTATION_DISTANCE", yards))
+        assert 5 <= yards <= 25
     direction = 1 if pos.x <= SITES[tree][0] + yards / 2 else -1
     point = await player.project_walkable(pos.x + direction * yards, pos.y, pos.z)
     assert point is not None

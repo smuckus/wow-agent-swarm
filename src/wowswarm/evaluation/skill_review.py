@@ -57,6 +57,7 @@ def session(town, field):
             rows.append(
                 dict(
                     skill=key,
+                    fight=r["number"],
                     level=r["combat"]["level"] if key == "combat" else None,
                     target=f"encounter {r['number']}",
                     start=start,

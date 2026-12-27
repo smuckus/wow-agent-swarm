@@ -1,0 +1,11 @@
+# Interactive Frost experiment
+
+Repeat generation four from the same incumbent and its same six preceding control histories, prior experiment journal, seed 27004, Qwen3.8 27B, temperature 0.35, xhigh, 32K context, 16K generation cap and 24 calls. The initial task is unchanged. Append only instructions for using simulation and testing before submission. Never supply the diagnosis, grade, strategy, or preferred experiment. Frozen history contains the reviewer's own previous hypotheses, including any incorrect ones.
+
+The reviewer can run up to six VMaNGOS trials of the incumbent or its own compiled drafts. It chooses an opponent, opening distance, number of consecutive fights and a prediction. It can inspect decisions, change its code and repeat. Report phase summaries, actual changes, item use and the game spellbook data for commands issued. Restrict the setup to a fresh level 40 Frost mage with standard supplies on the isolated realm, using the normal fixture and cleanup audit. Do not expose GM operations, freeform code execution, or production characters. Replay saved receipts without another game run.
+
+Freeze the first tested submission with a replay-verified change. Independently compare it against its parent in six pairs of fresh six-fight series using the generations protocol. Score resource use, kills per minute including downtime, deaths, stalls, and full six-kill completions. Look separately for explicit correction of previous claims, code changes, and their live consequences. Do not infer a correction from a win alone.
+
+## Coverage amendment after the first submission
+
+The first submission satisfied the original protocol, but the simulation had not exercised the edit. Preserve the original submission and evaluation. Repeat the saved tool calls with the same history, code, simulation and responses until the submission at turn 17. Require at least one observed decision where the submitted draft issued a different command than the incumbent would have on that observation. Report the count if zero and let the reviewer use the remainder of the original 24 turns. This check applies to every editable phase. Do not give tactical advice or reveal any independent outcomes. Evaluate a different second submission on a new set of pairs. Treat this continuation as exploratory.

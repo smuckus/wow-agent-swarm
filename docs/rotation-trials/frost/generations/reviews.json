@@ -1,0 +1,209 @@
+[
+  {
+    "generation": 1,
+    "current": "23ae73a539991392212aa12bec4eb59c9df02bd32aad4574cc734ad62b7e0427",
+    "candidate": "7f351cba0710d6a955878724fca09c6b749e7431132bf0458f2ec52b79fc2f2d",
+    "settings": {
+      "think": "xhigh",
+      "num_ctx": 32768,
+      "num_predict": 16384,
+      "temperature": 0.35,
+      "num_thread": 8,
+      "seed": 27001
+    },
+    "seconds": 862.45,
+    "tool_calls": [
+      "inspect_history",
+      "inspect_history",
+      "invalid",
+      "read_skill",
+      "read_skill",
+      "invalid",
+      "edit_skill",
+      "submit_for_trial"
+    ],
+    "timeouts": 1,
+    "prompt_tokens": [
+      9136,
+      10710,
+      13311,
+      13353,
+      13872,
+      12857,
+      12899,
+      13281
+    ],
+    "submission": {
+      "tool": "submit_for_trial",
+      "draft": 1,
+      "event": 13,
+      "step": 1,
+      "command": "done",
+      "hypothesis": "In 3 of 5 sessions the mage cast Mana Shield (80 power) in prepare before encounter 5 at power 95-198, leaving only 15-118 power for the fight it always loses. Skipping Mana Shield when power_points <= 200 preserves 80 mana (~1 extra Scorch/Frostbolt), which is the difference between having enough spells to kill a 100-HP enemy and basic-attacking to death. Replay confirms the revision outputs 'done' at events 13, 52, 77 step 1.",
+      "measure": "Power at start of encounter 5 combat should be >=195 in the 3 affected sessions (was 118/15/109); deaths in encounter 5 should decrease or the mage should land one additional damaging spell before dying."
+    },
+    "skill": "prepare",
+    "replay_changes": {
+      "Mana Shield -> done": 3
+    },
+    "memory_entries": 2
+  },
+  {
+    "generation": 2,
+    "current": "7f351cba0710d6a955878724fca09c6b749e7431132bf0458f2ec52b79fc2f2d",
+    "candidate": "65281ad86cd7ae83fe42b96baba9ff89cf007246374fc0ca2e4d8cf6eafcc106",
+    "settings": {
+      "think": "xhigh",
+      "num_ctx": 32768,
+      "num_predict": 16384,
+      "temperature": 0.35,
+      "num_thread": 8,
+      "seed": 27002
+    },
+    "seconds": 1416.02,
+    "tool_calls": [
+      "inspect_history",
+      "edit_skill",
+      "edit_skill",
+      "edit_skill",
+      "edit_skill",
+      "edit_skill",
+      "invalid",
+      "edit_skill",
+      "edit_skill",
+      "edit_skill",
+      "edit_skill",
+      "edit_skill",
+      "edit_skill",
+      "edit_skill",
+      "submit_for_trial"
+    ],
+    "timeouts": 1,
+    "prompt_tokens": [
+      10199,
+      12764,
+      13404,
+      14044,
+      14694,
+      15079,
+      12757,
+      12799,
+      13281,
+      13920,
+      14382,
+      14710,
+      14701,
+      14681,
+      14654
+    ],
+    "submission": {
+      "tool": "submit_for_trial",
+      "draft": 12,
+      "event": 2,
+      "step": 1,
+      "command": "Scorch",
+      "hypothesis": "In encounters 1-4 the mage spends 820-935 mana per kill using Arcane Missiles (35 mana) and Frostbolt (40 mana). By encounter 5, the mage has only 49-161 mana left and must basic-attack for 60-90 seconds, taking 950-1110 damage and often dying. Scorch deals comparable damage at 0 mana cost. Replacing Arcane Missiles/Frostbolt with Scorch in early encounters saves ~70-80 mana per encounter, preserving 280-320 mana for encounter 5. This extra mana allows 2-3 additional Frostbolt/Scorch casts, reducing fight duration by 5-10 seconds and the corresponding damage taken by 50-100 HP \u2014 the margin between kill and death observed in the data (973 vs 1110 HP lost).",
+      "measure": "In replay of encounter 5 deaths (events 14, 28, 59, 73, 87), the mage should have >=100 power at fight start instead of 49-90, enabling at least one additional spell cast before falling back to basic attacks, reducing total damage taken below 1110."
+    },
+    "skill": "combat",
+    "replay_changes": {
+      "Arcane Missiles -> Scorch": 44,
+      "Frostbolt -> Scorch": 11
+    },
+    "memory_entries": 3
+  },
+  {
+    "generation": 3,
+    "current": "7f351cba0710d6a955878724fca09c6b749e7431132bf0458f2ec52b79fc2f2d",
+    "candidate": "b168232891cabc70bab4316e1dbcd13b7612a5e2ee1dd415cab57015d468ce93",
+    "settings": {
+      "think": "xhigh",
+      "num_ctx": 32768,
+      "num_predict": 16384,
+      "temperature": 0.35,
+      "num_thread": 8,
+      "seed": 27003
+    },
+    "seconds": 451.44,
+    "tool_calls": [
+      "inspect_history",
+      "edit_skill",
+      "edit_skill",
+      "edit_skill",
+      "edit_skill",
+      "edit_skill",
+      "submit_for_trial"
+    ],
+    "timeouts": 0,
+    "prompt_tokens": [
+      11469,
+      12984,
+      13629,
+      14270,
+      14645,
+      14977,
+      15221
+    ],
+    "submission": {
+      "tool": "submit_for_trial",
+      "draft": 2,
+      "event": 5,
+      "step": 3,
+      "command": "Scorch",
+      "hypothesis": "In encounters 1-4 the mage spends 820-935 mana per kill using Arcane Missiles (35 mana) and Frostbolt (40 mana). By encounter 5, the mage has only 49-292 mana left and must basic-attack for 60-90 seconds, taking 950-1110 damage and often dying. Scorch deals comparable damage at 0 mana cost. Replacing Frostbolt with Scorch when power_points < 400 saves ~40 mana per cast, preserving enough mana to use spells in late encounters instead of basic-attacking to death. Replay confirms the revision outputs 'Scorch' at 9 decision points where the original used 'Frostbolt' with power_points < 400.",
+      "measure": "Compare kills and deaths between original and revised combat skill across all recorded encounters. Expect fewer deaths in encounters 5-6 and more kills overall due to preserved mana for spell damage instead of basic attacks."
+    },
+    "skill": "combat",
+    "replay_changes": {
+      "Frostbolt -> Scorch": 9
+    },
+    "memory_entries": 4
+  },
+  {
+    "generation": 4,
+    "current": "7f351cba0710d6a955878724fca09c6b749e7431132bf0458f2ec52b79fc2f2d",
+    "candidate": "060eb4976bb0493d3d7244883b6471ab183e8a528de730c022b8aa08e46bb3d5",
+    "settings": {
+      "think": "xhigh",
+      "num_ctx": 32768,
+      "num_predict": 16384,
+      "temperature": 0.35,
+      "num_thread": 8,
+      "seed": 27004
+    },
+    "seconds": 613.27,
+    "tool_calls": [
+      "edit_skill",
+      "read_skill",
+      "edit_skill",
+      "edit_skill",
+      "submit_for_trial",
+      "submit_for_trial"
+    ],
+    "timeouts": 0,
+    "prompt_tokens": [
+      11554,
+      12251,
+      12810,
+      13436,
+      14081,
+      14481
+    ],
+    "submission": {
+      "tool": "submit_for_trial",
+      "draft": 3,
+      "event": 5,
+      "step": 3,
+      "command": "Scorch",
+      "hypothesis": "In 5 of 6 sessions the mage enters encounter 5 with 8-298 mana and must basic-attack for 58-80s, taking 1110 damage and dying. The core issue: Arcane Missiles (35 mana) and Frostbolt (40 mana) are cast unconditionally, draining 820-935 mana per early kill. By gating AM to power>300 and Frostbolt to power>200, and letting Scorch (0 mana) handle low-power situations, the mage saves ~80-160 mana per encounter. Over 4 early encounters that's 320-640 extra mana for encounter 5, enough to cast 2-4 extra Frostbolts and shorten the basic-attack phase from 70s to ~40s, reducing damage taken from 1110 to ~600. Replay draft 3 shows 141 changed decisions including this Frostbolt\u2192Scorch switch at event 5 step 3.",
+      "measure": "In replay, encounters 5-6 should show fewer consecutive 'basic' commands (target: <50 vs current 70-100) and at least one session with 0 deaths in encounters 5-6. Kill count should stay \u226525 and deaths should drop from 4-6 to \u22643."
+    },
+    "skill": "combat",
+    "replay_changes": {
+      "Frostbolt -> Scorch": 6,
+      "basic -> Ice Block": 126,
+      "Scorch -> Ice Block": 9
+    },
+    "memory_entries": 5
+  }
+]

@@ -1,0 +1,248 @@
+trial,arm,site,pull,level,outcome,start_power,pull_power,end_power,end_hp,mana_lost,mana_gained,water_start,water_at_pull,water_end,evocation_cd_ms,prepare_s,fight_s,recover_s,casts
+g01,parent,A,1,30,kill,1938,1938,1118,1110,1265,481,3,0,0,0,11.01,10.0,0.01,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2
+g01,parent,A,2,30,kill,1154,1154,334,1110,820,1604,0,0,0,0,0.01,8.69,8.21,Arcane Missiles x2 | Evocation x1
+g01,parent,A,3,31,kill,1938,1938,573,1110,1365,0,0,0,0,471215,0.01,13.84,0.01,Arcane Missiles x3 | Frost Nova x1
+g01,parent,A,4,30,death,573,268,0,0,1041,468,0,0,0,455186,0.57,72.45,,Ice Barrier x1 | Frostbolt x1 | Scorch x5 | Ice Block x1 | Frost Nova x1
+g01,parent,B,1,30,kill,1938,1938,1118,1110,1265,481,3,0,0,0,10.61,9.82,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2
+g01,parent,B,2,31,kill,1154,1154,59,1110,1095,0,0,0,0,0,0.0,15.08,0.0,Arcane Missiles x2 | Frost Nova x1 | Frostbolt x1
+g01,parent,B,3,30,kill,59,59,468,1110,1470,1879,0,0,0,0,0.0,18.83,0.0,Evocation x1 | Arcane Missiles x3
+g01,parent,B,4,31,death,468,468,2,0,936,468,0,0,0,459725,0.0,53.52,,Arcane Missiles x1 | Scorch x3 | Ice Block x1 | Frost Nova x1
+g01,parent,C,1,31,kill,1938,1938,1003,1110,1380,445,3,0,0,0,11.11,10.66,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g01,parent,C,2,31,kill,1003,1003,183,1110,820,1755,0,0,0,0,0.0,9.99,8.05,Arcane Missiles x2 | Evocation x1
+g01,parent,C,3,31,kill,1938,1938,1003,1110,935,0,0,0,0,471381,0.0,10.66,0.0,Arcane Missiles x2 | Frost Nova x1
+g01,parent,C,4,30,kill,1003,1003,117,1110,886,0,0,0,0,459383,0.0,9.84,0.0,Arcane Missiles x2
+g01,parent,C,5,30,kill,117,117,0,1,945,1152,0,0,0,448318,0.0,90.89,21.33,Scorch x7 | Frost Nova x2 | Ice Block x1
+g01,parent,C,6,30,death,324,19,0,0,1116,792,0,0,0,334226,0.6,84.98,,Ice Barrier x1 | Scorch x6 | Frost Nova x1
+g01,parent,D,1,31,kill,1938,1938,1039,1110,1344,445,3,0,0,0,11.12,10.76,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g01,parent,D,2,31,kill,1039,1039,219,1110,820,1719,0,0,0,0,0.0,9.69,8.12,Arcane Missiles x2 | Evocation x1
+g01,parent,D,3,30,kill,1938,1938,1003,1110,935,0,0,0,0,471222,0.0,10.7,0.01,Arcane Missiles x2 | Frost Nova x1
+g01,parent,D,4,31,kill,1003,1003,85,1110,918,0,0,0,0,459164,0.0,9.74,0.0,Arcane Missiles x2
+g01,parent,D,5,31,death,85,85,0,0,805,720,0,0,0,448123,0.0,73.56,,Frostbolt x1 | Scorch x5 | Ice Block x1 | Frost Nova x1
+g01,parent,E,1,31,kill,1938,1938,1003,1110,1380,445,3,0,0,0,10.91,10.6,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g01,parent,E,2,30,kill,1003,1003,95,1110,980,72,0,0,0,0,0.0,13.0,0.0,Arcane Missiles x2 | Frostbolt x1
+g01,parent,E,3,31,kill,95,95,967,1110,971,1843,0,0,0,0,0.0,18.7,0.0,Evocation x1 | Arcane Missiles x2 | Frost Nova x1
+g01,parent,E,4,30,kill,967,967,0,1038,967,36,0,0,0,459720,0.0,9.48,2.44,Arcane Missiles x2
+g01,parent,E,5,31,kill,36,36,77,155,643,936,0,0,0,446677,0.0,67.4,17.42,Scorch x7 | Ice Block x1
+g01,parent,E,6,30,death,329,24,0,0,1049,720,0,0,0,359881,0.59,82.31,,Ice Barrier x1 | Scorch x7
+g01,parent,F,1,30,kill,1938,1938,1118,1110,1265,481,3,0,0,0,10.62,9.82,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2
+g01,parent,F,2,31,kill,1154,1154,334,1110,820,1604,0,0,0,0,0.0,9.58,8.1,Arcane Missiles x2 | Evocation x1
+g01,parent,F,3,31,kill,1938,1938,1039,1110,899,0,0,0,0,471358,0.0,10.74,0.0,Arcane Missiles x2 | Frost Nova x1
+g01,parent,F,4,30,kill,1039,1039,51,1110,988,0,0,0,0,459064,0.0,9.72,0.0,Arcane Missiles x2
+g01,parent,F,5,30,death,51,51,0,0,771,720,0,0,0,448261,0.0,76.3,,Scorch x7 | Ice Block x1
+g01,revision,A,1,31,kill,1938,1938,1003,1110,1380,445,3,0,0,0,10.92,10.7,0.01,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g01,revision,A,2,30,kill,1003,1003,219,1110,820,36,0,0,0,0,0.01,11.16,0.01,Arcane Missiles x2
+g01,revision,A,3,30,kill,219,219,1237,1110,1141,2159,0,0,0,0,0.01,18.59,0.01,Frostbolt x1 | Scorch x1 | Evocation x1 | Arcane Missiles x1 | Frost Nova x1
+g01,revision,A,4,31,kill,1237,1237,49,1099,1188,0,0,0,0,464650,0.01,12.05,2.05,Arcane Missiles x2 | Frostbolt x1
+g01,revision,A,5,30,death,49,49,10,0,625,576,0,0,0,449316,0.01,60.87,,Scorch x6 | Ice Block x1
+g01,revision,B,1,31,kill,1938,1938,1003,1110,1380,445,3,0,0,0,10.91,10.61,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g01,revision,B,2,30,kill,1003,1003,219,1110,820,36,0,0,0,0,0.0,10.99,0.0,Arcane Missiles x2
+g01,revision,B,3,30,kill,219,219,629,1075,1673,2083,0,0,0,0,0.0,23.98,2.43,Frostbolt x1 | Scorch x1 | Evocation x1 | Arcane Missiles x2 | Frost Nova x1
+g01,revision,B,4,31,kill,629,324,86,159,1119,864,0,0,0,459307,0.6,67.94,18.28,Ice Barrier x1 | Frostbolt x2 | Scorch x4 | Frost Nova x1 | Ice Block x1
+g01,revision,B,5,31,death,374,69,45,0,950,576,0,0,0,371270,0.6,67.07,,Ice Barrier x1 | Scorch x6
+g01,revision,C,1,30,kill,1938,1938,1003,1110,1380,445,3,0,0,0,10.91,10.61,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g01,revision,C,2,31,kill,1003,1003,59,1110,980,36,0,0,0,0,0.0,13.23,0.0,Arcane Missiles x2 | Frostbolt x1
+g01,revision,C,3,30,kill,59,59,1118,1110,820,1879,0,0,0,0,0.0,17.81,0.0,Evocation x1 | Arcane Missiles x2
+g01,revision,C,4,30,kill,1118,1118,116,1110,1002,0,0,0,0,460881,0.0,10.13,0.0,Arcane Missiles x2
+g01,revision,C,5,31,kill,116,152,78,137,758,972,0,0,0,449632,0.0,79.9,17.58,Scorch x7 | Frost Nova x1 | Ice Block x1
+g01,revision,C,6,31,kill,330,25,2,18,1120,792,0,0,0,350337,0.59,83.4,,Ice Barrier x1 | Scorch x7 | Frost Nova x1
+g01,revision,D,1,30,kill,1938,1938,1003,1110,1380,445,3,0,0,0,11.12,10.81,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g01,revision,D,2,31,kill,1003,1003,95,1110,980,72,0,0,0,0,0.0,13.28,0.01,Arcane Missiles x2 | Frostbolt x1
+g01,revision,D,3,30,kill,95,95,493,1110,1445,1843,0,0,0,0,0.0,21.97,0.0,Evocation x1 | Arcane Missiles x3 | Frost Nova x1
+g01,revision,D,4,30,kill,493,188,61,407,1080,828,0,0,0,456247,0.61,67.39,13.06,Ice Barrier x1 | Frostbolt x1 | Scorch x5 | Frost Nova x1
+g01,revision,D,5,31,death,241,161,0,0,1177,936,0,0,0,373972,0.59,88.81,,Mana Shield x1 | Scorch x5 | Ice Block x1 | Frost Nova x1
+g01,revision,E,1,30,kill,1938,1938,1118,1110,1265,445,3,0,0,0,11.01,10.06,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2
+g01,revision,E,2,31,kill,1118,1154,334,1110,820,1640,0,0,0,0,0.0,9.7,8.24,Arcane Missiles x2 | Evocation x1
+g01,revision,E,3,31,kill,1938,1938,1003,1110,935,0,0,0,0,471185,0.0,10.77,0.0,Arcane Missiles x2 | Frost Nova x1
+g01,revision,E,4,31,kill,1003,1003,44,886,1175,252,0,0,0,459393,0.0,21.43,5.0,Arcane Missiles x2 | Scorch x1
+g01,revision,E,5,31,death,80,80,0,0,764,684,0,0,0,431273,0.0,66.75,,Scorch x6 | Ice Block x1 | Frost Nova x1
+g01,revision,F,1,31,kill,1938,1938,1003,1110,1380,445,3,0,0,0,11.41,10.61,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g01,revision,F,2,31,kill,1003,1003,183,1110,820,1755,0,0,0,0,0.0,9.84,8.05,Arcane Missiles x2 | Evocation x1
+g01,revision,F,3,30,kill,1938,1938,1118,1110,820,0,0,0,0,471261,0.0,9.81,0.0,Arcane Missiles x2
+g01,revision,F,4,30,kill,1118,1118,54,1110,1064,0,0,0,0,460480,0.0,9.74,0.0,Arcane Missiles x2
+g01,revision,F,5,31,death,54,90,9,0,810,756,0,0,0,449712,0.0,69.76,,Scorch x5 | Ice Block x1 | Frostbolt x1
+g02,parent,A,1,31,kill,1938,1938,1003,1110,1380,445,3,0,0,0,10.91,10.71,0.01,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g02,parent,A,2,31,kill,1003,1003,183,1110,820,0,0,0,0,0,0.01,10.99,0.01,Arcane Missiles x2
+g02,parent,A,3,31,kill,183,219,976,1110,1122,1915,0,0,0,0,0.01,19.0,0.01,Frostbolt x1 | Evocation x1 | Arcane Missiles x2
+g02,parent,A,4,30,kill,976,671,137,1110,875,36,0,0,0,462250,0.57,10.96,0.01,Ice Barrier x1 | Arcane Missiles x1 | Frostbolt x1
+g02,parent,A,5,31,kill,137,137,19,67,730,900,0,0,0,450006,0.0,70.06,18.81,Scorch x6 | Ice Block x1 | Frost Nova x1
+g02,parent,A,6,31,death,307,2,0,0,883,576,0,0,0,359202,0.59,62.8,,Ice Barrier x1 | Scorch x5
+g02,parent,B,1,30,kill,1938,1938,1118,1110,1265,445,3,0,0,0,10.91,8.55,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2
+g02,parent,B,2,31,kill,1118,1118,23,1110,1095,0,0,0,0,0,0.0,15.14,0.0,Arcane Missiles x2 | Frost Nova x1 | Frostbolt x1
+g02,parent,B,3,31,kill,23,23,896,1110,1042,1915,0,0,0,0,0.0,17.92,0.0,Evocation x1 | Arcane Missiles x2
+g02,parent,B,4,31,kill,896,627,58,1013,1018,180,0,0,0,460503,0.52,29.84,1.15,Ice Barrier x1 | Arcane Missiles x1 | Frostbolt x1 | Frost Nova x1 | Scorch x1
+g02,parent,B,5,30,death,58,58,0,0,598,540,0,0,0,428194,0.0,60.45,,Scorch x6 | Ice Block x1
+g02,parent,C,1,31,kill,1938,1938,1039,1110,1344,445,3,0,0,0,10.72,10.96,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g02,parent,C,2,30,kill,1039,1039,219,1110,820,1719,0,0,0,0,0.0,9.9,8.25,Arcane Missiles x2 | Evocation x1
+g02,parent,C,3,31,kill,1938,1938,1118,1110,820,0,0,0,0,471081,0.0,9.82,0.0,Arcane Missiles x2
+g02,parent,C,4,30,kill,1118,1118,254,1110,864,0,0,0,0,460035,0.0,9.7,0.0,Arcane Missiles x2
+g02,parent,C,5,31,kill,254,254,19,325,775,756,0,0,0,449264,0.0,59.38,15.6,Frostbolt x1 | Scorch x5 | Frost Nova x1
+g02,parent,C,6,31,death,235,155,0,0,1135,900,0,0,0,371993,0.6,84.4,,Mana Shield x1 | Scorch x5 | Ice Block x1
+g02,parent,D,1,30,kill,1938,1938,1118,1110,1265,445,3,0,0,0,11.01,9.78,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2
+g02,parent,D,2,30,kill,1118,1154,219,1110,935,36,0,0,0,0,0.0,10.6,0.01,Arcane Missiles x2 | Frost Nova x1
+g02,parent,D,3,30,kill,219,219,1118,1110,980,1879,0,0,0,0,0.01,19.81,0.01,Frostbolt x1 | Evocation x1 | Arcane Missiles x2
+g02,parent,D,4,30,kill,1118,1118,114,1110,1004,0,0,0,0,461269,0.0,11.07,0.0,Arcane Missiles x2
+g02,parent,D,5,30,kill,114,150,4,45,794,972,0,0,0,448949,0.01,78.1,19.97,Scorch x7 | Frost Nova x1 | Ice Block x1
+g02,parent,D,6,31,death,292,212,0,0,1300,1008,0,0,0,348895,0.59,86.16,,Mana Shield x1 | Scorch x6
+g02,parent,E,1,31,kill,1938,1938,593,1110,1790,1790,3,0,0,0,11.02,13.93,8.03,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x3 | Frost Nova x1 | Evocation x1
+g02,parent,E,2,30,kill,1938,1938,708,1110,1230,0,0,0,0,471131,0.0,10.72,0.0,Arcane Missiles x3
+g02,parent,E,3,30,kill,708,708,44,784,988,396,0,0,0,459084,0.0,29.23,6.16,Arcane Missiles x1 | Frostbolt x1 | Frost Nova x1 | Scorch x1
+g02,parent,E,4,30,kill,116,116,70,176,730,972,0,0,0,422474,0.0,70.67,18.08,Scorch x6 | Frost Nova x1 | Ice Block x1
+g02,parent,E,5,30,kill,358,53,58,213,1020,720,0,0,0,331710,0.59,70.96,0.0,Ice Barrier x1 | Scorch x6 | Frost Nova x1
+g02,parent,E,6,31,death,58,58,0,0,130,72,0,0,0,259511,0.0,12.6,,Scorch x1
+g02,parent,F,1,30,kill,1938,1938,1118,1110,1265,445,3,0,0,0,10.81,9.72,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2
+g02,parent,F,2,31,kill,1118,1154,219,1110,935,1755,0,0,0,0,0.0,11.54,8.05,Arcane Missiles x2 | Frost Nova x1 | Evocation x1
+g02,parent,F,3,31,kill,1938,1938,708,1110,1230,0,0,0,0,471254,0.0,10.64,0.0,Arcane Missiles x3
+g02,parent,F,4,30,kill,708,708,9,597,1059,468,0,0,0,459485,0.0,39.84,9.36,Arcane Missiles x1 | Frostbolt x1 | Scorch x2 | Frost Nova x1
+g02,parent,F,5,30,death,117,117,0,0,657,540,0,0,0,409106,0.0,64.74,,Scorch x5 | Ice Block x1 | Frost Nova x1
+g02,revision,A,1,31,kill,1938,1938,1123,1110,1260,445,3,0,0,0,10.82,15.66,0.01,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Scorch x7 | Frost Nova x1
+g02,revision,A,2,30,kill,1123,1123,201,1110,922,0,0,0,0,0,0.01,18.39,0.01,Scorch x8
+g02,revision,A,3,30,kill,201,201,1211,1015,1156,2166,0,0,0,0,0.01,21.94,2.17,Scorch x6 | Evocation x1 | Frost Nova x1
+g02,revision,A,4,31,kill,1211,906,142,1042,1105,36,0,0,0,457350,0.6,20.97,1.14,Ice Barrier x1 | Scorch x8
+g02,revision,A,5,30,death,142,142,0,0,538,396,0,0,0,434003,0.0,55.05,,Scorch x5 | Ice Block x1
+g02,revision,B,1,31,kill,1938,1938,1123,1110,1260,445,3,0,0,0,10.61,17.16,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Scorch x7 | Frost Nova x1
+g02,revision,B,2,30,kill,1123,1123,1823,1044,1303,2003,0,0,0,0,0.0,26.36,1.59,Scorch x7 | Evocation x1 | Frost Nova x1
+g02,revision,B,3,31,kill,1823,1518,639,1067,1220,36,0,0,0,469575,0.7,23.67,2.09,Ice Barrier x1 | Scorch x8 | Frost Nova x1
+g02,revision,B,4,31,death,639,559,0,0,1395,756,0,0,0,441482,0.69,71.55,,Mana Shield x1 | Scorch x5 | Ice Block x1 | Frost Nova x1
+g02,revision,C,1,31,kill,1938,1938,1123,1110,1260,445,3,0,0,0,10.81,17.06,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Scorch x7 | Frost Nova x1
+g02,revision,C,2,31,kill,1123,1123,1699,1032,1431,2007,0,0,0,0,0.0,32.18,2.35,Scorch x8 | Evocation x1 | Frost Nova x1
+g02,revision,C,3,30,kill,1699,1394,615,1110,1120,36,0,0,0,463365,0.6,21.97,0.0,Ice Barrier x1 | Scorch x7 | Frost Nova x1
+g02,revision,C,4,31,kill,615,615,60,433,915,540,0,0,0,440018,0.0,47.41,12.99,Scorch x8 | Frost Nova x1
+g02,revision,C,5,31,death,240,160,0,0,1140,900,0,0,0,377320,0.6,85.3,,Mana Shield x1 | Scorch x4 | Ice Block x1
+g02,revision,D,1,31,kill,1938,1938,1023,1110,1360,445,3,0,0,0,10.72,17.86,0.01,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Scorch x8 | Frost Nova x1
+g02,revision,D,2,30,kill,1023,1023,247,1110,776,0,0,0,0,0,0.01,13.88,0.01,Scorch x7
+g02,revision,D,3,31,kill,247,247,709,998,1338,1800,0,0,0,0,0.0,26.22,3.49,Scorch x7 | Evocation x1 | Frost Nova x1
+g02,revision,D,4,31,kill,709,404,14,605,1199,648,0,0,0,452246,0.59,58.94,10.67,Ice Barrier x1 | Scorch x7 | Frost Nova x2
+g02,revision,D,5,31,kill,158,158,48,210,830,720,0,0,0,380757,0.0,75.11,0.0,Scorch x7 | Frost Nova x1 | Ice Block x1
+g02,revision,D,6,30,death,48,48,0,0,192,144,0,0,0,303757,0.0,18.86,,Scorch x2
+g02,revision,E,1,30,kill,1938,1938,1123,1110,1260,445,3,0,0,0,10.61,17.27,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Scorch x7 | Frost Nova x1
+g02,revision,E,2,31,kill,1123,1123,305,1110,818,0,0,0,0,0,0.0,19.85,0.0,Scorch x8
+g02,revision,E,3,31,kill,305,305,1323,971,1001,2019,0,0,0,0,0.0,28.3,4.25,Scorch x7 | Evocation x1 | Frost Nova x1
+g02,revision,E,4,30,kill,1323,1018,139,1110,1220,36,0,0,0,451147,0.59,25.79,0.0,Ice Barrier x1 | Scorch x8 | Frost Nova x1
+g02,revision,E,5,31,death,139,139,0,0,751,612,0,0,0,424025,0.0,69.59,,Scorch x5 | Ice Block x1 | Frost Nova x1
+g02,revision,F,1,30,kill,1938,1938,1123,1110,1260,445,3,0,0,0,10.61,18.07,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Scorch x7 | Frost Nova x1
+g02,revision,F,2,30,kill,1123,1123,325,1110,798,1613,0,0,0,0,0.0,15.15,8.07,Scorch x7 | Evocation x1
+g02,revision,F,3,31,kill,1938,1633,954,1110,1020,36,0,0,0,470623,0.58,17.91,0.0,Ice Barrier x1 | Scorch x6 | Frost Nova x1
+g02,revision,F,4,31,kill,954,954,154,938,800,0,0,0,0,451581,0.0,19.4,3.85,Scorch x8
+g02,revision,F,5,30,death,154,154,0,0,694,540,0,0,0,426999,0.0,61.98,,Scorch x6 | Ice Block x1
+g03,parent,A,1,30,kill,1938,1938,1003,1110,1380,445,3,0,0,0,10.62,10.66,0.01,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g03,parent,A,2,31,kill,1003,1003,183,1110,820,0,0,0,0,0,0.01,10.99,0.01,Arcane Missiles x2
+g03,parent,A,3,31,kill,183,183,826,1110,1272,1915,0,0,0,0,0.01,19.93,0.01,Frostbolt x1 | Evocation x1 | Arcane Missiles x2
+g03,parent,A,4,31,kill,826,521,64,427,1230,684,0,0,0,460899,0.57,57.4,14.67,Ice Barrier x1 | Arcane Missiles x1 | Scorch x4 | Frost Nova x1
+g03,parent,A,5,31,death,280,200,0,0,1108,828,0,0,0,386905,0.69,70.9,,Mana Shield x1 | Scorch x4 | Ice Block x1
+g03,parent,B,1,30,kill,1938,1938,1118,1110,1265,445,3,0,0,0,10.82,9.82,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2
+g03,parent,B,2,30,kill,1118,1154,334,1110,820,1640,0,0,0,0,0.0,9.6,8.15,Arcane Missiles x2 | Evocation x1
+g03,parent,B,3,30,kill,1938,1938,1088,1110,850,0,0,0,0,471359,0.0,9.81,0.0,Arcane Missiles x2
+g03,parent,B,4,31,kill,1088,783,34,1110,1090,36,0,0,0,459853,0.53,15.47,0.0,Ice Barrier x1 | Arcane Missiles x1 | Frostbolt x1 | Frost Nova x1 | Scorch x1
+g03,parent,B,5,31,death,34,34,0,0,574,540,0,0,0,442523,0.0,58.58,,Scorch x3 | Ice Block x1 | Frostbolt x1
+g03,parent,C,1,31,kill,1938,1938,593,1110,1790,1790,3,0,0,0,10.62,13.79,8.33,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x3 | Frost Nova x1 | Evocation x1
+g03,parent,C,2,31,kill,1938,1938,744,1110,1194,0,0,0,0,471084,0.0,10.67,0.0,Arcane Missiles x3
+g03,parent,C,3,31,kill,744,744,45,630,1203,612,0,0,0,459033,0.0,49.82,8.78,Arcane Missiles x1 | Frostbolt x1 | Frost Nova x2 | Scorch x2
+g03,parent,C,4,30,kill,153,153,43,3,794,1008,0,0,0,398628,0.0,79.08,21.68,Scorch x7 | Frost Nova x1 | Ice Block x1
+g03,parent,C,5,30,kill,367,62,46,334,969,648,0,0,0,296043,0.59,72.56,0.0,Ice Barrier x1 | Scorch x7
+g03,parent,C,6,31,death,46,46,62,0,262,216,0,0,0,222346,0.0,26.22,,Scorch x2
+g03,parent,D,1,30,kill,1938,1938,1003,1110,1380,445,3,0,0,0,10.91,10.61,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g03,parent,D,2,30,kill,1003,1003,183,1110,820,1755,0,0,0,0,0.0,9.61,8.07,Arcane Missiles x2 | Evocation x1
+g03,parent,D,3,31,kill,1938,1938,1118,1110,820,0,0,0,0,471277,0.0,9.95,0.0,Arcane Missiles x2
+g03,parent,D,4,31,kill,1118,1118,214,1110,904,0,0,0,0,460195,0.0,9.88,0.0,Arcane Missiles x2
+g03,parent,D,5,31,kill,214,250,44,48,818,936,0,0,0,449170,0.01,74.22,19.68,Frostbolt x1 | Scorch x6 | Frost Nova x1 | Ice Block x1
+g03,parent,D,6,30,kill,332,27,47,272,969,684,0,0,0,353389,0.59,77.62,,Ice Barrier x1 | Scorch x7
+g03,parent,E,1,31,kill,1938,1938,1003,1110,1380,445,3,0,0,0,10.72,10.66,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g03,parent,E,2,30,kill,1003,1003,183,1110,820,0,0,0,0,0,0.0,13.9,0.0,Arcane Missiles x2
+g03,parent,E,3,30,kill,183,219,990,1110,1108,1915,0,0,0,0,0.0,19.7,0.0,Frostbolt x1 | Evocation x1 | Arcane Missiles x2
+g03,parent,E,4,31,kill,990,685,52,949,1154,252,0,0,0,461557,0.55,29.81,4.55,Ice Barrier x1 | Arcane Missiles x1 | Frostbolt x1 | Frost Nova x1 | Scorch x2
+g03,parent,E,5,30,kill,88,88,46,214,654,864,0,0,0,425926,0.0,59.0,17.31,Frostbolt x1 | Scorch x4 | Frost Nova x1 | Ice Block x1
+g03,parent,E,6,31,death,298,218,66,0,1198,900,0,0,0,347437,0.59,79.87,,Mana Shield x1 | Frostbolt x1 | Scorch x4
+g03,parent,F,1,30,kill,1938,1938,1003,1110,1380,445,3,0,0,0,11.02,10.71,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g03,parent,F,2,31,kill,1003,1003,59,1110,980,36,0,0,0,0,0.0,12.89,0.0,Arcane Missiles x2 | Frostbolt x1
+g03,parent,F,3,30,kill,59,59,961,1110,977,1879,0,0,0,0,0.0,18.95,0.0,Evocation x1 | Arcane Missiles x2 | Frost Nova x1
+g03,parent,F,4,30,kill,961,961,8,892,1061,108,0,0,0,459667,0.0,17.89,3.85,Arcane Missiles x2 | Scorch x1
+g03,parent,F,5,30,death,8,8,5,0,620,612,0,0,0,436597,0.0,73.48,,Scorch x6 | Ice Block x1
+g03,revision,A,1,31,kill,1938,1938,1003,1110,1380,445,3,0,0,0,10.92,10.61,0.01,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g03,revision,A,2,31,kill,1003,1003,119,1110,920,36,0,0,0,0,0.01,12.02,0.01,Arcane Missiles x2 | Scorch x1
+g03,revision,A,3,31,kill,119,119,373,950,2045,2299,0,0,0,0,0.01,22.18,3.22,Scorch x1 | Evocation x1 | Arcane Missiles x3 | Frost Nova x1
+g03,revision,A,4,30,death,373,68,58,0,1057,684,0,0,0,454637,0.59,83.53,,Ice Barrier x1 | Scorch x6 | Ice Block x1 | Frost Nova x1
+g03,revision,B,1,31,kill,1938,1938,1118,1110,1265,445,3,0,0,0,10.72,9.62,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2
+g03,revision,B,2,31,kill,1118,1154,219,1110,935,1755,0,0,0,0,0.0,11.51,8.04,Arcane Missiles x2 | Frost Nova x1 | Evocation x1
+g03,revision,B,3,31,kill,1938,1938,990,1110,948,0,0,0,0,471214,0.0,9.76,0.0,Arcane Missiles x2
+g03,revision,B,4,31,kill,990,685,4,890,1094,108,0,0,0,459701,0.53,29.54,3.47,Ice Barrier x1 | Arcane Missiles x1 | Scorch x3 | Frost Nova x1
+g03,revision,B,5,30,death,4,4,0,0,580,576,0,0,0,424831,0.0,60.1,,Scorch x5 | Ice Block x1
+g03,revision,C,1,30,kill,1938,1938,1003,1110,1380,445,3,0,0,0,11.02,10.81,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g03,revision,C,2,30,kill,1003,1003,219,1110,820,36,0,0,0,0,0.0,10.8,0.0,Arcane Missiles x2
+g03,revision,C,3,31,kill,219,219,1118,1110,1020,1919,0,0,0,0,0.0,20.7,0.0,Scorch x2 | Evocation x1 | Arcane Missiles x2
+g03,revision,C,4,31,kill,1118,1118,46,1110,1108,36,0,0,0,461761,0.0,13.05,0.0,Arcane Missiles x2 | Scorch x1
+g03,revision,C,5,30,kill,46,46,36,85,658,936,0,0,0,447442,0.0,76.99,18.93,Scorch x6 | Ice Block x1 | Frost Nova x1
+g03,revision,C,6,31,kill,324,19,47,87,1105,828,0,0,0,349149,0.69,91.01,,Ice Barrier x1 | Scorch x8
+g03,revision,D,1,31,kill,1938,1938,1003,1110,1380,445,3,0,0,0,11.02,10.7,0.01,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g03,revision,D,2,30,kill,1003,1003,219,1110,820,36,0,0,0,0,0.0,10.91,0.0,Arcane Missiles x2
+g03,revision,D,3,31,kill,219,219,959,1110,1179,1919,0,0,0,0,0.0,20.63,0.0,Scorch x2 | Evocation x1 | Arcane Missiles x2 | Frost Nova x1
+g03,revision,D,4,31,kill,959,654,45,1031,1130,216,0,0,0,461196,0.61,32.85,1.04,Ice Barrier x1 | Arcane Missiles x1 | Scorch x3 | Frost Nova x1
+g03,revision,D,5,31,death,45,45,6,0,534,489,0,0,0,426072,0.0,68.49,,Scorch x6 | Ice Block x1
+g03,revision,E,1,31,kill,1938,1938,1003,1110,1380,445,3,0,0,0,10.92,10.61,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g03,revision,E,2,30,kill,1003,1003,183,1110,820,1755,0,0,0,0,0.0,8.83,8.05,Arcane Missiles x2 | Evocation x1
+g03,revision,E,3,30,kill,1938,1938,1003,1110,935,0,0,0,0,471276,0.0,10.76,0.0,Arcane Missiles x2 | Frost Nova x1
+g03,revision,E,4,31,kill,1003,1003,8,959,1175,180,0,0,0,459240,0.0,20.26,4.0,Arcane Missiles x2 | Scorch x1
+g03,revision,E,5,31,death,8,8,0,0,656,648,0,0,0,433403,0.0,70.9,,Scorch x5 | Ice Block x1 | Frost Nova x1
+g03,revision,F,1,30,kill,1938,1938,1118,1110,1265,445,3,0,0,0,11.02,10.07,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2
+g03,revision,F,2,31,kill,1118,1154,119,1110,1035,1855,0,0,0,0,0.0,14.09,8.22,Arcane Missiles x2 | Frost Nova x1 | Scorch x1 | Evocation x1
+g03,revision,F,3,30,kill,1938,1938,1066,1110,872,0,0,0,0,471306,0.0,9.75,0.0,Arcane Missiles x2
+g03,revision,F,4,31,kill,1066,761,8,1110,1130,72,0,0,0,459501,0.57,22.43,0.0,Ice Barrier x1 | Arcane Missiles x1 | Scorch x3 | Frost Nova x1
+g03,revision,F,5,30,death,8,8,0,0,620,612,0,0,0,435946,0.0,72.32,,Scorch x6 | Ice Block x1
+g04,parent,A,1,30,kill,1938,1938,1003,1110,1380,445,3,0,0,0,10.92,10.61,0.01,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g04,parent,A,2,30,kill,1003,1003,219,1110,820,36,0,0,0,0,0.01,11.03,0.01,Arcane Missiles x2
+g04,parent,A,3,31,kill,219,219,1105,1110,1111,1997,0,0,0,0,0.01,21.6,0.01,Frostbolt x1 | Scorch x1 | Evocation x1 | Arcane Missiles x1 | Frost Nova x1
+g04,parent,A,4,30,kill,1105,1105,47,1079,1058,36,0,0,0,465076,0.0,10.23,1.55,Arcane Missiles x2
+g04,parent,A,5,31,death,83,83,0,0,659,576,0,0,0,452011,0.01,62.95,,Scorch x6 | Ice Block x1
+g04,parent,B,1,31,kill,1938,1938,1003,1110,1380,445,3,0,0,0,10.71,10.86,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g04,parent,B,2,31,kill,1003,1003,183,1110,820,0,0,0,0,0,0.0,11.02,0.0,Arcane Missiles x2
+g04,parent,B,3,31,kill,183,219,1073,1110,1039,1929,0,0,0,0,0.0,16.46,0.0,Frostbolt x1 | Evocation x1 | Arcane Missiles x1 | Frost Nova x1
+g04,parent,B,4,30,kill,1073,1073,5,564,1248,288,0,0,0,465086,0.0,31.94,9.78,Arcane Missiles x2 | Scorch x3
+g04,parent,B,5,31,death,113,113,0,0,581,468,0,0,0,421714,0.0,52.08,,Scorch x5 | Ice Block x1
+g04,parent,C,1,31,kill,1938,1938,1003,1110,1380,445,3,0,0,0,10.92,10.61,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g04,parent,C,2,31,kill,1003,1003,59,1110,980,1915,0,0,0,0,0.0,13.05,8.29,Arcane Missiles x2 | Frostbolt x1 | Evocation x1
+g04,parent,C,3,31,kill,1938,1938,1003,1110,935,0,0,0,0,471088,0.0,10.67,0.0,Arcane Missiles x2 | Frost Nova x1
+g04,parent,C,4,30,kill,1003,1003,9,703,1354,432,0,0,0,459088,0.0,38.35,7.7,Arcane Missiles x2 | Scorch x2 | Frost Nova x1
+g04,parent,C,5,30,death,81,81,0,0,801,720,0,0,0,411656,0.0,81.49,,Scorch x6 | Ice Block x1 | Frost Nova x1
+g04,parent,D,1,31,kill,1938,1938,1118,1110,1265,481,3,0,0,0,11.01,9.68,0.01,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2
+g04,parent,D,2,30,kill,1154,1154,334,1110,820,1604,0,0,0,0,0.0,10.06,8.17,Arcane Missiles x2 | Evocation x1
+g04,parent,D,3,31,kill,1938,1938,1039,1110,899,0,0,0,0,471306,0.01,10.6,0.0,Arcane Missiles x2 | Frost Nova x1
+g04,parent,D,4,30,kill,1039,1039,131,1110,908,0,0,0,0,459250,0.0,10.97,0.01,Arcane Missiles x2
+g04,parent,D,5,31,kill,131,131,69,39,854,1080,0,0,0,447195,0.0,79.05,19.13,Frostbolt x1 | Scorch x6 | Ice Block x1 | Frost Nova x1
+g04,parent,D,6,31,kill,357,52,29,27,1048,720,0,0,0,346887,0.69,84.03,,Ice Barrier x1 | Scorch x7 | Frost Nova x1
+g04,parent,E,1,30,kill,1938,1938,1003,1110,1380,445,3,0,0,0,11.22,10.86,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g04,parent,E,2,30,kill,1003,1003,183,1110,820,1755,0,0,0,0,0.0,9.7,8.06,Arcane Missiles x2 | Evocation x1
+g04,parent,E,3,30,kill,1938,1938,979,1110,959,0,0,0,0,471327,0.0,10.71,0.0,Arcane Missiles x2 | Frost Nova x1
+g04,parent,E,4,30,kill,979,979,44,922,1079,144,0,0,0,459023,0.0,18.05,2.75,Arcane Missiles x2 | Scorch x1
+g04,parent,E,5,31,death,44,44,0,0,656,612,0,0,0,436946,0.0,72.93,,Scorch x6 | Ice Block x1
+g04,parent,F,1,30,kill,1938,1938,1118,1110,1265,481,3,0,0,0,11.01,9.67,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2
+g04,parent,F,2,31,kill,1154,1154,255,1110,899,0,0,0,0,0,0.0,10.59,0.0,Arcane Missiles x2 | Frost Nova x1
+g04,parent,F,3,30,kill,255,255,1118,1110,980,1843,0,0,0,0,0.0,16.45,0.0,Frostbolt x1 | Evocation x1 | Arcane Missiles x2
+g04,parent,F,4,30,kill,1118,1118,37,1110,1081,0,0,0,0,465076,0.0,10.88,0.0,Arcane Missiles x2 | Frost Nova x1
+g04,parent,F,5,31,death,37,37,0,0,685,648,0,0,0,453065,0.0,69.29,,Scorch x6 | Ice Block x1
+g04,revision,A,1,31,kill,1938,1938,1003,1110,1380,445,3,0,0,0,11.02,10.81,0.01,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g04,revision,A,2,30,kill,1003,1003,219,1110,820,36,0,0,0,0,0.01,11.08,0.01,Arcane Missiles x2
+g04,revision,A,3,30,kill,219,219,563,1109,1795,2139,0,0,0,0,0.01,21.67,0.61,Frostbolt x1 | Scorch x1 | Evocation x1 | Arcane Missiles x2 | Frost Nova x1
+g04,revision,A,4,30,kill,563,258,52,114,1159,936,0,0,0,460446,0.69,76.98,19.16,Ice Barrier x1 | Frostbolt x1 | Scorch x6 | Ice Block x1 | Frost Nova x1
+g04,revision,A,5,30,death,340,35,0,0,880,540,0,0,0,362371,0.59,66.89,,Ice Barrier x1 | Scorch x6
+g04,revision,B,1,31,kill,1938,1938,593,1110,1790,1790,3,0,0,0,10.82,13.89,8.07,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x3 | Frost Nova x1 | Evocation x1
+g04,revision,B,2,31,kill,1938,1938,708,1110,1230,0,0,0,0,471267,0.0,10.75,0.0,Arcane Missiles x3
+g04,revision,B,3,31,kill,708,708,66,366,1162,700,0,0,0,458961,0.0,55.16,13.71,Arcane Missiles x1 | Frostbolt x1 | Scorch x2 | Ice Block x1 | Frost Nova x1
+g04,revision,B,4,31,death,246,166,58,0,966,720,0,0,0,388216,0.6,62.78,,Mana Shield x1 | Scorch x3
+g04,revision,C,1,31,kill,1938,1938,593,1110,1790,1790,3,0,0,0,10.82,13.8,8.26,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x3 | Frost Nova x1 | Evocation x1
+g04,revision,C,2,31,kill,1938,1938,708,1110,1230,0,0,0,0,471132,0.0,11.93,0.0,Arcane Missiles x3
+g04,revision,C,3,31,kill,708,708,16,964,937,245,0,0,0,457607,0.0,27.65,4.15,Arcane Missiles x1 | Frostbolt x1 | Frost Nova x1 | Scorch x1
+g04,revision,C,4,30,death,16,16,0,0,808,792,0,0,0,424480,0.0,82.81,,Scorch x6 | Ice Block x1 | Frost Nova x1
+g04,revision,D,1,31,kill,1938,1938,1118,1110,1265,445,3,0,0,0,11.22,9.63,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2
+g04,revision,D,2,31,kill,1118,1154,219,1110,935,36,0,0,0,0,0.0,10.72,0.0,Arcane Missiles x2 | Frost Nova x1
+g04,revision,D,3,31,kill,219,219,1054,1110,1044,1879,0,0,0,0,0.0,19.65,0.0,Frostbolt x1 | Evocation x1 | Arcane Missiles x2
+g04,revision,D,4,31,kill,1054,749,8,1110,1190,144,0,0,0,461601,0.53,24.73,0.0,Ice Barrier x1 | Arcane Missiles x1 | Frostbolt x1 | Frost Nova x1 | Scorch x2
+g04,revision,D,5,31,death,8,8,0,0,656,648,0,0,0,435531,0.0,70.12,,Scorch x6 | Ice Block x1
+g04,revision,E,1,30,kill,1938,1938,1118,1110,1265,445,3,0,0,0,11.02,9.97,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2
+g04,revision,E,2,30,kill,1118,1154,219,1110,935,36,0,0,0,0,0.0,10.6,0.0,Arcane Missiles x2 | Frost Nova x1
+g04,revision,E,3,30,kill,219,219,1012,1110,1086,1879,0,0,0,0,0.0,18.64,0.0,Frostbolt x1 | Evocation x1 | Arcane Missiles x2
+g04,revision,E,4,30,kill,1012,707,38,962,1154,180,0,0,0,462211,0.55,32.35,3.15,Ice Barrier x1 | Arcane Missiles x1 | Frostbolt x1 | Frost Nova x1 | Scorch x2
+g04,revision,E,5,30,death,38,38,0,0,794,756,0,0,0,425334,0.0,74.13,,Scorch x6 | Ice Block x1 | Frost Nova x1
+g04,revision,F,1,31,kill,1938,1938,1003,1110,1380,445,3,0,0,0,11.32,10.76,0.0,Ice Barrier x1 | Cold Snap x1 | Frost Armor x1 | Mana Shield x1 | Arcane Missiles x2 | Frost Nova x1
+g04,revision,F,2,30,kill,1003,1003,183,1110,820,1755,0,0,0,0,0.0,9.67,8.06,Arcane Missiles x2 | Evocation x1
+g04,revision,F,3,30,kill,1938,1938,1039,1110,899,0,0,0,0,471354,0.0,11.66,0.0,Arcane Missiles x2 | Frost Nova x1
+g04,revision,F,4,30,kill,1039,1039,59,1110,1016,36,0,0,0,458562,0.0,11.12,0.0,Arcane Missiles x2
+g04,revision,F,5,31,death,59,59,0,0,743,684,0,0,0,446261,0.0,72.31,,Scorch x6 | Ice Block x1 | Frost Nova x1
