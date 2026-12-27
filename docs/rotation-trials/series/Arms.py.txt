@@ -1,0 +1,40 @@
+def prepare(s):
+    if 'Battle Shout' in s.ready and 'Battle Shout' not in s.buffs:
+        return 'Battle Shout'
+    if 'Bloodrage' in s.ready:
+        return 'Bloodrage'
+    if 'Charge' in s.ready and not s.combat:
+        return 'Charge'
+    return 'done'
+
+def combat(s):
+    if 'Mortal Strike' in s.ready and s.enemy_hp < 0.3:
+        return 'Mortal Strike'
+    if 'Heroic Strike' in s.ready:
+        return 'Heroic Strike'
+    if 'Cleave' in s.ready and s.enemies > 1:
+        return 'Cleave'
+    if 'Rend' in s.ready and 'Rend' not in s.debuffs:
+        return 'Rend'
+    if 'Slam' in s.ready:
+        return 'Slam'
+    if 'Sunder Armor' in s.ready:
+        return 'Sunder Armor'
+    if 'Hamstring' in s.ready:
+        return 'Hamstring'
+    if 'Demoralizing Shout' in s.ready and 'Demoralizing Shout' not in s.buffs:
+        return 'Demoralizing Shout'
+    if 'Thunder Clap' in s.ready:
+        return 'Thunder Clap'
+    if 'basic' in s.ready:
+        return 'basic'
+    return 'wait'
+
+def recover(s):
+    if 'eat' in s.ready:
+        return 'eat'
+    if 'drink' in s.ready:
+        return 'drink'
+    if s.hp < 0.5 and 'Bloodrage' in s.ready:
+        return 'Bloodrage'
+    return 'done'

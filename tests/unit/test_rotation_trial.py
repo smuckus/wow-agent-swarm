@@ -100,3 +100,73 @@ def test_cooldown_cost_range_and_form():
 def test_rotation_has_no_client_or_routes(source):
     with pytest.raises(ValueError):
         EncounterScript(source, rotation=True)
+
+
+CYCLE = """
+def prepare(s):
+    if 'Ice Armor' in s.ready and 'Ice Armor' not in s.buffs:
+        return 'Ice Armor'
+    return 'done'
+
+def combat(s):
+    if 'Bolt' in s.ready:
+        return 'Bolt'
+    return 'basic'
+
+def recover(s):
+    if s.power < s.max_power and 'drink' in s.ready:
+        return 'drink'
+    return 'done'
+"""
+
+
+def test_cycle_decisions_follow_carry_over_and_ready_sets():
+    from wowswarm.evaluation.rotation_trial import outside_ready
+
+    raw = mage("Frost", "Ice Armor")
+    book = abilities(raw["spellbook"])
+    assert not check(raw, CYCLE, cycle=True)["errors"]
+    script = EncounterScript(CYCLE, cycle=True)
+    state = dict(hp=1, power=200, max_power=200, distance=3, buffs=set(), combat=False)
+    state["ready"] = outside_ready(book, state, {"eat", "drink"})
+    assert state["ready"] == {"Ice Armor", "wait", "done"}
+    assert script.decide(state, phase="prepare") == "Ice Armor"
+    state["buffs"].add("Ice Armor")
+    assert script.decide(state, phase="prepare") == "done"
+    state["ready"] = available(book, state)
+    assert script.decide(state) == "Bolt"
+    state.update(power=80, hp=0.5)
+    state["ready"] = outside_ready(book, state, {"eat", "drink"})
+    assert state["ready"] == {"eat", "drink", "wait", "done"}
+    assert script.decide(state, phase="recover") == "drink"
+    state["ready"] = outside_ready(book, state, set())
+    assert script.decide(state, phase="recover") == "done"
+    with pytest.raises(ValueError, match="unavailable"):
+        script.decide(state, phase="combat")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        CYCLE.replace("def recover(s):", "def other(s):"),
+        CYCLE.replace("def prepare(s):", "def prepare(s, routes):"),
+        CYCLE.replace("s.buffs", "s.__dict__"),
+        CYCLE.replace("s.buffs", "s.get_buffs()"),
+        CYCLE.replace("s.buffs", "routes"),
+        CYCLE + "\ndef combat(s): return 'basic'",
+    ],
+)
+def test_each_phase_is_sandboxed(source):
+    with pytest.raises(ValueError):
+        EncounterScript(source, cycle=True)
+
+
+def test_cycle_rejects_nonterminating_preparation_and_wrong_phase():
+    raw = mage("Frost", "Ice Armor")
+    for source in (
+        CYCLE.replace(" and 'Ice Armor' not in s.buffs", ""),
+        CYCLE.replace("return 'done'", "return 'wait'"),
+        CYCLE.replace("return 'done'", "return 'basic'"),
+        CYCLE.replace("return 'basic'", "return 'done'"),
+    ):
+        assert check(raw, source, cycle=True)["errors"]

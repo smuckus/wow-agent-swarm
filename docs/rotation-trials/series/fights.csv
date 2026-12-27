@@ -1,0 +1,59 @@
+build,field,arm,fight,level,yards,result,series_seconds,prepare_seconds,prepare,hp_at_pull,power_at_pull,buffs,combat_seconds,end_hp,end_power,recover_seconds,recover,choices
+Arms,A,combat_only,1,31,3.0,kill,67.6,0,,1289,0.0,Battle Stance,28.17,724,6.9,0,,basic x43 | Rend x1 | Hamstring x4
+Arms,A,combat_only,2,31,3.0,kill,67.6,0,,724,6.9,Battle Stance | Defensive State,17.28,305,13.4,0,,basic x23 | Rend x1 | Heroic Strike x1 | Hamstring x2
+Arms,A,combat_only,3,30,3.0,death,67.6,0,,350,11.4,Battle Stance | Defensive State,18.45,0,0.0,0,,Rend x1 | basic x27 | Hamstring x4
+Arms,A,cycle,1,30,3.0,kill,79.71,1.2,Bloodrage | Battle Shout,1160,1.0,Battle Stance | Bloodrage | Battle Shout,19.09,834,13.3,5.64,eat,basic x28 | Rend x1 | Hamstring x4
+Arms,A,cycle,2,30,3.0,kill,79.71,0.0,,1289,7.3,Battle Stance | Battle Shout,22.08,807,9.4,4.86,eat,basic x33 | Rend x1 | Hamstring x4
+Arms,A,cycle,3,31,3.0,kill,79.71,0.0,,1289,3.4,Battle Stance | Battle Shout,23.29,745,7.9,0,,basic x35 | Rend x1 | Hamstring x4
+Arms,A,original,1,30,3.0,kill,66.57,0,,1289,0.0,Battle Stance,24.05,773,9.0,0,,Bloodrage x1 | Rend x1 | basic x35 | Demoralizing Shout x5
+Arms,A,original,2,30,3.0,kill,66.57,0,,818,11.2,Battle Stance | Defensive State,24.19,391,4.7,0,,Rend x2 | basic x36 | Demoralizing Shout x4
+Arms,A,original,3,30,3.0,death,66.57,0,,391,4.7,Battle Stance | Defensive State,14.37,0,0.0,0,,basic x20 | Rend x1 | Demoralizing Shout x2 | Bloodrage x1 | Sunder Armor x1
+Arms,B,cycle,1,31,3.0,kill,71.19,1.2,Bloodrage | Battle Shout,1160,2.0,Battle Stance | Bloodrage | Battle Shout,16.47,795,6.1,7.85,eat,basic x21 | Rend x1 | Hamstring x3 | Heroic Strike x1
+Arms,B,cycle,2,30,3.0,kill,71.19,0.0,,1289,0.0,Battle Stance | Battle Shout,16.6,959,8.9,5.88,eat,basic x19 | Heroic Strike x2 | Rend x1
+Arms,B,cycle,3,31,3.0,kill,71.19,0.0,,1289,2.9,Battle Stance | Battle Shout,19.03,857,10.2,0,,basic x28 | Rend x1 | Hamstring x4
+Arms,B,original,1,30,3.0,kill,66.6,0,,1289,0.0,Battle Stance,19.83,828,7.7,0,,Bloodrage x1 | Rend x1 | basic x28 | Demoralizing Shout x4 | Sunder Armor x1
+Arms,B,original,2,30,3.0,kill,66.6,0,,828,7.7,Battle Stance | Defensive State,26.86,403,12.5,0,,basic x41 | Rend x1 | Demoralizing Shout x4
+Arms,B,original,3,31,3.0,death,66.6,0,,403,12.5,Battle Stance | Defensive State,16.15,0,0.0,0,,Rend x1 | basic x21 | Demoralizing Shout x2 | Bloodrage x1 | Sunder Armor x1 | Heroic Strike x1
+Fire,A,combat_only,1,30,18.0,kill,60.99,0,,1110,1938,,13.53,823,1278,0,,Fireball x3
+Fire,A,combat_only,2,30,18.0,kill,60.99,0,,823,1278,,13.1,616,618,0,,Fireball x4
+Fire,A,combat_only,3,31,18.0,death,60.99,0,,616,618,,30.39,0,0,0,,Fireball x2 | Pyroblast x2 | basic x10
+Fire,A,cycle,1,31,18.0,kill,82.49,0.6,Arcane Intellect,1110,1418,Arcane Intellect,17.98,699,538,27.09,eat | drink,wait x1 | Fireball x4
+Fire,A,cycle,2,30,18.0,kill,82.49,0.0,,1110,2163,Arcane Intellect,11.96,879,1503,12.61,eat | drink,Fireball x3
+Fire,A,cycle,3,30,18.0,kill,82.49,0.0,,1110,2163,Arcane Intellect,8.3,953,1723,0,,Fireball x2 | basic x1
+Fire,A,original,1,30,18.0,kill,61.06,0,,1110,1938,,33.44,368,1690,0,,Combustion x1 | Pyroblast x4
+Fire,A,original,2,30,18.0,death,61.06,0,,368,1690,Combustion | Combustion,25.19,0,0,0,,Pyroblast x3 | Evocation x1
+Fire,B,cycle,1,30,18.0,kill,93.52,0.7,Arcane Intellect,1110,1418,Arcane Intellect,17.47,779,538,27.49,eat | drink,wait x1 | Fireball x4
+Fire,B,cycle,2,30,18.0,kill,93.52,0.0,,1110,2163,Arcane Intellect,12.12,869,1503,14.66,eat | drink,Fireball x3
+Fire,B,cycle,3,30,18.0,kill,93.52,0.0,,1110,2163,Arcane Intellect,17.27,769,1283,0,,Fireball x4
+Fire,B,original,1,30,18.0,kill,69.78,0,,1110,1938,,39.35,417,1690,0,,Combustion x1 | Pyroblast x5
+Fire,B,original,2,31,18.0,death,69.78,0,,428,1798,Combustion | Combustion,24.62,0,0,0,,Pyroblast x3 | basic x2 | Evocation x1
+Frost,A,cycle,1,31,18.0,kill,80.91,10.72,Ice Barrier | Cold Snap | drink | Frost Armor | drink | Mana Shield | drink,1110,1938,Ice Barrier | Frost Armor | Mana Shield,17.37,1110,1219,0.01,,Frostbolt x4 | basic x5 | Frost Nova x1
+Frost,A,cycle,2,30,18.0,kill,80.91,0.0,,1110,1219,Ice Barrier | Frost Armor | Mana Shield,12.74,1110,553,0.0,,Frostbolt x4 | basic x2
+Frost,A,cycle,3,31,18.0,kill,80.91,0.0,,1110,553,Frost Armor | Mana Shield,36.03,750,741,0,,Frostbolt x7 | Scorch x1 | Evocation x1 | basic x6 | Frost Nova x1
+Frost,A,original,1,30,18.0,kill,50.66,0,,1110,1938,,16.53,877,1334,0,,Frostbolt x4 | Cold Snap x1 | basic x1
+Frost,A,original,2,31,18.0,kill,50.66,0,,888,1334,,16.08,671,730,0,,Frostbolt x4 | basic x1
+Frost,A,original,3,30,18.0,kill,50.66,0,,671,730,,13.81,470,90,0,,Frostbolt x4 | basic x1
+Frost,B,combat_only,1,30,18.0,kill,62.49,0,,1110,1938,,16.14,820,1219,0,,Frostbolt x4 | Frost Nova x1 | basic x2
+Frost,B,combat_only,2,30,18.0,kill,62.49,0,,820,1219,,18.78,673,455,0,,Frostbolt x5 | basic x1
+Frost,B,combat_only,3,31,18.0,kill,62.49,0,,673,455,,23.62,319,1503,0,,Frostbolt x4 | Scorch x1 | Evocation x1 | Frost Nova x1 | basic x2
+Frost,B,cycle,1,30,18.0,kill,70.98,10.91,Ice Barrier | Cold Snap | drink | Frost Armor | drink | Mana Shield | drink,1110,1938,Ice Barrier | Frost Armor | Mana Shield,11.02,1110,1343,0.0,,Frostbolt x3 | basic x3 | Frost Nova x1
+Frost,B,cycle,2,30,18.0,kill,70.98,0.0,,1110,1343,Ice Barrier | Frost Armor | Mana Shield,15.34,1110,739,0.0,,Frostbolt x4 | basic x3
+Frost,B,cycle,3,31,18.0,kill,70.98,0.0,,1110,739,Ice Barrier | Frost Armor | Mana Shield,29.84,811,1256,0,,Frostbolt x5 | basic x5 | Scorch x1 | Evocation x1 | Frost Nova x1
+Frost,B,original,1,30,18.0,kill,55.65,0,,1110,1938,,13.31,952,1298,0,,Frostbolt x4
+Frost,B,original,2,30,18.0,kill,55.65,0,,952,1298,,14.51,664,658,0,,Frostbolt x4
+Frost,B,original,3,31,18.0,kill,55.65,0,,676,658,,24.28,221,1694,0,,Frostbolt x5 | Cold Snap x1 | Evocation x1
+Shadow,A,combat_only,1,30,18.0,kill,53.79,0,,1137,2011,,12.93,855,1196,0,,Mind Blast x2 | Shadow Word: Pain x1 | basic x1 | Mind Flay x3
+Shadow,A,combat_only,2,31,18.0,kill,53.79,0,,871,1196,,18.1,429,471,0,,Shadow Word: Pain x1 | basic x1 | Mind Flay x6 | Mind Blast x1
+Shadow,A,combat_only,3,30,18.1,death,53.79,0,,446,471,,18.46,0,37,0,,Mind Blast x1 | Shadow Word: Pain x1 | basic x16 | Mind Flay x2
+Shadow,A,cycle,1,31,18.0,kill,79.78,0.6,Shadowform,1137,1623,Shadowform,16.58,901,808,0.0,,basic x3 | Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3
+Shadow,A,cycle,2,31,18.0,kill,79.78,0.54,Power Word: Shield,917,558,Shadowform | Power Word: Shield | Weakened Soul,17.98,834,5,0.0,,basic x10 | Shadow Word: Pain x1 | Mind Flay x3 | Mind Blast x1
+Shadow,A,cycle,3,31,18.1,death,79.78,0.0,,834,5,Shadowform,39.95,0,0,0,,basic x38 | Mind Flay x6
+Shadow,A,original,1,30,18.0,kill,57.58,0,,1137,2011,,22.93,656,853,0,,Shadow Word: Pain x1 | basic x5 | Shadowform x1 | Mind Flay x7 | Mind Blast x1
+Shadow,A,original,2,31,18.0,kill,57.58,0,,656,853,Shadowform,18.23,252,128,0,,Shadow Word: Pain x1 | basic x1 | Mind Flay x6 | Mind Blast x1
+Shadow,A,original,3,31,18.1,death,57.58,0,,268,128,Shadowform,11.93,0,0,0,,basic x15 | Shadow Word: Pain x1
+Shadow,B,cycle,1,31,18.0,kill,83.52,0.6,Shadowform,1137,1623,Shadowform,15.56,797,845,0.0,,basic x3 | Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3
+Shadow,B,cycle,2,30,18.0,kill,83.52,0.58,Power Word: Shield,813,595,Shadowform | Power Word: Shield | Weakened Soul,17.85,823,5,0.0,,basic x6 | Shadow Word: Pain x1 | Mind Flay x3 | Mind Blast x1
+Shadow,B,cycle,3,30,18.0,death,83.52,0.0,,839,116,Shadowform,40.38,0,0,0,,Mind Flay x7 | basic x39
+Shadow,B,original,1,30,18.0,kill,54.25,0,,1137,2011,,19.62,651,898,0,,Shadow Word: Pain x1 | basic x3 | Shadowform x1 | Mind Flay x6 | Mind Blast x1
+Shadow,B,original,2,31,18.0,kill,54.25,0,,651,898,Shadowform,18.4,255,128,0,,Shadow Word: Pain x1 | basic x1 | Mind Flay x7 | Mind Blast x1
+Shadow,B,original,3,31,18.0,death,54.25,0,,271,128,Shadowform,12.37,0,0,0,,basic x16 | Shadow Word: Pain x1

@@ -27,6 +27,32 @@ in/not in, and/or/not, arithmetic. No calls, indexing, loops, collections, impor
 helper functions or docstrings. Only the listed s attributes exist. Under 90 lines.
 Use short comments to explain how talents affect the priorities."""
 
+CYCLE_CONTRACT = """\
+Write one solo WoW Classic Python script for this level 40 character to win three
+consecutive fights efficiently and survive. Inspect the learned talents and spellbook.
+Health, resources, cooldowns and active effects carry over. Output exactly three functions:
+def prepare(s): before each pull, handle buffs and readiness, return 'done' to engage.
+def combat(s): open and fight one selected enemy until dead, including defensive decisions.
+def recover(s): between fights, handle recovery, return 'done' when ready for the next pull.
+Each function returns ONE string from s.ready, then gets called again with fresh state.
+s.ready is a set of exact spell names for supported active spells currently usable
+(highest known rank, affordable, in range, cooldown ready). Guard each spell with
+membership in s.ready. Passive talents inform priorities but cannot be cast.
+'wait' is always available (one short pause). Only combat has 'basic' (start melee,
+approaching if needed). Combat starts before the first attack, even if s.combat is False.
+During prepare and recover the only actions are 'done', 'wait', ready self spells and, if \
+available, 'eat'
+or 'drink' (each spends one limited supply and waits for its effect to finish or fill
+the corresponding resource). These two phases each have a 40 second budget. Avoid loops.
+s.hp and s.enemy_hp are fractions from 0 to 1. s.power is current mana or rage in
+points, s.max_power is its maximum. s.buffs and s.debuffs are sets of active effect
+names on you and the enemy respectively. Avoid reapplying active effects.
+s.distance is yards, s.combat is whether engaged, s.enemies counts opponents, s.casting
+means enemy casting. No targeting, routing or retreat decisions.
+Use only if/elif/else, return, assignments to local variables, comparisons, in/not in,
+and/or/not, arithmetic. No calls, indexing, loops, collections, imports, helper functions
+or docstrings. Only the listed s attributes exist. Use brief comments. Output Python only."""
+
 # Non-combat and ground-targeted spells are outside this one-target experiment.
 EXCLUDE = {
     "Attack",
@@ -107,9 +133,9 @@ def matched_mages(fire, frost):
     return result
 
 
-def initial_messages(raw):
+def initial_messages(raw, *, cycle=False):
     return [
-        dict(role="system", content=CONTRACT),
+        dict(role="system", content=CYCLE_CONTRACT if cycle else CONTRACT),
         dict(role="user", content=json.dumps(profile(raw), separators=(",", ":"))),
     ]
 
@@ -228,15 +254,68 @@ def probes(raw):
                         yield dict(state, ready=ready - {name})
 
 
-def check(raw, source):
+def outside_ready(book, state, supplies, *, live=False):
+    ready = available(book, state, live=live) & SELF
+    if state["hp"] < 1 and "eat" in supplies:
+        ready.add("eat")
+    if state["power"] < state["max_power"] and "drink" in supplies:
+        ready.add("drink")
+    return ready | {"done", "wait"}
+
+
+def cycle_probes(raw):
+    warrior = raw["talents"]["class"] == "warrior"
+    maximum = 100 if warrior else 1800
+    for state in probes(raw):
+        yield "combat", dict(state, max_power=maximum)
+    book = abilities(raw["spellbook"])
+    for phase in ("prepare", "recover"):
+        for hp in (0.25, 1):
+            for power in (0, maximum):
+                # Probe refreshable effects only. Instant heals and cooldowns such as
+                # Cold Snap cannot be active, repeatable buffs.
+                refreshable = {
+                    "Arcane Intellect",
+                    "Frost Armor",
+                    "Mage Armor",
+                    "Ice Armor",
+                    "Mana Shield",
+                    "Power Word: Fortitude",
+                    "Inner Fire",
+                    "Shadowform",
+                    "Battle Shout",
+                    "Renew",
+                }
+                for buffs in (set(), refreshable & book.keys()):
+                    state = dict(
+                        hp=hp,
+                        power=power,
+                        max_power=maximum,
+                        combat=False,
+                        distance=0,
+                        enemies=0,
+                        enemy_hp=0,
+                        casting=False,
+                        buffs=buffs,
+                        debuffs=set(),
+                    )
+                    for supplies in (set(), {"eat"} if warrior else {"eat", "drink"}):
+                        ready = outside_ready(book, state, supplies)
+                        yield phase, dict(state, ready=ready)
+                        yield phase, dict(state, ready={"wait", "done"})
+
+
+def check(raw, source, *, cycle=False):
     import ast
     from collections import Counter
 
     try:
-        script = EncounterScript(source, rotation=True)
+        script = EncounterScript(source, rotation=not cycle, cycle=cycle)
     except ValueError as exc:
         return dict(errors=[str(exc)])
     legal = set(abilities(raw["spellbook"])) | {"basic", "wait"}
+    if cycle:
+        legal.update(("done", "eat", "drink"))
     impossible = sorted(
         {
             node.value.value
@@ -252,15 +331,28 @@ def check(raw, source):
     errors = []
     if impossible:
         errors.append(f"Not castable (passive or absent): {impossible}")
-    for state in probes(raw):
+    cases = cycle_probes(raw) if cycle else (("combat", s) for s in probes(raw))
+    total = 0
+    for phase, state in cases:
+        total += 1
         try:
-            choices[script.decide(state)] += 1
+            cmd = script.decide(state, phase=phase)
+            choices[f"{phase}.{cmd}" if cycle else cmd] += 1
+            if phase != "combat" and state["hp"] == 1 and state["power"] == state["max_power"]:
+                if cmd == "wait" and state["ready"] == {"wait", "done"}:
+                    failures[
+                        f"{phase} never finishes. wait is ALWAYS available. "
+                        "Remove unconditional wait branches outside combat. "
+                        "Return done when finished"
+                    ] += 1
+                if cmd in state["buffs"]:
+                    failures[f"{phase} recasts an already active effect with full resources"] += 1
         except ValueError as exc:
             failures[str(exc)] += 1
     if failures:
-        errors.append(f"Missing readiness checks: {dict(failures)}")
+        errors.append(f"Validation failures: {dict(failures)}")
     return dict(
-        cases=sum(choices.values()) + sum(failures.values()),
+        cases=total,
         invalid=sum(failures.values()),
         errors=errors,
         actions=choices,

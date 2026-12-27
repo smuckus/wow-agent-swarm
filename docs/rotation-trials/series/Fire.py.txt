@@ -1,0 +1,40 @@
+def prepare(s):
+    if 'Arcane Intellect' in s.ready and not s.buffs:
+        return 'Arcane Intellect'
+    if 'Frost Armor' in s.ready and not s.buffs:
+        return 'Frost Armor'
+    if 'Mana Shield' in s.ready and not s.buffs:
+        return 'Mana Shield'
+    if 'Combustion' in s.ready and not s.buffs:
+        return 'Combustion'
+    return 'done'
+
+def combat(s):
+    if 'Fireball' in s.ready and s.distance <= 35:
+        return 'Fireball'
+    if 'Pyroblast' in s.ready and s.distance <= 35:
+        return 'Pyroblast'
+    if 'Scorch' in s.ready and s.distance <= 30:
+        return 'Scorch'
+    if 'Fire Blast' in s.ready and s.distance <= 20:
+        return 'Fire Blast'
+    if 'Frostbolt' in s.ready and s.distance <= 30:
+        return 'Frostbolt'
+    if 'Cone of Cold' in s.ready and s.distance <= 0:
+        return 'Cone of Cold'
+    if 'Counterspell' in s.ready and s.casting:
+        return 'Counterspell'
+    if s.combat:
+        return 'basic'
+    return 'wait'
+
+def recover(s):
+    if s.hp < 0.3 and 'Evocation' in s.ready:
+        return 'Evocation'
+    if s.power < 0.2 and 'Evocation' in s.ready:
+        return 'Evocation'
+    if 'eat' in s.ready:
+        return 'eat'
+    if 'drink' in s.ready:
+        return 'drink'
+    return 'done'

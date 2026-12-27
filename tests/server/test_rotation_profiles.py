@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from live_gear import deliver_kit
+from rotation_series import SITES, maximum_power, run_series
 
 from wowswarm.client.factions import combat_target_blocker
 from wowswarm.evaluation.encounter_script import EncounterScript
@@ -88,34 +89,45 @@ PROFILES = {
 
 
 @pytest.mark.parametrize("tree", PROFILES)
-def test_rotation_profile(tree, world, db, eventually, query, gm):
+def test_rotation_profile(tree, world, db, eventually, query, gm, temp_account, settings):
+    series = os.environ.get("WOWSWARM_ROTATION_SERIES")
+    cycle = series in {"cycle", "combat_only"}
+    if series:
+        assert series in {"original", "cycle", "combat_only"}
+        assert settings.host == "127.0.0.2" and os.environ.get("WOWSWARM_PHASE2_AUDIT") == "1"
+        assert os.environ.get("WOWSWARM_ROTATION_SCRIPTS")
     scripts = os.environ.get("WOWSWARM_ROTATION_SCRIPTS")
     equipped = os.environ.get("WOWSWARM_ROTATION_EQUIPPED") == "1"
+    if series:
+        assert equipped
     gear = ((4, 1715), (6, 4081), (15, 7943)) if tree == "Arms" else ((4, 10762), (6, 4046))
     if scripts:
         source = (Path(scripts) / f"{tree}.candidate.txt").read_text()
-        # Distinct Highland Striders on the isolated realm. Setup only.
-        groups = (
-            (11337, 11338, 11341, 11361),
-            (11370, 11387, 11445, 11460),
-            (11461, 11462, 11468, 11486),
-            (11506, 11523, 11526, 11546),
-        )
-        if equipped:
+        if series:
+            pos = dict(zip(("x", "y", "z"), SITES[tree], strict=True))
+        else:
+            # Distinct Highland Striders on the isolated realm. Setup only.
             groups = (
-                (11551, 11614, 11619, 11623),
-                (11629, 11633, 11639, 11460),
-                (11655, 11664, 11689, 11486),
-                (11732, 11827, 11938, 11963),
+                (11337, 11338, 11341, 11361),
+                (11370, 11387, 11445, 11460),
+                (11461, 11462, 11468, 11486),
+                (11506, 11523, 11526, 11546),
             )
-        spawn = groups[int(os.environ.get("WOWSWARM_ROTATION_GROUP", 0))]
-        index = list(PROFILES).index(tree)
-        pos = query(
-            "mangos",
-            "SELECT position_x x,position_y y,position_z z FROM creature "
-            "WHERE id=2559 AND map=0 AND guid=%s",
-            spawn[index],
-        )[0]
+            if equipped:
+                groups = (
+                    (11551, 11614, 11619, 11623),
+                    (11629, 11633, 11639, 11460),
+                    (11655, 11664, 11689, 11486),
+                    (11732, 11827, 11938, 11963),
+                )
+            spawn = groups[int(os.environ.get("WOWSWARM_ROTATION_GROUP", 0))]
+            index = list(PROFILES).index(tree)
+            pos = query(
+                "mangos",
+                "SELECT position_x x,position_y y,position_z z FROM creature "
+                "WHERE id=2559 AND map=0 AND guid=%s",
+                spawn[index],
+            )[0]
     class_, spells, build = PROFILES[tree]
 
     def prepare(name):
@@ -128,7 +140,7 @@ def test_rotation_profile(tree, world, db, eventually, query, gm):
                 cur.execute(
                     "UPDATE characters SET health=65535,power1=65535,map=0,"
                     "position_x=%s,position_y=%s,position_z=%s WHERE guid=%s",
-                    (pos["x"] + (19 if equipped else 0), pos["y"], pos["z"], guid),
+                    (pos["x"] + (19 if equipped and not series else 0), pos["y"], pos["z"], guid),
                 )
                 if equipped:
                     cur.execute(
@@ -157,6 +169,17 @@ def test_rotation_profile(tree, world, db, eventually, query, gm):
         if scripts and equipped:
             deliver_kit(guid=guid, name=name, gm=gm, db=db, eventually=eventually, gear=gear)
 
+            if series:
+                for i in range(2):
+                    kit = [(30 + i, 3927)]
+                    if tree != "Arms":
+                        kit.append((32 + i, 1645))
+                    deliver_kit(guid=guid, name=name, gm=gm, db=db, eventually=eventually, gear=kit)
+                if tree != "Arms":
+                    deliver_kit(
+                        guid=guid, name=name, gm=gm, db=db, eventually=eventually, gear=[(34, 1645)]
+                    )
+
     async def run(new_client):
         client = await new_client(class_=class_, before_login=prepare)
         player = PlayerAPI(client)
@@ -182,7 +205,18 @@ def test_rotation_profile(tree, world, db, eventually, query, gm):
                 assert set(gear) <= {
                     (it["slot"], it["entry"]) for it in player.snapshot()["equipment"] if it
                 }
-            assert not check(profile, source)["errors"]
+            assert not check(profile, source, cycle=cycle)["errors"]
+            if series:
+                account = temp_account()
+                gm.execute(f"account set gmlevel {account} 4")
+                admin = await new_client(account=account)
+                await admin.say(".gm on")
+                await admin.say(".gm visible off")
+                await asyncio.sleep(0.5)
+                path = Path(os.environ["WOWSWARM_ROTATION_RESULTS"]) / f"{tree}.{series}.json"
+                script = EncounterScript(source, rotation=not cycle, cycle=cycle)
+                await run_series(client, player, admin, tree, script, series, path, fight)
+                return
             result = await fight(client, player, tree, EncounterScript(source, rotation=True))
             kind = "equipped" if equipped else "combat"
             (Path(scripts) / f"{tree}.{kind}.json").write_text(json.dumps(result, indent=2))
@@ -192,19 +226,23 @@ def test_rotation_profile(tree, world, db, eventually, query, gm):
             dest.mkdir(exist_ok=True, parents=True)
             (dest / f"{tree}.json").write_text(json.dumps(profile, indent=2))
 
-    world(run)
+    world(run, timeout=480 if series else 120)
 
 
-async def fight(client, player, tree, rotation):
+async def fight(client, player, tree, rotation, *, expected=None):
     def candidates():
         return [
             u
             for u in player.snapshot(radius=55)["nearby"]
-            if u.get("entry") == 2559 and u.get("alive") and not combat_target_blocker(u)
+            if u.get("entry") == 2559
+            and u.get("alive")
+            and not combat_target_blocker(u)
+            and (expected is None or int(u["guid"], 16) == expected)
         ]
 
     assert await client.wait_until(lambda: bool(candidates()), timeout=6)
     unit = min(candidates(), key=lambda u: u["distance"])
+    level = unit["level"]
     target = unit["guid"]
     guid = int(target, 16)
     await player.target(guid)
@@ -218,7 +256,19 @@ async def fight(client, player, tree, rotation):
         snap = player.snapshot(radius=65)
         me = snap["character"]
         unit = next((u for u in snap["nearby"] if u["guid"] == target), None)
-        if not unit or not me["alive"]:
+        if not me["alive"]:
+            break
+        # Allow the same target to reappear while a projectile is in flight.
+        if (
+            not unit
+            and expected is not None
+            and await client.wait_until(
+                lambda: any(u["guid"] == target for u in player.snapshot(radius=65)["nearby"]),
+                timeout=4,
+            )
+        ):
+            continue
+        if not unit:
             break
         if not unit["alive"]:
             dead = True
@@ -234,6 +284,7 @@ async def fight(client, player, tree, rotation):
         await player.face(guid)
         book = abilities(snap["spellbook"])
         state = dict(
+            max_power=maximum_power(client, tree),
             hp=me["health"] / me["max_health"],
             enemy_hp=unit["health"] / unit["max_health"],
             distance=unit["distance"],
@@ -300,4 +351,6 @@ async def fight(client, player, tree, rotation):
         for h in player.events(("spell_damage",))
         if h["attacker"] == me["guid"] and h["target"] == target and h["damage"] > 0
     ]
-    return dict(trace=trace, damage=damage, effects=effects, dead=dead, alive=me["alive"])
+    return dict(
+        level=level, trace=trace, damage=damage, effects=effects, dead=dead, alive=me["alive"]
+    )

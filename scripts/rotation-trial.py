@@ -22,7 +22,9 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--model", required=True)
     parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--matched-mages", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--matched-mages", action="store_true")
+    mode.add_argument("--cycle", action="store_true")
     args = parser.parse_args()
     profiles = {
         tree: json.loads((args.profiles / f"{tree}.json").read_text())
@@ -37,7 +39,7 @@ def main():
     with httpx.Client(base_url="http://127.0.0.1:11434", timeout=240) as client:
         for tree, raw in profiles.items():
             (args.output / f"{tree}.candidate.txt").unlink(missing_ok=True)
-            messages = initial_messages(raw)
+            messages = initial_messages(raw, cycle=args.cycle)
             for i in range(3):
                 name = tree if not i else f"{tree}-{i + 1}"
                 path = args.output / f"{name}.json"
@@ -52,11 +54,13 @@ def main():
                         json.dumps(dict(messages=messages, response=response), indent=2)
                     )
                     (args.output / f"{name}.txt").write_text(source + "\n")
-                report = check(raw, source)
+                report = check(raw, source, cycle=args.cycle)
                 (args.output / f"{name}.report.json").write_text(json.dumps(report, indent=2))
                 print(args.model, name, report, flush=True)
                 if not report["errors"]:
-                    accepted[tree] = EncounterScript(source, rotation=True)
+                    accepted[tree] = EncounterScript(
+                        source, rotation=not args.cycle, cycle=args.cycle
+                    )
                     (args.output / f"{tree}.candidate.txt").write_text(source + "\n")
                     break
                 messages = messages[:2] + [
@@ -65,9 +69,14 @@ def main():
                         role="user",
                         content="Correct these errors: "
                         + str(report["errors"])
-                        + ". Check each spell name in s.ready before returning it. "
-                        "Talents are already learned, not accessible as s.talents. "
-                        "Return only the complete corrected Python function.",
+                        + (
+                            ". Return all three functions. Ensure prepare and recover can "
+                            "finish, and check active effects and readiness. No extra text."
+                            if args.cycle
+                            else ". Check each spell name in s.ready before returning it. "
+                            "Talents are already learned, not accessible as s.talents. "
+                            "Return only the complete corrected Python function."
+                        ),
                     ),
                 ]
 

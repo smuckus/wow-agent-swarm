@@ -38,6 +38,8 @@ ROTATION = {
     "debuffs",
     "casting",
 }
+PHASES = ("prepare", "combat", "recover")
+CYCLE = ROTATION | {"max_power"}
 ROUTE = {"id", "length", "gain", "pressure", "exit_pressure", "detour", "climb", "death"}
 
 CONTRACT = """Write a complete autonomous Python encounter script for this hunter after two deaths.
@@ -133,7 +135,7 @@ def _validate(node, fields):
     )
     if not isinstance(node, _ALLOWED):
         raise ValueError(error)
-    if fields is ROTATION and (
+    if fields is not STATE and (
         isinstance(node, (ast.Call, ast.Continue, ast.For))
         or (isinstance(node, ast.Name) and node.id == "routes")
         or (
@@ -182,7 +184,7 @@ def _validate(node, fields):
 
 
 class EncounterScript:
-    def __init__(self, source, *, rotation=False):
+    def __init__(self, source, *, rotation=False, cycle=False):
         if len(source) > 8192:
             raise ValueError("source too long")
         try:
@@ -197,7 +199,11 @@ class EncounterScript:
             and isinstance(tree.body[0], ast.FunctionDef)
             and tree.body[0].name == "decide"
         )
-        if rotation:
+        if cycle and rotation:
+            raise ValueError("choose one script interface")
+        if cycle:
+            signatures = dict.fromkeys(PHASES, "s")
+        elif rotation:
             signatures = {"rotation": "s"}
         elif single:
             signatures = {"decide": "s, routes"}
@@ -219,7 +225,7 @@ class EncounterScript:
                 raise ValueError(f"expected def {fn.name}({args}):")
             for statement in fn.body:
                 for node in ast.walk(statement):
-                    _validate(node, ROTATION if rotation else STATE)
+                    _validate(node, CYCLE if cycle else ROTATION if rotation else STATE)
                     if isinstance(node, ast.For) and fn.name not in ("escape", "decide"):
                         raise ValueError("route previews only available in escape")
             self.functions[fn.name] = fn.body
@@ -228,7 +234,7 @@ class EncounterScript:
                 f"missing definitions: {sorted(signatures.keys() - self.functions.keys())}"
             )
 
-    def decide(self, state, routes=()):
+    def decide(self, state, routes=(), *, phase="combat"):
         if len(routes) > 8:
             raise ValueError("more than eight route previews")
         values = {"s": state, "routes": routes}
@@ -314,8 +320,12 @@ class EncounterScript:
             return None
 
         try:
-            if "rotation" in self.functions:
-                result = run(self.functions["rotation"])
+            if "rotation" in self.functions or "prepare" in self.functions:
+                if "rotation" in self.functions:
+                    if phase != "combat":
+                        raise ValueError("rotation only supports combat")
+                    phase = "rotation"
+                result = run(self.functions[phase])
                 if result not in state["ready"]:
                     raise ValueError(f"unavailable command {result!r}")
                 return result
