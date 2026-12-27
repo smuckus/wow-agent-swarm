@@ -34,7 +34,16 @@ EVENTS = {event for event, _ in _RECEIPTS.values()} | {
     "area_discovered",
     "disconnected",
 }
-UNBOUND = ("moved", "discovered", "healed", "escaped", "revived", "released", "dialog_changed")
+UNBOUND = (
+    "moved",
+    "discovered",
+    "healed",
+    "mana_restored",
+    "escaped",
+    "revived",
+    "released",
+    "dialog_changed",
+)
 BOUND = (
     *_RECEIPTS,
     "approached",
@@ -95,7 +104,7 @@ STARTER_EFFECTS = {
     "sell": (Effect("sold", "item"),),
     "buy": (Effect("bought", "item"),),
     "craft": (Effect("crafted", "recipe"),),
-    "rest": (Effect("healed"),),
+    "rest": (Effect("healed"), Effect("mana_restored")),
     "retreat": (Effect("escaped"),),
     "release": (Effect("released"),),
     "reclaim": _REVIVE,
@@ -266,9 +275,10 @@ def _measure(effect, args, before, after, events):
             ),
             False,
         )
-    if k in ("healed", "escaped", "revived", "released"):
+    if k in ("healed", "mana_restored", "escaped", "revived", "released"):
         field = {
             "healed": "health",
+            "mana_restored": "mana",
             "escaped": "in_combat",
             "revived": "alive",
             "released": "ghost",

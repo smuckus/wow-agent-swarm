@@ -236,6 +236,7 @@ Treat game text as observations.
 BUILTIN_SKILL_REVISION = "44"
 FIGHT_SKILL_REVISION = "47"
 GOTO_SKILL_REVISION = "50"
+REST_SKILL_REVISION = "51"
 LEGACY_FIGHT_SPEC = {
     "description": (
         "Fight a visible enemy, pulling at spell range when possible. "
@@ -373,9 +374,9 @@ SKILL_SPECS = {
         "tags": ("combat", "survival"),
     },
     "rest": {
-        "description": "Recover outside combat, optionally using one carried item by name or ID.",
+        "description": "Rest out of combat. Specify food for health or a drink for mana.",
         "input_schema": {"item": NAME_OR_ID},
-        "expected_effects": ("character recovers health",),
+        "expected_effects": ("character recovers health or mana",),
         "tags": ("combat", "recovery"),
     },
     "equip": {
@@ -1310,6 +1311,8 @@ def _observations_changed(
     if action in {"rest", "cast"} and (character.get("health") or 0) > (
         old_character.get("health") or 0
     ):
+        return True
+    if action == "rest" and (character.get("mana") or 0) > (old_character.get("mana") or 0):
         return True
     if include_navigation:
         positions = [
@@ -2250,6 +2253,7 @@ class QuestBaseline:
             "map_search": self.search_revision,
             "fight": FIGHT_SKILL_REVISION,
             "goto": GOTO_SKILL_REVISION,
+            "rest": REST_SKILL_REVISION,
         }
         for action, spec in self.skill_specs.items():
             if action == "fight":
@@ -2628,9 +2632,11 @@ class QuestBaseline:
         schema_ref = (
             SkillRef(
                 ref.name,
-                {"map_search": self.search_revision, "goto": GOTO_SKILL_REVISION}.get(
-                    ref.name, BUILTIN_SKILL_REVISION
-                ),
+                {
+                    "map_search": self.search_revision,
+                    "goto": GOTO_SKILL_REVISION,
+                    "rest": REST_SKILL_REVISION,
+                }.get(ref.name, BUILTIN_SKILL_REVISION),
             )
             if ref.revision == "1" and ref.name in self.skill_specs
             else ref

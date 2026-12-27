@@ -841,30 +841,38 @@ class QuestSkills:
 
     async def rest(self, ctx) -> SkillResult:
         requested = ctx.inputs.get("item")
+        resource = "health"
         used_item = False
-        for _ in range(40):
+        for _ in range(62 if requested is not None else 40):
             snapshot = ctx.snapshot(radius=RADIUS)
             character = snapshot.get("character") or {}
             if not character.get("alive"):
                 return SkillResult("needs_replan", "character is not alive")
             if character.get("in_combat") or active_attackers(snapshot):
                 return SkillResult("needs_replan", "combat interrupted rest")
-            health = character.get("health") or 0
-            maximum = character.get("max_health") or 0
-            if not maximum:
-                return SkillResult("needs_replan", "maximum health is not observed")
-            if health >= maximum:
-                return SkillResult("done", f"recovered to {health}/{maximum} health")
+            item = None
             if requested is not None and not used_item:
                 item = carried_item(snapshot["inventory"], requested)
                 if item is None:
                     return SkillResult("needs_replan", "requested rest item is absent or ambiguous")
+                if any(
+                    row.get("entry") == item["entry"] and row.get("effect") == "Drink"
+                    for row in snapshot.get("consumables", ())
+                ):
+                    resource = "mana"
+            value = character.get(resource)
+            maximum = character.get("max_" + resource)
+            if not maximum or value is None:
+                return SkillResult("needs_replan", f"{resource} capacity is not observed")
+            if value >= maximum:
+                return SkillResult("done", f"recovered to {value}/{maximum} {resource}")
+            if item is not None:
                 result = await ctx.action("use_item", int(item["guid"], 16))
                 if result["result"] not in {"started", "launched"}:
                     return action_result(result, "launched")
                 used_item = True
             await asyncio.sleep(0.5)
-        return SkillResult("progress", "resting below target health")
+        return SkillResult("progress", f"resting below target {resource}")
 
     async def equip(self, ctx) -> SkillResult:
         snapshot = ctx.snapshot()

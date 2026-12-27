@@ -326,3 +326,37 @@ def test_combat_and_service_actions_accept_explicit_inputs():
     retreat = decision('{"action":"retreat"}')
     assert retreat.skill.name == "retreat"
     assert retreat.inputs == {}
+
+
+def test_rest_selects_drink_even_at_full_health_and_tracks_last_item():
+    async def scenario():
+        character = dict(guid="01", alive=True, health=100, max_health=100, mana=2, max_mana=50)
+        snapshot = dict(
+            character=character,
+            nearby=[],
+            inventory=[
+                dict(entry=7, guid="07", name="Water"),
+                dict(entry=8, guid="08", name="Juice"),
+            ],
+            consumables=[dict(entry=7, effect="Drink"), dict(entry=8, effect="Drink")],
+        )
+        calls = []
+
+        async def action(name, guid):
+            calls.append((name, guid))
+            snapshot["inventory"].pop()
+            snapshot["consumables"].pop()
+            character["mana"] = 50
+            return {"result": "launched"}
+
+        ctx = SimpleNamespace(
+            inputs={"item": "Juice"}, snapshot=lambda **_: snapshot, action=action
+        )
+        result = await QuestSkills({}).rest(ctx)
+        assert result.status == "done" and "50/50 mana" in result.reason
+        ctx.inputs["item"] = "Water"
+        character["health"] = 20
+        assert (await QuestSkills({}).rest(ctx)).status == "done"
+        assert calls == [("use_item", 8)]
+
+    asyncio.run(scenario())
