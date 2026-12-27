@@ -1,0 +1,5 @@
+# Qwen3.8 27B reasoning comparison
+
+Repeat the [interactive protocol](../interactive/plan.md) on the exact two archived histories, original scripts and same earlier blind draft. Run fresh and prior-draft sessions independently. Preserve the instructions, six choices, tools, 24 turns, temperature zero and 16,384-token context. Use the local Q4_K_M build of Qwen3.8 27B with xhigh thinking and allow up to 8,192 generated tokens per tool turn for reasoning plus JSON. Report truncated calls. Retain tool messages and counts only. This compares model configurations, not reasoning alone.
+
+Freeze the first eligible submission per arm before live evaluation. Use the same isolated test realm, level 40 build, paired sites, three consecutive pulls, 90-second fight limit and 40-second outside limit. Compare distinct candidates against fresh original controls. Alternate trial and control order across sites. Count deaths, kills, complete series, costs, time and verified use of the changed behavior. Keep repeated and unseen opponents separate. Keep invalid setups separate from scored skill failures. Do not deploy to the swarm.
