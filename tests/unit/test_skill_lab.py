@@ -124,3 +124,31 @@ def test_model_session_rejects_noop_and_saves_verified_edit_only(lab, tmp_path):
     assert len(list(path.glob("turn-*.json"))) == 4
     with pytest.raises(FileExistsError):
         run(lab, path, ask)
+
+    def replay(destination):
+        restored = SkillLab(lab.sources, lab.raw, lab.sessions)
+        run(restored, destination, lambda _: pytest.fail("unexpected inference"), resume_from=path)
+        return restored
+
+    assert replay(tmp_path / "replay").selected == lab.selected
+    final_turn = path / "turn-04.json"
+    saved_response = json.loads(final_turn.read_text())["response"]
+    final_turn.unlink()
+    restored = SkillLab(lab.sources, lab.raw, lab.sessions)
+
+    def finish(messages):
+        assert len(messages) == 8
+        return saved_response
+
+    run(restored, tmp_path / "resumed", finish, resume_from=path)
+    assert restored.selected == lab.selected
+
+    first_turn = path / "turn-01.json"
+    modified = json.loads(first_turn.read_text())
+    modified["receipt"] = {"modified": True}
+    first_turn.write_text(json.dumps(modified))
+    with pytest.raises(ValueError, match="receipt changed"):
+        replay(tmp_path / "bad-receipt")
+    (path / "initial.json").write_text("[]")
+    with pytest.raises(ValueError, match="different prompt"):
+        replay(tmp_path / "bad-history")

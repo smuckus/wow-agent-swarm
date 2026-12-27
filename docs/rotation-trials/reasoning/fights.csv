@@ -1,0 +1,55 @@
+enemy,site,arm,series_seconds,pull,level,result,prepare,hp_at_pull,mana_at_pull,fight_seconds,cast_launches,effects,end_hp,end_mana,recovery,recovery_status,recovery_seconds,recovered_hp,recovered_mana
+Highland Strider,A,original,89.51,1,31,kill,Shadowform,1137,1623,15.17,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,848,845,,done,0.0,848,845
+Highland Strider,A,original,89.51,2,31,kill,Power Word: Shield,864,595,21.1,Shadow Word: Pain x1 | Mind Flay x3 | Mind Blast x1,Mind Flay | Shadow Word: Pain,785,42,,done,0.0,785,153
+Highland Strider,A,original,89.51,3,31,death,,785,153,43.18,Mind Flay x8,Mind Flay,0,0,,,,,
+Highland Strider,A,fresh,97.73,1,30,kill,Shadowform,1137,1623,14.87,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,898,808,eat,done,5.95,1137,845
+Highland Strider,A,fresh,97.73,2,31,kill,Power Word: Shield,1137,595,20.36,Mind Blast x1 | Shadow Word: Pain x1 | Mind Flay x4,Mind Flay | Shadow Word: Pain,1093,34,eat,done,1.07,1137,34
+Highland Strider,A,fresh,97.73,3,31,death,,1137,34,49.62,Mind Flay x8,Mind Flay,0,0,,,,,
+Highland Strider,A,prior,80.7,1,30,kill,Shadowform,1137,1623,14.95,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,814,808,eat | drink,done,19.61,1137,2011
+Highland Strider,A,prior,80.7,2,30,kill,Power Word: Shield,1137,1761,14.87,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,1137,983,drink,done,13.16,1137,2011
+Highland Strider,A,prior,80.7,3,31,kill,,1137,2011,12.45,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x2,Mind Flay | Shadow Word: Pain,906,1241,,,,,
+Highland Strider,B,original,79.53,1,30,kill,Shadowform,1137,1623,15.87,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,816,845,,done,0.0,816,845
+Highland Strider,B,original,79.53,2,31,kill,Power Word: Shield,832,595,21.61,Shadow Word: Pain x1 | Mind Flay x4 | Mind Blast x1,Mind Flay | Shadow Word: Pain,754,34,,done,0.0,754,34
+Highland Strider,B,original,79.53,3,30,death,,754,34,36.65,Mind Flay x6,Mind Flay,0,23,,,,,
+Highland Strider,B,fresh,113.97,1,30,kill,Shadowform,1137,1623,15.67,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,827,845,eat,done,6.29,1137,882
+Highland Strider,B,fresh,113.97,2,30,kill,Power Word: Shield,1137,632,20.05,Mind Blast x1 | Shadow Word: Pain x1 | Mind Flay x4,Mind Flay | Shadow Word: Pain,1014,34,eat,done,4.02,1137,108
+Highland Strider,B,fresh,113.97,3,30,death,,1137,108,62.31,Mind Flay x11,Mind Flay,0,20,,,,,
+Highland Strider,B,prior,81.61,1,31,kill,Shadowform,1137,1623,14.97,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,887,808,eat | drink,done,19.51,1137,2011
+Highland Strider,B,prior,81.61,2,30,kill,Power Word: Shield,1137,1761,14.86,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x2,Mind Flay | Shadow Word: Pain,1137,1028,drink,done,13.17,1137,2011
+Highland Strider,B,prior,81.61,3,31,kill,,1137,2011,13.41,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x4,Mind Flay | Shadow Word: Pain,942,1151,,,,,
+River Crocolisk,C,original,100.65,1,31,kill,Shadowform,1137,1623,16.17,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,873,845,,done,0.0,873,845
+River Crocolisk,C,original,100.65,2,31,kill,Power Word: Shield,873,595,21.04,Shadow Word: Pain x1 | Mind Flay x4 | Mind Blast x1,Mind Flay | Shadow Word: Pain,885,34,,done,0.0,885,34
+River Crocolisk,C,original,100.65,3,31,death,,885,34,57.99,Mind Flay x9,Mind Flay,0,36,,,,,
+River Crocolisk,C,fresh,127.39,1,31,kill,Shadowform,1137,1623,15.86,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,938,808,eat,done,4.38,1137,845
+River Crocolisk,C,fresh,127.39,2,31,kill,Power Word: Shield,1137,595,20.59,Mind Blast x1 | Shadow Word: Pain x1 | Mind Flay x4,Mind Flay | Shadow Word: Pain,1137,34,,done,0.0,1137,34
+River Crocolisk,C,fresh,127.39,3,31,death,,1137,34,80.72,Mind Flay x13,Mind Flay,0,0,,,,,
+River Crocolisk,C,prior,80.71,1,31,kill,Shadowform,1137,1623,15.37,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,888,808,eat | drink,done,19.68,1137,2011
+River Crocolisk,C,prior,80.71,2,31,kill,Power Word: Shield,1137,1761,14.77,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x2,Mind Flay | Shadow Word: Pain,1137,1028,drink,done,13.37,1137,2011
+River Crocolisk,C,prior,80.71,3,30,kill,,1137,2011,12.46,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x2,Mind Flay | Shadow Word: Pain,985,1241,,,,,
+River Crocolisk,D,original,105.67,1,30,kill,Shadowform,1137,1623,16.47,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,908,845,,done,0.0,908,845
+River Crocolisk,D,original,105.67,2,31,kill,Power Word: Shield,924,595,21.08,Shadow Word: Pain x1 | Mind Flay x4 | Mind Blast x1,Mind Flay | Shadow Word: Pain,941,34,,done,0.0,941,34
+River Crocolisk,D,original,105.67,3,30,death,,957,34,62.75,Mind Flay x10,Mind Flay,0,0,,,,,
+River Crocolisk,D,fresh,124.43,1,31,kill,Shadowform,1137,1623,16.48,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x4,Mind Flay | Shadow Word: Pain,895,800,eat,done,4.85,1137,837
+River Crocolisk,D,fresh,124.43,2,30,kill,Power Word: Shield,1137,587,19.84,Mind Blast x1 | Shadow Word: Pain x1 | Mind Flay x4,Mind Flay | Shadow Word: Pain,1137,26,,done,0.0,1137,26
+River Crocolisk,D,fresh,124.43,3,31,death,,1137,26,78.05,Mind Flay x12,Mind Flay,0,0,,,,,
+River Crocolisk,D,prior,81.79,1,30,kill,Shadowform,1137,1623,16.36,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,902,845,eat | drink,done,17.79,1137,2011
+River Crocolisk,D,prior,81.79,2,31,kill,Power Word: Shield,1137,1761,14.77,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x2,Mind Flay | Shadow Word: Pain,1137,1028,drink,done,13.01,1137,2011
+River Crocolisk,D,prior,81.79,3,30,kill,,1137,2011,13.6,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,896,1196,,,,,
+Cave Yeti,E,original,92.12,1,30,kill,Shadowform,1137,1623,15.57,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,870,845,,done,0.0,870,845
+Cave Yeti,E,original,92.12,2,31,kill,Power Word: Shield,886,595,21.03,Shadow Word: Pain x1 | Mind Flay x3 | Mind Blast x1,Mind Flay | Shadow Word: Pain,896,42,,done,0.0,896,153
+Cave Yeti,E,original,92.12,3,30,death,,896,153,45.46,Mind Flay x9,Mind Flay,0,0,,,,,
+Cave Yeti,E,fresh,117.98,1,31,kill,Shadowform,1137,1623,14.97,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,896,808,eat,done,5.96,1137,845
+Cave Yeti,E,fresh,117.98,2,31,kill,Power Word: Shield,1137,595,19.84,Mind Blast x1 | Shadow Word: Pain x1 | Mind Flay x4,Mind Flay | Shadow Word: Pain,1137,34,,done,0.0,1137,34
+Cave Yeti,E,fresh,117.98,3,30,death,,1137,34,72.12,Mind Flay x11,Mind Flay,0,0,,,,,
+Cave Yeti,E,prior,81.71,1,31,kill,Shadowform,1137,1623,15.68,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,869,845,eat | drink,done,19.21,1137,2011
+Cave Yeti,E,prior,81.71,2,30,kill,Power Word: Shield,1137,1761,14.42,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x2,Mind Flay | Shadow Word: Pain,1137,1028,drink,done,13.1,1137,2011
+Cave Yeti,E,prior,81.71,3,31,kill,,1137,2011,13.0,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,951,1196,,,,,
+Cave Yeti,F,original,71.6,1,30,kill,Shadowform,1137,1623,16.07,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x4,Mind Flay | Shadow Word: Pain,836,800,,done,0.0,836,800
+Cave Yeti,F,original,71.6,2,30,kill,,852,800,15.23,Shadow Word: Pain x1 | Mind Flay x5 | Mind Blast x1,Mind Flay | Shadow Word: Pain,614,120,,done,0.0,614,120
+Cave Yeti,F,original,71.6,3,30,death,,614,120,35.49,Mind Flay x7,Mind Flay,0,0,,,,,
+Cave Yeti,F,fresh,111.36,1,30,kill,Shadowform,1137,1623,15.47,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,899,808,eat,done,5.49,1137,845
+Cave Yeti,F,fresh,111.36,2,31,kill,Power Word: Shield,1137,595,20.3,Mind Blast x1 | Shadow Word: Pain x1 | Mind Flay x4,Mind Flay | Shadow Word: Pain,1137,34,,done,0.0,1137,34
+Cave Yeti,F,fresh,111.36,3,30,death,,1137,34,64.75,Mind Flay x10,Mind Flay,0,0,,,,,
+Cave Yeti,F,prior,86.72,1,31,kill,Shadowform,1137,1623,16.37,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x4,Mind Flay | Shadow Word: Pain,817,763,eat | drink,done,22.21,1137,2011
+Cave Yeti,F,prior,86.72,2,30,kill,Power Word: Shield,1137,1761,14.66,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,1137,983,drink,done,13.27,1137,2011
+Cave Yeti,F,prior,86.72,3,30,kill,,1137,2011,14.5,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,941,1196,,,,,

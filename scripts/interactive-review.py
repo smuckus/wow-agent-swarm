@@ -49,13 +49,15 @@ def read(path):
     return json.loads(path.read_text())
 
 
-def run(lab, directory, ask, prior=None):
+def run(lab, directory, ask, prior=None, resume_from=None):
     directory.mkdir(parents=True, exist_ok=False)
     overview = lab.overview()
     if prior:
         skill, source = prior
         overview["previous_attempt"] = dict(source=source, replay=lab.edit_skill(skill, source))
     root = [dict(role="system", content=PROMPT), dict(role="user", content=encode(overview))]
+    if resume_from and read(resume_from / "initial.json") != root:
+        raise ValueError("Cannot resume a different prompt or history")
     exchanges = []
     (directory / "initial.json").write_text(json.dumps(root, indent=2))
     for turn in range(TURNS):
@@ -63,7 +65,15 @@ def run(lab, directory, ask, prior=None):
         while exchanges and sum(len(m["content"]) for m in exchanges) > 14500:
             del exchanges[:2]
         messages = root + exchanges
-        res = ask(messages)
+        old = resume_from / f"turn-{turn + 1:02}.json" if resume_from else None
+        previous = read(old) if old is not None and old.exists() else None
+        if previous is None:
+            # A gap ends the saved prefix. Never mix later saved turns into a new branch.
+            resume_from = None
+            res = ask(messages)
+        else:
+            res = previous["response"]
+
         text = res["message"]["content"]
         print(turn + 1, text[:500], flush=True)
         if res["prompt_eval_count"] >= 14700:
@@ -81,6 +91,8 @@ def run(lab, directory, ask, prior=None):
             receipt = dict(error=str(exc)[:650])
         print(encode(receipt)[:260], flush=True)
         record = dict(response=res, receipt=receipt, retained_exchanges=len(exchanges) // 2)
+        if previous is not None and record != previous:
+            raise ValueError("Tool receipt changed during resume")
         (directory / f"turn-{turn + 1:02}.json").write_text(json.dumps(record, indent=2))
         if lab.selected:
             (directory / "submission.json").write_text(json.dumps(request, indent=2))
@@ -109,7 +121,13 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("histories", type=Path, nargs="+")
     parser.add_argument("--prior", type=Path, help="Previous blind review directory")
+    parser.add_argument("--resume-from", type=Path, help="Replay prior turns into a new directory")
+    parser.add_argument("--model", default=MODEL)
+    parser.add_argument("--think", choices=("low", "medium", "xhigh"))
+    parser.add_argument("--max-output", type=int, default=1536)
     args = parser.parse_args()
+    if not 1 <= args.max_output <= 8192:
+        parser.error("--max-output must be 1 to 8192")
     sources = functions((args.original / "town.py.txt").read_text(), TOWN)
     sources.update(functions((args.original / "Shadow.candidate.txt").read_text(), PHASES))
     raw = read(args.histories[0] / "profile.json")
@@ -121,20 +139,26 @@ def main():
         skill = read(args.prior / "proposal.json")["skill"]
         names, file = (TOWN, "town.py.txt") if skill in TOWN else (PHASES, "Shadow.candidate.txt")
         prior = skill, functions((args.prior / file).read_text(), names)[skill]
-    with httpx.Client(base_url="http://127.0.0.1:11434", timeout=240) as client:
+    with httpx.Client(base_url="http://127.0.0.1:11434", timeout=600) as client:
 
         def ask(messages):
             data = dict(
-                model=MODEL,
+                model=args.model,
                 messages=messages,
                 stream=False,
-                think=False,
+                think=args.think or False,
                 format="json",
-                options=dict(num_ctx=16384, num_predict=1536, temperature=0, num_thread=8),
+                options=dict(
+                    num_ctx=16384, num_predict=args.max_output, temperature=0, num_thread=8
+                ),
             )
-            return client.post("/api/chat", json=data).raise_for_status().json()
+            res = client.post("/api/chat", json=data).raise_for_status().json()
+            # Never persist reasoning or feed it back to a subsequent tool turn.
+            res["reasoning_chars"] = len(res["message"].pop("thinking", ""))
+            res["settings"] = {"think": data["think"], **data["options"]}
+            return res
 
-        run(SkillLab(sources, raw, sessions), args.output, ask, prior)
+        run(SkillLab(sources, raw, sessions), args.output, ask, prior, args.resume_from)
 
 
 if __name__ == "__main__":

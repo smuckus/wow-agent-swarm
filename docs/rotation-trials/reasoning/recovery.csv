@@ -1,0 +1,63 @@
+site,arm,after_pull,previous,hp,mana,ready,actual,original,fresh,prior
+C,fresh,1,start,938,808,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | eat | wait,eat,done,eat,eat
+C,fresh,1,eat,1137,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,done,done,done,drink
+C,fresh,2,start,1137,34,done | drink | wait,done,done,done,drink
+C,original,1,start,873,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | eat | wait,done,done,eat,eat
+C,original,2,start,885,34,done | drink | eat | wait,done,done,eat,eat
+C,prior,1,start,888,808,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | eat | wait,eat,done,eat,eat
+C,prior,1,eat,1137,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,drink,done,done,drink
+C,prior,1,drink,1137,2011,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | wait,done,done,done,done
+C,prior,2,start,1137,1028,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,drink,done,done,drink
+C,prior,2,drink,1137,2011,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | wait,done,done,done,done
+D,fresh,1,start,895,800,done | drink | eat | wait,eat,done,eat,eat
+D,fresh,1,eat,1137,837,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,done,done,done,drink
+D,fresh,2,start,1137,26,done | drink | wait,done,done,done,drink
+D,original,1,start,908,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | eat | wait,done,done,eat,eat
+D,original,2,start,941,34,done | drink | eat | wait,done,done,eat,eat
+D,prior,1,start,902,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | eat | wait,eat,done,eat,eat
+D,prior,1,eat,1137,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,drink,done,done,drink
+D,prior,1,drink,1137,2011,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | wait,done,done,done,done
+D,prior,2,start,1137,1028,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,drink,done,done,drink
+D,prior,2,drink,1137,2011,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | wait,done,done,done,done
+E,fresh,1,start,896,808,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | eat | wait,eat,done,eat,eat
+E,fresh,1,eat,1137,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,done,done,done,drink
+E,fresh,2,start,1137,34,done | drink | wait,done,done,done,drink
+E,original,1,start,870,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | eat | wait,done,done,eat,eat
+E,original,2,start,896,153,done | drink | eat | wait,done,done,eat,eat
+E,prior,1,start,869,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | eat | wait,eat,done,eat,eat
+E,prior,1,eat,1137,882,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,drink,done,done,drink
+E,prior,1,drink,1137,2011,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | wait,done,done,done,done
+E,prior,2,start,1137,1028,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,drink,done,done,drink
+E,prior,2,drink,1137,2011,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | wait,done,done,done,done
+F,fresh,1,start,899,808,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | eat | wait,eat,done,eat,eat
+F,fresh,1,eat,1137,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,done,done,done,drink
+F,fresh,2,start,1137,34,done | drink | wait,done,done,done,drink
+F,original,1,start,836,800,done | drink | eat | wait,done,done,eat,eat
+F,original,2,start,614,120,done | drink | eat | wait,done,done,eat,eat
+F,prior,1,start,817,763,done | drink | eat | wait,eat,done,eat,eat
+F,prior,1,eat,1137,800,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,drink,done,done,drink
+F,prior,1,drink,1137,2011,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | wait,done,done,done,done
+F,prior,2,start,1137,983,done | drink | wait,drink,done,done,drink
+F,prior,2,drink,1137,2011,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | wait,done,done,done,done
+A,fresh,1,start,898,808,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | eat | wait,eat,done,eat,eat
+A,fresh,1,eat,1137,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,done,done,done,drink
+A,fresh,2,start,1093,34,done | drink | eat | wait,eat,done,eat,eat
+A,fresh,2,eat,1137,34,done | drink | wait,done,done,done,drink
+A,original,1,start,848,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | eat | wait,done,done,eat,eat
+A,original,2,start,785,153,done | drink | eat | wait,done,done,eat,eat
+A,prior,1,start,814,808,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | eat | wait,eat,done,eat,eat
+A,prior,1,eat,1137,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,drink,done,done,drink
+A,prior,1,drink,1137,2011,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | wait,done,done,done,done
+A,prior,2,start,1137,983,done | drink | wait,drink,done,done,drink
+A,prior,2,drink,1137,2011,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | wait,done,done,done,done
+B,fresh,1,start,827,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | eat | wait,eat,done,eat,eat
+B,fresh,1,eat,1137,882,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,done,done,done,drink
+B,fresh,2,start,1014,34,done | drink | eat | wait,eat,done,eat,eat
+B,fresh,2,eat,1137,108,done | drink | wait,done,done,done,drink
+B,original,1,start,816,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | eat | wait,done,done,eat,eat
+B,original,2,start,754,34,done | drink | eat | wait,done,done,eat,eat
+B,prior,1,start,887,808,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | eat | wait,eat,done,eat,eat
+B,prior,1,eat,1137,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,drink,done,done,drink
+B,prior,1,drink,1137,2011,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | wait,done,done,done,done
+B,prior,2,start,1137,1028,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,drink,done,done,drink
+B,prior,2,drink,1137,2011,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | wait,done,done,done,done
