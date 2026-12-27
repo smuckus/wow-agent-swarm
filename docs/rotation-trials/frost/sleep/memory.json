@@ -1,0 +1,176 @@
+[
+  {
+    "trial": 1,
+    "incumbent": "23ae73a53999",
+    "candidate": "9057481b3837",
+    "skill": "combat",
+    "patch": "@@ -4,3 +4,5 @@\n\n-    elif s.enemy_hp < 0.3 and 'Frost Nova' in s.ready and s.distance <= 8:\n-        return 'Frost Nova'\n-    elif 'Arcane Missiles' in s.ready:\n+    elif s.hp < 0.4 and 'Ice Block' in s.ready:\n+        return 'Ice Block'\n+    elif s.power_points < 200 and 'Evocation' in s.ready:\n+        return 'Evocation'\n+    elif 'Arcane Missiles' in s.ready and s.power_points > 300:\n@@ -14,4 +15,0 @@\n\n-    elif 'Ice Block' in s.ready and s.hp < 0.25:\n-        return 'Ice Block'\n-    elif 'Evocation' in s.ready and s.power_points < 100:\n-        return 'Evocation'",
+    "before": {
+      "kills": 23,
+      "deaths": 5,
+      "complete": 0,
+      "stalled": 1,
+      "seconds": 959.74,
+      "kills_per_min": 1.4379
+    },
+    "after": {
+      "kills": 22,
+      "deaths": 6,
+      "complete": 0,
+      "stalled": 0,
+      "seconds": 1126.53,
+      "kills_per_min": 1.1717
+    },
+    "promoted": false,
+    "hypothesis": "In event 11, the character died at encounter 4 (72 seconds, 100 commands). At steps 62-65, the original code kept using 'basic' while HP was dropping below 40%. The revision switches to 'Ice Block' when s.hp < 0.4, which grants 8 seconds of damage immunity. This should prevent the lethal damage that killed the character, allowing survival and a chance to recover or finish the kill.",
+    "measure": "Character survives encounter 4 (outcome is 'kill' or 'unfinished' instead of 'died'), and HP at end is above 0.",
+    "changed": {
+      "prepare": 0,
+      "combat": 26,
+      "recover": 0
+    },
+    "sites": [
+      [
+        3,
+        3
+      ],
+      [
+        4,
+        4
+      ],
+      [
+        4,
+        4
+      ],
+      [
+        4,
+        4
+      ],
+      [
+        4,
+        4
+      ],
+      [
+        4,
+        3
+      ]
+    ],
+    "status": "rejected"
+  },
+  {
+    "trial": 2,
+    "incumbent": "23ae73a53999",
+    "candidate": "dfd7ef0dcf42",
+    "skill": "combat",
+    "patch": "@@ -13,0 +14,2 @@\n\n+    elif s.combat and s.power_points < 100 and 'Ice Block' in s.ready:\n+        return 'Ice Block'",
+    "before": {
+      "kills": 23,
+      "deaths": 5,
+      "complete": 0,
+      "stalled": 1,
+      "seconds": 959.74,
+      "kills_per_min": 1.4379
+    },
+    "after": {
+      "kills": 28,
+      "deaths": 6,
+      "complete": 0,
+      "stalled": 0,
+      "seconds": 1288.47,
+      "kills_per_min": 1.3039
+    },
+    "promoted": false,
+    "hypothesis": "In event 11 (death at encounter 4), the character entered with 232 power and was reduced to basic attacks with no damage spells available. At steps 15-21, the original code kept using 'basic' while the enemy dealt lethal damage. The revision triggers Ice Block when in combat with power < 100, providing 8 seconds of immunity to buy time for Evocation to come off cooldown. This is more conservative ",
+    "measure": "Character survives encounter 4 (outcome is 'kill' or 'unfinished' instead of 'died'), with HP above 0 at end of combat phase.",
+    "changed": {
+      "prepare": 0,
+      "combat": 6,
+      "recover": 0
+    },
+    "sites": [
+      [
+        3,
+        4
+      ],
+      [
+        4,
+        5
+      ],
+      [
+        4,
+        4
+      ],
+      [
+        4,
+        5
+      ],
+      [
+        4,
+        5
+      ],
+      [
+        4,
+        5
+      ]
+    ],
+    "status": "rejected"
+  },
+  {
+    "trial": 3,
+    "incumbent": "23ae73a53999",
+    "candidate": "4b57a2f17667",
+    "skill": "prepare",
+    "patch": "@@ -2,3 +2 @@\n\n-    if 'Ice Barrier' in s.ready and 'Ice Barrier' not in s.buffs:\n-        return 'Ice Barrier'\n-    elif 'Frost Armor' in s.ready and 'Frost Armor' not in s.buffs:\n+    if 'Frost Armor' in s.ready and 'Frost Armor' not in s.buffs:\n@@ -8 +6,3 @@\n\n-    elif 'Mana Shield' in s.ready and 'Mana Shield' not in s.buffs:\n+    elif 'Ice Barrier' in s.ready and 'Ice Barrier' not in s.buffs and s.power_points >= 700:\n+        return 'Ice Barrier'\n+    elif 'Mana Shield' in s.ready and 'Mana Shield' not in s.buffs and s.power_points >= 300:\n@@ -10 +10 @@\n\n-    elif 'eat' in s.ready:\n+    elif 'eat' in s.ready and s.hp < 0.8:",
+    "before": {
+      "kills": 23,
+      "deaths": 5,
+      "complete": 0,
+      "stalled": 1,
+      "seconds": 959.74,
+      "kills_per_min": 1.4379
+    },
+    "after": {
+      "kills": 29,
+      "deaths": 5,
+      "complete": 1,
+      "stalled": 0,
+      "seconds": 1212.51,
+      "kills_per_min": 1.435
+    },
+    "promoted": true,
+    "hypothesis": "In event 10 (prepare before encounter 4), the character has 537 power and the original code casts Ice Barrier (costs 305 power), leaving only 232 power for combat. The revision skips Ice Barrier when power < 700, preserving all 537 power for damage spells. In event 11 (the subsequent combat), the character entered with only 232 power and died after 72 seconds of basic attacks. With 537 power, the ",
+    "measure": "Character survives encounter 4 or 5 (outcome is 'kill' or 'unfinished' instead of 'died'), or kills more total encounters across the session.",
+    "changed": {
+      "prepare": 12,
+      "combat": 0,
+      "recover": 0
+    },
+    "sites": [
+      [
+        3,
+        5
+      ],
+      [
+        4,
+        5
+      ],
+      [
+        4,
+        5
+      ],
+      [
+        4,
+        4
+      ],
+      [
+        4,
+        6
+      ],
+      [
+        4,
+        4
+      ]
+    ],
+    "status": "accepted"
+  }
+]

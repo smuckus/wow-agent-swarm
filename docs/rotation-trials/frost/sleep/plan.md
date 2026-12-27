@@ -1,0 +1,17 @@
+# Three blind Frost sleep cycles
+
+One private skill library and experiment history. Begin with the same [starting program](../second/Frost.py.txt) as the generational study, fresh play and no prior research commentary. End each active window after six live series, one per site, instead of using an hour timer. Each series runs a fresh disposable level 40 mage on the isolated VMaNGOS realm against up to six opponents with no refill. Keep the equipment, sites, enemy mix, time limits, audit and [paired selection rule](../generations/plan.md) unchanged. These are replicas of one agent. Character inventories and deaths persist within a series only.
+
+Sleep after teardown. Use the existing general skill maintenance objective and interactive history, compiler and replay tools. No simulator, human hints or scoring code for the model. Qwen3.8 27B, 32K context, medium reasoning, 8192 tokens per call, temperature 0.35, seed 38100 plus cycle, maximum 24 calls. Freeze the first valid submission or retain the incumbent on a decline or exhausted budget. Unload before play. Wake with the library's pending revision. Compare its six sites to the incumbent's most recent six matched sites, requiring a different decision on actual observations for promotion. Carry hypothesis, proposed measure, change, decision exposure and both series outcomes forward even on rejection. Preserve raw gameplay for inspection. Review current incumbent histories when rolling back. Repeat for three sleeps.
+
+Afterward run fresh pairs against the original at all six sites, alternating which arm goes first. Keep this confirmation out of every review. Measure completions, deaths, kills, throughput and supply use. If no change survived selection, test the last submitted revision separately and report it as rejected. Small samples and variable opponents limit conclusions.
+
+## Additional exploratory check
+
+After scoring the second sleep and before the third submitted a proposal, revision two had gained one kill at five sites despite rejection on deaths. If the primary confirmation tests a different revision, run a further six series of revision two at those same sites after confirmation. Compare with the same fresh original controls. This check has a fixed order and shares controls with the primary comparison. It cannot change the released skill.
+
+## Recorded protocol changes during review three
+
+After six saved requests in review three, four of them cut off, we interrupted the seventh request and resumed the six saved tool exchanges without altering their results. We restored the preceding study's 16,384-token output allowance for fresh requests, retaining medium reasoning. New generation limits report that no tool ran. Two consecutive limits end a new review. We exposed recorded cooldowns through history inspection. Earlier recordings contained only Evocation at the pull. New recordings contain all abilities' timers at the pull, excluding the global cooldown. The reviewer was given no tactical suggestions. The first fresh edit took 10,629 tokens. The model later requested the failed fight again and received the remaining timer. The submitted edit took 16,140 tokens. This change makes the three windows unsuitable for isolating the effect of memory or model settings alone.
+
+During confirmation we fixed a setup race that let the disposable referee log in without its access update. Subsequent fixture runs wait for the database write and the server's invisibility acknowledgment. The field scoring rules did not change.

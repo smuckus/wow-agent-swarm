@@ -1,0 +1,215 @@
+[
+  {
+    "generation": 1,
+    "current": "23ae73a539991392212aa12bec4eb59c9df02bd32aad4574cc734ad62b7e0427",
+    "candidate": "9057481b3837bb5593877ce454d2cb93e9d18e1c13fac0db578bbaf32450d826",
+    "settings": {
+      "think": "medium",
+      "num_ctx": 32768,
+      "num_predict": 8192,
+      "temperature": 0.35,
+      "num_thread": 8,
+      "seed": 38101
+    },
+    "output_limits": [
+      8192,
+      8192,
+      8192,
+      8192,
+      8192
+    ],
+    "generated_tokens": [
+      7353,
+      1608,
+      8192,
+      6038,
+      553
+    ],
+    "seconds": 297.76,
+    "tool_calls": [
+      "inspect_history",
+      "inspect_history",
+      "invalid",
+      "edit_skill",
+      "submit_for_trial"
+    ],
+    "timeouts": 1,
+    "prompt_tokens": [
+      8493,
+      11121,
+      12636,
+      12678,
+      13269
+    ],
+    "submission": {
+      "tool": "submit_for_trial",
+      "draft": 1,
+      "event": 11,
+      "step": 62,
+      "command": "Ice Block",
+      "hypothesis": "In event 11, the character died at encounter 4 (72 seconds, 100 commands). At steps 62-65, the original code kept using 'basic' while HP was dropping below 40%. The revision switches to 'Ice Block' when s.hp < 0.4, which grants 8 seconds of damage immunity. This should prevent the lethal damage that killed the character, allowing survival and a chance to recover or finish the kill.",
+      "measure": "Character survives encounter 4 (outcome is 'kill' or 'unfinished' instead of 'died'), and HP at end is above 0."
+    },
+    "skill": "combat",
+    "replay_changes": {
+      "Frost Nova -> Arcane Missiles": 9,
+      "Frostbolt -> Evocation": 5,
+      "Scorch -> Evocation": 3,
+      "basic -> Ice Block": 53,
+      "Frost Nova -> Scorch": 11,
+      "Frost Nova -> Frostbolt": 4,
+      "Frost Nova -> Ice Block": 1,
+      "Scorch -> Ice Block": 5
+    },
+    "memory_entries": 0
+  },
+  {
+    "generation": 2,
+    "current": "23ae73a539991392212aa12bec4eb59c9df02bd32aad4574cc734ad62b7e0427",
+    "candidate": "dfd7ef0dcf42fe9ba2f0faf7a6c35fbb3c43403ff43dbfe6a89bb67b32c3067a",
+    "settings": {
+      "think": "medium",
+      "num_ctx": 32768,
+      "num_predict": 8192,
+      "temperature": 0.35,
+      "num_thread": 8,
+      "seed": 38102
+    },
+    "output_limits": [
+      8192,
+      8192,
+      8192,
+      8192,
+      8192,
+      8192
+    ],
+    "generated_tokens": [
+      8192,
+      8192,
+      5399,
+      8192,
+      6821,
+      3814
+    ],
+    "seconds": 422.22,
+    "tool_calls": [
+      "invalid",
+      "invalid",
+      "inspect_history",
+      "invalid",
+      "edit_skill",
+      "submit_for_trial"
+    ],
+    "timeouts": 3,
+    "prompt_tokens": [
+      9078,
+      9120,
+      9162,
+      11188,
+      11230,
+      11876
+    ],
+    "submission": {
+      "tool": "submit_for_trial",
+      "draft": 1,
+      "event": 11,
+      "step": 15,
+      "command": "Ice Block",
+      "hypothesis": "In event 11 (death at encounter 4), the character entered with 232 power and was reduced to basic attacks with no damage spells available. At steps 15-21, the original code kept using 'basic' while the enemy dealt lethal damage. The revision triggers Ice Block when in combat with power < 100, providing 8 seconds of immunity to buy time for Evocation to come off cooldown. This is more conservative than the rejected trial (which triggered at hp < 0.4 before damage spells), only activating when no damage spells are available.",
+      "measure": "Character survives encounter 4 (outcome is 'kill' or 'unfinished' instead of 'died'), with HP above 0 at end of combat phase."
+    },
+    "skill": "combat",
+    "replay_changes": {
+      "Evocation -> Ice Block": 6,
+      "basic -> Ice Block": 359
+    },
+    "memory_entries": 1
+  },
+  {
+    "generation": 3,
+    "current": "23ae73a539991392212aa12bec4eb59c9df02bd32aad4574cc734ad62b7e0427",
+    "candidate": "4b57a2f1766797588a3a5c626bfaba232d9922cff216d1b147ec94d408a9bef0",
+    "settings": {
+      "think": "medium",
+      "num_ctx": 32768,
+      "num_predict": 8192,
+      "temperature": 0.35,
+      "num_thread": 8,
+      "seed": 38103
+    },
+    "output_limits": [
+      8192,
+      8192,
+      8192,
+      8192,
+      8192,
+      8192,
+      16384,
+      16384,
+      16384,
+      16384,
+      16384,
+      16384
+    ],
+    "generated_tokens": [
+      8192,
+      8192,
+      8192,
+      8192,
+      2521,
+      7957,
+      10629,
+      2822,
+      1501,
+      16140,
+      5411,
+      277
+    ],
+    "seconds": 836.46,
+    "tool_calls": [
+      "invalid",
+      "invalid",
+      "invalid",
+      "invalid",
+      "profile",
+      "inspect_history",
+      "edit_skill",
+      "edit_skill",
+      "inspect_history",
+      "edit_skill",
+      "submit_for_trial",
+      "submit_for_trial"
+    ],
+    "timeouts": 4,
+    "prompt_tokens": [
+      9430,
+      9472,
+      9514,
+      9556,
+      9598,
+      10821,
+      12847,
+      13295,
+      13740,
+      14269,
+      13519,
+      13784
+    ],
+    "submission": {
+      "tool": "submit_for_trial",
+      "draft": 3,
+      "event": 10,
+      "step": 1,
+      "command": "done",
+      "hypothesis": "In event 10 (prepare before encounter 4), the character has 537 power and the original code casts Ice Barrier (costs 305 power), leaving only 232 power for combat. The revision skips Ice Barrier when power < 700, preserving all 537 power for damage spells. In event 11 (the subsequent combat), the character entered with only 232 power and died after 72 seconds of basic attacks. With 537 power, the character could cast multiple Frostbolts and Scorch spells to kill the enemy faster. Similarly, events 24 and 38 skip Mana Shield (80 power) before encounter 5, preserving power for damage.",
+      "measure": "Character survives encounter 4 or 5 (outcome is 'kill' or 'unfinished' instead of 'died'), or kills more total encounters across the session."
+    },
+    "skill": "prepare",
+    "replay_changes": {
+      "Ice Barrier -> Frost Armor": 6,
+      "Ice Barrier -> done": 1,
+      "Mana Shield -> done": 2
+    },
+    "memory_entries": 2
+  }
+]

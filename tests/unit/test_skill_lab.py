@@ -482,3 +482,16 @@ def test_named_supplies_and_counts_work_across_one_consumed_stack(lab):
     assert lab.submit_for_trial(1, 2, 1, "drink Moonberry Juice", "claim", "test")["accepted"]
     with pytest.raises(ValueError, match="not a recover command"):
         lab.edit_skill("recover", source.replace("Moonberry Juice", "Unknown Juice"))
+
+
+def test_reviewer_gets_enemy_fraction_without_ambiguous_health_bar():
+    import runpy
+    from pathlib import Path
+
+    visible = runpy.run_path(str(Path(__file__).parents[2] / "scripts/interactive-review.py"))[
+        "visible_receipt"
+    ]
+    action = dict(hp=1110, enemy_hp=1.0, target_hp=100)
+    page = visible([dict(actions=[action])])
+    assert page[0]["actions"] == [dict(hp=1110, enemy_hp=1.0)]
+    assert action["target_hp"] == 100

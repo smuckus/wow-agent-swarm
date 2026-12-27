@@ -1,0 +1,53 @@
+{
+  "submitted": {
+    "tool": "submit_for_trial",
+    "draft": 2,
+    "event": 11,
+    "step": 2,
+    "command": "Ice Block",
+    "hypothesis": "In all 5 death encounters (events 17, 34, 51, 65, 96), the character enters with <100 power and Ice Block available. The current code falls through to 'basic' because HP > 0.25. With ~24 power/sec natural regen, 8 seconds of Ice Block immunity yields ~192 power, enough for 2-3 Scorches (64 power each, ~50 damage each) to kill the 100 HP enemy. Without Ice Block, the character deals only basic attack damage (~10/hit) while taking ~15 HP/sec, dying after 70+ seconds. Using Ice Block when power < 100 converts a guaranteed death into a survivable fight.",
+    "measure": "In the next live session, the final encounter (encounter 5 or 6) outcome is 'kill' instead of 'died', with the character surviving at HP > 0."
+  },
+  "tools": [
+    {
+      "tool": "inspect_history",
+      "ids": [
+        17,
+        51,
+        65,
+        96
+      ]
+    },
+    {
+      "tool": "edit_skill",
+      "skill": "combat",
+      "source": "def combat(s):\n    if s.casting and 'Counterspell' in s.ready:\n        return 'Counterspell'\n    elif s.enemy_hp < 0.3 and 'Frost Nova' in s.ready and s.distance <= 8:\n        return 'Frost Nova'\n    elif 'Arcane Missiles' in s.ready:\n        return 'Arcane Missiles'\n    elif s.enemy_hp > 0.4 and s.power_points > 400 and 'Fireball' in s.ready and s.distance <= 35:\n        return 'Fireball'\n    elif 'Frostbolt' in s.ready and s.distance <= 30:\n        return 'Frostbolt'\n    elif 'Scorch' in s.ready and s.distance <= 30:\n        return 'Scorch'\n    elif 'Ice Block' in s.ready and (s.power_points < 100 or s.hp < 0.25):\n        return 'Ice Block'\n    elif 'Evocation' in s.ready and s.power_points < 100:\n        return 'Evocation'\n    elif 'basic' in s.ready:\n        return 'basic'\n    else:\n        return 'wait'"
+    },
+    {
+      "tool": "edit_skill",
+      "skill": "combat",
+      "source": "def combat(s):\n    if s.casting and 'Counterspell' in s.ready:\n        return 'Counterspell'\n    elif s.enemy_hp < 0.3 and 'Frost Nova' in s.ready and s.distance <= 8:\n        return 'Frost Nova'\n    elif 'Arcane Missiles' in s.ready:\n        return 'Arcane Missiles'\n    elif s.enemy_hp > 0.4 and s.power_points > 400 and 'Fireball' in s.ready and s.distance <= 35:\n        return 'Fireball'\n    elif 'Frostbolt' in s.ready and s.distance <= 30:\n        return 'Frostbolt'\n    elif 'Scorch' in s.ready and s.distance <= 30:\n        return 'Scorch'\n    elif 'Evocation' in s.ready and s.power_points < 200:\n        return 'Evocation'\n    elif 'Ice Block' in s.ready and (s.power_points < 100 or s.hp < 0.25):\n        return 'Ice Block'\n    elif 'basic' in s.ready:\n        return 'basic'\n    else:\n        return 'wait'"
+    },
+    {
+      "tool": "edit_skill",
+      "skill": "prepare",
+      "source": "def prepare(s):\n    if 'Frost Armor' in s.ready and 'Frost Armor' not in s.buffs:\n        return 'Frost Armor'\n    elif 'Cold Snap' in s.ready:\n        return 'Cold Snap'\n    elif 'Ice Barrier' in s.ready and 'Ice Barrier' not in s.buffs and s.power_points >= 700:\n        return 'Ice Barrier'\n    elif 'Mana Shield' in s.ready and 'Mana Shield' not in s.buffs and s.power_points >= 300:\n        return 'Mana Shield'\n    elif 'eat' in s.ready and s.hp < 0.8:\n        return 'eat'\n    elif 'drink' in s.ready and s.power_points < 1800:\n        return 'drink'\n    else:\n        return 'done'"
+    },
+    {
+      "tool": "submit_for_trial",
+      "draft": 2,
+      "event": 11,
+      "step": 2,
+      "command": "Ice Block",
+      "hypothesis": "In all 5 death encounters (events 17, 34, 51, 65, 96), the character enters with <100 power and Ice Block available. The current code falls through to 'basic' because HP > 0.25. With ~24 power/sec natural regen, 8 seconds of Ice Block immunity yields ~192 power, enough for 2-3 Scorches (64 power each, ~50 damage each) to kill the 100 HP enemy. Without Ice Block, the character deals only basic attack damage (~10/hit) while taking ~15 HP/sec, dying after 70+ seconds. Using Ice Block when power < 100 converts a guaranteed death into a survivable fight.",
+      "measure": "In the next live session, the final encounter (encounter 5 or 6) outcome is 'kill' instead of 'died', with the character surviving at HP > 0."
+    }
+  ],
+  "generated_tokens": [
+    6242,
+    4431,
+    5827,
+    9565,
+    11867
+  ]
+}

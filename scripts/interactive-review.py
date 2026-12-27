@@ -49,6 +49,19 @@ Submit only when replay shows the proposed new command at the cited decision.
 Choose your own strategy. You may decline if the evidence is insufficient."""
 
 
+def visible_receipt(value):
+    """The enemy bar can read 100 at full health regardless of absolute HP."""
+    if isinstance(value, list):
+        return [visible_receipt(row) for row in value]
+    if isinstance(value, dict):
+        return {
+            key: visible_receipt(row)
+            for key, row in value.items()
+            if not (key == "target_hp" and "enemy_hp" in value)
+        }
+    return value
+
+
 def encode(value):
     return json.dumps(value, separators=(",", ":"))
 
@@ -197,7 +210,7 @@ These historical IDs are local to that series. Use the current index for editing
             resume_from = None
             res = ask(messages)
             if "replayed_turn" not in res:
-                res = dict(res, review_version=2)
+                res = dict(res, review_version=3)
         else:
             res = previous["response"]
 
@@ -233,6 +246,8 @@ These historical IDs are local to that series. Use the current index for editing
                         row.pop("cooldowns_at_start_ms", None)
         except (ValueError, KeyError, TypeError, SyntaxError, RecursionError) as exc:
             receipt = dict(error=str(exc)[:650])
+        if res.get("review_version", 1) >= 3:
+            receipt = visible_receipt(receipt)
         print(encode(receipt)[:260], flush=True)
         record = dict(response=res, receipt=receipt, retained_exchanges=len(exchanges) // 2)
         if previous is not None and record != previous:
