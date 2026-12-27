@@ -13,6 +13,7 @@ from wowswarm.client.factions import combat_target_blocker
 from wowswarm.runtime.encounters import EncounterContext, EncounterRecorder
 
 from .quest_skills import RADIUS, active_attackers, combat_target, coordinates
+from .utility import Exchange
 
 POLICIES = ("balanced", "cautious", "avoid_combat")
 
@@ -80,6 +81,8 @@ class SurvivalPolicy:
         self._deferred_targets: set[tuple[str, str]] = set()
         self._local_cooldown = 0.0
         self._fighting = None
+        self._exchange = Exchange()
+        self._breakoff = None
 
     def remember(self, snapshot):
         char = snapshot.get("character") or {}
@@ -159,6 +162,8 @@ class SurvivalPolicy:
         char = snapshot.get("character") or {}
         attackers = active_attackers(snapshot)
         if not attackers or not char.get("alive"):
+            self._exchange = Exchange()
+            self._breakoff = None
             return None
         ctx = self._context(snapshot, "contact", attackers)
         # Compare every attackable identity. During an existing fight, assess
@@ -169,14 +174,62 @@ class SurvivalPolicy:
             if not combat_target_blocker(u)
         ]
         if not dispatch and self._fighting:
-            targets = [self._fighting]
+            current = combat_target(snapshot, self._fighting)
+            if current and current["guid"] in targets:
+                targets = [current["guid"]]
         if not targets:
             return "retreat", ctx, attackers[0]["guid"]
         target = targets[0]
         tactic = "retreat" if self.policy == "avoid_combat" else "fight"
         if self.predictions:
+            now = time.monotonic()
+            known = ctx.exit_kind == "traversed"
+            exchange = None
+            if not dispatch and self._fighting:
+                exchange = self._exchange.observe(snapshot, target, now)
+                leave, options = self.predictions.continuation(
+                    snapshot, target, self.policy, exchange, known
+                )
+                if leave:
+                    self._breakoff = (now, snapshot.get("journal_id"), target, exchange)
+                    self.publish(
+                        "continuation",
+                        target=target,
+                        chosen="retreat",
+                        values=[o["value"] for o in options],
+                        projected_risk=options[0]["projected_risk"],
+                    )
+                return "retreat" if leave else "fight", ctx, target
+            # Timeouts can re-enter defense without combat ever clearing.
+            if (
+                dispatch
+                and not self._breakoff
+                and (previous := self._exchange.current(snapshot, targets, now))
+            ):
+                targets.remove(previous)
+                targets.insert(0, previous)
+                exchange = self._exchange.observe(snapshot, previous, now)
+            if dispatch and self._breakoff:
+                stamp, journal, opponent, observed = self._breakoff
+                self._breakoff = None
+                if (
+                    journal == snapshot.get("journal_id")
+                    and now - stamp < 3
+                    and opponent in targets
+                ):
+                    # Finish the same decision, comparing the same opponent
+                    # on fresh health bars. A second attacker's undamaged
+                    # bar cannot stand in for the measured opponent.
+                    targets = [opponent]
+                    exchange = observed
             tactic, target = self.predictions.defense(
-                snapshot, targets, tactic, dispatch=dispatch, stance=self.policy
+                snapshot,
+                targets,
+                tactic,
+                dispatch=dispatch,
+                stance=self.policy,
+                exchange=exchange,
+                exit_known=known,
             )
         return tactic, ctx, target
 
@@ -282,6 +335,9 @@ class SurvivalPolicy:
             target = None
         self._route_view = {}
         self._fighting = target if action == "fight" else None
+        if not self._fighting:
+            self._exchange = Exchange()
+        self._breakoff = None
         try:
             with guard_route(
                 lambda points: self.route(points, escaping=action == "retreat", target=target),

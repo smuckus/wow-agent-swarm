@@ -7,7 +7,7 @@ from collections import Counter, deque
 from contextlib import closing
 from pathlib import Path
 
-from wowswarm.runtime.consequences import Horizon, context, effects
+from wowswarm.runtime.consequences import context, effects
 from wowswarm.runtime.prediction import Example, OutcomeModel
 from wowswarm.runtime.transitions import Transitions
 
@@ -15,7 +15,6 @@ from wowswarm.runtime.transitions import Transitions
 def replay(path, start, end):
     window = deque(maxlen=12)
     model = OutcomeModel()
-    history = Horizon()
     counts = Counter()
     flags = Counter()
     scores = Counter()
@@ -28,7 +27,6 @@ def replay(path, start, end):
         ):
             if not labels:
                 window.clear()
-                history.traces["skill"].clear()
                 continue
             before = json.loads(state)
             req = json.loads(args)
@@ -80,7 +78,6 @@ def replay(path, start, end):
                         scores[k] += (estimate.mean.get(k, 0) - outcome.get(k, 0)) ** 2
             sample = Example(action, x, outcome, rev)
             model.learn(sample)
-            history.observe("skill", before["journal_id"], ident, sample, before, after, stamp)
             window.appendleft((action, rev, args, state, json.dumps(outcome)))
     return dict(
         agent=path.parent.name,

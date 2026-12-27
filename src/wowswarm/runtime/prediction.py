@@ -17,6 +17,8 @@ from .route_risk import _segment_distance, _visible_risk
 from .skill_effects import BOUND, UNBOUND
 
 VERSION = 1
+WINDOWS = (5, 30, 120)
+CHANGES = ("death", "work", "xp", "loot", "health_change", "power_change", "durability_loss")
 # One bandwidth per input in natural units. Keep both current and relative HP.
 SCALES = dict(
     health=180,
@@ -29,6 +31,10 @@ SCALES = dict(
     abilities=10,
     consumables=5,
     attackers=1.1,
+    exit_known=1,
+    other_hp=1,
+    incoming_rate=0.06,
+    outgoing_rate=0.1,
     attack_delta=3,
     combat=0.65,
     hostile_count=4,
@@ -79,9 +85,9 @@ OUTCOMES = frozenset(
         "work",
         "space_delta",
         "durability_gain",
-        "horizon_gain",
-        "horizon_death",
-        "horizon_yards",
+        "censored",
+        *CHANGES,
+        *(f"{k}_{n}s" for n in WINDOWS for k in CHANGES),
         "delayed_death",
         "delayed_credit",
     ]
@@ -154,6 +160,11 @@ def features(snapshot, *, target=None, route=None, coverage=None):
         abilities=len(snapshot.get("spellbook") or ()),
         consumables=len(snapshot.get("consumables") or ()),
         attackers=len(attackers),
+        other_hp=sum(
+            fraction(u, "health") if fraction(u, "health") is not None else 1
+            for u in attackers
+            if u is not opponent
+        ),
         attack_delta=max((delta(u) for u in attackers if delta(u) is not None), default=None),
         hostile_count=sum(u.get("distance", 999) < 36 for u in hostiles),
         combat=int(bool(char.get("in_combat"))),
@@ -235,6 +246,15 @@ class Estimate:
         return (weight * self.mean.get(label, 0) + 2 * default) / (weight + 2)
 
 
+def censored(action, labels):
+    # Also recognize records written before explicit censoring was introduced.
+    return labels.get("censored") or (
+        action in ("skill:fight", "skill:retreat")
+        and labels.get("interrupted")
+        and not labels.get("death")
+    )
+
+
 class OutcomeModel:
     """Bounded kernel regression with a weak, immutable offline prior."""
 
@@ -250,7 +270,7 @@ class OutcomeModel:
             raise ValueError("At most four additional features")
 
     def learn(self, sample):
-        if sample.outcomes:
+        if sample.outcomes and not censored(sample.action, sample.outcomes):
             self.private[sample.action].append(sample)
 
     def predict(self, action, inputs, revision="", location=(), route=(), *, trial=None):

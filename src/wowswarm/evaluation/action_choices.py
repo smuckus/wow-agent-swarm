@@ -9,6 +9,8 @@ from wowswarm.runtime.consequences import context
 from wowswarm.runtime.prediction import features
 from wowswarm.runtime.services import spare_junk
 
+from .utility import value
+
 
 def opportunities(snapshot, tags, loot, services, markers):
     """A bounded sample of choices. The rest of the library remains available."""
@@ -73,19 +75,8 @@ def rank(policy, snapshot, available, tags, loot, services, markers, identities)
         target = identities.get(call.get("target"), call.get("target"))
         x = features(snapshot, target=target) | context(snapshot, action, call)
         est = model.predict(action, x)
-        y = est.adjusted
-        score = (
-            0.7 * y("work")
-            + 0.45 * y("horizon_gain")
-            + 0.20 * y("found")
-            + 0.3 * y("discovery")
-            + 0.18 * min(1, y("xp") / 20)
-            - 2 * y("death")
-            - 1.2 * y("horizon_death")
-            - 0.4 * y("interrupted")
-            - 0.12 * min(1, y("seconds") / 40)
-        )
-        multi = ("horizon_gain", "horizon_death")
+        score = value(est)
+        multi = ("work_30s", "death_30s", "xp_30s", "work_120s", "death_120s")
         keys = (
             *(k for k in est.mean if k.startswith("effect:")),
             "work",

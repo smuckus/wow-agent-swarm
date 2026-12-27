@@ -5,7 +5,7 @@ import math
 from collections import defaultdict
 from statistics import fmean
 
-from .prediction import OUTCOMES, SCALES, VERSION, Example, OutcomeModel
+from .prediction import OUTCOMES, SCALES, VERSION, Example, OutcomeModel, censored
 
 # Never transfer authored action names, stable keys, routes, quests or social facts.
 PORTABLE = frozenset(
@@ -33,7 +33,7 @@ SHARED_INPUTS = SCALES.keys() - {"coverage"}
 def pack(rows):
     samples = defaultdict(list)
     for ex in rows:
-        if ex.action in PORTABLE:
+        if ex.action in PORTABLE and not censored(ex.action, ex.outcomes):
             x = {k: v for k, v in ex.inputs.items() if k in SHARED_INPUTS}
             y = {k: v for k, v in ex.outcomes.items() if k in MECHANICS}
             if x and y:

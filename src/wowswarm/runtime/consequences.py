@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import math
-from collections import deque
+from dataclasses import dataclass, field
 
-from .prediction import position
+from .prediction import WINDOWS, fraction, power
 
 # Receipts for irreversible knowledge or work. Menu state and equipment identity
 # are compared at the ends of a sequence instead of counting each toggle.
@@ -51,17 +50,26 @@ def state_key(s):
 
 def effects(before, after, events):
     a, b = _gear(before), _gear(after)
-    fixed = sum(
-        max(0, b[k]["durability"] - a[k]["durability"])
+    changes = [
+        b[k]["durability"] - a[k]["durability"]
         for k in a.keys() & b.keys()
         if all(isinstance(x[k].get("durability"), int) for x in (a, b))
-    )
+    ]
+    fixed = sum(max(0, n) for n in changes)
     old, new = before.get("storage_capacity") or {}, after.get("storage_capacity") or {}
     a_money, b_money = (s["character"].get("money") for s in (before, after))
     earned = a_money is not None and b_money is not None and b_money > a_money
     result = {"work": int(bool(fixed or earned or any(e["kind"] in WORK for e in events)))}
     if "equipment" in before and "equipment" in after:
         result["durability_gain"] = fixed
+        result["durability_loss"] = -sum(min(0, n) for n in changes)
+    result["loot"] = int(any(e["kind"] == "item_received" for e in events))
+    for name, key in (("health", "health"), ("power", power(before["character"]))):
+        if name == "power" and key != power(after["character"]):
+            continue
+        start, end = (fraction(state["character"], key) for state in (before, after))
+        if start is not None and end is not None:
+            result[name + "_change"] = round(end - start, 4)
     if "free_slots" in old and "free_slots" in new:
         result["space_delta"] = new["free_slots"] - old["free_slots"]
     return result
@@ -88,49 +96,55 @@ def context(snapshot, action, args):
     return x
 
 
+@dataclass
 class Horizon:
-    """Observed next two decisions, separated by execution layer and journal.
+    """One dispatch, sampled by the clock even if no further skill runs.
 
-    A continuation is an association under the agent's current policy. Do not
-    assign later receipts to the initial action as direct credit.
+    Keep receipts since dispatch, separately from the action's direct effects.
+    Stop at death so a corpse run cannot undo the death or earn the kill.
     """
 
-    def __init__(self):
-        self.traces = {key: deque(maxlen=3) for key in ("skill", "move")}
+    start: float
+    journal: str
+    cursor: int
+    before: dict
+    receipts: list = field(default_factory=list)
+    labels: dict = field(default_factory=dict)
+    sample: object = None
+    index: int = 0
+    lived: bool = False
 
-    def observe(self, layer, journal, row, sample, before, after, stamp):
-        trace = self.traces[layer]
-        if trace and (trace[-1][0] != journal or stamp - trace[-1][1] > 180):
-            trace.clear()
-        trace.append(
-            (
-                journal,
-                stamp,
-                row,
-                sample,
-                position(before["character"]),
-                before["character"].get("map_id"),
-            )
-        )
-        died = sample.outcomes.get("death")
-        updates = []
-        terminal = died or sample.outcomes.get("found") or sample.outcomes.get("work")
-        while len(trace) == 3 or (trace and terminal):
-            _, _, key, first, start, map_id = trace[0]
-            values = [t[3].outcomes for t in trace]
-            gain = any(
-                y.get("work")
-                or y.get("xp")
-                or y.get("found")
-                or y.get("durability_gain")
-                or y.get("money", 0) > 0
-                for y in values
-            )
-            labels = {"horizon_gain": int(gain), "horizon_death": int(bool(died))}
-            end = position(after["character"])
-            if start and end and after["character"].get("map_id") == map_id:
-                labels["horizon_yards"] = round(math.dist(start, end), 2)
-            first.outcomes.update(labels)
-            updates.append((key, labels))
-            trace.popleft()
-        return updates
+    def observe(self, now, after, events):
+        char = after["character"]
+        if self.journal != after.get("journal_id") or self.cursor > after["event_sequence"]:
+            return None
+        for event in events:
+            if event["sequence"] > self.cursor:
+                if event["kind"] == "disconnected":
+                    return None
+                self.receipts.append(event)
+        self.cursor = after["event_sequence"]
+        self.lived |= bool(char.get("alive"))
+        died = self.lived and not char.get("alive")
+        elapsed = now - self.start
+        seconds = WINDOWS[self.index]
+        if elapsed < seconds and not died:
+            return {}
+        if elapsed > seconds + 2:
+            return None  # missing observation, don't backfill it from later play
+        changes = effects(self.before, after, self.receipts)
+        xp = sum(e.get("total_exp") or 0 for e in self.receipts if e["kind"] == "xp_gained")
+        update = {}
+        for horizon in WINDOWS[self.index :]:
+            metrics = dict(death=int(died), work=changes["work"], xp=xp, loot=changes["loot"])
+            for k in ("health_change", "power_change", "durability_loss"):
+                if k in changes:
+                    metrics[k] = changes[k]
+            update.update({f"{k}_{horizon}s": v for k, v in metrics.items()})
+            self.index += 1
+            if not died:
+                break
+        self.labels.update(update)
+        if self.sample:
+            self.sample.outcomes.update(update)
+        return update

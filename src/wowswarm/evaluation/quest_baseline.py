@@ -2203,8 +2203,9 @@ class QuestBaseline:
                 "\nCompare action_consequences. They are "
                 "ranked possibilities, not commands. Estimates summarize similar experiences. "
                 "effect:<name> estimates the chance of that immediate change. work measures "
-                "verified gains. Horizon covers up to three actions including "
-                "this one. Missing estimates are unknown. A completed call alone is not "
+                "verified gains. Time suffixes show outcomes within that many seconds of "
+                "dispatch, including later actions. Missing estimates are unknown. "
+                "A completed call alone is not "
                 "progress. same_state_returns counts previous attempts with unchanged state."
             )
         if self.predictions:

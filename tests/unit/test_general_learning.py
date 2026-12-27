@@ -231,7 +231,10 @@ def test_safe_exploration_changes_route_and_logs_actual_dispatch(tmp_path):
     h.start("leg", None, "action:move_to", "2", {"positional": a}, deepcopy(s))
     s["character"]["in_combat"] = True
     h.end("leg", "action_interrupted")
-    s["character"]["in_combat"] = False
+    # A contact alone is not a loss. The actual follow-up was fatal.
+    s["character"].update(alive=False, health=0)
+    h.follow(s)
+    s["character"].update(alive=True, health=100, in_combat=False)
     assert policy.routes("search", s, choices) == b
     assert policy.summary()["changed"] == 1
     assert h.db.execute("SELECT count(*) FROM decisions WHERE dispatched IS NULL").fetchone() == (
@@ -333,6 +336,8 @@ def test_private_contact_point_precedes_unreached_destination(tmp_path):
     s["character"]["position"]["x"] = 45
     s["character"].update(in_combat=True)
     h.end("leg", "action_interrupted")
+    s["character"].update(alive=False, health=0)
+    h.follow(s)
     h.db.close()
     s, h = store(tmp_path)
     s["nearby"] = []
@@ -626,26 +631,40 @@ def test_same_state_replay_distinguishes_revisions_money_and_new_work(tmp_path):
     h.db.close()
 
 
-def test_multistep_gain_is_association_and_survives_restart(tmp_path):
+def test_clock_outcomes_during_long_skill_and_idle_time_survive_restart(tmp_path, monkeypatch):
     s, h = store(tmp_path)
-    for i in range(3):
-        h.start(str(i), None, "skill:custom_" + str(i), "4", {}, deepcopy(s))
-        if i == 2:
-            s["character"]["money"] = 9
-            h.player.events = lambda *a, **kw: [dict(kind="quest_rewarded")]
-        h.end(str(i), "skill_completed")
-        if i == 1:
-            assert "horizon_gain" not in h.model.private["skill:custom_0"][0].outcomes
-    assert h.model.private["skill:custom_0"][0].outcomes["work"] == 0
+    now = 0
+    monkeypatch.setattr("wowswarm.runtime.transitions.time.monotonic", lambda: now)
+    h.start("a", None, "skill:custom", "1", {}, deepcopy(s))
+    for i in range(6):
+        h.start(str(i), "a", "action:face", "1", {}, deepcopy(s))
+        h.end(str(i), "action_returned")
+    assert list(h.horizons) == [1]
+    now = 5
+    h.follow(s)
+    h.end("a", "skill_completed")
+    y = h.model.private["skill:custom"][0].outcomes
+    assert y["work_5s"] == 0 and "work_30s" not in y
+    now = 30
+    s["event_sequence"] = 1
+    h.player.events = lambda *a, **kw: [dict(sequence=1, kind="quest_rewarded")]
+    h.follow(s)
+    assert y["work"] == 0 and y["work_30s"] == 1
+    now = 120
+    s["character"].update(health=55, mana=30)
+    h.follow(s)
+    assert not h.horizons
     h.db.close()
     _, h = store(tmp_path)
-    y = h.model.private["skill:custom_0"][0].outcomes
-    assert y["work"] == 0 and y["horizon_gain"] == 1 and not y["horizon_death"]
+    saved = h.model.private["skill:custom"][0].outcomes
+    assert saved == y and y["health_change_120s"] == -0.45 and y["power_change_120s"] == 0.25
     h.db.close()
 
 
-def test_horizon_censors_missing_data_and_separates_layers(tmp_path):
+def test_horizon_censors_missing_data_and_stops_at_death(tmp_path, monkeypatch):
     s, h = store(tmp_path)
+    now = 0
+    monkeypatch.setattr("wowswarm.runtime.transitions.time.monotonic", lambda: now)
     for i, name in enumerate(("skill:a", "action:move_to", "skill:b", "skill:c")):
         h.start(str(i), None, name, "1", {}, deepcopy(s))
         if i == 2:
@@ -653,10 +672,90 @@ def test_horizon_censors_missing_data_and_separates_layers(tmp_path):
         if i == 3:
             s["character"]["alive"] = False
         h.end(str(i), "skill_completed")
-    assert "horizon_gain" not in h.model.private["skill:a"][0].outcomes
-    assert "horizon_gain" not in h.model.private["action:move_to"][0].outcomes
-    assert h.model.private["skill:c"][0].outcomes["horizon_death"] == 1
+    h.follow(s)
+    assert not h.horizons
+    for key in ("skill:a", "action:move_to"):
+        assert "work_5s" not in h.model.private[key][0].outcomes
+    assert h.model.private["skill:c"][0].outcomes["death_120s"] == 1
+    s["character"]["alive"] = True
+    h.start("e", None, "skill:e", "1", {}, deepcopy(s))
+    h.end("e", "skill_completed")
+    now = 40
+    h.follow(s)
+    assert "work_5s" not in h.model.private["skill:e"][0].outcomes
     h.db.close()
+
+
+def test_controller_breakoff_is_censored_including_after_restart(tmp_path):
+    s, h = store(tmp_path)
+    h.start("fight", None, "skill:fight", "1", {"target": "0xaa"}, deepcopy(s))
+    s["character"].update(health=93, in_combat=True)
+    h.end("fight", "skill_interrupted", "Break contact")
+    sample = next(examples(h.db))
+    assert sample.outcomes["censored"] == 1 and sample.outcomes["health_delta"] == -7
+    assert "completed" not in sample.outcomes and not pack([sample])["samples"]
+    assert not h.horizons and not h.pending
+    h.db.close()
+    _, h = store(tmp_path)
+    assert not h.model.private["skill:fight"]
+    h.db.close()
+
+
+def test_no_reward_for_procedural_success_or_penalty_for_interrupt():
+    from wowswarm.evaluation.utility import value
+    from wowswarm.runtime.prediction import Estimate
+
+    def score(**labels):
+        return value(Estimate(labels, dict.fromkeys(labels, 6), {}))
+
+    assert score(completed=1, cleared=1) == score(interrupted=1) == score() == 0
+    assert score(xp=40) > score(seconds=30) > score(death=1)
+    assert score(health_change=0.3) > score(durability_loss=2)
+    assert score(death_30s=1) < score(death_30s=0)
+
+
+def test_losing_exchange_interrupts_then_dispatches_retreat_once(tmp_path, monkeypatch):
+    from wowswarm.evaluation.survival import SurvivalPolicy
+    from wowswarm.runtime.encounters import EncounterRecorder
+
+    s, h = store(tmp_path)
+    now = 0
+    monkeypatch.setattr("wowswarm.evaluation.survival.time.monotonic", lambda: now)
+    s["character"].update(in_combat=True, health=32)
+    s["nearby"][0].update(target="me", distance=3)
+    policy = SurvivalPolicy(h.player, EncounterRecorder(tmp_path), lambda *a, **kw: None)
+    policy.predictions = PredictivePolicy(h, "active")
+    with policy.guarding("fight", "0xaa"):
+        assert not policy.disengage(s)
+        now = 4
+        s["character"]["health"] = 18
+        s["nearby"][0]["health"] = 125
+        assert policy.disengage(s)
+    assert not h.staged and not policy.predictions.choices
+    assert policy.contact(s, dispatch=True)[0] == "retreat"
+    assert h.staged[0] == "skill:retreat" and h.staged[2]["incoming_rate"] > 0
+    h.start("out", None, "skill:retreat", "1", {}, deepcopy(s))
+    h.end("out", "skill_completed")
+    assert h.db.execute("SELECT dispatched FROM decisions").fetchall() == [(1,)]
+    h.db.close()
+
+
+def test_exchange_keeps_cast_progress_and_resets_on_changed_identity():
+    from wowswarm.evaluation.utility import Exchange, projected_risk
+
+    s = scene()
+    ex = Exchange()
+    unit = s["nearby"][0]
+    ex.observe(s, "0xaa", 0)
+    unit.update(health=30)
+    ex.observe(s, "0xaa", 2)
+    s["character"]["health"] = 94
+    x = ex.observe(s, "0xaa", 11)
+    assert projected_risk(x | features(s, target="0xaa"), x["span"]) == 0
+    unit["guid"] = "0xbb"
+    assert not ex.observe(s, "0xbb", 12)
+    s["journal_id"] = "new"
+    assert not ex.observe(s, "0xbb", 13)
 
 
 def test_rank_changes_with_private_outcome_experience_and_preserves_unknowns(tmp_path):
@@ -754,4 +853,71 @@ def test_reclaim_uses_actual_position_and_observed_followup(tmp_path):
     char.update(alive=False, ghost=True)
     h.follow(s)
     assert policy.reclaim_value(s, here) < policy.reclaim_value(s, elsewhere)
+    h.db.close()
+
+
+@pytest.mark.parametrize("won", [True, False])
+def test_fight_over_two_minutes_has_one_terminal_outcome(tmp_path, monkeypatch, won):
+    s, h = store(tmp_path)
+    now = 0
+    monkeypatch.setattr("wowswarm.runtime.transitions.time.monotonic", lambda: now)
+    s["character"]["in_combat"] = True
+    s["nearby"][0].update(target="me")
+    for i, stops in enumerate(((5, 30, 45), (90,), (120, 134))):
+        h.start(str(i), None, "skill:fight", "1", {"target": "0xaa"}, deepcopy(s))
+        for instant in stops:
+            now = instant
+            s["character"]["health"] -= 5
+            h.follow(s)
+        if i < 2:
+            h.end(str(i), "skill_needs_replan", "fight timed out")
+            assert not h.model.private["skill:fight"]
+            now += 0.3
+    assert not h.horizons
+    if won:
+        h.player.events = lambda *a, **kw: [dict(kind="xp_gained", total_exp=70, sequence=1)]
+        s["character"]["in_combat"] = False
+    else:
+        s["character"].update(alive=False, health=0)
+    h.end("2", "skill_completed" if won else "skill_needs_replan")
+    for _ in range(2):
+        assert len(h.model.private["skill:fight"]) == 1
+        sample = h.model.private["skill:fight"][0]
+        y = sample.outcomes
+        assert sample.inputs["health"] == 100 and y["seconds"] == 134
+        assert y["death_120s"] == 0 and y["xp_120s"] == 0
+        assert y["death"] == int(not won) and y["xp"] == 70 * won
+        h.db.close()
+        _, h = store(tmp_path)
+    h.db.close()
+
+
+@pytest.mark.parametrize("change", ["mob", "session", "delay", "revision", "retreat"])
+def test_timeout_does_not_join_unrelated_attempts(tmp_path, monkeypatch, change):
+    s, h = store(tmp_path)
+    now = 0
+    monkeypatch.setattr("wowswarm.runtime.transitions.time.monotonic", lambda: now)
+    s["character"]["in_combat"] = True
+    s["nearby"][0].update(target="me")
+    h.start("a", None, "skill:fight", "1", {"target": "0xaa"}, deepcopy(s))
+    now = 45
+    h.end("a", "skill_needs_replan", "fight timed out")
+    if change == "mob":
+        s["nearby"][0]["guid"] = "0xbb"
+    if change == "session":
+        s["journal_id"] = "other"
+    if change == "delay":
+        now += 6
+    action = "skill:retreat" if change == "retreat" else "skill:fight"
+    h.start(
+        "b",
+        None,
+        action,
+        "2" if change == "revision" else "1",
+        {"target": s["nearby"][0]["guid"]},
+        deepcopy(s),
+    )
+    now += 2
+    h.end("b", "skill_completed")
+    assert h.model.private[action][0].outcomes["seconds"] == 2
     h.db.close()

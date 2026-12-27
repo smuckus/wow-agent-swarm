@@ -10,13 +10,15 @@ import sqlite3
 import time
 from collections import Counter
 from contextlib import asynccontextmanager, suppress
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 
 from .consequences import Horizon, context, effects, state_key
 from .prediction import (
     VERSION,
+    WINDOWS,
     Example,
     OutcomeModel,
+    censored,
     features,
     fraction,
     position,
@@ -42,6 +44,7 @@ _CREDIT = {
 }
 _EVENTS = _CREDIT | {
     "xp_gained",
+    "item_received",
     "area_discovered",
     "home_bound",
     "trade_completed",
@@ -173,18 +176,44 @@ def outcomes(before, after, events, kind, seconds, *, target=None, result=None):
 def examples(db, limit=4096):
     rows = db.execute(
         """SELECT action,inputs,labels,revision,location,followup,
-        json_extract(details,'$.contact_point') FROM transitions
+        json_extract(details,'$.contact_point'),json_extract(details,'$.encounter') FROM transitions
         WHERE labels IS NOT NULL AND version=? ORDER BY id DESC LIMIT ?""",
         (VERSION, limit),
     ).fetchall()
-    for action, x, y, revision, loc, later, contact in reversed(rows):
+    for action, x, y, revision, loc, later, contact, joined in reversed(rows):
+        inputs, labels = json.loads(x), json.loads(y)
+        if joined:
+            data = json.loads(joined)
+            inputs, labels = data["inputs"], data["outcomes"]
         yield Example(
             action,
-            {k: v for k, v in json.loads(x).items() if k not in ("recent_progress", "failures")},
-            {k: v for k, v in json.loads(y).items() if k != "proof"} | json.loads(later or "{}"),
+            {k: v for k, v in inputs.items() if k not in ("recent_progress", "failures")},
+            {k: v for k, v in labels.items() if k != "proof"} | json.loads(later or "{}"),
             revision,
             tuple(json.loads(loc)),
             tuple(json.loads(contact)) if contact else (),
+        )
+
+
+@dataclass
+class UnfinishedFight:
+    row: int
+    stamp: float
+    guid: str
+    journal: str
+    original: tuple
+    receipts: list
+
+    def matches(self, snapshot, target, revision):
+        unit = target_unit(snapshot, target)
+        return (
+            unit
+            and unit["guid"] == self.guid
+            and unit.get("alive")
+            and snapshot["character"].get("in_combat")
+            and snapshot["journal_id"] == self.journal
+            and time.monotonic() - self.stamp < 3
+            and self.original[4] == revision
         )
 
 
@@ -227,7 +256,9 @@ class Transitions:
                 self.trials[proposal] = proposed_feature(json.loads(proposal))
         self.open = {}
         self.pending = {}
-        self.horizon = Horizon()
+        self.horizons = {}
+        self.unfinished_fight = None
+        self.continuations = {}
         self.staged = None
         self.total = self.db.execute(
             "SELECT count(*) FROM transitions WHERE labels IS NOT NULL"
@@ -487,6 +518,15 @@ class Transitions:
             )
         decision = None
         target = args.get("target")
+        continuation = None
+        if self.unfinished_fight and action.startswith("skill:"):
+            if action == "skill:fight" and self.unfinished_fight.matches(
+                snapshot, target, revision
+            ):
+                continuation = self.unfinished_fight
+            else:
+                self.horizons.pop(self.unfinished_fight.row, None)
+            self.unfinished_fight = None
         if action == "action:move_to" and parent in self.open:
             # The destination is tactical. Sightings belong to the actual search target.
             origin = self.open[parent]
@@ -545,6 +585,27 @@ class Transitions:
             target,
         )
 
+        if continuation:
+            self.continuations[token] = continuation
+            previous = continuation.row
+            # Roll the original observation clock forward rather than
+            # restarting it every time the scheduler returns.
+            if previous in self.horizons:
+                self.horizons[row] = self.horizons.pop(previous)
+            self.db.execute(
+                "UPDATE transitions SET followup=(SELECT followup FROM transitions WHERE id=?) "
+                "WHERE id=?",
+                (previous, row),
+            )
+        elif action == "action:move_to" or (parent is None and action.startswith("skill:")):
+            self.horizons[row] = Horizon(
+                self.open[token][1],
+                snapshot["journal_id"],
+                snapshot["event_sequence"],
+                {k: snapshot[k] for k in ("character", "equipment") if k in snapshot},
+                lived=bool(snapshot["character"].get("alive")),
+            )
+
     def end(self, token, kind, reason=None, result=None):
         item = self.open.pop(token, None)
         if not item:
@@ -596,6 +657,49 @@ class Transitions:
             # Stopping on first sight, test teardown and external cancellation
             # are not failed approaches. Keep the observed partial effects.
             labels.pop("interrupted", None)
+        encounter = None
+        if action == "skill:fight":
+            # Timed-out invocations are observable, incomplete pieces of
+            # one engagement. Train once from its original opening. Never
+            # join across a skill switch, opponent change or reconnect.
+            previous = self.continuations.pop(token, None)
+            original = previous.original if previous else item
+            receipts = previous.receipts if previous else []
+            receipts.extend(e for e in events if e["kind"] in _EVENTS)
+            opponent = target_unit(after, target)
+            if (
+                labels
+                and char.get("in_combat")
+                and char.get("alive")
+                and opponent
+                and opponent.get("alive")
+                and (kind == "skill_timed_out" or reason == "fight timed out")
+            ):
+                labels["censored"] = 1
+                self.unfinished_fight = UnfinishedFight(
+                    row,
+                    time.monotonic(),
+                    opponent["guid"],
+                    after["journal_id"],
+                    original,
+                    receipts,
+                )
+            elif original is not item and labels and not censored(action, labels):
+                initial = original[2]
+                # Keep the final attempt's immediate receipts on its own
+                # row, and use the entire exchange as the learning example.
+                joined = outcomes(
+                    initial,
+                    after,
+                    receipts,
+                    kind,
+                    time.monotonic() - original[1],
+                    target=target,
+                    result=result,
+                )
+                encounter = dict(first=original[0], inputs=original[5], outcomes=joined)
+        if labels and censored(action, labels):
+            labels["censored"] = 1
         contact_point = ()
         if (
             loc
@@ -619,51 +723,48 @@ class Transitions:
                         after=_view(after),
                         contact_point=contact_point,
                         forecasts=forecasts,
+                        **({"encounter": encounter} if encounter else {}),
                     )
                 ),
                 _encode(labels) if labels else None,
                 row,
             ),
         )
-        layer = (
-            "move"
-            if action == "action:move_to"
-            else "skill"
-            if action.startswith("skill:")
-            else None
-        )
-        if layer and not labels:
-            self.horizon.traces[layer].clear()
-        if labels:
-            self._score_trials(forecasts, labels)
-            self.total += 1
-            sample = Example(action, inputs, labels, revision, loc, contact_point)
-            self.model.learn(sample)
-            if layer and (
-                layer == "move"
-                or self.db.execute(
-                    "SELECT parent IS NULL FROM transitions WHERE id=?", (row,)
-                ).fetchone()[0]
-            ):
-                for key, metrics in self.horizon.observe(
-                    layer, after["journal_id"], row, sample, before, after, time.monotonic()
-                ):
-                    self._merge_followup(key, metrics)
-            # A skill can finish before the first combat packet arrives.
-            if char.get("alive") and (
-                action.startswith("skill:")
-                or action == "action:reclaim_corpse"
-                or labels.get("contact")
-                or char.get("in_combat")
-            ):
-                self.pending[row] = (
-                    time.monotonic(),
-                    after["journal_id"],
-                    after["event_sequence"],
-                    sample,
-                    None,
-                )
+        if not labels or labels.get("censored"):
+            if not self.unfinished_fight or self.unfinished_fight.row != row:
+                self.horizons.pop(row, None)
+            return observations
+        if encounter:
+            inputs = encounter["inputs"]
+            labels = encounter["outcomes"]
+            forecasts = original[7]
 
+        self._score_trials(forecasts, labels)
+        self.total += 1
+        sample = Example(action, inputs, labels, revision, loc, contact_point)
+        if trace := self.horizons.get(row):
+            trace.sample = sample
+            labels.update(trace.labels)
+        elif action == "action:move_to" or action.startswith("skill:"):
+            later = self.db.execute(
+                "SELECT followup FROM transitions WHERE id=?", (row,)
+            ).fetchone()[0]
+            labels.update(json.loads(later or "{}"))
+        self.model.learn(sample)
+        # A skill can finish before the first combat packet arrives.
+        if char.get("alive") and (
+            action.startswith("skill:")
+            or action == "action:reclaim_corpse"
+            or labels.get("contact")
+            or char.get("in_combat")
+        ):
+            self.pending[row] = (
+                time.monotonic(),
+                after["journal_id"],
+                after["event_sequence"],
+                sample,
+                None,
+            )
         return observations
 
     def _merge_followup(self, row, values):
@@ -677,6 +778,22 @@ class Transitions:
         # never marked safe just because an arbitrary timer expired.
         char = after.get("character") or {}
         now = time.monotonic()
+        if self.unfinished_fight and (
+            now - self.unfinished_fight.stamp >= 3 or not char.get("in_combat")
+        ):
+            self.horizons.pop(self.unfinished_fight.row, None)
+            self.unfinished_fight = None
+        if self.horizons:
+            cursor = min(h.cursor for h in self.horizons.values())
+            receipts = self.player.events(_EVENTS, after=cursor)
+            for row, trace in list(self.horizons.items()):
+                update = (
+                    trace.observe(now, after, receipts) if char.get("guid") == self.owner else None
+                )
+                if update:
+                    self._merge_followup(row, update)
+                if update is None or trace.index == len(WINDOWS):
+                    del self.horizons[row]
         for row, (stamp, journal, cursor, sample, clear) in list(self.pending.items()):
             if (
                 char.get("guid") != self.owner
@@ -705,12 +822,13 @@ class Transitions:
         async def monitor():
             while True:
                 await asyncio.sleep(0.5)
-                if self.pending:
+                if self.pending or self.horizons or self.unfinished_fight:
                     try:
                         self.follow(self.player.snapshot())
                     except Exception:
                         _LOG.exception("Could not resolve delayed outcomes")
                         self.pending.clear()
+                        self.horizons.clear()
 
         worker = asyncio.create_task(monitor())
         try:
