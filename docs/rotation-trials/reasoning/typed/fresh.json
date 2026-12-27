@@ -1,0 +1,94 @@
+{
+  "same_input_except_api": "../fresh.json",
+  "api": {
+    "browse": "Inspect a vendor. list_stock opens its inventory. done ends browsing. Return one command from s.ready per call. s.distance_yards is in yards. Built-ins: Action.DONE ('done'), Action.LIST_STOCK ('list_stock')",
+    "combat": "Invoked to open and continue until the target or player dies. basic starts melee, closing distance as needed. Return one command from s.ready per call. Use s.health_fraction, s.enemy_health_fraction and s.power_fraction (0..1), s.power_points and s.max_power_points (points), and s.distance_yards. s.enemies is a count. s.combat (engaged) and s.casting (enemy casting) are booleans. s.self_effects is on you, s.target_effects on the enemy. Use Action members or their string values, and exact spell name strings. Guard commands with s.ready. For literal thresholds use s.power_fraction or s.power_points (integer threshold). Older names hp, enemy_hp are fractions, power and max_power are points, buffs and debuffs are self and target effects respectively. Built-ins: Action.BASIC ('basic'), Action.WAIT ('wait'). Spell enum (self): Flash Heal, Greater Heal, Heal, Inner Fire, Lesser Heal, Power Word: Fortitude, Power Word: Shield, Renew, Shadowform. Spell enum (target): Holy Fire, Mind Blast, Mind Flay, Shadow Word: Pain, Smite, Vampiric Embrace.",
+    "navigate": "Travel to a point. move follows the route, step follows up to 20 yards. done ends navigation. Return one command from s.ready per call. s.distance_yards is in yards. Built-ins: Action.DONE ('done'), Action.MOVE ('move'), Action.STEP ('step')",
+    "prepare": "Invoked before a pull. done begins the pull. Return one command from s.ready per call. Use s.health_fraction, s.enemy_health_fraction and s.power_fraction (0..1), s.power_points and s.max_power_points (points), and s.distance_yards. s.enemies is a count. s.combat (engaged) and s.casting (enemy casting) are booleans. s.self_effects is on you, s.target_effects on the enemy. Use Action members or their string values, and exact spell name strings. Guard commands with s.ready. For literal thresholds use s.power_fraction or s.power_points (integer threshold). Older names hp, enemy_hp are fractions, power and max_power are points, buffs and debuffs are self and target effects respectively. Built-ins: Action.DONE ('done'), Action.DRINK ('drink'), Action.EAT ('eat'), Action.WAIT ('wait'). Spell enum (self): Flash Heal, Greater Heal, Heal, Inner Fire, Lesser Heal, Power Word: Fortitude, Power Word: Shield, Renew, Shadowform. 40 seconds per invocation. Eating and drinking wait for the effect.",
+    "quest": "Interact at a quest objective. Commands include talk, details, accept, complete (request offer), claim. done ends the interaction. Return one command from s.ready per call. s.distance_yards is in yards. Built-ins: Action.ACCEPT ('accept'), Action.CLAIM ('claim'), Action.COMPLETE ('complete'), Action.DETAILS ('details'), Action.DONE ('done'), Action.TALK ('talk')",
+    "recover": "Invoked between pulls. done proceeds to the next activity. Return one command from s.ready per call. Use s.health_fraction, s.enemy_health_fraction and s.power_fraction (0..1), s.power_points and s.max_power_points (points), and s.distance_yards. s.enemies is a count. s.combat (engaged) and s.casting (enemy casting) are booleans. s.self_effects is on you, s.target_effects on the enemy. Use Action members or their string values, and exact spell name strings. Guard commands with s.ready. For literal thresholds use s.power_fraction or s.power_points (integer threshold). Older names hp, enemy_hp are fractions, power and max_power are points, buffs and debuffs are self and target effects respectively. Built-ins: Action.DONE ('done'), Action.DRINK ('drink'), Action.EAT ('eat'), Action.WAIT ('wait'). Spell enum (self): Flash Heal, Greater Heal, Heal, Inner Fire, Lesser Heal, Power Word: Fortitude, Power Word: Shield, Renew, Shadowform. 40 seconds per invocation. Eating and drinking wait for the effect."
+  },
+  "model": "qwen3.8:27b",
+  "turns": [
+    {
+      "call": {
+        "tool": "edit_skill",
+        "skill": "recover",
+        "source": "def recover(s):\n    if s.health_fraction < 0.75 and 'drink' in s.ready:\n        return 'drink'\n    if s.power_fraction < 0.75 and 'eat' in s.ready:\n        return 'eat'\n    if s.health_fraction < 0.5 and 'Greater Heal' in s.ready:\n        return 'Greater Heal'\n    if s.health_fraction < 0.3 and 'Flash Heal' in s.ready:\n        return 'Flash Heal'\n    return 'done'"
+      },
+      "done": "stop",
+      "prompt_tokens": 3722,
+      "output_tokens": 5131,
+      "seconds": 76.55,
+      "result": {
+        "draft": 1,
+        "skill": "recover",
+        "decisions": 4,
+        "changed": 4,
+        "changes": [
+          {
+            "event": 11,
+            "step": 1,
+            "original": "done",
+            "revision": "drink"
+          },
+          {
+            "event": 14,
+            "step": 1,
+            "original": "done",
+            "revision": "eat"
+          },
+          {
+            "event": 27,
+            "step": 1,
+            "original": "done",
+            "revision": "drink"
+          },
+          {
+            "event": 30,
+            "step": 1,
+            "original": "done",
+            "revision": "drink"
+          }
+        ],
+        "ready_counts": {
+          "Inner Fire": 1,
+          "Power Word: Fortitude": 1,
+          "Power Word: Shield": 1,
+          "Shadowform": 1,
+          "done": 4,
+          "drink": 4,
+          "eat": 4,
+          "wait": 4
+        },
+        "next": null,
+        "identical_code": false
+      }
+    },
+    {
+      "call": {
+        "tool": "submit_for_trial",
+        "draft": 1,
+        "event": 14,
+        "step": 1,
+        "command": "eat",
+        "hypothesis": "Both sessions end with death on encounter 3 due to resource depletion. In event 14, power is at 5/2011 (0.25%) and the original recover skill returns 'done' without restoring anything. The ready list confirms 'eat' is available. By eating to restore power, the character will have enough resources for encounter 3's prepare phase (Shadowform, Power Word: Shield, Vampiric Embrace) and combat phase (Mind Flay, Shadow Word: Pain) instead of being forced into 54 basic attacks with 5 power and dying.",
+        "measure": "After the eat command, power_points should increase from 5. In the subsequent encounter 3, the character should survive (outcome='kill' instead of 'died'), use spell commands (Mind Flay, Shadow Word: Pain) in combat, and have non-zero power at the end of combat."
+      },
+      "done": "stop",
+      "prompt_tokens": 4017,
+      "output_tokens": 7458,
+      "seconds": 70.6,
+      "result": {
+        "accepted": true,
+        "decision": {
+          "event": 14,
+          "step": 1,
+          "original": "done",
+          "revision": "eat"
+        }
+      }
+    }
+  ],
+  "sha256": "acdd6b2c5f5076f289be9c7a237e383f29f472f19dccd5e0f7350dd1cad964f1"
+}

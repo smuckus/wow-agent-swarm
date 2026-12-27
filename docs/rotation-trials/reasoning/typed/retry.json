@@ -1,0 +1,153 @@
+{
+  "same_input_except_api": "../retry/retry.json",
+  "api": {
+    "browse": "Inspect a vendor. list_stock opens its inventory. done ends browsing. Return one command from s.ready per call. s.distance_yards is in yards. Built-ins: Action.DONE ('done'), Action.LIST_STOCK ('list_stock')",
+    "combat": "Invoked to open and continue until the target or player dies. basic starts melee, closing distance as needed. Return one command from s.ready per call. Use s.health_fraction, s.enemy_health_fraction and s.power_fraction (0..1), s.power_points and s.max_power_points (points), and s.distance_yards. s.enemies is a count. s.combat (engaged) and s.casting (enemy casting) are booleans. s.self_effects is on you, s.target_effects on the enemy. Use Action members or their string values, and exact spell name strings. Guard commands with s.ready. For literal thresholds use s.power_fraction or s.power_points (integer threshold). Older names hp, enemy_hp are fractions, power and max_power are points, buffs and debuffs are self and target effects respectively. Built-ins: Action.BASIC ('basic'), Action.WAIT ('wait'). Spell enum (self): Flash Heal, Greater Heal, Heal, Inner Fire, Lesser Heal, Power Word: Fortitude, Power Word: Shield, Renew, Shadowform. Spell enum (target): Holy Fire, Mind Blast, Mind Flay, Shadow Word: Pain, Smite, Vampiric Embrace.",
+    "navigate": "Travel to a point. move follows the route, step follows up to 20 yards. done ends navigation. Return one command from s.ready per call. s.distance_yards is in yards. Built-ins: Action.DONE ('done'), Action.MOVE ('move'), Action.STEP ('step')",
+    "prepare": "Invoked before a pull. done begins the pull. Return one command from s.ready per call. Use s.health_fraction, s.enemy_health_fraction and s.power_fraction (0..1), s.power_points and s.max_power_points (points), and s.distance_yards. s.enemies is a count. s.combat (engaged) and s.casting (enemy casting) are booleans. s.self_effects is on you, s.target_effects on the enemy. Use Action members or their string values, and exact spell name strings. Guard commands with s.ready. For literal thresholds use s.power_fraction or s.power_points (integer threshold). Older names hp, enemy_hp are fractions, power and max_power are points, buffs and debuffs are self and target effects respectively. Built-ins: Action.DONE ('done'), Action.DRINK ('drink'), Action.EAT ('eat'), Action.WAIT ('wait'). Spell enum (self): Flash Heal, Greater Heal, Heal, Inner Fire, Lesser Heal, Power Word: Fortitude, Power Word: Shield, Renew, Shadowform. 40 seconds per invocation. Eating and drinking wait for the effect.",
+    "quest": "Interact at a quest objective. Commands include talk, details, accept, complete (request offer), claim. done ends the interaction. Return one command from s.ready per call. s.distance_yards is in yards. Built-ins: Action.ACCEPT ('accept'), Action.CLAIM ('claim'), Action.COMPLETE ('complete'), Action.DETAILS ('details'), Action.DONE ('done'), Action.TALK ('talk')",
+    "recover": "Invoked between pulls. done proceeds to the next activity. Return one command from s.ready per call. Use s.health_fraction, s.enemy_health_fraction and s.power_fraction (0..1), s.power_points and s.max_power_points (points), and s.distance_yards. s.enemies is a count. s.combat (engaged) and s.casting (enemy casting) are booleans. s.self_effects is on you, s.target_effects on the enemy. Use Action members or their string values, and exact spell name strings. Guard commands with s.ready. For literal thresholds use s.power_fraction or s.power_points (integer threshold). Older names hp, enemy_hp are fractions, power and max_power are points, buffs and debuffs are self and target effects respectively. Built-ins: Action.DONE ('done'), Action.DRINK ('drink'), Action.EAT ('eat'), Action.WAIT ('wait'). Spell enum (self): Flash Heal, Greater Heal, Heal, Inner Fire, Lesser Heal, Power Word: Fortitude, Power Word: Shield, Renew, Shadowform. 40 seconds per invocation. Eating and drinking wait for the effect."
+  },
+  "model": "qwen3.8:27b",
+  "turns": [
+    {
+      "call": {
+        "tool": "inspect_history",
+        "ids": [
+          7,
+          15,
+          31,
+          47
+        ]
+      },
+      "done": "stop",
+      "prompt_tokens": 4835,
+      "output_tokens": 4367,
+      "seconds": 55.13
+    },
+    {
+      "call": {
+        "tool": "read_skill",
+        "skill": "recover"
+      },
+      "done": "stop",
+      "prompt_tokens": 5527,
+      "output_tokens": 4961,
+      "seconds": 44.38
+    },
+    {
+      "call": null,
+      "done": "length",
+      "prompt_tokens": 5861,
+      "output_tokens": 8192,
+      "seconds": 75.3,
+      "result": {
+        "error": "Expecting value: line 1 column 1 (char 0)"
+      }
+    },
+    {
+      "call": {
+        "tool": "edit_skill",
+        "skill": "recover",
+        "source": "def recover(s):\n    if 'eat' in s.ready and s.hp < 1.0:\n        return 'eat'\n    if 'drink' in s.ready and s.power_fraction < 1.0:\n        return 'drink'\n    return 'done'"
+      },
+      "done": "stop",
+      "prompt_tokens": 5903,
+      "output_tokens": 6363,
+      "seconds": 60.99,
+      "result": {
+        "draft": 1,
+        "skill": "recover",
+        "decisions": 20,
+        "changed": 12,
+        "changes": [
+          {
+            "event": 3,
+            "step": 2,
+            "original": "done",
+            "revision": "drink"
+          },
+          {
+            "event": 6,
+            "step": 2,
+            "original": "done",
+            "revision": "drink"
+          },
+          {
+            "event": 11,
+            "step": 2,
+            "original": "done",
+            "revision": "drink"
+          },
+          {
+            "event": 14,
+            "step": 2,
+            "original": "done",
+            "revision": "drink"
+          },
+          {
+            "event": 19,
+            "step": 2,
+            "original": "done",
+            "revision": "drink"
+          },
+          {
+            "event": 22,
+            "step": 1,
+            "original": "done",
+            "revision": "drink"
+          },
+          {
+            "event": 27,
+            "step": 2,
+            "original": "done",
+            "revision": "drink"
+          },
+          {
+            "event": 30,
+            "step": 1,
+            "original": "done",
+            "revision": "drink"
+          }
+        ],
+        "ready_counts": {
+          "Inner Fire": 11,
+          "Power Word: Fortitude": 11,
+          "Power Word: Shield": 11,
+          "Shadowform": 11,
+          "done": 20,
+          "drink": 20,
+          "eat": 8,
+          "wait": 20
+        },
+        "next": 8,
+        "identical_code": false
+      }
+    },
+    {
+      "call": {
+        "tool": "submit_for_trial",
+        "draft": 1,
+        "event": 6,
+        "step": 2,
+        "command": "drink",
+        "hypothesis": "The recover skill's drink condition used s.power < 1.0, but s.power is power POINTS (e.g. 34, 108, 845), never below 1.0. So the player never drank, entering encounter 3 with ~1-5% mana and dying every session. Changing to s.power_fraction < 1.0 correctly triggers drinking when mana is below full, giving the player enough mana to survive encounter 3.",
+        "measure": "After the fix, recover events should show 'drink' instead of 'done' when mana is below 100%, and the player should survive encounter 3 with higher post-recover mana."
+      },
+      "done": "stop",
+      "prompt_tokens": 6216,
+      "output_tokens": 2661,
+      "seconds": 26.75,
+      "result": {
+        "accepted": true,
+        "decision": {
+          "event": 6,
+          "step": 2,
+          "original": "done",
+          "revision": "drink"
+        }
+      }
+    }
+  ],
+  "sha256": "79d15d2df2c7d69ae178feb63eb65a540dec7d8b96df335d7e185206db430647"
+}

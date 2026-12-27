@@ -1,0 +1,32 @@
+def prepare(s):
+    if 'Shadowform' not in s.buffs and 'Shadowform' in s.ready:
+        return 'Shadowform'
+    if 'Power Word: Shield' not in s.buffs and 'Power Word: Shield' in s.ready:
+        return 'Power Word: Shield'
+    if 'Vampiric Embrace' not in s.buffs and 'Vampiric Embrace' in s.ready:
+        return 'Vampiric Embrace'
+    return 'done'
+
+def combat(s):
+    if 'Mind Blast' in s.ready and s.distance <= 30.0:
+        return 'Mind Blast'
+    if 'Shadow Word: Pain' not in s.debuffs and 'Shadow Word: Pain' in s.ready and s.distance <= 30.0:
+        return 'Shadow Word: Pain'
+    if 'Mind Flay' in s.ready and s.distance <= 20.0:
+        return 'Mind Flay'
+    if 'Smite' in s.ready and s.distance <= 30.0:
+        return 'Smite'
+    if 'basic' in s.ready:
+        return 'basic'
+    return 'done'
+
+def recover(s):
+    if s.health_fraction < 0.75 and 'drink' in s.ready:
+        return 'drink'
+    if s.power_fraction < 0.75 and 'eat' in s.ready:
+        return 'eat'
+    if s.health_fraction < 0.5 and 'Greater Heal' in s.ready:
+        return 'Greater Heal'
+    if s.health_fraction < 0.3 and 'Flash Heal' in s.ready:
+        return 'Flash Heal'
+    return 'done'

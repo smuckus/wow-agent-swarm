@@ -1,0 +1,360 @@
+{
+  "same_input_except_api": "../fresh.json",
+  "api": {
+    "browse": "Inspect a vendor. list_stock opens its inventory. done ends browsing. Return one command from s.ready per call. s.distance_yards is in yards. Built-ins: Action.DONE ('done'), Action.LIST_STOCK ('list_stock')",
+    "combat": "Invoked to open and continue until the target or player dies. basic starts melee, closing distance as needed. Return one command from s.ready per call. Use s.health_fraction, s.enemy_health_fraction and s.power_fraction (0..1), s.power_points and s.max_power_points (points), and s.distance_yards. s.enemies is a count. s.combat (engaged) and s.casting (enemy casting) are booleans. s.self_effects is on you, s.target_effects on the enemy. Use Action members or their string values, and exact spell name strings. Guard commands with s.ready. For literal thresholds use s.power_fraction or s.power_points (integer threshold). Older names hp, enemy_hp are fractions, power and max_power are points, buffs and debuffs are self and target effects respectively. Built-ins: Action.BASIC ('basic'), Action.WAIT ('wait'). Spell enum (self): Flash Heal, Greater Heal, Heal, Inner Fire, Lesser Heal, Power Word: Fortitude, Power Word: Shield, Renew, Shadowform. Spell enum (target): Holy Fire, Mind Blast, Mind Flay, Shadow Word: Pain, Smite, Vampiric Embrace.",
+    "navigate": "Travel to a point. move follows the route, step follows up to 20 yards. done ends navigation. Return one command from s.ready per call. s.distance_yards is in yards. Built-ins: Action.DONE ('done'), Action.MOVE ('move'), Action.STEP ('step')",
+    "prepare": "Invoked before a pull. done begins the pull. Return one command from s.ready per call. Use s.health_fraction, s.enemy_health_fraction and s.power_fraction (0..1), s.power_points and s.max_power_points (points), and s.distance_yards. s.enemies is a count. s.combat (engaged) and s.casting (enemy casting) are booleans. s.self_effects is on you, s.target_effects on the enemy. Use Action members or their string values, and exact spell name strings. Guard commands with s.ready. For literal thresholds use s.power_fraction or s.power_points (integer threshold). Older names hp, enemy_hp are fractions, power and max_power are points, buffs and debuffs are self and target effects respectively. Built-ins: Action.DONE ('done'), Action.DRINK ('drink'), Action.EAT ('eat'), Action.WAIT ('wait'). Spell enum (self): Flash Heal, Greater Heal, Heal, Inner Fire, Lesser Heal, Power Word: Fortitude, Power Word: Shield, Renew, Shadowform. 40 seconds per invocation. Eating and drinking wait for the effect.",
+    "quest": "Interact at a quest objective. Commands include talk, details, accept, complete (request offer), claim. done ends the interaction. Return one command from s.ready per call. s.distance_yards is in yards. Built-ins: Action.ACCEPT ('accept'), Action.CLAIM ('claim'), Action.COMPLETE ('complete'), Action.DETAILS ('details'), Action.DONE ('done'), Action.TALK ('talk')",
+    "recover": "Invoked between pulls. done proceeds to the next activity. Return one command from s.ready per call. Use s.health_fraction, s.enemy_health_fraction and s.power_fraction (0..1), s.power_points and s.max_power_points (points), and s.distance_yards. s.enemies is a count. s.combat (engaged) and s.casting (enemy casting) are booleans. s.self_effects is on you, s.target_effects on the enemy. Use Action members or their string values, and exact spell name strings. Guard commands with s.ready. For literal thresholds use s.power_fraction or s.power_points (integer threshold). Older names hp, enemy_hp are fractions, power and max_power are points, buffs and debuffs are self and target effects respectively. Built-ins: Action.DONE ('done'), Action.DRINK ('drink'), Action.EAT ('eat'), Action.WAIT ('wait'). Spell enum (self): Flash Heal, Greater Heal, Heal, Inner Fire, Lesser Heal, Power Word: Fortitude, Power Word: Shield, Renew, Shadowform. 40 seconds per invocation. Eating and drinking wait for the effect."
+  },
+  "model": "qwen3.8:27b",
+  "turns": [
+    {
+      "call": {
+        "tool": "inspect_history",
+        "ids": [
+          16,
+          32,
+          29,
+          13
+        ]
+      },
+      "done": "stop",
+      "replayed_turn": 1
+    },
+    {
+      "call": {
+        "tool": "edit_skill",
+        "skill": "combat",
+        "source": "def combat(s):\n    if 'Vampiric Embrace' not in s.buffs and 'Vampiric Embrace' in s.ready:\n        return 'Vampiric Embrace'\n    if 'Mind Blast' in s.ready and s.distance <= 30.0:\n        return 'Mind Blast'\n    if 'Shadow Word: Pain' not in s.debuffs and 'Shadow Word: Pain' in s.ready and s.distance <= 30.0:\n        return 'Shadow Word: Pain'\n    if 'Mind Flay' in s.ready and s.distance <= 20.0:\n        return 'Mind Flay'\n    if 'Smite' in s.ready and s.distance <= 30.0:\n        return 'Smite'\n    if 'basic' in s.ready:\n        return 'basic'\n    return 'done'"
+      },
+      "done": "stop",
+      "replayed_turn": 2,
+      "result": {
+        "error": "combat line 2 ('Vampiric Embrace' not in s.buffs): 'Vampiric Embrace' is cast on the other unit. Check s.target_effects"
+      }
+    },
+    {
+      "call": null,
+      "done": "length",
+      "prompt_tokens": 6083,
+      "output_tokens": 8192,
+      "seconds": 76.24,
+      "result": {
+        "error": "Expecting value: line 1 column 1 (char 0)"
+      }
+    },
+    {
+      "call": {
+        "tool": "edit_skill",
+        "skill": "prepare",
+        "source": "def prepare(s):\n    if s.hp < 0.9 and 'Greater Heal' in s.ready:\n        return 'Greater Heal'\n    if s.hp < 0.9 and 'Flash Heal' in s.ready:\n        return 'Flash Heal'\n    if 'Shadowform' not in s.buffs and 'Shadowform' in s.ready:\n        return 'Shadowform'\n    if 'Power Word: Shield' not in s.buffs and 'Power Word: Shield' in s.ready:\n        return 'Power Word: Shield'\n    return 'done'"
+      },
+      "done": "stop",
+      "prompt_tokens": 6125,
+      "output_tokens": 5676,
+      "seconds": 54.1,
+      "result": {
+        "draft": 1,
+        "skill": "prepare",
+        "decisions": 9,
+        "changed": 0,
+        "changes": [],
+        "ready_counts": {
+          "Flash Heal": 2,
+          "Greater Heal": 2,
+          "Heal": 2,
+          "Inner Fire": 3,
+          "Lesser Heal": 2,
+          "Power Word: Fortitude": 3,
+          "Power Word: Shield": 3,
+          "Renew": 2,
+          "Shadowform": 3,
+          "done": 9,
+          "wait": 9,
+          "drink": 7,
+          "eat": 5
+        },
+        "next": null,
+        "identical_code": false
+      }
+    },
+    {
+      "call": null,
+      "done": "length",
+      "prompt_tokens": 6386,
+      "output_tokens": 8192,
+      "seconds": 81.44,
+      "result": {
+        "error": "Expecting value: line 1 column 1 (char 0)"
+      }
+    },
+    {
+      "call": {
+        "tool": "edit_skill",
+        "skill": "combat",
+        "source": "def combat(s):\n    if 'Vampiric Embrace' in s.ready and 'Weakened Soul' not in s.buffs:\n        return 'Vampiric Embrace'\n    if 'Mind Blast' in s.ready and s.distance <= 30.0:\n        return 'Mind Blast'\n    if 'Shadow Word: Pain' not in s.debuffs and 'Shadow Word: Pain' in s.ready and s.distance <= 30.0:\n        return 'Shadow Word: Pain'\n    if 'Mind Flay' in s.ready and s.distance <= 20.0:\n        return 'Mind Flay'\n    if 'Smite' in s.ready and s.distance <= 30.0:\n        return 'Smite'\n    if 'basic' in s.ready:\n        return 'basic'\n    return 'done'"
+      },
+      "done": "stop",
+      "prompt_tokens": 6428,
+      "output_tokens": 2416,
+      "seconds": 24.34,
+      "result": {
+        "error": "combat line 14 (return 'done'): 'done' is not a combat command. Allowed: ['Flash Heal', 'Greater Heal', 'Heal', 'Holy Fire', 'Inner Fire', 'Lesser Heal', 'Mind Blast', 'Mind Flay', 'Power Word: Fortitude', 'Power Word: Shield', 'Renew', 'Shadow Word: Pain', 'Shadowform', 'Smite', 'Vampiric Embrace', 'basic', 'wait']"
+      }
+    },
+    {
+      "call": {
+        "tool": "edit_skill",
+        "skill": "combat",
+        "source": "def combat(s):\n    if 'Vampiric Embrace' in s.ready and 'Weakened Soul' not in s.buffs:\n        return 'Vampiric Embrace'\n    if 'Mind Blast' in s.ready and s.distance <= 30.0:\n        return 'Mind Blast'\n    if 'Shadow Word: Pain' not in s.debuffs and 'Shadow Word: Pain' in s.ready and s.distance <= 30.0:\n        return 'Shadow Word: Pain'\n    if 'Mind Flay' in s.ready and s.distance <= 20.0:\n        return 'Mind Flay'\n    if 'Smite' in s.ready and s.distance <= 30.0:\n        return 'Smite'\n    if 'basic' in s.ready:\n        return 'basic'\n    return 'wait'"
+      },
+      "done": "stop",
+      "prompt_tokens": 6756,
+      "output_tokens": 218,
+      "seconds": 2.08,
+      "result": {
+        "draft": 2,
+        "skill": "combat",
+        "decisions": 120,
+        "changed": 33,
+        "changes": [
+          {
+            "event": 10,
+            "step": 2,
+            "original": "Mind Blast",
+            "revision": "Vampiric Embrace"
+          },
+          {
+            "event": 10,
+            "step": 3,
+            "original": "Shadow Word: Pain",
+            "revision": "Vampiric Embrace"
+          },
+          {
+            "event": 10,
+            "step": 6,
+            "original": "Mind Flay",
+            "revision": "Vampiric Embrace"
+          },
+          {
+            "event": 10,
+            "step": 9,
+            "original": "Mind Flay",
+            "revision": "Vampiric Embrace"
+          },
+          {
+            "event": 10,
+            "step": 10,
+            "original": "Mind Flay",
+            "revision": "Vampiric Embrace"
+          },
+          {
+            "event": 10,
+            "step": 11,
+            "original": "Mind Blast",
+            "revision": "Vampiric Embrace"
+          },
+          {
+            "event": 13,
+            "step": 13,
+            "original": "Mind Flay",
+            "revision": "Vampiric Embrace"
+          },
+          {
+            "event": 16,
+            "step": 2,
+            "original": "basic",
+            "revision": "Vampiric Embrace"
+          }
+        ],
+        "ready_counts": {
+          "basic": 120,
+          "wait": 120,
+          "Inner Fire": 23,
+          "Mind Blast": 6,
+          "Mind Flay": 36,
+          "Power Word: Fortitude": 14,
+          "Power Word: Shield": 18,
+          "Shadow Word: Pain": 21,
+          "Shadowform": 18,
+          "Vampiric Embrace": 37
+        },
+        "next": 8,
+        "identical_code": false
+      }
+    },
+    {
+      "call": {
+        "tool": "edit_skill",
+        "skill": "recover",
+        "source": "def recover(s):\n    if s.hp < 0.9 and 'drink' in s.ready:\n        return 'drink'\n    if s.power_fraction < 0.5 and 'eat' in s.ready:\n        return 'eat'\n    if s.hp < 0.5 and 'Greater Heal' in s.ready:\n        return 'Greater Heal'\n    if s.hp < 0.3 and 'Flash Heal' in s.ready:\n        return 'Flash Heal'\n    return 'done'"
+      },
+      "done": "stop",
+      "prompt_tokens": 7272,
+      "output_tokens": 6627,
+      "seconds": 63.93,
+      "result": {
+        "draft": 3,
+        "skill": "recover",
+        "decisions": 4,
+        "changed": 4,
+        "changes": [
+          {
+            "event": 11,
+            "step": 1,
+            "original": "done",
+            "revision": "drink"
+          },
+          {
+            "event": 14,
+            "step": 1,
+            "original": "done",
+            "revision": "drink"
+          },
+          {
+            "event": 27,
+            "step": 1,
+            "original": "done",
+            "revision": "drink"
+          },
+          {
+            "event": 30,
+            "step": 1,
+            "original": "done",
+            "revision": "drink"
+          }
+        ],
+        "ready_counts": {
+          "Inner Fire": 1,
+          "Power Word: Fortitude": 1,
+          "Power Word: Shield": 1,
+          "Shadowform": 1,
+          "done": 4,
+          "drink": 4,
+          "eat": 4,
+          "wait": 4
+        },
+        "next": null,
+        "identical_code": false
+      }
+    },
+    {
+      "call": {
+        "tool": "edit_skill",
+        "skill": "combat",
+        "source": "def combat(s):\n    if 'Vampiric Embrace' in s.ready and 'Vampiric Embrace' not in s.debuffs:\n        return 'Vampiric Embrace'\n    if 'Mind Blast' in s.ready and s.distance <= 30.0:\n        return 'Mind Blast'\n    if 'Shadow Word: Pain' not in s.debuffs and 'Shadow Word: Pain' in s.ready and s.distance <= 30.0:\n        return 'Shadow Word: Pain'\n    if 'Mind Flay' in s.ready and s.distance <= 20.0:\n        return 'Mind Flay'\n    if 'Smite' in s.ready and s.distance <= 30.0:\n        return 'Smite'\n    if 'basic' in s.ready:\n        return 'basic'\n    return 'wait'"
+      },
+      "done": "stop",
+      "prompt_tokens": 7562,
+      "output_tokens": 2895,
+      "seconds": 28.48,
+      "result": {
+        "draft": 4,
+        "skill": "combat",
+        "decisions": 120,
+        "changed": 37,
+        "changes": [
+          {
+            "event": 10,
+            "step": 2,
+            "original": "Mind Blast",
+            "revision": "Vampiric Embrace"
+          },
+          {
+            "event": 10,
+            "step": 3,
+            "original": "Shadow Word: Pain",
+            "revision": "Vampiric Embrace"
+          },
+          {
+            "event": 10,
+            "step": 6,
+            "original": "Mind Flay",
+            "revision": "Vampiric Embrace"
+          },
+          {
+            "event": 10,
+            "step": 9,
+            "original": "Mind Flay",
+            "revision": "Vampiric Embrace"
+          },
+          {
+            "event": 10,
+            "step": 10,
+            "original": "Mind Flay",
+            "revision": "Vampiric Embrace"
+          },
+          {
+            "event": 10,
+            "step": 11,
+            "original": "Mind Blast",
+            "revision": "Vampiric Embrace"
+          },
+          {
+            "event": 13,
+            "step": 2,
+            "original": "Shadow Word: Pain",
+            "revision": "Vampiric Embrace"
+          },
+          {
+            "event": 13,
+            "step": 5,
+            "original": "Mind Flay",
+            "revision": "Vampiric Embrace"
+          }
+        ],
+        "ready_counts": {
+          "basic": 120,
+          "wait": 120,
+          "Inner Fire": 23,
+          "Mind Blast": 6,
+          "Mind Flay": 36,
+          "Power Word: Fortitude": 14,
+          "Power Word: Shield": 18,
+          "Shadow Word: Pain": 21,
+          "Shadowform": 18,
+          "Vampiric Embrace": 37
+        },
+        "next": 8,
+        "identical_code": false
+      }
+    },
+    {
+      "call": null,
+      "done": "length",
+      "prompt_tokens": 8082,
+      "output_tokens": 8192,
+      "seconds": 79.02,
+      "result": {
+        "error": "Expecting value: line 1 column 1 (char 0)"
+      }
+    },
+    {
+      "call": {
+        "tool": "submit_for_trial",
+        "draft": 3,
+        "event": 11,
+        "step": 1,
+        "command": "drink",
+        "hypothesis": "Player dies in encounter 3 (events 16, 32) because recover skill never heals: it checks for Greater Heal/Flash Heal which are absent from recover's ready list [done,drink,eat,wait], so it always returns done. Entering encounter 3 at ~880/1137 HP and 5 power is fatal. Drinking between pulls restores HP so the player survives the third pull.",
+        "measure": "After the change, recover at event 11 step 1 issues drink instead of done, and the player's HP at the start of the next combat is higher than 880, allowing survival of encounter 3."
+      },
+      "done": "stop",
+      "prompt_tokens": 8124,
+      "output_tokens": 4917,
+      "seconds": 47.49,
+      "result": {
+        "accepted": true,
+        "decision": {
+          "event": 11,
+          "step": 1,
+          "original": "done",
+          "revision": "drink"
+        }
+      }
+    }
+  ],
+  "sha256": "258204e8bf07abcddb86e4e14ca6528d8570456337e7852cf53d61fd19cc7e54"
+}

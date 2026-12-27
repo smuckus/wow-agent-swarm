@@ -1,0 +1,21 @@
+event,step,hp,mana,ready,recorded,fresh,retry,continuation
+3,1,938,808,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | eat | wait,eat,eat,eat,drink
+3,2,1137,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,done,done,drink,done
+6,1,1137,34,done | drink | wait,done,done,drink,done
+11,1,895,800,done | drink | eat | wait,eat,eat,eat,drink
+11,2,1137,837,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,done,done,drink,done
+14,1,1137,26,done | drink | wait,done,done,drink,done
+19,1,896,808,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | eat | wait,eat,eat,eat,drink
+19,2,1137,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,done,done,drink,done
+22,1,1137,34,done | drink | wait,done,done,drink,done
+27,1,899,808,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | eat | wait,eat,eat,eat,drink
+27,2,1137,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,done,done,drink,done
+30,1,1137,34,done | drink | wait,done,done,drink,done
+35,1,898,808,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | eat | wait,eat,eat,eat,drink
+35,2,1137,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,done,done,drink,done
+38,1,1093,34,done | drink | eat | wait,eat,eat,eat,eat
+38,2,1137,34,done | drink | wait,done,done,drink,done
+43,1,827,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | eat | wait,eat,drink,eat,drink
+43,2,1137,882,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,done,done,drink,done
+46,1,1014,34,done | drink | eat | wait,eat,eat,eat,drink
+46,2,1137,108,done | drink | wait,done,done,drink,done
