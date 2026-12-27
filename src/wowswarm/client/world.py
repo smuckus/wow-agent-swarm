@@ -24,6 +24,7 @@ import wow_world_messages.vanilla as wm
 from wowswarm.client import packets
 from wowswarm.client.auth import CLIENT_BUILD, LoginSession
 from wowswarm.client.combat import CastResult, MeleeUpdate, SpellDamage
+from wowswarm.client.factions import REPUTATION_PACKETS, reputation_rows
 from wowswarm.client.items import ItemQueryResponse, SellItemResponse
 from wowswarm.client.loot import LootResponse
 from wowswarm.client.mail import MailResult
@@ -153,7 +154,11 @@ async def parse_body(opcode: int, body: bytes) -> Packet:
     reader.feed_data(body)
     reader.feed_eof()
     try:
-        if opcode == 0x2FB:
+        if opcode in REPUTATION_PACKETS:
+            message = reputation_rows(opcode, body)
+        elif opcode == 0x123:
+            (message,) = struct.unpack("<I", body)
+        elif opcode == 0x2FB:
             (size,) = struct.unpack_from("<I", body)
             if size > 900_000:
                 raise ValueError("compressed movement batch too large")

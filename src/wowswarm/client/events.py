@@ -146,6 +146,7 @@ OBSERVATION_KINDS = frozenset(
         "readable_opened",
         "reconnected",
         "resurrect_request",
+        "reputation_changed",
         "resurrected",
         "road_failed",
         "road_finished",

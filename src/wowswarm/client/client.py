@@ -32,7 +32,12 @@ from wowswarm.client.auras import AURA_FIELDS, AuraMixin
 from wowswarm.client.auth import LoginSession, login
 from wowswarm.client.binding import BindingMixin
 from wowswarm.client.cooldowns import CooldownMixin
-from wowswarm.client.factions import combat_target_blocker, compass_bearing, faction_catalog
+from wowswarm.client.factions import (
+    Reputation,
+    combat_target_blocker,
+    compass_bearing,
+    faction_catalog,
+)
 from wowswarm.client.flight import FlightMixin
 from wowswarm.client.gameplay import GameplayMixin, guid_text
 from wowswarm.client.items import ItemMixin
@@ -251,6 +256,7 @@ class HeadlessClient(
         self._forced_movement_flags = 0
         self._movement_flags = 0
         self.race: int = 1
+        self.reputation = Reputation(faction_catalog(settings.data_dir), 1, 1)
 
         self._tasks: list[asyncio.Task] = []
         self._cinematic: asyncio.Task | None = None
@@ -370,6 +376,9 @@ class HeadlessClient(
         self.character = chars[name]
         self.guid = self.character.guid
         self.race = self.character.race.value
+        self.reputation = Reputation(
+            faction_catalog(self.settings.data_dir), self.race, self.character.class_type.value
+        )
         self._player_names[self.guid] = name
 
         assert self.conn is not None
@@ -473,6 +482,8 @@ class HeadlessClient(
 
     def _reset_client_observations(self) -> None:
         self.objects.clear()
+        self.reputation.standings.clear()
+        self.reputation.forced.clear()
         self.position = None
         self.map_id = None
         self._forced_movement_flags = 0
@@ -1148,13 +1159,33 @@ class HeadlessClient(
             return None
         return self._describe_nearby(obj)
 
-    def _reaction(self, obj: WorldObject):
+    def _on_SMSG_INITIALIZE_FACTIONS(self, rows):
+        self.reputation.initialize(rows)
+        self.journal.record("reputation_changed", update="initialized")
+
+    def _on_SMSG_SET_FACTION_STANDING(self, rows):
+        self.reputation.update(rows)
+        self.journal.record("reputation_changed", update="standing")
+
+    def _on_SMSG_SET_FACTION_VISIBLE(self, slot):
+        self.reputation.reveal(slot)
+        self.journal.record("reputation_changed", update="visible")
+
+    def _on_SMSG_SET_FORCED_REACTIONS(self, rows):
+        self.reputation.forced = dict(rows)
+        self.journal.record("reputation_changed", update="forced")
+
+    def _disposition(self, obj):
         if self.me is None:
-            return None
-        return faction_catalog(self.settings.data_dir).reaction(
+            return None, {}
+        return self.reputation.disposition(
             obj.fields.get(wm.UpdateMaskValue.UNIT_FACTIONTEMPLATE, 0),
             self.me.fields.get(wm.UpdateMaskValue.UNIT_FACTIONTEMPLATE, 0),
+            bool(self.me.fields.get(wm.UpdateMaskValue.PLAYER_FLAGS, 0) & 0x100),
         )
+
+    def _reaction(self, obj: WorldObject):
+        return self._disposition(obj)[0]
 
     def _describe_nearby(self, obj: WorldObject) -> dict:
         observation = obj.describe(self.position)
@@ -1170,7 +1201,8 @@ class HeadlessClient(
             if blocker:
                 observation["interaction_blocked"] = blocker
         if obj.kind == "creature" and self.me is not None:
-            reaction = self._reaction(obj)
+            reaction, restrictions = self._disposition(obj)
+            observation.update(restrictions)
             if reaction is not None:
                 observation["static_faction_reaction"] = reaction
             observation["attackable"] = observation["alive"] and not combat_target_blocker(

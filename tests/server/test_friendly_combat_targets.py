@@ -51,3 +51,55 @@ def test_observed_quest_giver_cannot_be_selected_for_combat(world, tmp_path):
         assert not client.journal.query(("action_sent",), after=before)
 
     world(scenario, timeout=35)
+
+
+def test_dwarf_reputation_blocks_mountaineer_but_permits_neutral_wildlife(world, tmp_path):
+    from wowswarm.evaluation.planner_targets import target_options
+
+    async def scenario(new_client):
+        client = await new_client(race="dwarf", class_="hunter")
+        player = PlayerAPI(client)
+
+        def pair():
+            nearby = player.snapshot(radius=None)["nearby"]
+            guard = next((r for r in nearby if r.get("name") == "Coldridge Mountaineer"), None)
+            neutral = next(
+                (
+                    r
+                    for r in nearby
+                    if r.get("name") in ("Rabbit", "Small Crag Boar", "Ragged Young Wolf")
+                    and r.get("alive")
+                    and not r.get("in_combat")
+                ),
+                None,
+            )
+            return (guard, neutral) if guard and neutral else None
+
+        assert await client.wait_until(pair, timeout=15)
+        guard, neutral = pair()
+        snap = player.snapshot(radius=None)
+        assert snap["reputations"][47]["at_war"] is False
+        assert guard["static_faction_reaction"] == "friendly" and not guard["attackable"]
+        assert not guard["npc_flags"] and not guard.get("skull")
+        assert neutral["static_faction_reaction"] == "neutral" and neutral["attackable"]
+        for action in ("fight", "engage"):
+            choices = target_options(action, snap, ())
+            assert guard["guid"] not in choices and neutral["guid"] in choices
+        labels = MobLabels(tmp_path / "labels")
+        offers = labels.offer(snap)
+        assert all(row["name"] != guard["name"] for row in offers)
+        tag = next(row["tag"] for row in offers if row["name"] == neutral["name"])
+        guid = labels.resolve(tag, snap)
+        assert guid == neutral["guid"]
+        before = client.journal.sequence
+        assert (await player.attack(guard["guid"]))["reason"] == "non_combat_target"
+        assert not client.journal.query(("action_sent",), after=before)
+        assert (await player.attack(guid))["result"] == "started"
+        assert client.attacking == int(guid, 16) or any(
+            e["kind"] == "attack_started" and e.get("target") == guid
+            for e in client.journal.query(after=before)
+        )
+        await client.stop_attack()
+        assert not client.journal.query(("unparsed", "client_error"))
+
+    world(scenario, timeout=45)

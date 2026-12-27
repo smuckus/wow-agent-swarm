@@ -240,6 +240,7 @@ class PlayerAPI:
                 client.cooldown,
             ),
             "buyback": client.buyback,
+            "reputations": client.reputation.visible(),
             "home_travel": self._home_travel(inventory, character),
             "home": deepcopy(client.home),
             "corpse": client.corpse_summary(),
