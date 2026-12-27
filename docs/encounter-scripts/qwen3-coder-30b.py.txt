@@ -1,0 +1,55 @@
+def pull(s):
+    if s.distance <= 5:
+        return 'attack'
+    if s.shot_ready:
+        return 'shot'
+    if s.distance > 5 and s.hp / s.max_hp > 0.7:
+        return 'approach'
+    if s.distance > 5 and s.hp / s.max_hp < 0.3:
+        return 'approach'
+    if s.distance > 5 and s.fight_death is None:
+        return 'approach'
+    if s.distance > 5 and s.attackers == 0:
+        return 'approach'
+    return 'defer'
+
+def combat(s):
+    if s.distance <= 5 and s.enemy_hp < 0.25:
+        return 'attack'
+    if s.distance <= 5 and s.hp / s.max_hp > 0.7:
+        return 'attack'
+    if s.distance <= 5 and s.hp / s.max_hp < 0.3:
+        return 'retreat'
+    if s.distance > 5 and s.shot_ready:
+        return 'shot'
+    if s.distance > 5 and s.hp / s.max_hp > 0.5:
+        return 'approach'
+    if s.distance > 5 and s.hp / s.max_hp < 0.5:
+        return 'shot'
+    if s.strike_ready:
+        return 'strike'
+    if s.stone_ready and s.nearby > 1:
+        return 'stone'
+    if s.distance <= 5 and s.attackers > 1:
+        return 'retreat'
+    if s.melee_on or s.shot_on:
+        return 'wait'
+    return 'attack'
+
+def escape(s, routes):
+    best_score = float('-inf')
+    best_route = None
+    for r in routes:
+        if r.death is not None and r.death > 0.8:
+            continue
+        score = r.gain - r.pressure * 2 - r.exit_pressure * 3
+        if r.length > 50:
+            score -= 10
+        if r.climb > 0:
+            score -= r.climb * 0.5
+        if s.fight_death is not None and s.fight_death > 0.7:
+            score -= 20
+        if score > best_score:
+            best_score = score
+            best_route = r
+    return best_route.id if best_route else 'blocked'

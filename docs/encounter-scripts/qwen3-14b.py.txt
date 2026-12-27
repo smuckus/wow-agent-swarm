@@ -1,0 +1,36 @@
+def pull(s):
+    if s.enemy_hp > 0.8 or s.level_delta >= 2 or s.attackers > 1:
+        return 'defer'
+    if s.distance > 5:
+        return 'approach'
+    if not s.shot_ready:
+        return 'defer'
+    return 'shot'
+
+def combat(s):
+    if s.enemy_hp <= 0.2 and s.attackers == 1:
+        return 'retreat'
+    if s.level_delta >= 2 and s.enemy_hp > 0.5:
+        if s.stone_ready:
+            return 'stone'
+        else:
+            return 'wait'
+    if s.shot_ready:
+        return 'shot'
+    if s.strike_ready:
+        return 'strike'
+    if s.distance <= 5:
+        return 'attack'
+    return 'approach'
+
+def escape(s, routes):
+    best_score = float('-inf')
+    best_id = None
+    for r in routes:
+        if r.death is not None and r.death > 0.5:
+            continue
+        score = r.gain * 2 - r.pressure * 1.5 - r.exit_pressure * 0.5 - r.detour * 10
+        if score > best_score:
+            best_score = score
+            best_id = r.id
+    return best_id if best_id is not None else 'blocked'
