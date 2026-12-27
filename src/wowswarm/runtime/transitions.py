@@ -12,8 +12,10 @@ from collections import Counter
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict, dataclass
 
+from .commitment import Commitment
 from .consequences import Horizon, context, effects, state_key
 from .prediction import (
+    PRIVATE_LIMIT,
     VERSION,
     WINDOWS,
     Example,
@@ -238,6 +240,7 @@ class Transitions:
                 version INTEGER, token TEXT, parent TEXT, decision INTEGER, action TEXT,
                 revision TEXT, args TEXT, inputs TEXT, location TEXT,
                 before TEXT, status TEXT, details TEXT, labels TEXT, followup TEXT);
+            CREATE TABLE IF NOT EXISTS commitments(opening INTEGER PRIMARY KEY, sample TEXT);
             CREATE INDEX IF NOT EXISTS recent_fights ON transitions(id)
                 WHERE action='skill:fight' AND status='skill_completed';
         """)
@@ -259,6 +262,13 @@ class Transitions:
         self.horizons = {}
         self.unfinished_fight = None
         self.continuations = {}
+        self.commitment = None
+        for (payload,) in reversed(
+            self.db.execute(
+                "SELECT sample FROM commitments ORDER BY opening DESC LIMIT ?", (PRIVATE_LIMIT,)
+            ).fetchall()
+        ):
+            self.model.learn(Example(**json.loads(payload)))
         self.staged = None
         self.total = self.db.execute(
             "SELECT count(*) FROM transitions WHERE labels IS NOT NULL"
@@ -516,6 +526,10 @@ class Transitions:
                 if action.startswith("skill:")
                 else ()
             )
+        if self.commitment and action.startswith("skill:"):
+            self._observe_combat(snapshot)
+            if self.commitment and action == "skill:retreat":
+                self.commitment.withdrew = True
         decision = None
         target = args.get("target")
         continuation = None
@@ -730,6 +744,17 @@ class Transitions:
                 row,
             ),
         )
+        # A skill switch censors the unfinished tactic, not the outcome
+        # of initiating the exchange. Keep one opening through continuations.
+        if not labels:
+            self.commitment = None
+        elif action.startswith("skill:"):
+            if not self.commitment:
+                self.commitment = Commitment.from_attempt(
+                    action, labels, row, began, before, target, inputs
+                )
+            if self.commitment:
+                self._observe_combat(after)
         if not labels or labels.get("censored"):
             if not self.unfinished_fight or self.unfinished_fight.row != row:
                 self.horizons.pop(row, None)
@@ -773,7 +798,27 @@ class Transitions:
             (_encode(values), row),
         )
 
+    def _observe_combat(self, after):
+        trace = self.commitment
+        char = after.get("character") or {}
+        if (
+            char.get("guid") != self.owner
+            or trace.journal != after.get("journal_id")
+            or trace.cursor > after["event_sequence"]
+            or not trace.observe(after, self.player.events(_EVENTS, after=trace.cursor))
+        ):
+            self.commitment = None
+            return
+        if char.get("alive") and char.get("in_combat"):
+            return
+        sample = trace.result(char, time.monotonic())
+        self.commitment = None
+        self.db.execute("INSERT INTO commitments VALUES(?,?)", (trace.row, _encode(asdict(sample))))
+        self.model.learn(sample)
+
     def follow(self, after):
+        if self.commitment:
+            self._observe_combat(after)
         # Observe through the fight. A long unresolved encounter is censored,
         # never marked safe just because an arbitrary timer expired.
         char = after.get("character") or {}
@@ -822,11 +867,12 @@ class Transitions:
         async def monitor():
             while True:
                 await asyncio.sleep(0.5)
-                if self.pending or self.horizons or self.unfinished_fight:
+                if self.pending or self.horizons or self.unfinished_fight or self.commitment:
                     try:
                         self.follow(self.player.snapshot())
                     except Exception:
                         _LOG.exception("Could not resolve delayed outcomes")
+                        self.commitment = None
                         self.pending.clear()
                         self.horizons.clear()
 

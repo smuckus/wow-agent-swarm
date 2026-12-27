@@ -317,9 +317,27 @@ class SurvivalPolicy:
             "direct_yards": round(math.dist(route[0], route[-1]), 1),
             "exposed_to": [u["guid"] for u in threats],
         }
-        # Route exposure is an observation. Route comparisons use learned
-        # movement outcomes before dispatch, never a second veto mid-leg.
-        if threats and not escaping and not char.get("in_combat"):
+        if (
+            threats
+            and not escaping
+            and not char.get("in_combat")
+            and char.get("alive")
+            and not char.get("ghost")
+            and not active_attackers(snapshot)
+        ):
+            for threat in threats:
+                if self.predictions and self.predictions.exposed(
+                    snapshot, threat["guid"], self.policy
+                ):
+                    reason = "Predicted poor combat outcome along this route. Reassess."
+                    self._record(
+                        self._context(snapshot, "approach", threats),
+                        "defer",
+                        reason,
+                        target=threat["guid"],
+                        route=route,
+                    )
+                    return reason
             self._record(
                 self._context(snapshot, "approach", threats),
                 "proceed",

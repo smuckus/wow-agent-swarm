@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 
+from wowswarm.runtime.commitment import forecast
 from wowswarm.runtime.consequences import context
 from wowswarm.runtime.prediction import features
 from wowswarm.runtime.services import spare_junk
@@ -74,8 +75,9 @@ def rank(policy, snapshot, available, tags, loot, services, markers, identities)
         action = "skill:" + name
         target = identities.get(call.get("target"), call.get("target"))
         x = features(snapshot, target=target) | context(snapshot, action, call)
-        est = model.predict(action, x)
-        score = value(est)
+        opening = name in ("fight", "engage") and not x["combat"]
+        est = forecast(model, snapshot, target, x, action) if opening else model.predict(action, x)
+        score = value(est, reserve=opening)
         multi = ("work_30s", "death_30s", "xp_30s", "work_120s", "death_120s")
         keys = (
             *(k for k in est.mean if k.startswith("effect:")),
@@ -86,6 +88,8 @@ def rank(policy, snapshot, available, tags, loot, services, markers, identities)
             "space_delta",
             "death",
             "interrupted",
+            "depleted",
+            "withdrew",
             "seconds",
             *multi,
         )

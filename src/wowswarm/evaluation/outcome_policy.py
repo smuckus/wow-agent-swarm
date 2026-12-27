@@ -8,6 +8,7 @@ import random
 import time
 from dataclasses import asdict
 
+from wowswarm.runtime.commitment import forecast
 from wowswarm.runtime.prediction import features
 
 from .utility import projected_risk, uncertainty
@@ -38,7 +39,11 @@ class PredictivePolicy:
     def _choose(self, scope, options, *, explore=False):
         # First entry is always the unmodified controller choice. Explore only
         # alternatives close in predicted utility, regardless of raw state.
-        best = max(options, key=lambda x: x["value"])
+        best = (
+            self._preferred(options)
+            if scope == "approach"
+            else max(options, key=lambda x: x["value"])
+        )
         sampled = False
         if explore and len(options) > 1 and self.rng.random() < 0.12:
             # Bounded Gaussian posterior draws, once per dispatch, never per tick.
@@ -137,7 +142,7 @@ class PredictivePolicy:
                 x.update({k: v for k, v in exchange.items() if k != "span"})
             key = "skill:" + name
             est = self.history.model.predict(key, x)
-            value = utility(est, stance)
+            value = utility(est, stance, reserve=bind is None)
             risk = projected_risk(x, exchange.get("span", 0)) if bind and exchange else 0
             # Only charge incremental risk beyond losses already in the history.
             value -= 2.4 * max(0, risk - est.adjusted("death"))
@@ -174,29 +179,57 @@ class PredictivePolicy:
             pick = max(options, key=lambda o: o["value"]) if self.mode == "active" else options[0]
         return ("fight", pick["bind"]) if pick["bind"] else ("retreat", targets[0])
 
+    def _approaches(self, snapshot, action, target, stance, *, inputs=None):
+        key = "skill:" + action
+        x = inputs or features(snapshot, target=target)
+        est = forecast(self.history.model, snapshot, target, x, key)
+        proceed = self._option(key, target, x, est, utility(est, stance, reserve=True), "proceed")
+        # Declining is a return to the planner, not an executed skill.
+        options = [proceed, dict(name="defer", action=None, support=0, value=0, uncertainty=0)]
+        if not x.get("target_visible"):
+            proceed["value"] = 0
+            return options
+        if not x["combat"] and x.get("health_fraction", 1) < 1:
+            state = features(snapshot)
+            recovery = self.history.model.predict("skill:rest", state)
+            if recovery.mean:
+                options.append(
+                    self._option(None, None, state, recovery, utility(recovery, stance), "rest")
+                )
+        return options
+
+    @staticmethod
+    def _preferred(options):
+        proceed = options[0]
+        best = max(options, key=lambda o: o["value"])
+        # As for continuation, require evidence beyond sampling noise to
+        # override the requested action. Don't assign a bonus to pulling.
+        margin = math.hypot(best["uncertainty"], proceed["uncertainty"])
+        return best if best["value"] - proceed["value"] > margin else proceed
+
     def approach(self, snapshot, action, target, stance):
-        # Returning to the planner is a reservation value, never a fabricated
-        # successful transition. Rejections cannot reinforce themselves.
-        _, proceed = self._pull_estimate(snapshot, action, target, stance)
-        defer = dict(name="defer", action=None, support=proceed["support"], value=0)
-        if self._choose("approach", [proceed, defer])["name"] == "defer":
+        options = self._approaches(snapshot, action, target, stance)
+        chosen = self._choose("approach", options)["name"]
+        if chosen == "rest":
+            return "Resting first has better predicted outcomes. Reassess before pulling."
+        if chosen == "defer":
             return "Similar attempts predict poor returns or survival. Reassess"
         return None
 
     def avoid(self, snapshot, action, target, stance):
-        return (
-            self.mode == "active" and self._pull_estimate(snapshot, action, target, stance)[0] < 0
-        )
+        if self.mode != "active":
+            return False
+        options = self._approaches(snapshot, action, target, stance)
+        return self._preferred(options)["name"] != "proceed"
 
-    def _pull_estimate(self, snapshot, action, target, stance):
-        key = "skill:" + action
+    def exposed(self, snapshot, target, stance):
+        """Incidental exposure has no intended kill. Compare observed contacts
+        only. No learned evidence means no change to the planned route."""
+        if self.mode != "active":
+            return False
         x = features(snapshot, target=target)
-        # An unobserved target carries no evidence about this particular pull.
-        est = self.history.model.predict(key, x)
-        value = (utility(est, stance) if x.get("target_visible") else 0) + (
-            0.20 if stance == "cautious" else 0.36
-        )
-        return value, self._option(key, target, x, est, value, "proceed")
+        est = forecast(self.history.model, snapshot, target, x, fallback=None)
+        return utility(est, stance, reserve=True) < -uncertainty(est)
 
     def routes(self, scope, snapshot, candidates):
         # candidates are validated routes in reference order, retaining the

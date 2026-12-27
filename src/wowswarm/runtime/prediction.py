@@ -17,6 +17,7 @@ from .route_risk import _segment_distance, _visible_risk
 from .skill_effects import BOUND, UNBOUND
 
 VERSION = 1
+PRIVATE_LIMIT = 192
 WINDOWS = (5, 30, 120)
 CHANGES = ("death", "work", "xp", "loot", "health_change", "power_change", "durability_loss")
 # One bandwidth per input in natural units. Keep both current and relative HP.
@@ -71,6 +72,8 @@ OUTCOMES = frozenset(
         "health",
         "power",
         "health_delta",
+        "hp_spent",
+        "withdrew",
         "power_delta",
         "displacement",
         "seconds",
@@ -233,6 +236,7 @@ class Example:
     revision: str = ""
     location: tuple = ()
     contact_point: tuple = ()
+    opponent: str = ""
 
 
 @dataclass(frozen=True)
@@ -261,10 +265,10 @@ class OutcomeModel:
     def __init__(self, foundation=(), extensions=()):
         self.frozen = defaultdict(list)
         for sample in foundation:
-            if sample.location or sample.revision or sample.contact_point:
+            if sample.location or sample.revision or sample.contact_point or sample.opponent:
                 raise ValueError("Foundation must be anonymous")
             self.frozen[sample.action].append(sample)
-        self.private = defaultdict(lambda: deque(maxlen=192))
+        self.private = defaultdict(lambda: deque(maxlen=PRIVATE_LIMIT))
         self.extensions = tuple(extensions)
         if len(self.extensions) > 4:
             raise ValueError("At most four additional features")
@@ -273,7 +277,9 @@ class OutcomeModel:
         if sample.outcomes and not censored(sample.action, sample.outcomes):
             self.private[sample.action].append(sample)
 
-    def predict(self, action, inputs, revision="", location=(), route=(), *, trial=None):
+    def predict(
+        self, action, inputs, revision="", location=(), route=(), *, trial=None, opponent=""
+    ):
         interactions = (*self.extensions, trial) if trial else self.extensions
 
         def similarity(example):
@@ -314,7 +320,25 @@ class OutcomeModel:
 
         def neighbors(rows, limit, strength):
             ranked = ((similarity(ex) * strength, i, ex) for i, ex in enumerate(rows))
-            return nlargest(limit, ranked)
+            if not opponent:
+                return nlargest(limit, ranked)
+            # Pool observations across opponents, without letting repeats on
+            # a different type/level drown out direct evidence. Give that
+            # pool at most one neighbor's weight before level-distance decay.
+            direct, prior = [], []
+            level = inputs.get("target_delta")
+            for w, i, ex in ranked:
+                other = ex.inputs.get("target_delta")
+                if ex.opponent == opponent and level == other:
+                    direct.append((w, i, ex))
+                else:
+                    prior.append((w, i, ex))
+            scale = 1 / ((1 + sum(w for w, _, _ in direct)) * max(1, sum(w for w, _, _ in prior)))
+            for w, i, ex in prior:
+                other = ex.inputs.get("target_delta")
+                gap = abs(level - other) if level is not None and other is not None else 0
+                direct.append((w * scale * math.exp(-gap), i, ex))
+            return nlargest(limit, direct)
 
         totals, first, second = (defaultdict(float) for _ in range(3))
         for w, _, ex in [
@@ -323,7 +347,15 @@ class OutcomeModel:
         ]:
             if w < 0.001:
                 continue
-            for label, y in ex.outcomes.items():
+            labels = ex.outcomes
+            # Empirical tail probability, with the same weights and prior as
+            # other outcomes. Threshold each observation, not the mean loss.
+            if inputs.get("health") and "health_delta" in labels:
+                spent = labels.get("hp_spent", -labels["health_delta"])
+                if spent >= inputs["health"] or not labels.get("death"):
+                    # A fatal loss is only a lower bound on the HP needed.
+                    labels = dict(labels, depleted=int(spent >= inputs["health"]))
+            for label, y in labels.items():
                 totals[label] += w
                 first[label] += w * y
                 second[label] += w * y * y

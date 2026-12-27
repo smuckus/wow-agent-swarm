@@ -138,3 +138,43 @@ Two runs of each repair case used temperature zero. The second run used the refi
 | Unfunded | 3 / 2 | 2 / 2 |
 
 All eight repairs were server-confirmed. The extra calls were redundant approaches. These small trials verify attribution and show no consistent reduction in planner calls.
+
+## Combat opening replay, December 26
+
+Run from the project root with the private journals and extracted faction
+tables available. The script opens the archives read-only. The modern replay
+uses recorded pre-dispatch inputs, skill receipts and combat exits in the
+journal. The older archive uses the single-opponent reconstruction from the
+original pull replay. It lacks transition snapshots, so clearance resources
+and encounter progress provide the outcome. A learned name transfers across
+spawns. Only the original GUID earns XP or quest credit.
+
+```sh
+runs="$HOME/.local/share/wowswarm/benchmarks"
+python scripts/replay-commitments.py "$runs/credit.tD3vfwH5/Tegokami" --end 1798341744 --freeze
+python scripts/replay-commitments.py "$runs/three-local-loot.TmIOGONe/Goloravu" --end 1798238752.1261876 --freeze
+python scripts/replay-breakoffs.py "$runs/credit.tD3vfwH5" --seconds 2700
+```
+
+With `--freeze` training stops at the first difference from recorded play.
+Subsequent rows probe the same saved policy at historical states. Omitting
+the flag lets the model keep learning from the actual recorded outcomes,
+including outcomes of decisions it would have declined. Neither mode can
+establish an alternate trajectory or measure deaths prevented.
+
+| Character | Recorded evidence | Result |
+| --- | --- | --- |
+| Tegokami | Seven voluntary Whelp approaches in the first 45 minutes | Allowed the initial withdrawal and both wins at 55 and 71 HP. Deferred the four fatal pulls at 16, 84, 59 and 66 HP in both modes. |
+| Goloravu | 18 Tunneler approaches and 69 other approaches in 79 encounters | After two costly escapes, the frozen policy deferred all 16 remaining Tunneler approaches across five spawns. It allowed all 69 others, including 57 distinct XP-winning encounters. |
+| Other nine agents | First 45 minutes per character, updating from recorded outcomes | Allowed 331 of 333 XP wins. Deferred three of eight fatal pulls. Another 24 resolved without a kill or death and 46 lacked a linked result. |
+
+Encounter 96 is a missed win. Goloravu started retreating, then a final hit
+earned 68 XP on the same GUID. In chronological mode this evidence led to
+proceeding on the three checks in encounter 104, followed by a costly escape.
+The chronological replay deferred 13 of the 16 later Tunneler approaches.
+Repeated checks within an encounter are correlated.
+
+The independent mid-fight replay continued 375 of 377 fights with measured
+progress and usable observations, including all three Tegokami Whelp wins.
+Two more progress cases lacked a usable checkpoint. The pull and mid-fight
+replays overlap and must not be added together.

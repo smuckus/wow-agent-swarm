@@ -75,11 +75,38 @@ similarity for paths crossing the same spot. Missing labels contribute no
 weight. A recent target sighting, a verified intention predicate, credit
 and XP are separate from a skill's return status.
 
-The policy scores eligible choices against the stance and task. The
-starter supplies a reference and an initial preference. Emergency escapes
-remain mandatory. For low-risk search choices within 0.09 of the best
-score, 12% of calls sample among those alternatives with lower support
-favored. The `decisions` table records the alternatives, reference, model
+### Combat credit and voluntary pulls
+
+A fight interrupted for retreat has an unknown outcome for continued fighting.
+The separate `combat:commit` example in the same private model measures what
+actually followed the opening, including the switch. The opening is anchored
+to the first observed fight or engage attempt with contact evidence. It can
+come from voluntary combat or a defense against an attacker. Only decisions
+made before contact count as voluntary pull choices in the replay.
+
+The `commitments` table links the original transition to one example through
+death or the observed exit from combat, across timeouts and skill switches.
+A lost session leaves an unresolved example out of training. Matching the
+opening target GUID keeps unrelated XP and quest kills out of its return.
+Escape still learns from the HP and other conditions at the time of retreat.
+
+Similar examples with the same observed enemy name and relative level take
+priority. Other opponents can provide up to one observation of pooled evidence,
+discounted by level difference and support for the direct comparison. For each
+neighbor, compare the observed drop from opening HP to the lowest sampled HP
+with the character's current reserve. A death when starting with fewer HP
+cannot establish that the current reserve suffices. The score uses the larger
+of the estimated death and depletion risks so they don't add up twice.
+
+At dispatch the policy compares proceeding, deferring and, if injured with
+prior observations of rest, resting. An uncertain tie favors the requested
+action. Choosing rest returns a recommendation to the planner. There is no
+automatic switch. On a voluntary walk, learned negative contact outcomes
+can interrupt an exposed leg. Escape and active defense bypass this check.
+The mid-fight choice compares the remaining exchange against retreat using
+live rates and the escape's own estimated HP cost.
+
+The `decisions` table records the alternatives, reference, model
 proposal, selection, exploration flag and actual dispatch link. Deferring a
 pull returns control to the planner without inventing a training example.
 A changed selection can therefore have no associated dispatch. Check the

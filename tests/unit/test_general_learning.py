@@ -881,6 +881,9 @@ def test_fight_over_two_minutes_has_one_terminal_outcome(tmp_path, monkeypatch, 
         s["character"].update(alive=False, health=0)
     h.end("2", "skill_completed" if won else "skill_needs_replan")
     for _ in range(2):
+        (opening,) = h.model.private["combat:commit"]
+        assert opening.inputs["health"] == 100 and opening.outcomes["seconds"] == 134
+        assert opening.outcomes["death"] == int(not won)
         assert len(h.model.private["skill:fight"]) == 1
         sample = h.model.private["skill:fight"][0]
         y = sample.outcomes
@@ -920,4 +923,175 @@ def test_timeout_does_not_join_unrelated_attempts(tmp_path, monkeypatch, change)
     now += 2
     h.end("b", "skill_completed")
     assert h.model.private[action][0].outcomes["seconds"] == 2
+    h.db.close()
+
+
+@pytest.mark.parametrize("die", [True, False])
+def test_opening_and_escape_keep_distinct_outcomes_across_restart(tmp_path, die):
+    s, h = store(tmp_path)
+    char = s["character"]
+    char["health"] = 16
+    h.start("pull", None, "skill:fight", "1", {"target": "0xaa"}, deepcopy(s))
+    char.update(health=9, in_combat=True)
+    h.end("pull", "skill_interrupted", "Break contact")
+    assert not h.model.private["skill:fight"]
+    assert not h.model.private["combat:commit"]
+    h.start("escape", None, "skill:retreat", "1", {}, deepcopy(s))
+    char.update(alive=not die, health=0 if die else 7, in_combat=False)
+    h.end("escape", "skill_needs_replan" if die else "skill_completed")
+    h.follow(s)
+    h.db.close()
+    s, h = store(tmp_path)
+    assert not h.model.private["skill:fight"]
+    (opening,) = h.model.private["combat:commit"]
+    (escape,) = h.model.private["skill:retreat"]
+    assert opening.inputs["health"] == 16 and escape.inputs["health"] == 9
+    assert opening.outcomes["death"] == escape.outcomes["death"] == int(die)
+    assert opening.outcomes["withdrew"] == 1
+    assert opening.outcomes["hp_spent"] == (16 if die else 9)
+    assert escape.outcomes["cleared"] == int(not die)
+    assert "completed" not in opening.outcomes
+    assert not pack([opening])["samples"]
+    h.db.close()
+
+
+def test_credit_stops_at_clearance_and_allows_late_kill_during_escape(tmp_path):
+    s, h = store(tmp_path)
+    h.start("pull", None, "skill:fight", "1", {"target": "0xaa"}, deepcopy(s))
+    s["character"].update(in_combat=True, health=42)
+    h.end("pull", "skill_interrupted")
+    h.start("flee", None, "skill:retreat", "1", {}, deepcopy(s))
+    s["character"].update(health=30)
+    h.end("flee", "skill_needs_replan")
+    assert not h.model.private["combat:commit"]
+    receipts = [
+        dict(kind="xp_gained", target=0xAA, total_exp=68, sequence=1),
+        dict(kind="xp_gained", target=0, total_exp=45, sequence=2),
+        dict(kind="quest_kill", guid="0xbb", sequence=3),
+    ]
+    h.player.events = lambda kinds, after: [e for e in receipts if e["sequence"] > after]
+    s["event_sequence"] = 3
+    h.follow(s)
+    s["character"].update(in_combat=False, health=36)
+    h.follow(s)
+    s["character"].update(alive=False, health=0)
+    h.follow(s)
+    (sample,) = h.model.private["combat:commit"]
+    assert sample.outcomes["xp"] == 68 and sample.outcomes["work"] == 0
+    assert sample.outcomes["hp_spent"] == 70 and sample.outcomes["death"] == 0
+    h.db.close()
+
+
+@pytest.mark.parametrize("stop", ["journal", "disconnect", "owner"])
+def test_unresolved_opening_never_becomes_a_survival_label(tmp_path, stop):
+    s, h = store(tmp_path)
+    h.start("pull", None, "skill:fight", "1", {"target": "0xaa"}, deepcopy(s))
+    s["character"].update(in_combat=True)
+    h.end("pull", "skill_interrupted")
+    if stop == "journal":
+        s["journal_id"] = "new"
+    elif stop == "disconnect":
+        h.player.events = lambda *a, **kw: [dict(kind="disconnected", sequence=1)]
+    else:
+        s["character"]["guid"] = "other"
+    s["character"].update(in_combat=False)
+    h.follow(s)
+    assert not h.commitment and not h.model.private["combat:commit"]
+    h.db.close()
+
+
+def test_depletion_uses_observed_tail_and_does_not_claim_unknown_fatal_margin():
+    from wowswarm.evaluation.utility import value
+
+    model = OutcomeModel()
+    for loss in (5, 15, 25):
+        model.learn(Example("combat:commit", {}, dict(health_delta=-loss, death=0)))
+    model.learn(Example("combat:commit", {}, dict(health_delta=-8, death=1)))
+    low = model.predict("combat:commit", dict(health=15))
+    high = model.predict("combat:commit", dict(health=40))
+    assert low.mean["depleted"] == pytest.approx(2 / 3)
+    assert high.mean["depleted"] == 0
+    assert value(low, reserve=True) < value(high, reserve=True)
+    # Observed death and depletion describe the same risk for this opening.
+    assert value(high, reserve=True) == value(high)
+
+
+def test_pull_compares_rest_with_no_dispatch_and_no_bonus(tmp_path):
+    s, h = store(tmp_path)
+    policy = PredictivePolicy(h, "active")
+    s["character"].update(health=30)
+    assert policy._approaches(s, "fight", "0xaa", "balanced")[0]["value"] == 0
+    for _ in range(8):
+        h.model.learn(Example("skill:rest", features(s), dict(health_change=0.7, seconds=10)))
+    assert "Resting" in policy.approach(s, "fight", "0xaa", "balanced")
+    assert h.staged is None and policy.avoid(s, "fight", "0xaa", "balanced")
+    assert h.db.execute("SELECT chosen,dispatched FROM decisions").fetchone() == ("rest", None)
+    s["character"].update(health=100)
+    assert not policy.avoid(s, "fight", "0xaa", "balanced")
+    assert not policy.approach(s, "fight", "0xaa", "balanced")
+    h.db.close()
+
+
+def test_transfer_to_another_spawn_and_a_route_without_blocking_escape(tmp_path):
+    from wowswarm.evaluation.survival import SurvivalPolicy
+    from wowswarm.runtime.encounters import EncounterRecorder
+
+    s, h = store(tmp_path)
+    survival = SurvivalPolicy(h.player, EncounterRecorder(tmp_path), lambda *a, **kw: None)
+    survival.predictions = PredictivePolicy(h, "active")
+    route = [(0, 0, 0), (30, 0, 0)]
+    assert not survival.route(route)
+    x = features(s, target="0xaa")
+    for _ in range(40):
+        h.model.learn(Example("combat:commit", x, dict(work=1, xp=50), opponent="wolf"))
+    for _ in range(3):
+        h.model.learn(
+            Example(
+                "combat:commit",
+                x,
+                dict(death=0, health_delta=-95, health_change=-0.95, seconds=45, xp=0),
+                opponent="boar",
+            )
+        )
+    unit = s["nearby"][0]
+    unit["guid"] = "0xbb"
+    assert survival.route(route)
+    assert survival.check_target(s, "fight", dict(target="0xbb"))
+    assert not survival.route(route, escaping=True)
+    s["character"]["in_combat"] = True
+    assert not survival.route(route)
+    s["character"]["in_combat"] = False
+    unit["name"] = "Wolf"
+    assert not survival.route(route)
+    assert not survival.check_target(s, "fight", dict(target="0xbb"))
+    h.db.close()
+
+
+def test_known_wins_can_exhaust_the_current_reserve_but_do_not_ban_an_opponent(tmp_path):
+    s, h = store(tmp_path)
+    policy = PredictivePolicy(h, "active")
+    char = s["character"]
+    for i in range(5):
+        char["health"] = 100
+        h.start(str(i), None, "skill:fight", "1", {"target": "0xaa"}, deepcopy(s))
+        char["health"] = 60
+        s["event_sequence"] += 2
+        h.player.events = lambda kinds, after: [
+            dict(
+                kind="attack_started",
+                attacker="0xaa",
+                target="me",
+                sequence=s["event_sequence"] - 1,
+            ),
+            dict(kind="xp_gained", target=0xAA, total_exp=55, sequence=s["event_sequence"]),
+        ]
+        h.end(str(i), "skill_completed")
+    assert len(h.model.private["combat:commit"]) == 5
+    # No fatalities in training. Change just the HP and try another spawn.
+    s["nearby"][0]["guid"] = "0xab"
+    char["health"] = 16
+    assert policy.approach(s, "fight", "0xab", "balanced")
+    char["health"] = 90
+    assert not policy.avoid(s, "fight", "0xab", "balanced")
+    assert not policy.approach(s, "fight", "0xab", "balanced")
     h.db.close()

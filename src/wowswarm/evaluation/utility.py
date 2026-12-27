@@ -7,7 +7,7 @@ import math
 from wowswarm.runtime.prediction import WINDOWS, fraction, target_unit
 
 
-def value(est, stance="balanced"):
+def value(est, stance="balanced", *, reserve=False):
     # These cumulative observations overlap. Blend them, don't award a kill
     # four times or assign the next skill's work as direct credit.
     def metric(name):
@@ -20,6 +20,9 @@ def value(est, stance="balanced"):
         return total / weight if weight else 0
 
     death = max(est.adjusted("death"), metric("death"), 0.65 * est.adjusted("delayed_death"))
+    if reserve:
+        # Death and exhausting the current HP reserve overlap.
+        death = max(death, est.adjusted("depleted"))
     return (
         0.6 * metric("work")
         + 0.38 * math.tanh(metric("xp") / 20)
