@@ -1,0 +1,5 @@
+# Blind retry after a live trial
+
+Start from the [fresh review's actual submission](../fresh.py.txt) and give Qwen3.8 27B its own hypothesis and measure plus the six scored live trials of that program, sites A through F. Keep all six functions, existing tool instructions, replay, API contracts and settings (xhigh, 16K context, temperature zero, 8,192 output tokens per call, 24 calls maximum). Allow edits to any one function. No critique, selected highlights, other arms, solution, operator edits or second sampling. Freeze the first qualifying submission. Report a decline or exhausted budget.
+
+Compare to the six recorded failed trials at the same sites with new disposable priests on the isolated realm. Keep build, supplies and limits unchanged. Use the same scheduled enemies. This checks replication on new fights against familiar enemy types. Count kills, deaths, timeouts, elapsed time, completed triples, supplies, actual commands and pull resources. Retry only invalid fixtures. Evaluate the submitted diagnosis separately from code and live success. Do not deploy.
