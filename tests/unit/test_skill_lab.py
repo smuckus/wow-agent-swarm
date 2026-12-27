@@ -152,3 +152,42 @@ def test_model_session_rejects_noop_and_saves_verified_edit_only(lab, tmp_path):
     (path / "initial.json").write_text("[]")
     with pytest.raises(ValueError, match="different prompt"):
         replay(tmp_path / "bad-history")
+
+
+def test_field_retry_loads_only_verified_trials_of_the_submission(tmp_path):
+    import hashlib
+    import json
+    import runpy
+    from pathlib import Path
+
+    load = runpy.run_path(str(Path(__file__).parents[2] / "scripts/interactive-review.py"))[
+        "trial_history"
+    ]
+    proposal = dict(hypothesis="prediction", measure="outcome")
+    (tmp_path / "submission.json").write_text(json.dumps(dict(proposal, event=99)))
+    (tmp_path / "Shadow.candidate.txt").write_bytes(b"submitted code")
+    digest = tmp_path / "digest"
+    digest.write_text(hashlib.sha256(b"submitted code").hexdigest() + "  old/path")
+    log = tmp_path / "pytest.log"
+    log.write_text("1 passed in 5s")
+    field = tmp_path / "Shadow.cycle.json"
+    row = dict(
+        prepare=dict(actions=[dict(before={})], end={}, status="done", seconds=1),
+        number=1,
+        external_hits=[],
+    )
+    field.write_text(json.dumps(dict(rounds=[row])))
+    sessions, previous = load(tmp_path, [tmp_path])
+    assert previous == proposal
+    assert sessions[0][0]["skill"] == "prepare"
+    log.write_text("1 failed")
+    with pytest.raises(ValueError, match="Invalid trial"):
+        load(tmp_path, [tmp_path])
+    log.write_text("1 passed in 5s")
+    row["external_hits"].append({"damage": 5})
+    field.write_text(json.dumps(dict(rounds=[row])))
+    with pytest.raises(ValueError, match="Invalid trial"):
+        load(tmp_path, [tmp_path])
+    digest.write_text("unrelated")
+    with pytest.raises(ValueError, match="different program"):
+        load(tmp_path, [tmp_path])

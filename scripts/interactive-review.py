@@ -1,6 +1,7 @@
 """Bounded local authoring with executable feedback, isolated from game access."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
@@ -49,9 +50,29 @@ def read(path):
     return json.loads(path.read_text())
 
 
-def run(lab, directory, ask, prior=None, resume_from=None):
+def trial_history(candidate, histories):
+    """Replay only scored field trials of this exact submitted program."""
+    digest = hashlib.sha256((candidate / "Shadow.candidate.txt").read_bytes()).hexdigest()
+    submission = read(candidate / "submission.json")
+    sessions = []
+    for path in histories:
+        hashes = (path / "digest").read_text().split()
+        if not hashes or hashes[0] != digest:
+            raise ValueError(f"Trial uses a different program: {path}")
+        report = read(path / "Shadow.cycle.json")
+        if "1 passed" not in (path / "pytest.log").read_text() or any(
+            row.get("external_hits") for row in report["rounds"]
+        ):
+            raise ValueError(f"Invalid trial fixture: {path}")
+        sessions.append(session([], report))
+    return sessions, {k: submission[k] for k in ("hypothesis", "measure")}
+
+
+def run(lab, directory, ask, prior=None, resume_from=None, trial=None):
     directory.mkdir(parents=True, exist_ok=False)
     overview = lab.overview()
+    if trial is not None:
+        overview["your_previous_proposal_before_these_trials"] = trial
     if prior:
         skill, source = prior
         overview["previous_attempt"] = dict(source=source, replay=lab.edit_skill(skill, source))
@@ -120,7 +141,11 @@ def main():
     parser.add_argument("original", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("histories", type=Path, nargs="+")
-    parser.add_argument("--prior", type=Path, help="Previous blind review directory")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--trial-profile", type=Path, help="Profile JSON for reviewing a submission's field trials"
+    )
+    mode.add_argument("--prior", type=Path, help="Previous blind review directory")
     parser.add_argument("--resume-from", type=Path, help="Replay prior turns into a new directory")
     parser.add_argument("--model", default=MODEL)
     parser.add_argument("--think", choices=("low", "medium", "xhigh"))
@@ -130,10 +155,14 @@ def main():
         parser.error("--max-output must be 1 to 8192")
     sources = functions((args.original / "town.py.txt").read_text(), TOWN)
     sources.update(functions((args.original / "Shadow.candidate.txt").read_text(), PHASES))
-    raw = read(args.histories[0] / "profile.json")
-    sessions = [
-        session(read(p / "town.json"), read(p / "Shadow.cycle.json")) for p in args.histories
-    ]
+    raw = read(args.trial_profile or args.histories[0] / "profile.json")
+    trial = None
+    if args.trial_profile:
+        sessions, trial = trial_history(args.original, args.histories)
+    else:
+        sessions = [
+            session(read(p / "town.json"), read(p / "Shadow.cycle.json")) for p in args.histories
+        ]
     prior = None
     if args.prior:
         skill = read(args.prior / "proposal.json")["skill"]
@@ -158,7 +187,7 @@ def main():
             res["settings"] = {"think": data["think"], **data["options"]}
             return res
 
-        run(SkillLab(sources, raw, sessions), args.output, ask, prior, args.resume_from)
+        run(SkillLab(sources, raw, sessions), args.output, ask, prior, args.resume_from, trial)
 
 
 if __name__ == "__main__":

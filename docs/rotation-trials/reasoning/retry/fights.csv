@@ -1,0 +1,33 @@
+enemy,site,arm,series_seconds,pull,level,result,prepare,hp_at_pull,mana_at_pull,fight_seconds,cast_launches,effects,end_hp,end_mana,recovery,recovery_status,recovery_seconds,recovered_hp,recovered_mana
+Highland Strider,A,fresh,97.73,1,30,kill,Shadowform,1137,1623,14.87,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,898,808,eat,done,5.95,1137,845
+Highland Strider,A,fresh,97.73,2,31,kill,Power Word: Shield,1137,595,20.36,Mind Blast x1 | Shadow Word: Pain x1 | Mind Flay x4,Mind Flay | Shadow Word: Pain,1093,34,eat,done,1.07,1137,34
+Highland Strider,A,fresh,97.73,3,31,death,,1137,34,49.62,Mind Flay x8,Mind Flay,0,0,,,,,
+Highland Strider,A,retry,122.17,1,30,kill,Shadowform,1137,1623,18.27,Vampiric Embrace x2 | Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain | Vampiric Embrace,863,728,eat,done,4.95,1137,765
+Highland Strider,A,retry,122.17,2,30,kill,Power Word: Shield,1137,515,27.79,Vampiric Embrace x2 | Mind Blast x1 | Shadow Word: Pain x1 | Mind Flay x2,Mind Flay | Shadow Word: Pain | Vampiric Embrace,1072,1,eat,done,2.35,1137,38
+Highland Strider,A,retry,122.17,3,30,death,,1137,38,63.79,Vampiric Embrace x5 | Mind Flay x6,Mind Flay | Vampiric Embrace,0,0,,,,,
+Highland Strider,B,fresh,113.97,1,30,kill,Shadowform,1137,1623,15.67,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,827,845,eat,done,6.29,1137,882
+Highland Strider,B,fresh,113.97,2,30,kill,Power Word: Shield,1137,632,20.05,Mind Blast x1 | Shadow Word: Pain x1 | Mind Flay x4,Mind Flay | Shadow Word: Pain,1014,34,eat,done,4.02,1137,108
+Highland Strider,B,fresh,113.97,3,30,death,,1137,108,62.31,Mind Flay x11,Mind Flay,0,20,,,,,
+Highland Strider,B,retry,95.56,1,31,kill,Shadowform,1137,1623,19.28,Vampiric Embrace x2 | Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x4,Mind Flay | Shadow Word: Pain | Vampiric Embrace,909,683,eat,done,3.85,1137,683
+Highland Strider,B,retry,95.56,2,31,death,Power Word: Shield,1137,433,68.45,Vampiric Embrace x5 | Mind Blast x1 | Mind Flay x7,Mind Flay | Vampiric Embrace,0,63,,,,,
+River Crocolisk,C,fresh,127.39,1,31,kill,Shadowform,1137,1623,15.86,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,938,808,eat,done,4.38,1137,845
+River Crocolisk,C,fresh,127.39,2,31,kill,Power Word: Shield,1137,595,20.59,Mind Blast x1 | Shadow Word: Pain x1 | Mind Flay x4,Mind Flay | Shadow Word: Pain,1137,34,,done,0.0,1137,34
+River Crocolisk,C,fresh,127.39,3,31,death,,1137,34,80.72,Mind Flay x13,Mind Flay,0,0,,,,,
+River Crocolisk,C,retry,115.3,1,31,kill,Shadowform,1137,1623,17.27,Vampiric Embrace x2 | Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain | Vampiric Embrace,1010,728,eat,done,3.69,1137,728
+River Crocolisk,C,retry,115.3,2,31,timeout,Power Word: Shield,1137,478,90.25,Vampiric Embrace x7 | Mind Blast x1 | Mind Flay x9,Mind Flay | Vampiric Embrace,97,49,,,,,
+River Crocolisk,D,fresh,124.43,1,31,kill,Shadowform,1137,1623,16.48,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x4,Mind Flay | Shadow Word: Pain,895,800,eat,done,4.85,1137,837
+River Crocolisk,D,fresh,124.43,2,30,kill,Power Word: Shield,1137,587,19.84,Mind Blast x1 | Shadow Word: Pain x1 | Mind Flay x4,Mind Flay | Shadow Word: Pain,1137,26,,done,0.0,1137,26
+River Crocolisk,D,fresh,124.43,3,31,death,,1137,26,78.05,Mind Flay x12,Mind Flay,0,0,,,,,
+River Crocolisk,D,retry,117.16,1,30,kill,Shadowform,1137,1623,19.07,Vampiric Embrace x2 | Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain | Vampiric Embrace,980,728,eat,done,3.95,1137,728
+River Crocolisk,D,retry,117.16,2,31,timeout,Power Word: Shield,1137,478,90.35,Vampiric Embrace x7 | Mind Blast x1 | Mind Flay x9,Mind Flay | Vampiric Embrace,65,49,,,,,
+Cave Yeti,E,fresh,117.98,1,31,kill,Shadowform,1137,1623,14.97,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,896,808,eat,done,5.96,1137,845
+Cave Yeti,E,fresh,117.98,2,31,kill,Power Word: Shield,1137,595,19.84,Mind Blast x1 | Shadow Word: Pain x1 | Mind Flay x4,Mind Flay | Shadow Word: Pain,1137,34,,done,0.0,1137,34
+Cave Yeti,E,fresh,117.98,3,30,death,,1137,34,72.12,Mind Flay x11,Mind Flay,0,0,,,,,
+Cave Yeti,E,retry,109.47,1,31,kill,Shadowform,1137,1623,16.87,Vampiric Embrace x2 | Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain | Vampiric Embrace,977,728,eat,done,4.35,1137,728
+Cave Yeti,E,retry,109.47,2,31,death,Power Word: Shield,1137,478,84.17,Vampiric Embrace x7 | Mind Blast x1 | Mind Flay x8,Mind Flay | Vampiric Embrace,0,57,,,,,
+Cave Yeti,F,fresh,111.36,1,30,kill,Shadowform,1137,1623,15.47,Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain,899,808,eat,done,5.49,1137,845
+Cave Yeti,F,fresh,111.36,2,31,kill,Power Word: Shield,1137,595,20.3,Mind Blast x1 | Shadow Word: Pain x1 | Mind Flay x4,Mind Flay | Shadow Word: Pain,1137,34,,done,0.0,1137,34
+Cave Yeti,F,fresh,111.36,3,30,death,,1137,34,64.75,Mind Flay x10,Mind Flay,0,0,,,,,
+Cave Yeti,F,retry,115.6,1,30,kill,Shadowform,1137,1623,18.77,Vampiric Embrace x2 | Mind Blast x1 | Shadow Word: Pain x1 | Mind Flay x3,Mind Flay | Shadow Word: Pain | Vampiric Embrace,1002,953,eat,done,3.48,1137,1101
+Cave Yeti,F,retry,115.6,2,31,kill,Power Word: Shield,1137,851,17.77,Vampiric Embrace x2 | Mind Blast x2 | Shadow Word: Pain x1 | Mind Flay x2,Mind Flay | Shadow Word: Pain | Vampiric Embrace,1137,1,,done,0.0,1137,1
+Cave Yeti,F,retry,115.6,3,30,death,,1137,1,65.67,Vampiric Embrace x5 | Mind Flay x5,Mind Flay | Vampiric Embrace,0,0,,,,,

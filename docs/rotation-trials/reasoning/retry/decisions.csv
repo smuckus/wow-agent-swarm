@@ -1,0 +1,33 @@
+site,arm,pull,opening_ready,combat_commands,embrace_launches,already_on_target,final_recovery_mana,final_recovery_ready,final_recovery_command
+C,fresh,1,basic | wait,9,0,0,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,done
+C,fresh,2,basic | wait,13,0,0,34,done | drink | wait,done
+C,fresh,3,basic | wait,90,0,0,,,
+D,fresh,1,basic | wait,10,0,0,837,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,done
+D,fresh,2,basic | wait,13,0,0,26,done | drink | wait,done
+D,fresh,3,basic | wait,89,0,0,,,
+E,fresh,1,basic | wait,9,0,0,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,done
+E,fresh,2,basic | wait,13,0,0,34,done | drink | wait,done
+E,fresh,3,basic | wait,85,0,0,,,
+F,fresh,1,basic | wait,9,0,0,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,done
+F,fresh,2,basic | wait,13,0,0,34,done | drink | wait,done
+F,fresh,3,basic | wait,74,0,0,,,
+A,fresh,1,basic | wait,9,0,0,845,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,done
+A,fresh,2,basic | wait,13,0,0,34,done | drink | wait,done
+A,fresh,3,basic | wait,58,0,0,,,
+B,fresh,1,basic | wait,9,0,0,882,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,done
+B,fresh,2,basic | wait,13,0,0,108,done | drink | wait,done
+B,fresh,3,Mind Flay | Vampiric Embrace | basic | wait,71,0,0,,,
+C,retry,1,basic | wait,15,2,1,728,Inner Fire | Power Word: Shield | Shadowform | done | drink | wait,done
+C,retry,2,basic | wait,115,7,6,,,
+D,retry,1,basic | wait,15,2,1,728,Inner Fire | Power Word: Shield | Shadowform | done | drink | wait,done
+D,retry,2,basic | wait,117,7,6,,,
+E,retry,1,basic | wait,15,2,1,728,Inner Fire | Power Word: Shield | Shadowform | done | drink | wait,done
+E,retry,2,basic | wait,110,7,6,,,
+F,retry,1,basic | wait,15,2,1,1101,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,done
+F,retry,2,basic | wait,14,2,1,1,done | drink | wait,done
+F,retry,3,basic | wait,93,5,4,,,
+A,retry,1,basic | wait,15,2,1,765,Inner Fire | Power Word: Fortitude | Power Word: Shield | Shadowform | done | drink | wait,done
+A,retry,2,basic | wait,33,2,1,38,done | drink | wait,done
+A,retry,3,basic | wait,84,5,4,,,
+B,retry,1,basic | wait,16,2,1,683,Inner Fire | Power Word: Shield | Shadowform | done | drink | wait,done
+B,retry,2,basic | wait,84,5,4,,,
