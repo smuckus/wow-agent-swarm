@@ -1,4 +1,4 @@
-"""Offline experiment: one bounded Python function for an entire encounter.
+"""Bounded Python subset for encounter and class rotation experiments.
 
 Interpret a small set of statements over inert records. There is no Python
 execution, object access, or binding to a game client.
@@ -25,6 +25,18 @@ STATE = {
     "stone_ready",
     "melee_on",
     "shot_on",
+}
+ROTATION = {
+    "hp",
+    "enemy_hp",
+    "distance",
+    "enemies",
+    "combat",
+    "power",
+    "ready",
+    "buffs",
+    "debuffs",
+    "casting",
 }
 ROUTE = {"id", "length", "gain", "pressure", "exit_pressure", "detour", "climb", "death"}
 
@@ -69,6 +81,8 @@ _BINARY = {
     ast.Div: operator.truediv,
 }
 _COMPARE = {
+    ast.In: lambda a, b: a in b,
+    ast.NotIn: lambda a, b: a not in b,
     ast.Eq: operator.eq,
     ast.NotEq: operator.ne,
     ast.Lt: operator.lt,
@@ -111,13 +125,22 @@ def _number(x):
     return x
 
 
-def _validate(node):
+def _validate(node, fields):
     error = (
         f"line {node.lineno}: invalid {type(node).__name__}"
         if hasattr(node, "lineno")
         else "invalid operation"
     )
     if not isinstance(node, _ALLOWED):
+        raise ValueError(error)
+    if fields is ROTATION and (
+        isinstance(node, (ast.Call, ast.Continue, ast.For))
+        or (isinstance(node, ast.Name) and node.id == "routes")
+        or (
+            isinstance(node, ast.Attribute)
+            and not (isinstance(node.value, ast.Name) and node.value.id == "s")
+        )
+    ):
         raise ValueError(error)
     if isinstance(node, ast.Call):
         # Recognize two literal sentinel spellings. No call is dispatched.
@@ -132,7 +155,7 @@ def _validate(node):
             _number(node.value)
     elif isinstance(node, ast.Attribute):
         if not isinstance(node.value, ast.Name) or node.attr not in (
-            STATE if node.value.id == "s" else ROUTE
+            fields if node.value.id == "s" else ROUTE
         ):
             raise ValueError(f"{error} {node.attr}")
     elif isinstance(node, ast.AugAssign):
@@ -159,7 +182,7 @@ def _validate(node):
 
 
 class EncounterScript:
-    def __init__(self, source):
+    def __init__(self, source, *, rotation=False):
         if len(source) > 8192:
             raise ValueError("source too long")
         try:
@@ -174,7 +197,9 @@ class EncounterScript:
             and isinstance(tree.body[0], ast.FunctionDef)
             and tree.body[0].name == "decide"
         )
-        if single:
+        if rotation:
+            signatures = {"rotation": "s"}
+        elif single:
             signatures = {"decide": "s, routes"}
         self.functions = {}
         for fn in tree.body:
@@ -194,7 +219,7 @@ class EncounterScript:
                 raise ValueError(f"expected def {fn.name}({args}):")
             for statement in fn.body:
                 for node in ast.walk(statement):
-                    _validate(node)
+                    _validate(node, ROTATION if rotation else STATE)
                     if isinstance(node, ast.For) and fn.name not in ("escape", "decide"):
                         raise ValueError("route previews only available in escape")
             self.functions[fn.name] = fn.body
@@ -289,6 +314,11 @@ class EncounterScript:
             return None
 
         try:
+            if "rotation" in self.functions:
+                result = run(self.functions["rotation"])
+                if result not in state["ready"]:
+                    raise ValueError(f"unavailable command {result!r}")
+                return result
             phase = "escape" if state["escaping"] else "combat" if state["combat"] else "pull"
             result = run(self.functions["decide" if "decide" in self.functions else phase])
         except (KeyError, TypeError, ArithmeticError, RecursionError) as exc:

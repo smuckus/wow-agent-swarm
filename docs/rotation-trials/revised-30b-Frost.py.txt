@@ -1,0 +1,20 @@
+def rotation(s):
+    if 'Fireball' in s.ready and s.enemy_hp > 0.2:
+        return 'Fireball'
+    if 'Frostbolt' in s.ready and s.enemy_hp > 0.2:
+        return 'Frostbolt'
+    if 'Arcane Missiles' in s.ready and s.enemy_hp > 0.2:
+        return 'Arcane Missiles'
+    if 'Scorch' in s.ready and s.enemy_hp > 0.2:
+        return 'Scorch'
+    if 'Fire Blast' in s.ready and s.enemy_hp > 0.2:
+        return 'Fire Blast'
+    if 'Cone of Cold' in s.ready and s.enemy_hp > 0.2:
+        return 'Cone of Cold'
+    if 'Arcane Explosion' in s.ready and s.enemies > 1 and s.enemy_hp > 0.2:
+        return 'Arcane Explosion'
+    if 'Frost Nova' in s.ready and s.enemies > 1 and s.enemy_hp > 0.2:
+        return 'Frost Nova'
+    if 'basic' in s.ready:
+        return 'basic'
+    return 'wait'

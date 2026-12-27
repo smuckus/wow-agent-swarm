@@ -1,0 +1,31 @@
+def rotation(s):
+    # Prioritize Shadowform if not already active
+    if 'Shadowform' not in s.buffs and 'Shadowform' in s.ready:
+        return 'Shadowform'
+
+    # Use Mind Blast if available and enemy is casting
+    if 'Mind Blast' in s.ready and s.casting:
+        return 'Mind Blast'
+
+    # Use Shadow Word: Pain if available and enemy is casting
+    if 'Shadow Word: Pain' in s.ready and s.casting:
+        return 'Shadow Word: Pain'
+
+    # Use Mind Blast if available and enemy is low health
+    if 'Mind Blast' in s.ready and s.enemy_hp < 0.3:
+        return 'Mind Blast'
+
+    # Use Shadow Word: Pain if available and enemy is low health
+    if 'Shadow Word: Pain' in s.ready and s.enemy_hp < 0.3:
+        return 'Shadow Word: Pain'
+
+    # Use Mind Flay if available
+    if 'Mind Flay' in s.ready:
+        return 'Mind Flay'
+
+    # Use Shadow Word: Pain if available
+    if 'Shadow Word: Pain' in s.ready:
+        return 'Shadow Word: Pain'
+
+    # Use basic attack if nothing else is available
+    return 'basic'

@@ -1,0 +1,47 @@
+def rotation(s):
+    # Frostbolt is our main damage spell with improved crit chance and damage
+    if 'Frostbolt' in s.ready and s.distance <= 30:
+        return 'Frostbolt'
+
+    # Use Frost Nova to control enemies when we have 2+ enemies or when enemy is casting
+    if 'Frost Nova' in s.ready and (s.enemies > 1 or s.casting):
+        return 'Frost Nova'
+
+    # Use Cone of Cold for AoE damage when multiple enemies
+    if 'Cone of Cold' in s.ready and s.enemies > 1:
+        return 'Cone of Cold'
+
+    # Use Fireball for single target when Frostbolt is not available or out of range
+    if 'Fireball' in s.ready and s.distance <= 35:
+        return 'Fireball'
+
+    # Use Scorch as a filler spell when nothing else is ready
+    if 'Scorch' in s.ready and s.distance <= 30:
+        return 'Scorch'
+
+    # Use Arcane Missiles for sustained damage when we have enough mana
+    if 'Arcane Missiles' in s.ready and s.power > 410:
+        return 'Arcane Missiles'
+
+    # Use Fire Blast for burst damage when available
+    if 'Fire Blast' in s.ready and s.distance <= 20:
+        return 'Fire Blast'
+
+    # Use Counterspell to interrupt enemy casts
+    if 'Counterspell' in s.ready and s.casting:
+        return 'Counterspell'
+
+    # Use Cold Snap to reset cooldowns when we have enough mana
+    if 'Cold Snap' in s.ready and s.power > 0:
+        return 'Cold Snap'
+
+    # Use Evocation to regenerate mana when low
+    if 'Evocation' in s.ready and s.power < 100:
+        return 'Evocation'
+
+    # Basic attack if nothing else is available
+    if 'basic' in s.ready:
+        return 'basic'
+
+    # Wait if no action is possible
+    return 'wait'

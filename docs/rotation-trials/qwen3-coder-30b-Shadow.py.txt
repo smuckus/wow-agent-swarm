@@ -1,0 +1,18 @@
+def rotation(s):
+    if s.combat and 'Shadowform' in s.ready and not s.buffs:
+        return 'Shadowform'
+    if s.casting and 'Shadow Word: Pain' in s.debuffs:
+        return 'Mind Blast'
+    if s.distance > 20 and 'Shadow Word: Pain' in s.ready:
+        return 'Shadow Word: Pain'
+    if 'Shadow Word: Pain' not in s.debuffs and 'Shadow Word: Pain' in s.ready:
+        return 'Shadow Word: Pain'
+    if s.enemy_hp < 0.3 and 'Mind Blast' in s.ready:
+        return 'Mind Blast'
+    if 'Shadow Word: Pain' in s.debuffs and 'Mind Flay' in s.ready:
+        return 'Mind Flay'
+    if s.power > 225 and 'Mind Blast' in s.ready:
+        return 'Mind Blast'
+    if s.distance <= 20 and 'Shadow Word: Pain' in s.ready:
+        return 'Shadow Word: Pain'
+    return 'basic'

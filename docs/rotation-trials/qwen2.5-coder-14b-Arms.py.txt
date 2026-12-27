@@ -1,0 +1,44 @@
+def rotation(s):
+    if s.distance > 5:
+        if 'Charge' in s.ready:
+            return 'Charge'
+        return 'basic'
+
+    if s.enemy_hp < 0.2:
+        if 'Execute' in s.ready:
+            return 'Execute'
+
+    if 'Rend' in s.ready and 'Rend' not in s.debuffs:
+        return 'Rend'
+
+    if 'Heroic Strike' in s.ready:
+        return 'Heroic Strike'
+
+    if 'Slam' in s.ready:
+        return 'Slam'
+
+    if 'Hamstring' in s.ready and 'Hamstring' not in s.debuffs:
+        return 'Hamstring'
+
+    if 'Sunder Armor' in s.ready:
+        return 'Sunder Armor'
+
+    if 'Mortal Strike' in s.ready and 'Mortal Strike' not in s.debuffs:
+        return 'Mortal Strike'
+
+    if 'Cleave' in s.ready:
+        return 'Cleave'
+
+    if 'Thunder Clap' in s.ready:
+        return 'Thunder Clap'
+
+    if 'Battle Shout' in s.ready:
+        return 'Battle Shout'
+
+    if 'Demoralizing Shout' in s.ready:
+        return 'Demoralizing Shout'
+
+    if 'Bloodrage' in s.ready and s.power < 20:
+        return 'Bloodrage'
+
+    return 'wait'

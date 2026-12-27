@@ -1,0 +1,38 @@
+def rotation(s):
+    # Talent synergies:
+    # - Deep Wounds: Critical strikes apply bleed (Rend)
+    # - Impale: Increases crit damage in Battle/Defensive/Berserker stance
+    # - Sword Specialization: Chance for extra attack after damage
+    # - Mortal Strike: High damage when enemy is low health
+    # - Sweeping Strikes: Extra attacks on nearby enemies
+
+    if s.casting and 'Hamstring' in s.ready:
+        return 'Hamstring'
+    elif s.enemy_hp < 0.2 and 'Mortal Strike' in s.ready:
+        return 'Mortal Strike'
+    elif s.distance > 5 and 'Charge' in s.ready:
+        return 'Charge'
+    elif s.distance > 5 and 'basic' in s.ready:
+        return 'basic'
+    elif 'Rend' not in s.debuffs and 'Rend' in s.ready:
+        return 'Rend'
+    elif 'Sunder Armor' not in s.debuffs and 'Sunder Armor' in s.ready:
+        return 'Sunder Armor'
+    elif 'Heroic Strike' in s.ready:
+        return 'Heroic Strike'
+    elif 'Slam' in s.ready:
+        return 'Slam'
+    elif 'Cleave' in s.ready and s.enemies > 1:
+        return 'Cleave'
+    elif 'Thunder Clap' in s.ready:
+        return 'Thunder Clap'
+    elif 'Demoralizing Shout' in s.ready:
+        return 'Demoralizing Shout'
+    elif 'Battle Shout' in s.ready:
+        return 'Battle Shout'
+    elif 'Bloodrage' in s.ready:
+        return 'Bloodrage'
+    elif 'basic' in s.ready:
+        return 'basic'
+    else:
+        return 'wait'

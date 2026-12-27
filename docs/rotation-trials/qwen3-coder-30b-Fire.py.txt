@@ -1,0 +1,38 @@
+def rotation(s):
+    # Talent synergies:
+    # - Critical Mass: Increases fire spell crit chance
+    # - Fire Power: Increases fire spell damage
+    # - Ignite: Burns target for additional damage on crit
+    # - Impact: Chance to stun with fire spells
+    # - Pyroblast: High damage spell with dot effect
+    # - Improved Fire Blast: Reduced cooldown
+
+    if s.casting and 'Counterspell' in s.ready:
+        return 'Counterspell'
+
+    # Use Combustion when available and we have enough mana
+    if 'Combustion' in s.ready and s.power > 100:
+        return 'Combustion'
+
+    # If we're at low health, use Evocation to regenerate mana
+    if s.hp < 0.3 and 'Evocation' in s.ready:
+        return 'Evocation'
+
+    # Use Pyroblast when available for high damage
+    if 'Pyroblast' in s.ready:
+        return 'Pyroblast'
+
+    # Use Fire Blast when available (reduced cooldown from talent)
+    if 'Fire Blast' in s.ready:
+        return 'Fire Blast'
+
+    # Use Fireball as main damage spell
+    if 'Fireball' in s.ready:
+        return 'Fireball'
+
+    # Use Scorch for additional damage and to build crit chance
+    if 'Scorch' in s.ready:
+        return 'Scorch'
+
+    # Fallback to basic attack if nothing else is ready
+    return 'basic'

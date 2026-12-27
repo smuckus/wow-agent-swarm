@@ -1,0 +1,32 @@
+def rotation(s):
+    if 'Mortal Strike' in s.ready and s.enemy_hp < 0.3 and s.power >= 30:
+        return 'Mortal Strike'
+    if 'Execute' in s.ready and s.enemy_hp < 0.35 and s.power >= 15:
+        return 'Execute'
+    if 'Sweeping Strikes' in s.ready and s.enemies > 1:
+        return 'Sweeping Strikes'
+    if 'Rend' in s.ready and s.enemy_hp > 0.5 and s.power >= 10:
+        return 'Rend'
+    if 'Charge' in s.ready and s.distance > 25 and not s.casting:
+        return 'Charge'
+    if 'Cleave' in s.ready and s.enemies > 1 and s.power >= 20:
+        return 'Cleave'
+    if 'Slam' in s.ready and s.power >= 15:
+        return 'Slam'
+    if 'Heroic Strike' in s.ready and s.power >= 15:
+        return 'Heroic Strike'
+    if 'Hamstring' in s.ready and s.enemy_hp > 0.7 and s.power >= 10:
+        return 'Hamstring'
+    if 'Sunder Armor' in s.ready and s.power >= 15:
+        return 'Sunder Armor'
+    if 'Bloodrage' in s.ready and s.power < 50:
+        return 'Bloodrage'
+    if 'Battle Shout' in s.ready and s.enemies > 1:
+        return 'Battle Shout'
+    if 'Demoralizing Shout' in s.ready and s.enemies > 1:
+        return 'Demoralizing Shout'
+    if 'Thunder Clap' in s.ready and s.enemies > 1:
+        return 'Thunder Clap'
+    if s.distance > 5:
+        return 'basic'
+    return 'wait'
