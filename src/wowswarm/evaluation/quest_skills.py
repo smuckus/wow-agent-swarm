@@ -14,7 +14,6 @@ from wowswarm.roads import DEFAULT_ROAD_SNAP
 from wowswarm.runtime import SkillResult
 from wowswarm.runtime.context import learned_directions
 from wowswarm.runtime.replay_protocol import WAITING_FOR_REWARD
-from wowswarm.runtime.route_risk import route_exposure
 from wowswarm.runtime.services import offers_service, service_flag
 from wowswarm.runtime.spatial import dot_location
 
@@ -605,43 +604,23 @@ class QuestSkills:
         return action_result(result, "launched")
 
     async def _rank_escape_routes(self, ctx, snapshot, options):
-        start = coordinates(snapshot["character"]["position"])
-
-        def rank(estimate, *, unverified=False):
-            return (
-                estimate["exposed_hostiles"],
-                unverified,
-                estimate["extra_pull"] - estimate["clearance"],
-            )
-
-        candidates = sorted(
-            dict.fromkeys(options), key=lambda p: rank(route_exposure(snapshot, (start, p)))
+        # Keep diverse walkable alternatives, including routes through visible
+        # packs. Exposure enters the model as a feature, never an eligibility test.
+        candidates = list(dict.fromkeys(options))
+        previews = await self.preview_retreat_routes(
+            candidates[:RETREAT_PREVIEWS], max_yards=RETREAT_YARDS
         )
-        short = [p for p in candidates if math.dist(start, p) < RETREAT_YARDS * 0.75]
-        shortlist = list(dict.fromkeys([*candidates[:1], *short[:2], *candidates]))[
-            :RETREAT_PREVIEWS
-        ]
-        previews = await self.preview_retreat_routes(shortlist, max_yards=RETREAT_YARDS)
         snapshot = ctx.snapshot(radius=RADIUS)
         if not (snapshot.get("character") or {}).get("position"):
             return [], snapshot
-        start = coordinates(snapshot["character"]["position"])
-        ranks = {}
-        for point in candidates:
-            route = previews.get(point, (start, point))
-            if route:
-                ranks[point] = rank(
-                    route_exposure(snapshot, route), unverified=point not in previews
-                )
-        ordered = sorted(ranks, key=ranks.get)
-        if self.predictions and ordered:
-            safe = [p for p in ordered if previews.get(p) and ranks[p][:2] == ranks[ordered[0]][:2]]
-            if len(safe) > 1:
-                chosen = self.predictions.routes(
-                    "escape", snapshot, [(p, previews[p], -ranks[p][2], None) for p in safe]
-                )
-                ordered.remove(chosen)
-                ordered.insert(0, chosen)
+        ordered = [p for p in candidates if previews.get(p)]
+        if self.predictions and len(ordered) > 1:
+            chosen = self.predictions.routes(
+                "escape", snapshot, [(p, previews[p], 0, None) for p in ordered]
+            )
+            ordered.remove(chosen)
+            ordered.insert(0, chosen)
+        ordered.extend(p for p in candidates if p not in previews)
         return ordered, snapshot
 
     async def retreat(self, ctx) -> SkillResult:
@@ -787,7 +766,6 @@ class QuestSkills:
 
                     maximum = character.get("max_health") or 0
                     health = character.get("health") or 0
-                    ratio = health / maximum if maximum else 1.0
 
                     distance = unit["distance"]
                     if distance > 4 and (standoff is None or distance > standoff + 0.5):
@@ -822,13 +800,12 @@ class QuestSkills:
                         continue
 
                     spells = {row["id"]: row for row in snapshot["spellbook"] if row.get("ready")}
-                    if heal_spell in spells and ratio <= 0.60:
+                    if heal_spell in spells and health < maximum:
                         cast = await ctx.action("cast", heal_spell)
+                        heal_spell = None
                         if cast["result"] in {"started", "launched"}:
                             await asyncio.sleep(0.3)
                             continue
-                        if "equipped_item" in (cast.get("reason") or ""):
-                            heal_spell = None
                     if attack_spell in spells and distance >= spells[attack_spell].get(
                         "min_range_yards", 0
                     ):
@@ -876,7 +853,7 @@ class QuestSkills:
             maximum = character.get("max_health") or 0
             if not maximum:
                 return SkillResult("needs_replan", "maximum health is not observed")
-            if health >= maximum * 0.8:
+            if health >= maximum:
                 return SkillResult("done", f"recovered to {health}/{maximum} health")
             if requested is not None and not used_item:
                 item = carried_item(snapshot["inventory"], requested)

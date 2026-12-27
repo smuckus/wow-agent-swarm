@@ -52,9 +52,9 @@ class PredictivePolicy:
 
     def _choose(self, scope, options, *, explore=False):
         # First entry is always the unmodified controller choice. Explore only
-        # viable alternatives close in value during low-risk searches.
+        # alternatives close in predicted utility, regardless of raw state.
         best = max(options, key=lambda x: x["value"])
-        pool = [o for o in options if best["value"] - o["value"] <= 0.09 and o.get("safe")]
+        pool = [o for o in options if best["value"] - o["value"] <= 0.09]
         sampled = False
         if explore and len(pool) > 1 and self.rng.random() < 0.12:
             best = self.rng.choices(pool, weights=[1 / math.sqrt(1 + o["support"]) for o in pool])[
@@ -106,64 +106,58 @@ class PredictivePolicy:
             **kwargs,
         )
 
-    def emergency_return(self, snapshot, deaths):
-        """Escape a recurring death site when a return home is actually possible."""
-        home = snapshot.get("home_travel") or {}
-        destination = home.get("destination") or {}
-        corpse = snapshot.get("corpse") or {}
-        if (
-            not snapshot["character"].get("ghost")
-            or home.get("cooldown_ms") != 0
-            or not destination.get("position")
-            or corpse.get("result") != "found"
-            or corpse.get("map") != snapshot["character"].get("map_id")
-        ):
-            return False
-
-        def nearby(p):
-            return math.hypot(corpse["x"] - p["x"], corpse["y"] - p["y"]) <= 100
-
-        if destination.get("map_id") == corpse["map"] and nearby(destination["position"]):
-            return False
-        losses = sum(d["map"] == corpse["map"] and nearby(d) for d in deaths)
-        if losses < 3:
-            return False
-        # A planner round-trip after resurrection can exceed an entire life.
-        # Compare against the actual default reclaim risk. A neutral
-        # fallback would make repeated lethal reclaims look harmless.
+    def recovery(self, snapshot, available):
+        """Let the planner break ties, including a completely unseen opening."""
         x = features(snapshot)
-        action = "skill:recover_and_hearth"
-        est = self.history.model.predict(action, x)
-        ordinary = self.history.model.predict("skill:recover_corpse", x)
-        value = min(1, losses / 4) - _harm(est) - 0.5 * (1 - est.adjusted("completed", 1))
-        pick = self._choose(
-            "recovery",
-            [
-                self._option(None, None, x, ordinary, -_harm(ordinary), "standard_recovery"),
-                self._option(
-                    action, None, x, est, value, "recover_and_hearth", nearby_deaths=losses
-                ),
-            ],
-        )
-        return bool(pick["action"])
-
-    def defense(self, snapshot, target, starter):
         options = []
-        for name in (starter, "fight" if starter == "retreat" else "retreat"):
-            bind = target if name == "fight" else None
+        for name in available:
+            action = "skill:" + name
+            est = self.history.model.predict(action, x)
+            value = (
+                est.adjusted("recovery", 0.5)
+                - _harm(est)
+                - est.adjusted("horizon_death")
+                + 0.35 * est.adjusted("horizon_gain")
+                - 0.15 * min(1, est.adjusted("seconds") / 90)
+            )
+            options.append(self._option(action, None, x, est, value, name))
+        if self.mode != "active" or len({o["value"] for o in options}) < 2:
+            return None
+        return self._choose("recovery", options)["name"]
+
+    def reclaim_value(self, snapshot, point):
+        char = snapshot["character"]
+        projected = dict(
+            snapshot, character=dict(char, position=dict(zip("xyz", point, strict=True)))
+        )
+        est = self.history.model.predict(
+            "action:reclaim_corpse", features(projected), location=(char["map_id"], *point)
+        )
+        return est.adjusted("recovery", 0.5) - _harm(est)
+
+    def defense(self, snapshot, targets, starter, *, dispatch=True, stance="balanced"):
+        # The planner's standing preference breaks cold ties. Re-evaluating
+        # a running skill must never stage a dispatch or write a training row.
+        options = []
+        bindings = [*targets, None] if starter == "fight" else [None, *targets]
+        for bind in bindings:
+            name = "fight" if bind is not None else "retreat"
             x = features(snapshot, target=bind)
             key = "skill:" + name
             est = self.history.model.predict(key, x)
             value = (
                 _work(est)
-                - _harm(est)
+                - _harm(est) * (1 if stance == "balanced" else 1.5)
                 + 0.5 * est.adjusted("cleared", 0.5)
                 + 0.4 * est.adjusted("health", x.get("health_fraction", 0.5))
             )
-            if name == starter:
-                value += 0.16
-            options.append(self._option(key, bind, x, est, value, name))
-        return self._choose("defense", options)["name"]
+            label = name if bind is None or bind == targets[0] else f"fight@{bind}"
+            options.append(self._option(key, bind, x, est, value, label))
+        if dispatch:
+            pick = self._choose("defense", options)
+        else:
+            pick = max(options, key=lambda o: o["value"]) if self.mode == "active" else options[0]
+        return ("fight", pick["bind"]) if pick["bind"] else ("retreat", targets[0])
 
     def approach(self, snapshot, action, target, stance):
         # Returning to the planner is a reservation value, never a fabricated
@@ -212,13 +206,6 @@ class PredictivePolicy:
                 value -= 0.65 * est.adjusted("horizon_death")
                 if est.support.get("horizon_yards", 0):
                     value += 0.10 * min(1, est.adjusted("horizon_yards") / 80)
-            safe = (
-                x.get("health_fraction", 0) > 0.8
-                and not x["combat"]
-                and x["pull_pressure"] < 0.12
-                and not x["attackers"]
-                and _harm(est) < 0.12
-            )
             options.append(
                 self._option(
                     "action:move_to",
@@ -227,7 +214,6 @@ class PredictivePolicy:
                     est,
                     value,
                     " / ".join(f"{a:.1f}" for a in point),
-                    safe=safe,
                     route=path,
                     base=base,
                 )

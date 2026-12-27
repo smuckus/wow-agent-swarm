@@ -39,13 +39,13 @@ def test_assess_the_actual_route_then_recheck_for_new_hostiles(tmp_path):
     policy, snapshot = world(tmp_path)
     route = [(0, 0, 0), (60, 0, 0)]
     assert policy.route(route) is None
-    assert "Defer" in policy.route([route[0], (30, 23, 0), route[1]])
-    assert "Defer" in policy.route([route[0], (30, 30, 0), (4, 0, 0)])
+    assert not policy.route([route[0], (30, 23, 0), route[1]])
+    assert not policy.route([route[0], (30, 30, 0), (4, 0, 0)])
     assert policy.route([route[0], (0, -42, 0), (4, 0, 0)]) is None
     assert policy.observations(snapshot)["route"]["remaining_yards"] > 84
     snapshot["nearby"][0]["level"] = 9
     snapshot["nearby"][0]["position"]["y"] = 1
-    assert "Defer" in policy.route(route)
+    assert not policy.route(route)
     snapshot["nearby"][0]["position"]["z"] = 35
     assert not policy.route(route)
     snapshot["nearby"][0]["position"] = dict(x=2, y=0, z=0)
@@ -66,52 +66,27 @@ def test_policy_tracks_power_and_drops_old_exits_after_death(tmp_path):
     assert policy.disengage(snapshot)
     policy.policy = "balanced"
     units[1]["target"] = "self"
-    assert policy.disengage(snapshot)
-    assert policy.contact(snapshot)[0] == "retreat"
+    assert not policy.disengage(snapshot)
+    assert policy.contact(snapshot)[0] == "fight"
     char["alive"] = False
     policy.remember(snapshot)
     assert not policy.exits(snapshot)
     assert not policy.contact(snapshot)
 
 
-def test_refused_pulls_reopen_when_threats_change_and_never_block_defense(tmp_path):
+def test_legal_pull_is_possible_regardless_of_pack_health_or_level(tmp_path):
     policy, snapshot = world(tmp_path)
     first, other = snapshot["nearby"]
-    first["guid"], other["guid"] = "0x01", "0x02"
-    first["level"] = 7
-    other["position"]["y"] = 0
-    assert policy.check_target(snapshot, "fight", {"target": "0x01"})
-    assert policy.deferred_targets(snapshot) == {"0x01"}
-    assert policy.check_target(snapshot, "engage", {"target": "0x02"}) is None
-    snapshot["character"]["level"] = 6
-    assert not policy.deferred_targets(snapshot)
-    other["position"]["y"] = 24
-    assert policy.check_target(snapshot, "engage", {"target": "0x01"})
-    assert policy.deferred_targets(snapshot) == {"0x01"}
-    first["target"] = "self"
-    snapshot["character"]["in_combat"] = True
-    assert not policy.deferred_targets(snapshot)
-
-
-def test_refused_route_tracks_the_exact_target_until_exposure_changes(tmp_path):
-    policy, snapshot = world(tmp_path)
-    a, b = snapshot["nearby"]
-    a["guid"], b["guid"] = "0x01", "0x02"
-    b["position"]["y"] = 0
-    route = [(0, 0, 0), (31, 0, 0), (30, 25, 0)]
-    assert policy.route(route, target=a["guid"])
-    assert policy.deferred_targets(snapshot) == {a["guid"]}
-    b["position"]["y"] = -35
-    assert not policy.deferred_targets(snapshot)
-    b["position"]["y"] = 0
-    assert policy.route(route, target=a["guid"])
-    snapshot["character"]["position"]["x"] = 10
-    assert not policy.deferred_targets(snapshot)
-
-
-def test_skull_with_hidden_level_is_dangerous(tmp_path):
-    policy, snapshot = world(tmp_path)
-    first, other = snapshot["nearby"]
+    first.update(guid="0x01", level=3, static_faction_reaction="neutral")
+    snapshot["character"].update(level=1, health=86, max_health=86)
+    for hp in (86, 2):
+        snapshot["character"]["health"] = hp
+        assert policy.check_target(snapshot, "fight", {"target": "0x01"}) is None
+        assert not policy.deferred_targets(snapshot)
     first.update(skull=True, level=None, target="self", in_combat=True)
-    snapshot["character"]["in_combat"] = True
-    assert policy.contact(snapshot)[0] == "retreat"
+    other.update(target="self", in_combat=True)
+    assert policy.contact(snapshot)[0] == "fight"
+    assert not policy.disengage(snapshot)
+    route = [(0, 0, 0), (31, 0, 0), (30, 25, 0)]
+    assert policy.route(route, escaping=True) is None
+    assert policy.observations(snapshot)["route"]["exposed_to"]

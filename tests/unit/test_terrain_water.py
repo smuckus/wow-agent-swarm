@@ -158,7 +158,7 @@ def test_corpse_recovery_reclaims_only_after_reaching_shore(terrain_data, reacha
             action=action,
             log=lambda _: None,
         )
-        result = await skills.recover_corpse(ctx, require_clear=True)
+        result = await skills.recover_corpse(ctx)
         if reachability == "shore":
             assert result.status == "done"
             assert calls[-2:] == ["move_to", "reclaim_corpse"]

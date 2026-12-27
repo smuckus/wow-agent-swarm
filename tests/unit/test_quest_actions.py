@@ -6,6 +6,7 @@ import pytest
 from wowswarm.evaluation.mob_labels import MobLabels
 from wowswarm.evaluation.planner_targets import RejectedTargets
 from wowswarm.evaluation.quest_baseline import (
+    BUILTIN_SKILL_REVISION,
     SKILL_SPECS,
     QuestBaseline,
     TrialTracker,
@@ -75,7 +76,7 @@ def test_progress_inspection_distinguishes_craft_and_travel_inputs_from_outcomes
             {
                 "action": "travel",
                 "args": {"destination": "Goldshire"},
-                "revision": "43",
+                "revision": BUILTIN_SKILL_REVISION,
                 "status": "done",
                 "result": "arrived",
             }
@@ -92,7 +93,7 @@ def test_progress_inspection_distinguishes_craft_and_travel_inputs_from_outcomes
             {
                 "action": "travel",
                 "args": {"destination": "Goldshire"},
-                "revision": "43",
+                "revision": BUILTIN_SKILL_REVISION,
                 "status": "needs_replan",
                 "result": "blocked",
             }

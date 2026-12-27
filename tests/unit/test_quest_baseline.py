@@ -1034,7 +1034,7 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
         )
         await baseline.run(max_decisions=16)
 
-        assert quest_reads == [790, 790, 790]
+        assert quest_reads == [790] * 4
         assert all(context["goal"] == "Read a quest" for context in contexts)
         assert contexts[0]["task_observations"]["goal_hint"] == "Ask a guide"
         first, no_match, duplicate, exhausted, *remaining = contexts
@@ -1047,7 +1047,7 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
         assert can_inspect[:4] == [True, True, False, False]
         assert "inspection_result" not in contexts[-1]
         assert can_inspect[-1]
-        assert baseline.report()["invalid_actions"] == 7
+        assert baseline.report()["invalid_actions"] == 6
         contexts = [exhausted, *remaining]
         cards = {card["name"]: card for card in contexts[0]["available_skills"]}
         assert {
@@ -1068,8 +1068,8 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
         assert "already inspected read@" in contexts[-1]["wakeup"]["causes"][0]["reason"]
         assert "described_skill" not in contexts[-1]["task_observations"]
         assert contexts[-1]["plan"]["step"] is None
-        assert baseline.library.metrics(SkillRef("read", revision)).successes == 3
-        assert contexts[-1]["task_observations"]["temporarily_stalled_skills"] == ["read"]
+        assert baseline.library.metrics(SkillRef("read", revision)).successes == 4
+        assert contexts[-1]["task_observations"]["recently_stalled_skills"] == ["read"]
         audit = [json.loads(line) for line in baseline.audit_path.read_text().splitlines()]
         assert sum(row["kind"] == "state_inspection" for row in audit) == 1
         assert sum(row["kind"] == "skill_described" for row in audit) == 1
@@ -1160,7 +1160,7 @@ def test_unseen_goto_returns_its_own_error_without_starting_map_search(tmp_path)
         assert rejection["reason"].startswith("goto cannot use target 'Shadow Priest Sarvis'")
         assert "Use map_search" in rejection["reason"]
         assert repeat["reason"] == rejection["reason"]
-        assert offered == [None, None, "paused", None]
+        assert offered == [None] * 4
         assert "unknown skill: gossip" in alias["reason"]
         assert all(row.get("action") != "map_search" for row in rows)
 
@@ -1227,7 +1227,7 @@ def test_repeated_approaches_leave_interaction_available(tmp_path):
         await baseline.run(max_decisions=5)
         assert "goto" in choices[1]
         assert "goto" in choices[2]
-        assert "goto" not in choices[3] and "talk" in choices[3]
+        assert "goto" in choices[3] and "talk" in choices[3]
         assert conversations == [10]
         assert baseline.report()["invalid_actions"] == 0
         rows = [json.loads(line) for line in baseline.audit_path.read_text().splitlines()]
@@ -1527,7 +1527,7 @@ def test_profession_schema_uses_current_offers_and_craftable_recipes():
     assert "follow_road" in choices()
     assert "buy" not in choices()
     assert "gather" not in choices()
-    assert "open_trainer" not in choices()
+    assert "open_trainer" in choices()
 
     snapshot["nearby"][0]["distance"] = 20
     assert "train" not in choices()
@@ -1794,23 +1794,12 @@ def test_exhausted_trainer_screens_survive_switching_and_refresh_when_eligibilit
             ctx.inputs = {"offer": int(guid, 16)}
             assert (await skills.train(ctx)).status == "done"
 
-        assert skills.observed_inputs(snapshot)["open_trainer"] == ("target", [])
+        assert set(skills.observed_inputs(snapshot)["open_trainer"][1]) == set(names.values())
         assert skills.observed_inputs(snapshot)["train"] == ("offer", [])
-        assert skills.exhausted_local_trainer_targets(snapshot) == {
-            "herbalist",
-            "alchemist",
-            "0xa",
-            "0xb",
-        }
         ctx.inputs = {"target": "Herbalist"}
-        assert (await skills.goto(ctx)).status == "needs_replan"
-        assert (await skills.open_trainer(ctx)).status == "needs_replan"
-        assert len(calls) == 6
-
-        snapshot["character"]["money"] = 50
-        assert skills.observed_inputs(snapshot)["open_trainer"] == ("target", [])
+        assert (await skills.open_trainer(ctx)).status == "done"
+        assert len(calls) == 7
         snapshot["professions"] = [{"id": 182, "value": 50, "max": 75}]
-        assert skills.observed_inputs(snapshot)["open_trainer"] == ("target", ["Herbalist"])
         assert (await skills.open_trainer(ctx)).status == "done"
 
     asyncio.run(scenario())
@@ -1879,7 +1868,7 @@ def test_trainer_rejection_remains_visible_after_reopening_until_training_state_
     asyncio.run(scenario())
 
 
-def test_vendor_catalogues_are_remembered_and_reopened_only_for_new_options():
+def test_vendor_catalogues_are_remembered_without_blocking_revisits():
     async def scenario():
         skills = ProfessionSkills({})
         vendors = {"0xA": "First vendor", "0xB": "Second vendor"}
@@ -1928,7 +1917,7 @@ def test_vendor_catalogues_are_remembered_and_reopened_only_for_new_options():
             ctx.inputs = {"target": name}
             assert (await skills.open_vendor(ctx)).status == "done"
 
-        assert skills.observed_inputs(snapshot)["open_vendor"] == ("target", [])
+        assert set(skills.observed_inputs(snapshot)["open_vendor"][1]) == set(vendors.values())
         assert skills.observed_inputs(snapshot)["buy"] == (
             "item",
             [159, 3371, "Empty Vial", "Spring Water"],
@@ -1942,10 +1931,8 @@ def test_vendor_catalogues_are_remembered_and_reopened_only_for_new_options():
         ]
         for name in vendors.values():
             ctx.inputs = {"target": name}
-            assert (await skills.open_vendor(ctx)).status == "needs_replan"
-            assert (await skills.goto(ctx)).status == "needs_replan"
-            assert (await skills.search(ctx)).status == "needs_replan"
-        assert visits == [("list_vendor_stock", 10, ()), ("list_vendor_stock", 11, ())]
+            assert (await skills.open_vendor(ctx)).status == "done"
+        assert visits == [("list_vendor_stock", 10, ()), ("list_vendor_stock", 11, ())] * 2
 
         ctx.inputs = {"item": "Empty Vial", "vendor": "First vendor"}
         assert (await skills.buy(ctx)).status == "done"
@@ -1968,12 +1955,12 @@ def test_vendor_catalogues_are_remembered_and_reopened_only_for_new_options():
         snapshot["nearby"][0]["distance"] = 3
 
         snapshot["character"]["money"] = 50
-        assert skills.observed_inputs(snapshot)["open_vendor"] == ("target", ["First vendor"])
+        assert set(skills.observed_inputs(snapshot)["open_vendor"][1]) == set(vendors.values())
         ctx.inputs = {"target": "First vendor"}
         assert (await skills.open_vendor(ctx)).status == "done"
 
         snapshot["recipes"] = [{"missing_reagents": [{"item": 159}], "can_craft": False}]
-        assert skills.observed_inputs(snapshot)["open_vendor"] == ("target", ["Second vendor"])
+        assert set(skills.observed_inputs(snapshot)["open_vendor"][1]) == set(vendors.values())
 
     asyncio.run(scenario())
 
@@ -2137,7 +2124,7 @@ def test_new_call_after_completed_run_executes_again_on_same_connection(tmp_path
     asyncio.run(scenario())
 
 
-def test_local_reclaim_chooses_reachable_ground_away_from_hostiles():
+def test_local_reclaim_checks_predicted_ground_for_reachability():
     async def scenario():
         skills = ScenarioSkills({}, None, ("recover_corpse",), None)
         character = {
@@ -2160,6 +2147,9 @@ def test_local_reclaim_chooses_reachable_ground_away_from_hostiles():
                 },
             ],
         }
+        skills.predictions = SimpleNamespace(
+            mode="active", reclaim_value=lambda snapshot, p: int(p[0] < -20 and p[1] < -1)
+        )
         moves = []
         logs = []
         reclaims = 0
@@ -2312,7 +2302,6 @@ def test_ghost_can_combine_safe_reclaim_and_verified_home_cast():
             corpse=dict(result="found", map=0, x=0, y=0, z=0, distance_yards=0),
             home_travel=dict(destination={"name": "Town"}, cooldown_ms=0),
         )
-        skills.death_sites = lambda: [dict(map=0, x=0, y=0)] * 3
         calls = []
 
         async def action(name, *args, **kwargs):
@@ -2337,7 +2326,7 @@ def test_ghost_can_combine_safe_reclaim_and_verified_home_cast():
 
         ctx = SimpleNamespace(snapshot=lambda: snapshot, action=action, log=lambda _: None)
         assert (await skills.recover_and_hearth(ctx)).status == "done"
-        assert calls[-4:] == ["move_to", "reclaim_corpse", "use_item", "wait_for_hearthstone"]
+        assert calls == ["reclaim_corpse", "use_item", "wait_for_hearthstone"]
         char.update(alive=False, ghost=True)
         snapshot["home_travel"]["cooldown_ms"] = 8000
         calls.clear()
@@ -2410,110 +2399,30 @@ def test_reclaim_delay_is_rechecked_after_walking_from_the_graveyard(monkeypatch
     asyncio.run(scenario())
 
 
-def test_ghost_retains_nearby_threats_while_testing_another_reclaim_position(monkeypatch):
-    skills = ScenarioSkills({}, None, (), None)
-    corpse = dict(map=0, x=0, y=0, z=0)
-    enemy = dict(
-        type="creature",
-        guid="0x1",
-        position=dict(x=15, y=0, z=0),
-        static_faction_reaction="hostile",
-        alive=True,
-    )
-    clock = 100
-    monkeypatch.setattr("wowswarm.evaluation.scenario_skills.time.monotonic", lambda: clock)
-
-    def observe(*units):
-        return skills._reclaim_threats({"nearby": units}, corpse)
-
-    assert observe(enemy) == [((15, 0, 0), 30)]
-    clock += 20
-    assert observe() == [((15, 0, 0), 30)]
-    enemy["position"]["x"] = 10
-    assert observe(enemy) == [((10, 0, 0), 30)]
-    assert observe(dict(enemy, skull=True)) == [((10, 0, 0), 45)]
-    assert not observe(dict(enemy, alive=False))
-    assert observe(enemy)
-    clock += 61
-    assert not observe()
-
-
-def test_emergency_return_keeps_the_cast_when_a_patrol_moves(monkeypatch):
-    from wowswarm.evaluation.scenario_skills import CORPSE_DANGER
-
-    async def scenario():
-        skills = ScenarioSkills({}, None, (), None)
-        char = dict(alive=False, ghost=True)
-        snapshot = dict(
-            character=char,
-            inventory=[dict(entry=6948, guid="0x1", count=1)],
-            event_sequence=100,
-            home_travel=dict(destination={"name": "Town"}, cooldown_ms=0),
-        )
-        calls = []
-
-        async def recover(ctx, require_clear):
-            assert require_clear
-            calls.append("check")
-            if len(calls) == 1:
-                return SkillResult("needs_replan", CORPSE_DANGER)
-            char.update(alive=True, ghost=False)
-            snapshot["home_travel"]["call"] = {"action": "use"}
-            return SkillResult("done", "resurrected")
-
-        async def sleep(seconds):
-            calls.append("wait")
-
-        async def action(name, *args):
-            calls.append(name)
-            return {"result": "started" if name == "use_item" else "arrived"}
-
-        skills.recover_corpse = recover
-        monkeypatch.setattr(asyncio, "sleep", sleep)
-        ctx = SimpleNamespace(snapshot=lambda: snapshot, action=action)
-        assert (await skills.recover_and_hearth(ctx)).status == "done"
-        assert calls == ["check", "wait", "check", "use_item", "wait_for_hearthstone"]
-
-    asyncio.run(scenario())
-
-
-def test_reclaim_prefers_clearance_from_transient_skull_over_old_death_sites():
-    import time
-
-    async def scenario():
-        corpse = dict(map=1, x=0, y=0, z=0)
-        skull = dict(
-            type="creature",
-            map_id=1,
-            alive=True,
-            skull=True,
-            guid="0x1",
-            static_faction_reaction="hostile",
-            t=time.time() - 10,
-            position=dict(x=32, y=0, z=0),
-        )
-
-        def events(kinds, since, after):
-            assert kinds == ("appeared",) and since < skull["t"]
-            return (
-                [dict(skull, map_id=0, position=dict(x=-30, y=0, z=0)), skull] if after < 8 else []
+def test_reclaim_no_longer_vetoed_by_nearby_hostile():
+    skills = ScenarioSkills({}, None, ("recover_corpse",), None)
+    snapshot = dict(
+        character=dict(alive=False, ghost=True, map_id=1, position=dict(x=0, y=0, z=0)),
+        corpse=dict(map=1, result="found", x=0, y=0, z=0, distance_yards=0),
+        nearby=[
+            dict(
+                type="creature",
+                alive=True,
+                skull=True,
+                static_faction_reaction="hostile",
+                position=dict(x=0, y=0, z=0),
             )
+        ],
+    )
 
-        skills = ScenarioSkills({}, SimpleNamespace(events=events), (), None)
-        skills.death_sites = lambda: [dict(map=1, x=-22, y=0)] * 5
-        snapshot = dict(character=dict(position=dict(x=0, y=0, z=0)), event_sequence=9)
+    async def action(name):
+        assert name == "reclaim_corpse"
+        return dict(result="resurrected")
 
-        async def action(name, *args, **kwargs):
-            return args if name == "project_walkable" else True
-
-        candidate = await skills._safer_reclaim_position(
-            SimpleNamespace(action=action), snapshot, corpse
-        )
-        assert math.dist(candidate, (32, 0, 0)) > 45
-        assert math.dist(candidate, (-22, 0, 0)) > 30
-        assert skills._reclaim_threats(snapshot, corpse) == [((32, 0, 0), 45)]
-
-    asyncio.run(scenario())
+    result = asyncio.run(
+        skills.recover_corpse(SimpleNamespace(snapshot=lambda: snapshot, action=action))
+    )
+    assert result.status == "done"
 
 
 def test_stalled_recall_links_separated_words_only_in_active_text_to_personal_sightings():
@@ -2544,35 +2453,3 @@ def test_stalled_recall_links_separated_words_only_in_active_text_to_personal_si
     assert "unverified" in row["last_seen_goto_targets"][0]["clue"]
     snapshot["quest_log"].clear()
     assert "last_seen_goto_targets" not in QuestBaseline._stalled_attempts(baseline, snapshot)
-
-
-def test_stale_living_sighting_guides_ghost_without_blocking_reclaim():
-    import time
-
-    async def scenario():
-        skull = dict(
-            type="creature",
-            map_id=1,
-            alive=True,
-            skull=True,
-            guid="0x1",
-            static_faction_reaction="hostile",
-            t=time.time() - 128,
-            position=dict(x=16, y=0, z=0),
-        )
-
-        def events(kinds, since, after):
-            return [skull] if after < 3 and since < skull["t"] else []
-
-        skills = ScenarioSkills({}, SimpleNamespace(events=events), (), None)
-        snap = dict(character=dict(position=dict(x=0, y=0, z=0)), event_sequence=4)
-        corpse = dict(map=1, x=0, y=0, z=0)
-
-        async def action(name, *args, **kwargs):
-            return args if name == "project_walkable" else True
-
-        point = await skills._safer_reclaim_position(SimpleNamespace(action=action), snap, corpse)
-        assert point[0] < -25
-        assert skills._reclaim_threats(snap, corpse) == []
-
-    asyncio.run(scenario())

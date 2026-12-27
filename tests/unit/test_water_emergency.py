@@ -7,25 +7,15 @@ from wowswarm.evaluation.survival import SurvivalPolicy
 
 
 @pytest.mark.parametrize(
-    ("breath", "damage", "point", "searched"),
+    "breath,damage,point",
     [
-        ({"seconds_to_empty": 12}, None, (5, 4, 3), True),
-        (None, {"damage_type": "drowning", "damage": 20, "age_seconds": 0.5}, (5, 4, 3), True),
-        ({"seconds_to_empty": 10}, None, None, True),
-        ({"seconds_to_empty": 22}, None, None, False),
-        (
-            {"seconds_to_empty": None},
-            {"damage_type": "drowning", "damage": 20, "age_seconds": 1},
-            None,
-            False,
-        ),
-        (None, {"damage_type": "fall", "damage": 20, "age_seconds": 0.5}, None, False),
-        (None, {"damage_type": "drowning", "damage": 20, "age_seconds": 4}, None, False),
+        ({"seconds_to_empty": 1}, None, (5, 4, 3)),
+        (None, {"damage_type": "drowning", "damage": 20, "age_seconds": 0.5}, None),
     ],
 )
-def test_standing_policy_leaves_water_during_planner_wait_if_a_dry_point_is_known(
-    breath, damage, point, searched
-):
+def test_water_escape_requires_a_request_and_a_reachable_shore(breath, damage, point):
+    from wowswarm.runtime.navigation_recovery import leave_water
+
     async def scenario():
         search_calls, moves, logs = [], [], []
         snapshot = {
@@ -34,52 +24,42 @@ def test_standing_policy_leaves_water_during_planner_wait_if_a_dry_point_is_know
             "environmental_damage": damage,
             "nearby": [],
         }
-        reply = asyncio.get_running_loop().create_future()
 
         async def find():
             search_calls.append(True)
-            if point is None:
-                reply.set_result(None)
             return point
 
         async def move(*destination):
             moves.append(destination)
-            reply.set_result(None)
             return {"result": "arrived"}
 
         player = SimpleNamespace(snapshot=lambda **_: snapshot, find_dry_escape=find, move_to=move)
         policy = SurvivalPolicy(player, None, lambda kind, **data: logs.append((kind, data)))
-        if not searched:
-            asyncio.get_running_loop().call_soon(reply.set_result, None)
-        acted = await policy.while_pending(reply, None, None)
-        assert bool(search_calls) == searched
-        assert bool(acted) == bool(point)
-        if point:
-            assert moves == [point]
-            assert [(kind, row["action"]) for kind, row in logs] == [
-                ("local_tactic", "leave_water"),
-                ("local_result", "leave_water"),
-            ]
-        else:
-            assert not moves and not logs
-
-    asyncio.run(scenario())
-
-
-def test_surface_during_pathfinding_invalidates_water_escape():
-    async def scenario():
-        state = {
-            "character": {"alive": True, "map_id": 1},
-            "breath": {"seconds_to_empty": 9},
-            "nearby": [],
-        }
-
-        async def find():
-            state["breath"] = {"seconds_to_empty": None}
-            return (5, 4, 3)
-
-        player = SimpleNamespace(snapshot=lambda **_: dict(state), find_dry_escape=find)
-        policy = SurvivalPolicy(player, None, lambda *_args, **_kwargs: None)
         assert await policy.defend(None, None) is None
+        assert not search_calls and not moves and not logs
+
+        async def action(name, *args):
+            return await getattr(player, name)(*args)
+
+        result = await leave_water(SimpleNamespace(snapshot=player.snapshot, action=action))
+        assert search_calls == [True]
+        assert moves == ([point] if point else [])
+        assert result.status == ("done" if point else "needs_replan")
 
     asyncio.run(scenario())
+
+
+def test_map_change_during_pathfinding_invalidates_water_escape():
+    from wowswarm.runtime.navigation_recovery import leave_water
+
+    state = {"character": {"alive": True, "map_id": 1, "position": dict(x=0, y=0, z=0)}}
+
+    async def action(name):
+        assert name == "find_dry_escape"
+        state["character"]["map_id"] = 2
+        return (5, 4, 3)
+
+    assert (
+        asyncio.run(leave_water(SimpleNamespace(snapshot=lambda: state, action=action))).status
+        == "needs_replan"
+    )

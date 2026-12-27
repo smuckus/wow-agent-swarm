@@ -7,7 +7,7 @@ from wowswarm.player import PlayerAPI
 from wowswarm.runtime.navigation_recovery import (
     blocked_routes,
     recover_geometry,
-    repeats_blocked_route,
+    unstuck,
 )
 
 
@@ -18,14 +18,6 @@ def test_blocked_routes_requires_route_failure_and_constrained_movement():
     assert blocked_routes({"x": 10, "y": 10}, [stuck, miss, partial])
     assert not blocked_routes({"x": 10, "y": 10}, [miss, partial, miss])
     assert not blocked_routes({"x": 30, "y": 10}, [stuck] * 5)
-
-
-def test_repeated_route_detects_alternate_approach_but_allows_a_new_search_heading():
-    old_route = {"action": "engage_combat", "args": {"target": "Nightsaber"}}
-    assert repeats_blocked_route("goto", {"target": "nightsaber"}, [old_route])
-    assert not repeats_blocked_route("goto", {"target": "Boar"}, [old_route])
-    search = {"target": "Nightsaber", "heading": "N"}
-    assert not repeats_blocked_route("search", search, [old_route])
 
 
 def test_geometry_recovery_verifies_position_after_walkable_detour():
@@ -86,75 +78,26 @@ def test_geometry_recovery_uses_unstuck_during_hearthstone_cooldown():
             self.x = 8
             return {"result": "teleported"}
 
-    assert asyncio.run(recover_geometry(Context())).status == "done"
+    ctx = Context()
+    assert asyncio.run(recover_geometry(ctx)).status == "needs_replan"
+    assert ctx.x == 0
+    assert asyncio.run(unstuck(ctx)).status == "done"
+    assert ctx.x == 8
 
 
-def test_geometry_recovery_checks_that_relocation_reconnects_the_goal():
-    class Context:
-        inputs = {"destination": (130, 0, 0)}
-        x = 0
+def test_blocked_route_never_spends_a_ready_hearthstone():
+    async def action(name, *args):
+        assert name == "find_walkable_escape"
+        return None
 
-        def snapshot(self):
-            return {
-                "character": {
-                    "map_id": 0,
-                    "alive": True,
-                    "position": {
-                        "x": self.x,
-                        "y": 0,
-                        "z": 0,
-                    },
-                },
-                "inventory": [],
-            }
-
-        async def action(self, name, *args):
-            if name == "find_walkable_escape":
-                assert args == (self.inputs["destination"],)
-                return None
-            if name == "unstuck":
-                self.x = 18
-                return {"result": "teleported"}
-            assert name == "can_route_to" and args == (self.inputs["destination"],)
-            return False
-
-    result = asyncio.run(recover_geometry(Context()))
-    assert result.status == "needs_replan"
-    assert "route remains blocked" in result.reason
-
-
-def test_missing_player_during_home_teleport_is_transient(monkeypatch):
-    async def scenario():
-        states = iter(
-            [
-                dict(
-                    character=dict(map_id=0, alive=True, position=dict(x=0, y=0, z=0)),
-                    inventory=[dict(entry=6948, guid="stone")],
-                ),
-                dict(
-                    character=dict(map_id=0, alive=True, position=dict(x=0, y=0, z=0)),
-                    inventory=[dict(entry=6948, guid="stone")],
-                ),
-                dict(character=None),
-                dict(character=dict(map_id=0, alive=True, position=None)),
-                dict(character=dict(map_id=0, alive=True, position=dict(x=85, y=0, z=0))),
-            ]
-        )
-
-        async def action(name, *args):
-            assert name in {"find_walkable_escape", "item_cooldowns", "use_item"}
-            return {"item_cooldowns": {}, "use_item": {"result": "started"}}.get(name)
-
-        async def delay(_):
-            pass
-
-        monkeypatch.setattr(asyncio, "sleep", delay)
-        result = await recover_geometry(
-            SimpleNamespace(snapshot=lambda: next(states), action=action)
-        )
-        assert result.status == "done" and "Hearthstone" in result.reason
-
-    asyncio.run(scenario())
+    ctx = SimpleNamespace(
+        action=action,
+        snapshot=lambda: dict(
+            character=dict(alive=True, map_id=0, position=dict(x=0, y=0, z=0)),
+            inventory=[dict(entry=6948, guid="stone")],
+        ),
+    )
+    assert asyncio.run(recover_geometry(ctx)).status == "needs_replan"
 
 
 def test_unreachable_destination_does_not_discard_a_walkable_exit():

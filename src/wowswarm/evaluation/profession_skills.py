@@ -105,46 +105,6 @@ class ProfessionSkills(QuestSkills):
             and self._rejected_training.get((trainer["guid"], row["offer"])) != state
         ]
 
-    def _exhausted_trainer(self, guid, snapshot):
-        if (trainer := self.trainers.get(guid)) is None:
-            return False
-        offers = self._affordable_offers(trainer, snapshot)
-        return not offers or (
-            trainer["training_state"] == self._training_state(snapshot)
-            and all(row["state"] != "available" for row in offers)
-        )
-
-    def exhausted_local_trainer_targets(self, snapshot):
-        """Names and GUIDs whose nearby trainer screen has no usable new offer."""
-        return {
-            value.casefold()
-            for unit in snapshot["nearby"]
-            if unit.get("is_trainer")
-            and not unit.get("is_vendor")
-            and unit["distance"] <= 12
-            and self._exhausted_trainer(unit["guid"], snapshot)
-            for value in (unit.get("name"), unit["guid"])
-            if value
-        }
-
-    async def goto(self, ctx):
-        if ctx.inputs["target"].casefold() in self.checked_vendor_targets(ctx.snapshot()):
-            return SkillResult("needs_replan", "vendor was checked and has no new shopping options")
-        if ctx.inputs["target"].casefold() in self.exhausted_local_trainer_targets(
-            ctx.snapshot(radius=RADIUS)
-        ):
-            return SkillResult("needs_replan", "nearby trainer has no affordable new training")
-        return await super().goto(ctx)
-
-    async def search(self, ctx):
-        if ctx.inputs["target"].casefold() in self.checked_vendor_targets(ctx.snapshot()):
-            return SkillResult("needs_replan", "vendor was checked and has no new shopping options")
-        if ctx.inputs["target"].casefold() in self.exhausted_local_trainer_targets(
-            ctx.snapshot(radius=RADIUS)
-        ):
-            return SkillResult("needs_replan", "nearby trainer has no affordable new training")
-        return await super().search(ctx)
-
     async def open_trainer(self, ctx):
         unit = self._npc(ctx, "is_trainer")
         if unit is None:
@@ -152,8 +112,6 @@ class ProfessionSkills(QuestSkills):
                 "needs_replan",
                 "trainer is missing or ambiguous; use its observed GUID",
             )
-        if self._exhausted_trainer(unit["guid"], ctx.snapshot()):
-            return SkillResult("needs_replan", "trainer has no affordable new training")
         moved = await self._approach(ctx, unit)
         if moved.status != "done":
             return moved
@@ -227,37 +185,6 @@ class ProfessionSkills(QuestSkills):
             if row["price"] <= money and row["available"] != 0
         }
 
-    @staticmethod
-    def _needed_reagents(snapshot):
-        return {
-            row["item"]
-            for recipe in snapshot["recipes"]
-            for row in recipe.get("missing_reagents", ())
-        }
-
-    def _vendor_opportunities(self, vendor, snapshot):
-        affordable = self._affordable_stock(vendor, snapshot)
-        return affordable, affordable & self._needed_reagents(snapshot)
-
-    def _vendor_has_new_stock_options(self, guid, snapshot):
-        vendor = self.vendors.get(guid)
-        if vendor is None:
-            return True
-        affordable, needed = self._vendor_opportunities(vendor, snapshot)
-        known_affordable, known_needed = vendor["checked_options"]
-        return bool(affordable - known_affordable or needed - known_needed)
-
-    def checked_vendor_targets(self, snapshot):
-        """Recognize checked shops that offer no new way to get a missing reagent."""
-        return {
-            value.casefold()
-            for guid, vendor in self.vendors.items()
-            if not self._vendor_has_new_stock_options(guid, snapshot)
-            and not self._vendor_opportunities(vendor, snapshot)[1]
-            for value in (guid, vendor["target"])
-            if value
-        }
-
     async def _read_vendor(self, ctx, unit):
         result = await ctx.action("list_vendor_stock", int(unit["guid"], 16))
         self._remember_vendor(ctx, unit, result)
@@ -278,7 +205,6 @@ class ProfessionSkills(QuestSkills):
                 ],
             }
             snapshot = ctx.snapshot()
-            self.vendor["checked_options"] = self._vendor_opportunities(self.vendor, snapshot)
             self.vendor["observed_sequence"] = snapshot.get("event_sequence")
             self.vendors[unit["guid"]] = self.vendor
 
@@ -288,10 +214,6 @@ class ProfessionSkills(QuestSkills):
             return SkillResult(
                 "needs_replan",
                 "vendor is missing or ambiguous; use its observed GUID",
-            )
-        if not self._vendor_has_new_stock_options(unit["guid"], ctx.snapshot()):
-            return SkillResult(
-                "needs_replan", "vendor stock was already checked with the same shopping options"
             )
         moved = await self._approach(ctx, unit)
         if moved.status != "done":
@@ -454,10 +376,7 @@ class ProfessionSkills(QuestSkills):
         return {
             "open_vendor": (
                 "target",
-                service_options(
-                    visible,
-                    lambda unit: self._vendor_has_new_stock_options(unit["guid"], snapshot),
-                )[:12],
+                service_options(visible)[:12],
             ),
             "buy": ("item", reference_options(buyable, key="entry")),
         }
@@ -471,10 +390,6 @@ class ProfessionSkills(QuestSkills):
                 "target",
                 service_options(
                     (unit for unit in snapshot["nearby"] if unit.get("is_trainer")),
-                    lambda unit: (
-                        (trainer is None or unit["guid"] != trainer["guid"])
-                        and not self._exhausted_trainer(unit["guid"], snapshot)
-                    ),
                 )[:12],
             ),
             "train": (

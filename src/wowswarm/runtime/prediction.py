@@ -32,6 +32,7 @@ SCALES = dict(
     attack_delta=3,
     combat=0.65,
     hostile_count=4,
+    reclaim_clearance=20,
     distance=48,
     target_delta=2,
     target_hp=0.6,
@@ -166,6 +167,10 @@ def features(snapshot, *, target=None, route=None, coverage=None):
         else None,
         coverage=coverage,
     )
+    if char.get("ghost") and (here := position(char)):
+        distances = [math.dist(here, position(u)) for u in hostiles if u.get("position")]
+        if distances:
+            row["reclaim_clearance"] = min(distances)
     if p := position(opponent):
         row["target_pack"] = sum(
             u is not opponent and math.dist(p, position(u)) < 18

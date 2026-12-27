@@ -245,12 +245,12 @@ def test_delegated_defense_respects_private_evidence(tmp_path):
     s["character"]["in_combat"] = True
     s["nearby"][0].update(target="me")
     policy = PredictivePolicy(h, "active")
-    assert policy.defense(s, "0xaa", "fight") == "fight"
+    assert policy.defense(s, ["0xaa"], "fight") == ("fight", "0xaa")
     h.start("a", None, "skill:fight", "1", {"target": "0xaa"}, deepcopy(s))
     s["character"].update(health=0, alive=False)
     h.end("a", "skill_needs_replan")
     s["character"].update(health=100, alive=True)
-    assert policy.defense(s, "0xaa", "fight") == "retreat"
+    assert policy.defense(s, ["0xaa"], "fight") == ("retreat", "0xaa")
     h.db.close()
 
 
@@ -372,27 +372,21 @@ def test_recent_kills_are_separate_from_current_objective_credit(tmp_path):
     history.db.close()
 
 
-def test_escape_from_repeated_deaths_is_local_available_and_attributed(tmp_path):
+def test_recovery_uses_evidence_and_only_available_methods(tmp_path):
     s, h = store(tmp_path)
-    s["character"].update(ghost=True, alive=False, health=1, map_id=1)
-    s["home_travel"] = dict(
-        cooldown_ms=0, destination=dict(map_id=1, position=dict(x=500, y=50, z=0))
-    )
-    s["corpse"] = dict(result="found", map=1, x=0, y=0)
-    sites = [dict(map=1, x=i, y=3) for i in range(3)]
+    s["character"].update(ghost=True, alive=False, health=1)
+    methods = ["recover_corpse", "recover_and_hearth", "spirit_heal"]
     policy = PredictivePolicy(h, "active")
-    assert not policy.emergency_return(s, sites[:2])
-    assert not PredictivePolicy(h, "shadow").emergency_return(s, sites)
-    assert policy.emergency_return(s, sites)
+    assert policy.recovery(s, methods) is None
+    h.model.learn(Example("skill:recover_and_hearth", features(s), dict(recovery=1)))
+    assert PredictivePolicy(h, "shadow").recovery(s, methods) is None
+    assert policy.recovery(s, methods) == "recover_and_hearth"
     h.start("a", None, "skill:recover_and_hearth", "1", {}, deepcopy(s))
     assert h.db.execute(
         "select count(*) from decisions where scope='recovery' and dispatched is not null"
     ).fetchone() == (1,)
-    s["home_travel"]["cooldown_ms"] = 10000
-    assert not policy.emergency_return(s, sites)
-    s["home_travel"]["cooldown_ms"] = 0
-    s["home_travel"]["destination"]["position"]["x"] = 2
-    assert not policy.emergency_return(s, sites)
+    h.model.learn(Example("skill:recover_corpse", features(s), dict(delayed_death=1)))
+    assert policy.recovery(s, ["recover_corpse", "spirit_heal"]) == "spirit_heal"
     h.db.close()
 
 
@@ -424,15 +418,16 @@ def test_return_compares_risk_with_actual_reclaims(tmp_path):
     s["character"].update(ghost=True, alive=False, health=1, map_id=1)
     s["home_travel"] = dict(cooldown_ms=0, destination=dict(map_id=1, position=dict(x=500, y=50)))
     s["corpse"] = dict(result="found", map=1, x=0, y=0)
-    sites = [dict(map=1, x=i, y=3) for i in range(4)]
-    x = features(s)
-    for _ in range(6):
-        h.model.learn(Example("skill:recover_and_hearth", x, dict(delayed_death=1, completed=0)))
+    methods = ["recover_corpse", "recover_and_hearth"]
     policy = PredictivePolicy(h, "active")
-    assert not policy.emergency_return(s, sites)
     for _ in range(6):
-        h.model.learn(Example("skill:recover_corpse", x, dict(delayed_death=1, completed=1)))
-    assert policy.emergency_return(s, sites)
+        h.model.learn(
+            Example("skill:recover_and_hearth", features(s), dict(delayed_death=1, recovery=0))
+        )
+    assert policy.recovery(s, methods) == "recover_corpse"
+    for _ in range(6):
+        h.model.learn(Example("skill:recover_corpse", features(s), dict(death=1, recovery=0)))
+    assert policy.recovery(s, methods) == "recover_and_hearth"
     h.db.close()
 
 
@@ -494,9 +489,7 @@ def test_full_bags_and_broken_gear_recall_contacts_without_granting_interaction(
 
 
 @pytest.mark.parametrize("action", ["turn_in", "sell", "custom_trade", "recover_corpse", "retreat"])
-def test_repeat_pause_tracks_failure_across_menus_but_expires_and_respects_revision(
-    tmp_path, action
-):
+def test_repeated_failures_are_evidence_across_menus_not_an_instruction(tmp_path, action):
     from wowswarm.evaluation.quest_baseline import QuestBaseline
 
     s, h = store(tmp_path)
@@ -521,22 +514,17 @@ def test_repeat_pause_tracks_failure_across_menus_but_expires_and_respects_revis
         else:
             run(i, "menu")
 
-    def paused():
-        return QuestBaseline._stalled_attempts(agent, s)["try_other_skills"]
-
-    assert h.plateau()["repeated_failures"] == [
+    evidence = QuestBaseline._stalled_attempts(agent, s)
+    assert evidence["repeated_failures"] == [
         dict(skill=action, reason="No space", revision="1", count=3)
     ]
-    assert (action in paused()) == (action not in {"recover_corpse", "retreat"})
-    revision = "2"
-    assert action not in paused()
-    revision = "1"
+    assert "try_other_skills" not in evidence
     s["character"]["in_combat"] = True
     assert QuestBaseline._stalled_attempts(agent, s) is None
     s["character"]["in_combat"] = False
     for i in range(10, 13):
         run(i, "menu")
-    assert action not in paused()
+    assert not h.plateau().get("repeated_failures")
     run(13, action, "No space")
     h.player.events = lambda *args, **kw: [dict(kind="item_sold")]
     run(14, "other")
@@ -691,4 +679,79 @@ def test_rank_changes_with_private_outcome_experience_and_preserves_unknowns(tmp
     assert choices()[0]["choice"] == {"action": "fight", "target": "M1"}
     assert choices()[0]["estimate"]["xp"] == 40
     assert not h.db.execute("SELECT count(*) FROM decisions").fetchone()[0]
+    h.db.close()
+
+
+def test_boar_can_be_pulled_cold_and_contact_uses_evidence_even_when_outnumbered(tmp_path):
+    from wowswarm.evaluation.survival import SurvivalPolicy
+    from wowswarm.runtime.encounters import EncounterRecorder
+
+    s, h = store(tmp_path)
+    char = s["character"]
+    char.update(level=1, health=86, max_health=86)
+    unit = s["nearby"][0]
+    unit.update(name="Small Crag Boar", level=3, static_faction_reaction="neutral")
+    policy = SurvivalPolicy(h.player, EncounterRecorder(tmp_path), lambda *a, **k: None)
+    policy.predictions = PredictivePolicy(h, "active")
+    args = dict(target="0xaa")
+    assert policy.check_target(s, "fight", args) is None
+    h.start("opening", None, "skill:fight", "1", args, deepcopy(s))
+    char.update(alive=False, health=0)
+    h.end("opening", "skill_needs_replan")
+    char.update(alive=True, health=86)
+    assert policy.check_target(s, "fight", args)
+    assert policy.deferred_targets(s) == {"fight": {"0xaa"}}
+    char.update(in_combat=True, health=12)
+    unit["target"] = "me"
+    s["nearby"].append(dict(unit, guid="0xbb"))
+    assert not policy.deferred_targets(s)
+    for _ in range(5):
+        h.model.learn(
+            Example(
+                "skill:fight",
+                features(s, target="0xaa"),
+                dict(cleared=1, completed=1, work=1, death=0),
+            )
+        )
+    assert policy.contact(s, dispatch=True)[0] == "fight"
+    staged = h.staged
+    count = policy.predictions.choices
+    assert not policy.disengage(s)
+    assert policy.predictions.choices == count and h.staged == staged
+    for _ in range(10):
+        h.model.learn(Example("skill:fight", features(s, target="0xaa"), dict(death=1)))
+    assert policy.disengage(s)
+    h.db.close()
+
+
+def test_defense_can_choose_the_more_distant_attacker_by_learned_outcomes(tmp_path):
+    s, h = store(tmp_path)
+    unit = s["nearby"][0]
+    s["character"]["in_combat"] = True
+    unit.update(distance=4, target="me", health=140)
+    s["nearby"].append(dict(unit, guid="0xbb", health=5, distance=9))
+    policy = PredictivePolicy(h, "active")
+    for _ in range(4):
+        h.model.learn(
+            Example("skill:fight", features(s, target="0xbb"), dict(cleared=1, completed=1, work=1))
+        )
+    assert policy.defense(s, ["0xaa", "0xbb"], "retreat") == ("fight", "0xbb")
+    assert h.staged[1] == "0xbb"
+    h.db.close()
+
+
+def test_reclaim_uses_actual_position_and_observed_followup(tmp_path):
+    s, h = store(tmp_path)
+    char = s["character"]
+    char.update(ghost=True, alive=False)
+    policy = PredictivePolicy(h, "active")
+    here = (0, 0, 0)
+    elsewhere = (-32, 0, 0)
+    assert policy.reclaim_value(s, here) == policy.reclaim_value(s, elsewhere)
+    h.start("rez", None, "action:reclaim_corpse", "", {}, deepcopy(s))
+    char.update(alive=True, ghost=False)
+    h.end("rez", "action_returned", result="resurrected")
+    char.update(alive=False, ghost=True)
+    h.follow(s)
+    assert policy.reclaim_value(s, here) < policy.reclaim_value(s, elsewhere)
     h.db.close()

@@ -71,21 +71,19 @@ def test_bearing_prefers_new_ground_but_never_forces_an_unreachable_route():
     assert choose() is None
 
 
-def test_search_uses_route_risk_and_updates_beliefs_from_new_evidence():
-    risk = Mock()
-    risk.side_effect = lambda snap, route: {"extra_pull": float(route[-1] == WEST)}
-    engine = Exploration(terrain(), risk=risk)
+def test_search_updates_beliefs_from_new_evidence():
+    engine = Exploration(terrain())
     engine._ground = AsyncMock(return_value=[WEST, EAST])
     state = SearchState(HERE[:2])
 
     def choose():
         return asyncio.run(engine.propose(snapshot(), state, None))[0]
 
-    assert choose() == EAST
-    state.eliminate([EAST])
-    assert choose() == WEST
-    state.sighting = EAST
-    assert choose() == EAST
+    initial = choose()
+    state.eliminate([initial])
+    assert choose() != initial
+    state.sighting = initial
+    assert choose() == initial
 
 
 def test_questless_search_stops_on_observation_without_disabling_outer_guard(tmp_path):
@@ -232,8 +230,7 @@ def test_contact_overrides_an_uncertain_region_without_inventing_a_sighting():
 
 def test_remote_travel_validates_road_and_respects_exposure():
     player = terrain()
-    risk = Mock()
-    engine = Exploration(player, risk=risk)
+    engine = Exploration(player)
     region = Region((0, 400), "west", 1, True)
     side = (50, 100, 0)
     player.nearby_roads.return_value = {"segments": [{"points": [[0, 95], [0, 100]]}]}
@@ -243,11 +240,16 @@ def test_remote_travel_validates_road_and_respects_exposure():
     def choose():
         return asyncio.run(engine.propose(snapshot(), SearchState(HERE[:2]), None, region))[0]
 
-    risk.return_value = {"extra_pull": 0}
     assert choose() == WEST
-    risk.side_effect = lambda snap, path: {"extra_pull": float(path[-1] == WEST)}
+
+    def choose_route(scope, state, candidates):
+        assert scope == "search"
+        assert {p for p, *_ in candidates} == {WEST, side}
+        return side
+
+    engine.predictions = SimpleNamespace(routes=choose_route)
+    player.snapshot.return_value = snapshot()
     assert choose() == side
-    risk.side_effect = None
     player.walkable_route.side_effect = lambda p, **kw: None if p == WEST else [HERE, p]
     assert choose() == side
 

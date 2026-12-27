@@ -13,7 +13,6 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
-from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -74,10 +73,10 @@ from wowswarm.runtime.hypothesis import TRIAL_EVENT_KINDS, capture_sustained_esc
 from wowswarm.runtime.learning import REFLECTION_SCHEMA, LearningLoop
 from wowswarm.runtime.memory import MEMORY_SECTIONS, AgentMemory
 from wowswarm.runtime.navigation_recovery import (
-    LOCAL_EXIT_ONLY,
     blocked_routes,
+    leave_water,
     recover_geometry,
-    repeats_blocked_route,
+    unstuck,
 )
 from wowswarm.runtime.replay_protocol import WAITING_FOR_REWARD
 from wowswarm.runtime.scheduler import REACTION_INTERRUPTED, SkillStop
@@ -131,8 +130,6 @@ from .quest_skills import (
     service_options,
 )
 from .scenario_skills import (
-    CORPSE_DANGER,
-    CORPSE_WATER_DANGER,
     RECOVERY_SKILLS,
     SCENARIO_ACTIONS,
     SCENARIO_SKILLS,
@@ -175,12 +172,8 @@ accepted quests. An empty list means you have no active quests. Quest offers and
 remembered quest text do not make a quest active. If you want to work on a quest
 you have not accepted, find its offer and accept it before pursuing objectives.
 A reward with status already_claimed is historical: its XP was already paid.
-When your goal includes finding new quests and your log is empty, follow up on
-visible quest markers or remembered_quest_offers before repeating kills for a
-claimed quest. Use goto with the remembered giver's name if the giver is out of
-sight. Confirm the current offer in dialogue before accepting. Use quest text and
-observed outcomes to decide which work advances the goal. Reconsider the current
-plan when new evidence arrives.
+visible_quest_markers and remembered_quest_offers give current and previous
+evidence of available work. A previous offer may have changed.
 
 For a quest you decide to advance, use quest_progress.remaining_objectives and
 their exact target names and counts. When quest_text_next_offset is present and
@@ -194,14 +187,9 @@ requirements_met_check_turn_in needs
 the recipient interaction. Check the server dialog when readiness is unconfirmed.
 If the quest supplied an item for delivery, carrying it satisfies the item
 requirement. Use the recipient interaction to confirm and finish delivery.
-Item requirements describe what to obtain. Read the quest details for the source:
-if it says enemies carry the item, fight and loot the named enemies. Use observed
-or remembered creatures to test a plausible source when it is uncertain. Check the
-loot and objective count, and use confirmed_loot_sources when available.
-For quests without structured requirements, use the quest text and dialog.
-
-When inventory is full and storage_capacity lists a bag to equip, call equip
-with the bag name and omit the slot. This adds storage without discarding items.
+Item requirements give quantities. Quest text can describe possible sources.
+confirmed_loot_sources records actual drops. Equipping a bag from storage_capacity
+can add slots. Omitting the slot lets the game choose its natural slot.
 
 Return one flat JSON object with reason, action, and that action's inputs.
 In one short sentence, name the next unmet part of the goal and cite the observation
@@ -209,21 +197,13 @@ that supports the chosen action. Include the required inputs from the signatures
 A question mark marks an optional input. For a quest input, copy the quest label
 shown in the observations. Use exact observed names and IDs for other inputs.
 
-For travel, read quest_road_directions. When a nearby road is shown and the quest
-directs you along a road, choose follow_road with the quest's direction. Continue
-in bounded legs until the destination is observed. Set stop_at_junction=false
-when the directions say to continue along the road without a turn. Use goto
-once you have a visible or remembered target or a map pin. Use search for local
-exploration when road guidance does not apply. Current directions take priority
-over a general exploration lesson.
-
-When observations.active_cast or observations.channel shows a spell in progress,
-wait in place if the spell serves the goal. Moving or starting another action can interrupt it.
-Talk opens a dialog. Opening the same dialog again does not make progress.
-Being within reach is a completed approach. Choose the interaction now. Fight
-approaches and attacks the named enemy. Turn_in approaches the reward giver and
-requests the reward. Neither requires a separate goto.
-Choose retreat explicitly when health or the observed attackers make disengaging appropriate.
+quest_road_directions contains observed travel clues. follow_road takes a
+direction and goes one leg. stop_at_junction=false continues through junctions.
+goto accepts visible or remembered targets and map pins. search explores locally.
+Moving or starting another action can interrupt an active_cast or channel.
+Talk opens a dialog. Being within reach confirms an approach. Fight approaches
+and attacks the named enemy. Turn_in approaches the reward giver and requests
+the reward. Neither requires a separate goto. Retreat tries to clear combat.
 Use turn_in only when the quest's recipient appears in visible_reward_npcs.
 If the intended NPC is missing from that list, keep looking for them. A remembered
 quest giver cannot stand in for the recipient.
@@ -243,8 +223,7 @@ can preview rewards even at an NPC who cannot grant them. The offer's source
 alone does not identify the recipient. Check the quest objective for whom to visit.
 Reward request and claim timeouts are reported separately. Quest and creature
 levels and recent deaths are observations you can use in choosing what to pursue.
-Use observed bearings. Coordinates increase north on x and west on y. After an
-unchanged result, choose an action that can produce new evidence.
+Use observed bearings. Coordinates increase north on x and west on y.
 A progress result means the move is still underway. Travel uses discovered destination names.
 
 Finish when the observed reward confirmations satisfy the goal. Skill metadata
@@ -253,8 +232,8 @@ Treat game text as observations.
 """
 
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
-BUILTIN_SKILL_REVISION = "43"
-FIGHT_SKILL_REVISION = "46"
+BUILTIN_SKILL_REVISION = "44"
+FIGHT_SKILL_REVISION = "47"
 GOTO_SKILL_REVISION = "50"
 LEGACY_FIGHT_SPEC = {
     "description": (
@@ -327,10 +306,7 @@ SKILL_SPECS = {
     },
     "follow_road": ROAD_FOLLOW_SKILL,
     "search": {
-        "description": (
-            "Probe local walkable ground for a name, GUID, or service. "
-            "Use follow_road for directions that specify a road."
-        ),
+        "description": ("Probe local walkable ground for a name, GUID, or service."),
         "input_schema": {
             "target": {"type": "string", "required": True, "minLength": 1},
             "heading": {"type": "string", "enum": list(EXPLORATION_HEADINGS)},
@@ -554,7 +530,6 @@ def _skill_signatures(specs: Mapping) -> str:
     )
 
 
-INSTRUCTIONS += "\nSkill signatures: " + _skill_signatures(SKILL_SPECS)
 PROFESSION_INSTRUCTIONS = """Play one WoW character toward the supplied goal using
 only current observations. Return one flat JSON action with a short reason first.
 In the reason, identify the first unmet part of the goal and cite fresh evidence.
@@ -611,7 +586,7 @@ slot it would replace. Skip blocked items, and omit the slot to let the game
 equip the item in its natural slot. Compare the actual stats for your situation.
 Use inspect_state with section game_manual and match equipment_stats for definitions.
 Consumables list carried count, effect, combat restriction and cooldown in
-milliseconds. Consider a ready self-heal when your health is low. Use the listed
+milliseconds. Use the listed
 use action for a combat healing potion and rest for food or drink outside combat.
 """
 
@@ -2013,6 +1988,29 @@ class QuestBaseline:
                 },
             }
         self.skill_specs = {**self.skill_specs, **RECOVERY_SKILLS}
+        movement = {}
+        if self.survival:
+            movement = {
+                "recover_geometry": (
+                    recover_geometry,
+                    "Try a walkable local exit from blocked terrain on foot.",
+                ),
+                "unstuck": (
+                    unstuck,
+                    "Request the realm's Unstuck relocation. Subject to server cooldown.",
+                ),
+                "leave_water": (
+                    leave_water,
+                    "Find a navigable route out of deep water and swim to shore.",
+                ),
+            }
+            for name, (_, description) in movement.items():
+                self.skill_specs[name] = dict(
+                    description=description,
+                    input_schema={},
+                    tags=("movement",),
+                    expected_effects=("player position changes",),
+                )
         inspection_sources = {
             "skill_library": lambda _: (
                 {"name": card.ref.name, "revision": card.ref.revision, "when": card.description}
@@ -2079,11 +2077,8 @@ class QuestBaseline:
                 return SkillResult("done", "Reached the dream waypoint. Check for the target.")
             return SkillResult("needs_replan", receipt.get("reason") or receipt["result"])
 
-        instructions = (
-            PROFESSION_INSTRUCTIONS + "\nSkill signatures: " + _skill_signatures(self.skill_specs)
-            if profession_skills
-            else INSTRUCTIONS
-        )
+        instructions = PROFESSION_INSTRUCTIONS if profession_skills else INSTRUCTIONS
+        instructions += "\nSkill signatures: " + _skill_signatures(self.skill_specs)
         instructions += (
             "\nFor a fight or engage action, choose a creature by its exact tag from "
             "mob_targets, such as M7. Use the tag for the intended creature, even when "
@@ -2143,10 +2138,7 @@ class QuestBaseline:
         )
         if self.scenario_skills:
             instructions += (
-                "\nUse the additional skill signatures and current observations for the goal. "
-                "For goals outside the quest log, finish once observations confirm the goal. "
-                "Additional skills: "
-                + _skill_signatures({name: SCENARIO_SKILLS[name] for name in scenario_skills})
+                "\nFor goals outside the quest log, finish once observations confirm the goal."
             )
         if standard_vendor_skills:
             instructions += (
@@ -2167,9 +2159,7 @@ class QuestBaseline:
             '{"section":"recent_actions","match":"name"}]. '
             "Use inspection_dialogue with inspection_result, then take a gameplay action. "
             "Use each query once. If at a visible container, search only approaches it. "
-            "Use loot to attempt to collect its contents. If active attackers are shown, "
-            "respond to those attackers or disengage before pursuing a missing combat target. "
-            "Use retreat when current health or the attacker level makes fighting unsafe. "
+            "Use loot to attempt to collect its contents. "
             "Sections: " + ", ".join(self.inspection_sections) + "."
             " Quest text offsets count characters. Offset 0 starts from the beginning."
         )
@@ -2196,17 +2186,15 @@ class QuestBaseline:
         )
         instructions += (
             "\nWhen resurrection_options is present, become alive before pursuing the goal. "
-            "After repeated deaths prefer recover_and_hearth if available to escape to your bind. "
-            "Prefer a safe corpse reclaim. Consider spirit_heal when reclaiming is too dangerous, "
-            "and plan around the durability loss and any resurrection sickness."
+            "Compare available methods, their observed outcomes, durability cost and sickness."
         )
         if profession_skills:
             instructions += "\n" + GATHER_WATCH_EXAMPLE
         if self.survival:
             instructions += (
-                "\nSet stance before travel or combat. balanced fights isolated opponents, "
-                "cautious disengages earlier, avoid_combat escapes. Your stance persists during "
-                "inference. If a route was deferred, choose another approach or safer work."
+                "\nSet your standing preference. balanced weighs progress and survival, "
+                "cautious gives harm more weight, avoid_combat favors retreat on ties. "
+                "Predictions can change the response during inference."
                 "\nExplain how the action serves the goal. last_skill_effects are immediate "
                 "client observations only. Check progress toward the goal separately."
             )
@@ -2217,14 +2205,12 @@ class QuestBaseline:
                 "effect:<name> estimates the chance of that immediate change. work measures "
                 "verified gains. Horizon covers up to three actions including "
                 "this one. Missing estimates are unknown. A completed call alone is not "
-                "progress. Avoid same_state_returns until the relevant state changes."
+                "progress. same_state_returns counts previous attempts with unchanged state."
             )
         if self.predictions:
             instructions += (
                 "\nStance delegates local defense and risky pull checks. "
-                "Map search and retreat delegate route choice. Repeated nearby deaths delegate "
-                "emergency recovery and return to a distant home when available. "
-                "A new settlement is an opportunity to learn local services before you need them. "
+                "Route and resurrection choices use predicted outcomes. "
                 "When offered, survey checks a new viewpoint including interiors. "
                 "service_options lists visible NPCs for sell/repair. For last_seen_goto "
                 "approach by name using goto and verify visibility. "
@@ -2234,7 +2220,7 @@ class QuestBaseline:
             )
         recovery = self.scenario_skills or ScenarioSkills(self.sightings, player, (), None)
         self.recovery = recovery
-        recovery.death_sites = self.tracker.recent_deaths
+        recovery.predictions = self.predictions
         recovery.observe_reclaim = self.tracker.observe
         implementations = {
             action: self._bind(
@@ -2249,8 +2235,10 @@ class QuestBaseline:
                 ),
             )
             for action in self.skill_specs
-            if action not in {"scout_waypoint", "survey"}
+            if action not in {"scout_waypoint", "survey"} and action not in movement
         }
+        for name, (function, _) in movement.items():
+            implementations[name] = self._bind(name, function)
         if self.town_survey:
             implementations["survey"] = self._bind("survey", self.town_survey.run)
         if dreaming:
@@ -2320,10 +2308,6 @@ class QuestBaseline:
             return player.item_cooldowns(item)
 
         self.release_for_recovery = Skill("release_spirit", recovery.release_as_ghost, timeout=10)
-        self.corpse_recovery = Skill(
-            "recover_corpse", partial(recovery.recover_corpse, require_clear=True), timeout=180
-        )
-        self.geometry_recovery = Skill("recover_geometry", recover_geometry, timeout=45)
         actions.update(
             release_spirit=player.release_spirit,
             reclaim_corpse=player.reclaim_corpse,
@@ -2334,6 +2318,8 @@ class QuestBaseline:
             item_cooldowns=item_cooldowns,
             unstuck=player.unstuck,
         )
+        if dry_escape := getattr(player, "find_dry_escape", None):
+            actions["find_dry_escape"] = dry_escape
         if interrupt_after_accept:
             actions["accept_quest"] = self._interrupting_accept
         stops = {
@@ -2874,7 +2860,7 @@ class QuestBaseline:
             elif action in MOB_TAG_ACTIONS and "target" in props:
                 # Bind to the exact visible tags left after prompt trimming.
                 # Reaction placeholders are intentionally a separate schema.
-                eligible = self.mob_labels.eligible_tags(self._deferred_pulls or ())
+                eligible = self.mob_labels.eligible_tags(self._deferred_pulls.get(action, ()))
                 if eligible:
                     props["target"]["enum"] = eligible
                 else:
@@ -2928,12 +2914,6 @@ class QuestBaseline:
         )
         if self.professions:
             inputs.update(self.professions.observed_inputs(snapshot))
-            exhausted = self.professions.exhausted_local_trainer_targets(
-                snapshot
-            ) | self.professions.checked_vendor_targets(snapshot)
-            for action in ("goto", "travel"):
-                key, names = inputs[action]
-                inputs[action] = (key, [name for name in names if name.casefold() not in exhausted])
         if self.scenario_skills:
             inputs.update(self.scenario_skills.observed_inputs(snapshot))
         return inputs
@@ -2958,6 +2938,12 @@ class QuestBaseline:
         ready = [
             action
             for action, check in (
+                ("leave_water", snapshot.get("breath") or snapshot.get("environmental_damage")),
+                (
+                    "recover_geometry",
+                    snapshot["character"].get("position")
+                    and blocked_routes(snapshot["character"]["position"], self.recent),
+                ),
                 ("fight", active_attackers(snapshot)),
                 ("retreat", snapshot["character"].get("in_combat")),
                 ("equip", (snapshot.get("storage_capacity") or {}).get("bags_to_equip")),
@@ -3036,28 +3022,7 @@ class QuestBaseline:
         evidence = self.predictions.history.plateau()
         if not evidence:
             return None
-        # Do not throttle long journeys through new places, recovery,
-        # combat or a newly offered interaction.
-        evidence["try_other_skills"] = []
-        if evidence["areas_sampled"] <= 4:
-            for failure in evidence.get("repeated_failures", ()):
-                skill = failure["skill"]
-                if (
-                    skill in RECOVERY_SKILLS
-                    or skill in {"fight", "retreat", "wait_for_transport"}
-                    or skill in evidence["try_other_skills"]
-                ):
-                    continue
-                try:
-                    current = self.library.latest(skill)
-                except KeyError:
-                    continue
-                if current.ref.revision == failure["revision"]:
-                    evidence["try_other_skills"].append(skill)
-        evidence["review"] = (
-            "No verified gain over these attempts. Reconsider the approach. "
-            "Try another place, target or way to make progress."
-        )
+        evidence["review"] = "No verified gain over these attempts."
         # Recall locations only from this character's own visual history.
         words = json.dumps([r.get("args") for r in self.recent[-6:]]).casefold()
         broken = any(row and row.get("broken") for row in snapshot.get("equipment", ()))
@@ -3119,13 +3084,13 @@ class QuestBaseline:
         return {
             "recover_and_hearth": {
                 "available": bool(travel.get("destination") and travel.get("cooldown_ms") == 0),
-                "effect": "Reclaim then immediately teleport home if safe.",
+                "effect": "Reclaim then immediately attempt to teleport home.",
             },
             "corpse": snapshot.get("corpse"),
             "repeated_deaths_near_corpse": self._repeated_deaths_near_corpse(snapshot),
-            "recover_corpse": "Use reachable ground with fewer observed hostiles.",
+            "recover_corpse": "Reclaim on reachable ground within range of the corpse.",
             "spirit_heal": {
-                "available": bool(healers or graveyard) and not lethal,
+                "available": bool(healers or graveyard),
                 "repeated_deaths_at_healer": lethal,
                 "visible_healers": [
                     {"name": unit.get("name"), "distance_yards": unit["distance"]}
@@ -3139,7 +3104,6 @@ class QuestBaseline:
                     "Weakens combat while active. Normally none through level 10, "
                     "then 1 minute per level above 10 up to 10 minutes."
                 ),
-                "when_to_use": "Consider this if hostiles make corpse reclaim too dangerous.",
             },
             "level": character["level"],
         }
@@ -3164,10 +3128,20 @@ class QuestBaseline:
             tagged["loot_targets"] = loot_targets
         if getattr(self, "survival", None):
             tagged["standing_policy"] = {"stance": self.survival.policy, "last": self.survival.last}
-            if deferred := getattr(self, "_deferred_pulls", None):
-                tagged["standing_policy"]["deferred_pulls"] = [
-                    self.mob_labels.tag_for(guid) or guid for guid in sorted(deferred)[:12]
+            if snapshot.get("breath"):
+                tagged["breath"] = snapshot["breath"]
+            if snapshot.get("environmental_damage"):
+                tagged["environmental_damage"] = snapshot["environmental_damage"]
+            position = snapshot["character"].get("position")
+            if position and (blocked := blocked_routes(position, self.recent)):
+                tagged["blocked_routes"] = [
+                    dict(action=r["action"], args=r["args"]) for r in blocked[:3]
                 ]
+            if deferred := getattr(self, "_deferred_pulls", None):
+                tagged["standing_policy"]["deferred_pulls"] = {
+                    action: [self.mob_labels.tag_for(guid) or guid for guid in sorted(guids)[:12]]
+                    for action, guids in deferred.items()
+                }
         if getattr(self, "last_effects", None):
             tagged["last_skill_effects"] = self.last_effects
         if getattr(self, "plateau", None):
@@ -3195,7 +3169,9 @@ class QuestBaseline:
                     u
                     for u in mob_targets
                     if u["tag"]
-                    in self.mob_labels.eligible_tags(getattr(self, "_deferred_pulls", None) or ())
+                    in self.mob_labels.eligible_tags(
+                        getattr(self, "_deferred_pulls", {}).get("fight", ())
+                    )
                 ]
                 identities = {u["tag"]: self.mob_labels.resolve(u["tag"], snapshot) for u in tags}
                 identities.update(
@@ -3331,7 +3307,7 @@ class QuestBaseline:
                 "known_travel_destinations": _known_destinations(snapshot)[:12],
                 "spellbook": spellbook[:8],
                 "recent_actions": self.recent[-5:],
-                "temporarily_stalled_skills": sorted(self.stalled_skills),
+                "recently_stalled_skills": sorted(self.stalled_skills),
             }
 
         dialog = observed_dialog(snapshot) or {}
@@ -3513,7 +3489,7 @@ class QuestBaseline:
                 else {}
             ),
             **({"described_skill": self.described_skill} if self.described_skill else {}),
-            "temporarily_stalled_skills": sorted(self.stalled_skills),
+            "recently_stalled_skills": sorted(self.stalled_skills),
             "goal_success_condition": {
                 "required_rewards": self.required_rewards,
                 "confirmed_rewards": len(self.rewards),
@@ -3810,17 +3786,12 @@ class QuestBaseline:
         stalled_revisions: dict[str, str] = {}
         feedback = "Choose the first useful action."
         constrained_targets = frozenset()
-        pause_rejected_selector = None
-        review_pending = False
-        next_recovery_at = next_geometry_at = 0.0
-        bypassed_routes = []
         if self.recent:
             feedback = f"Continue after: {self.recent[-1]['action']} — {self.recent[-1]['result']}"
         if self._finish_if_satisfied():
             return
         decision_completed = False
-        recovery_choice = False
-        attempted_home = False
+        recovery_attempted = False
         async with self.wakeups:
             for _ in range(max_decisions):
                 if self._finish_if_satisfied():
@@ -3843,8 +3814,7 @@ class QuestBaseline:
                     await asyncio.sleep(0.25)
                     continue
                 if character["alive"]:
-                    recovery_choice = False
-                    attempted_home = False
+                    recovery_attempted = False
                     if self.survival and (
                         local := await self.survival.defend(self.scheduler, self.library)
                     ):
@@ -3852,7 +3822,7 @@ class QuestBaseline:
                         continue
                 elif not character["ghost"]:
                     # A resurrection and a new death can both happen inside a single skill.
-                    attempted_home = recovery_choice = False
+                    recovery_attempted = False
                     release = await self.scheduler.run(self.release_for_recovery)
                     self._audit("corpse_recovery", status=release.status, result=release.reason)
                     if release.status != "done":
@@ -3870,127 +3840,39 @@ class QuestBaseline:
                                 break
                         if not character.get("ghost"):
                             continue
-                    if (
-                        self.survival
-                        and self.predictions
-                        and not attempted_home
-                        and self.predictions.emergency_return(
-                            snapshot, self.tracker.recent_deaths()
-                        )
-                    ):
-                        attempted_home = True
-                        card = self.library.starter_card("recover_and_hearth")
-                        self._control(
-                            "local_tactic",
-                            action=card.ref.name,
-                            revision=card.ref.revision,
-                            args={},
-                        )
-                        escape = await self.scheduler.run(card.ref)
-                        self._control(
-                            "local_result",
-                            action=card.ref.name,
-                            result=escape.reason,
-                            status=escape.status,
-                        )
-                        feedback = escape.reason or escape.status
-                        self.tracker.observe(self.player.snapshot(radius=RADIUS))
-                        recovery_choice = escape.status != "done"
-                        continue
-                    if not recovery_choice:
-                        unsafe = self._repeated_deaths_near_corpse(snapshot)
-                        recovery_choice = (
-                            self.survival.recovery(snapshot, unsafe) == "defer"
-                            if self.survival
-                            else unsafe
-                        )
-                        if recovery_choice:
-                            feedback = CORPSE_DANGER
-                    if not recovery_choice:
-                        if time.monotonic() < next_recovery_at:
-                            await asyncio.sleep(min(5, next_recovery_at - time.monotonic()))
-                            continue
-                        recovery = await self.scheduler.run(self.corpse_recovery)
-                        feedback = recovery.reason or recovery.status
-                        self._audit("corpse_recovery", status=recovery.status, result=feedback)
-                        next_recovery_at = (
-                            time.monotonic() + 30 if recovery.status != "done" else 0.0
-                        )
-                        snapshot = self.player.snapshot(radius=RADIUS)
-                        self.tracker.observe(snapshot)
-                        character = snapshot["character"]
-                        if not character["alive"]:
-                            recovery_choice = recovery.reason in (
-                                CORPSE_DANGER,
-                                CORPSE_WATER_DANGER,
-                            )
-                            if not recovery_choice:
-                                continue
-                ghost_choice = not character["alive"] and recovery_choice
-                position = character.get("position")
-                if time.monotonic() >= next_geometry_at:
-                    bypassed_routes = []
-                blocked = blocked_routes(position, self.recent) if position else []
-                if (
-                    blocked
-                    and not ghost_choice
-                    and not snapshot.get("transport")
-                    and not snapshot.get("active_cast")
-                    and not snapshot.get("channel")
-                    and time.monotonic() >= next_geometry_at
-                ):
-                    destination = None
-                    for row in blocked:
-                        name = row["args"].get("target")
-                        sighting = (
-                            self.sightings.get(name.casefold()) if isinstance(name, str) else None
-                        )
-                        if sighting and sighting["map_id"] == character["map_id"]:
-                            goal_position = sighting["position"]
-                            if (
-                                math.dist(
-                                    (position["x"], position["y"]),
-                                    (goal_position["x"], goal_position["y"]),
+                    # A cold model delegates the choice to the planner. After a
+                    # failed local dispatch, give the planner the fresh evidence.
+                    if self.survival and self.predictions and not recovery_attempted:
+                        options = self._resurrection_options(snapshot)
+                        methods = [
+                            name
+                            for name in RECOVERY_SKILLS
+                            if (name == "recover_corpse" or options[name]["available"])
+                        ]
+                        method = self.predictions.recovery(snapshot, methods)
+                        if method:
+                            card = self.library.latest(method)
+                            if card.trial_status in (None, "accepted"):
+                                recovery_attempted = True
+                                self._control(
+                                    "local_tactic",
+                                    action=method,
+                                    revision=card.ref.revision,
+                                    args={},
                                 )
-                                <= 250
-                            ):
-                                destination = tuple(goal_position[axis] for axis in ("x", "y", "z"))
-                                break
-                    recovery = await self.scheduler.run(
-                        self.geometry_recovery,
-                        **({"destination": destination} if destination is not None else {}),
-                    )
-                    feedback = recovery.reason or recovery.status
-                    snapshot = self.player.snapshot(radius=RADIUS)
-                    self.tracker.observe(snapshot)
-                    self._audit(
-                        "geometry_recovery",
-                        status=recovery.status,
-                        result=feedback,
-                        before=position,
-                        after=(snapshot.get("character") or {}).get("position"),
-                    )
-                    next_geometry_at = time.monotonic() + (180 if recovery.status == "done" else 90)
-                    if recovery.status == "done":
-                        bypassed_routes = (
-                            blocked
-                            if destination is None or recovery.reason == LOCAL_EXIT_ONLY
-                            else []
-                        )
-                        blocked = []
-                        targets = sorted(
-                            {
-                                row["args"]["target"]
-                                for row in bypassed_routes
-                                if isinstance(row["args"].get("target"), str)
-                            }
-                        )
-                        if targets:
-                            feedback += " Avoid the blocked approach to " + ", ".join(targets) + "."
-                        self.stalled_skills = frozenset()
-                        repeated.clear()
-                    if not (snapshot.get("character") or {}).get("alive"):
-                        continue
+                                result = await self.scheduler.run(card.ref)
+                                self._control(
+                                    "local_result",
+                                    action=method,
+                                    result=result.reason,
+                                    status=result.status,
+                                )
+                                feedback = result.reason or result.status
+                                self.tracker.observe(self.player.snapshot(radius=RADIUS))
+                                continue
+                            # A pending trial needs the normal planner trial path.
+                            self.predictions.history.staged = None
+                ghost_choice = not character["alive"]
                 dialog_choices_enabled = DIALOG_OPTION_SKILL in self.skill_specs
                 observed_inputs = self._observed_selectors(snapshot)
                 rejected = self.rejected_targets.active(snapshot, observed_inputs)
@@ -4009,36 +3891,8 @@ class QuestBaseline:
                         target_schema_options(target_options(name, snapshot, choices)),
                     )
                 self._deferred_pulls = (
-                    self.survival.deferred_targets(snapshot) if self.survival else None
+                    self.survival.deferred_targets(snapshot) if self.survival else {}
                 )
-                if self._deferred_pulls:
-                    # Keep same-name siblings selectable by exact identity. Recheck
-                    # the live approach at dispatch even after schema validation.
-                    eligible = [
-                        unit["guid"]
-                        for unit in snapshot["nearby"]
-                        if unit["guid"] not in self._deferred_pulls
-                        and unit.get("alive")
-                        and unit.get("type") in {"creature", "player"}
-                        and unit["guid"] != character["guid"]
-                        and not combat_target_blocker(unit)
-                    ]
-                    for name in MOB_TAG_ACTIONS:
-                        schema_inputs[name] = ("target", eligible)
-                    # Keep exact identities for duplicate names even after filtering.
-                    key, names = observed_inputs["goto"]
-                    options = target_options("goto", snapshot, names)
-                    schema_inputs["goto"] = (
-                        key,
-                        [
-                            alias
-                            for guid, alias in zip(
-                                options, target_schema_options(options), strict=True
-                            )
-                            if guid not in self._deferred_pulls
-                        ],
-                    )
-                    constrained_pairs |= MOB_TAG_ACTIONS | {"goto"}
                 turn_in_quests = sorted(snapshot["quest_log"])
                 quest_names = quest_labels(snapshot)
                 reward_offer = _reward_choice_offer(snapshot)
@@ -4050,18 +3904,8 @@ class QuestBaseline:
                         self.stalled_skills -= {name}
                         stalled_revisions.pop(name)
                         repeated = [row for row in repeated if row["action"] != name]
-                stalled = self.stalled_skills - ({"turn_in"} if reward_choice_quest else set())
-                if pause_rejected_selector:
-                    if not active_attackers(snapshot) and any(
-                        (row.action, row.selector) == pause_rejected_selector for row in rejected
-                    ):
-                        stalled = stalled.union({pause_rejected_selector[0]})
-                    pause_rejected_selector = None
                 self.plateau = self._stalled_attempts(snapshot)
-                if self.plateau:
-                    stalled = stalled.union(self.plateau["try_other_skills"])
-                if _search_in_danger(snapshot):
-                    stalled |= {"search"}
+                stalled = set()
                 if ghost_choice:
                     stalled = (
                         set(self.skill_specs) | {card.ref.name for card in authored}
@@ -4072,15 +3916,6 @@ class QuestBaseline:
                             stalled.add(method)
                 else:
                     stalled |= RECOVERY_SKILLS.keys()
-                fighting_units = active_attackers(snapshot)
-                if fighting_units:
-                    stalled = stalled - {"fight"}
-                if (
-                    self.search_map is not None
-                    and self.search_map.learning is not None
-                    and self.search_map.learning.published is not None
-                ):
-                    stalled = stalled - {"map_search"}
                 unavailable_actions = {}
                 if self.town_survey and not self.town_survey.available(snapshot):
                     unavailable_actions["survey"] = "No local settlement to survey here."
@@ -4451,16 +4286,9 @@ class QuestBaseline:
                         else:
                             feedback += " Choose another skill until a valid target is observed."
                         if target_match is not None:
-                            duplicate = self._reject_target(
+                            self._reject_target(
                                 action, key, value, snapshot, target_match, feedback
                             )
-                            if (
-                                duplicate
-                                and not active_attackers(snapshot)
-                                and action not in RECOVERY_SKILLS
-                            ):
-                                # Offer alternatives once if this exact rejection still applies.
-                                pause_rejected_selector = (action, value)
                         self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                         self._audit("invalid_action", reason=feedback, response=reply.content)
                         continue
@@ -4479,25 +4307,10 @@ class QuestBaseline:
                         self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                         self._audit("invalid_action", reason=feedback, response=reply.content)
                         continue
-                if (
-                    action == "goto"
-                    and self.survival
-                    and args.get("target") in self.survival.deferred_targets(snapshot)
-                ):
-                    feedback = "Unsafe approach. Reposition or choose another target."
-                    self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
-                    self._audit("deferred", action=action, args=args, reason=feedback)
-                    continue
                 if action in unavailable_actions:
                     feedback = unavailable_actions[action]
                     self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                     self._audit("invalid_action", reason=feedback, response=reply.content)
-                    continue
-                if repeats_blocked_route(action, args, blocked + bypassed_routes):
-                    self.stalled_skills |= {action}
-                    feedback = "That route led into blocked terrain. Choose a different approach."
-                    self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
-                    self._audit("blocked_route", action=action, args=args, result=feedback)
                     continue
                 advancing_reward_choice = (
                     action == "turn_in"
@@ -4526,46 +4339,6 @@ class QuestBaseline:
                         self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
                         self._audit("invalid_action", reason=feedback, response=reply.content)
                         continue
-                addressing_attacker = action == "fight" and any(
-                    args["target"].casefold()
-                    in (unit["guid"].casefold(), (unit.get("name") or "").casefold())
-                    for unit in active_attackers(self.player.snapshot(radius=RADIUS))
-                )
-                if (
-                    not ghost_choice
-                    and action in self.stalled_skills
-                    and not (advancing_reward_choice or addressing_attacker)
-                ):
-                    feedback = (
-                        f"Repeated {action} left observations unchanged. Choose another skill."
-                    )
-                    self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
-                    self._audit("invalid_action", reason=feedback, response=reply.content)
-                    continue
-                if (
-                    self.predictions
-                    and self.predictions.mode == "active"
-                    and not ghost_choice
-                    and not addressing_attacker
-                    and not advancing_reward_choice
-                    and not snapshot["character"].get("in_combat")
-                    and action not in RECOVERY_SKILLS
-                    and action != "wait_for_transport"
-                ):
-                    # Request a reconsideration, never dispatch an alternative on the
-                    # planner's behalf. A deliberate retry is possible on the next call.
-                    key = (action, ref.revision, json.dumps(args, sort_keys=True))
-                    count = self.predictions.history.repeats(snapshot)[key]
-                    if count >= 2 and not review_pending:
-                        review_pending = True
-                        feedback = (
-                            f"{action} with these arguments has returned to the same state "
-                            f"{count} times. Compare other actions or explicitly retry."
-                        )
-                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
-                        self._audit("cycle_review", action=action, args=args, count=count)
-                        continue
-                    review_pending = False
                 if self.survival and not ghost_choice:
                     self.survival.policy = stance
                     if risk := self.survival.check_target(snapshot, action, args):
@@ -4802,14 +4575,18 @@ class QuestBaseline:
                         )
                         >= 3
                     )
-                    if not repeatable_wait and (same_failure or repeated.count(recent) >= 3):
+                    if (
+                        action not in self.stalled_skills
+                        and not repeatable_wait
+                        and (same_failure or repeated.count(recent) >= 3)
+                    ):
                         self.stalled_skills = self.stalled_skills | {action}
                         stalled_revisions[action] = ref.revision
                         self._audit("skill_stalled", action=action, inputs=args, result=feedback)
                         starter_failure = same_failure and not ref.revision.startswith("authored-")
                         feedback = (
                             f"{action} repeatedly returned {feedback} without gameplay progress. "
-                            "Choose another skill using the current observations."
+                            "Compare predicted outcomes with the current observations."
                         )
                 self.recent.append(recent)
                 measured = self.scheduler.foreground_effects(ref, after)

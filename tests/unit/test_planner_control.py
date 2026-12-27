@@ -238,22 +238,29 @@ def test_deferred_pulls_limit_the_submitted_schema_by_identity(tmp_path, sibling
             player, Backend(), lambda _: 1, tmp_path, "Observe", survival=True, dreaming=False
         )
         if defer:
+            from wowswarm.evaluation.outcome_policy import PredictivePolicy
+            from wowswarm.runtime.prediction import Example, features
+            from wowswarm.runtime.transitions import Transitions
+
+            history = Transitions(tmp_path / "test.sqlite", player, character["guid"])
+            baseline.survival.predictions = PredictivePolicy(history, "active")
+            history.model.learn(
+                Example("skill:fight", features(snapshot, target="0x01"), dict(death=1))
+            )
             assert baseline.survival.check_target(snapshot, "fight", {"target": "0x01"})
         await baseline.run(max_decisions=1)
         if defer:
-            assert calls[0]["standing_policy"]["deferred_pulls"] == ["M1"]
+            assert calls[0]["standing_policy"]["deferred_pulls"] == {"fight": ["M1"]}
+            history.db.close()
         options = {
             props["action"]["const"]: props
             for branch in baseline.response_schema["anyOf"]
             if (props := branch["properties"])["action"]["const"] in ("fight", "engage")
         }
         expected = ([] if defer else ["M1"]) + (["M2"] if sibling else [])
-        if expected:
-            assert "fight" in options
-            for props in options.values():
-                assert props["target"]["enum"] == expected
-        else:
-            assert not options
+        assert options.get("fight", {}).get("target", {}).get("enum", []) == expected
+        if "engage" in options:
+            assert "M1" in options["engage"]["target"]["enum"]
 
     asyncio.run(asyncio.wait_for(scenario(), 5))
 

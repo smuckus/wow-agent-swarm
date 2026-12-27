@@ -2,7 +2,6 @@
 
 import asyncio
 import math
-import time
 
 from wowswarm.client.factions import combat_target_blocker
 from wowswarm.client.item_context import HEARTHSTONE_ITEM
@@ -37,10 +36,6 @@ ID = {"type": "integer", "required": True, "minimum": 1}
 PORTAL_APPROACH_RADIUS = 40.0
 # VMaNGOS allows reclaim within 39 yards in 3D. Leave room for movement rounding.
 CORPSE_RECLAIM_SAFE_RANGE = 35.0
-CORPSE_THREAT_RADIUS = 30.0
-# Reserve more space for unknown high levels and the stationary home cast.
-SKULL_CLEARANCE = 45.0
-CORPSE_DANGER = "Observed hostiles threaten the reclaim position. Choose how to resurrect."
 
 
 def _spec(description, **inputs):
@@ -48,14 +43,10 @@ def _spec(description, **inputs):
 
 
 RECOVERY_SKILLS = {
-    "recover_and_hearth": _spec(
-        "Reclaim at a safer spot and immediately cast a ready Hearthstone to escape."
-    ),
-    "recover_corpse": _spec(
-        "As a ghost, pick a safer spot within reclaim range and reclaim the corpse."
-    ),
+    "recover_and_hearth": _spec("Reclaim and immediately attempt to cast a ready Hearthstone."),
+    "recover_corpse": _spec("As a ghost, return to the corpse and reclaim within range."),
     "spirit_heal": _spec(
-        "As a ghost, use a Spirit Healer if reclaiming is too dangerous. "
+        "As a ghost, resurrect at a Spirit Healer. "
         "It costs 25% durability on equipped and carried gear and can cause resurrection sickness."
     ),
 }
@@ -219,10 +210,8 @@ class ScenarioSkills(ProfessionSkills):
         self.manual_entries_read = {}
         self.manual_matches = []
         self.counterpart = counterpart
-        self.death_sites = lambda: ()
+        self.predictions = None
         self.observe_reclaim = lambda snapshot: None
-        self._ghost_threats = {}
-        self._ghost_cursor = 0
         self.mailbox = None
         self.inbox = []
         self.letter = None
@@ -419,43 +408,6 @@ class ScenarioSkills(ProfessionSkills):
             await ctx.action("spirit_heal", int(healer["guid"], 16)), "resurrected"
         )
 
-    def _reclaim_threats(self, snapshot, corpse):
-        # Walking away from the corpse can hide a nearby mob from the ghost.
-        # Keep its last observed position briefly and update by exact identity.
-        origin = coordinates(corpse)
-        now = time.monotonic()
-        # Include contacts seen while moving or waiting for the server timer.
-        # Re-reading an old sighting must not renew its age.
-        events = getattr(self.player, "events", None)
-        wall = time.time()
-        seen = (
-            events(("appeared",), since=wall - 240, after=self._ghost_cursor)
-            if events and snapshot.get("event_sequence")
-            else ()
-        )
-        self._ghost_cursor = snapshot.get("event_sequence", self._ghost_cursor)
-        for unit in (*seen, *snapshot.get("nearby", ())):
-            if unit.get("map_id", corpse.get("map")) != corpse.get("map"):
-                continue
-            if unit.get("type") != "creature" or not unit.get("position"):
-                continue
-            point = coordinates(unit["position"])
-            key = (corpse.get("map"), unit.get("guid") or point)
-            if not unit.get("alive") or unit.get("static_faction_reaction") != "hostile":
-                self._ghost_threats.pop(key, None)
-            else:
-                radius = SKULL_CLEARANCE if unit.get("skull") else CORPSE_THREAT_RADIUS
-                stamp = now - max(0, wall - unit.get("t", wall))
-                self._ghost_threats[key] = (stamp, point, radius)
-        self._ghost_threats = {
-            key: (stamp, point, radius)
-            for key, (stamp, point, radius) in self._ghost_threats.items()
-            if key[0] == corpse.get("map")
-            and now - stamp <= 240
-            and math.dist(origin[:2], point[:2]) <= CORPSE_RECLAIM_SAFE_RANGE + radius
-        }
-        return [(p, radius) for t, p, radius in self._ghost_threats.values() if now - t <= 60]
-
     def _reclaim_underwater(self, snapshot, point):
         check = getattr(self.player, "unsafe_water_position", None)
         return check is not None and check(snapshot["character"]["map_id"], point)
@@ -464,15 +416,9 @@ class ScenarioSkills(ProfessionSkills):
         center = coordinates(corpse)
         map_id = snapshot["character"]["map_id"]
         candidates = self.player.dry_shore_points(map_id, center, CORPSE_RECLAIM_SAFE_RANGE)
-        threats = self._reclaim_threats(snapshot, corpse)
         position = snapshot["character"].get("position")
         current = coordinates(position) if position else center
-        candidates.sort(
-            key=lambda point: (
-                sum(math.dist(point[:2], enemy[:2]) < radius for enemy, radius in threats),
-                math.dist(point, current),
-            )
-        )
+        candidates.sort(key=lambda p: math.dist(p, current))
         for candidate in candidates[:8]:
             try:
                 ground = await ctx.action("project_walkable", *candidate, search=(3, 3, 5))
@@ -487,62 +433,37 @@ class ScenarioSkills(ProfessionSkills):
                 return None
         return None
 
-    async def _safer_reclaim_position(self, ctx, snapshot, corpse):
+    async def _reclaim_position(self, ctx, snapshot, corpse):
+        """Only change the in-range position for a predicted improvement."""
+        policy = self.predictions
         position = snapshot["character"].get("position")
-        if not position:
+        if not position or not policy or policy.mode != "active":
             return None
-        origin = coordinates(corpse)
         current = coordinates(position)
-        threats = self._reclaim_threats(snapshot, corpse)
-        # Ghosts can lose sight of the creatures that killed them.
-        sites = [
-            d
-            for d in self.death_sites()
-            if d["map"] == corpse["map"] and math.dist((d["x"], d["y"]), origin[:2]) <= 50
-        ]
-        history = [(d["x"], d["y"]) for d in sites] if len(sites) >= 2 else []
-        # The reclaim timer can last two minutes. The last living view is
-        # still useful then, but an old contact cannot veto a resurrection.
-        hints = [(p[:2], r) for _, p, r in self._ghost_threats.values()]
-        hints.extend((site, CORPSE_THREAT_RADIUS) for site in history)
-        if not hints:
-            return None
-
-        def risk(point):
-            # Prioritize clearing present threats, then maximize the minimum
-            # separation from recently observed patrols and fatal positions.
-            live = [math.dist(point[:2], t[:2]) - r for t, r in threats]
-            prior = [math.dist(point[:2], site) - r for site, r in hints]
-            exposed = sum(d < 0 for d in live)
-            return exposed, -min(live if exposed else prior)
-
-        current_risk = risk(current)
-        if current_risk[1] <= 0:
-            return None
-        candidates = [
+        origin = coordinates(corpse)
+        baseline = policy.reclaim_value(snapshot, current)
+        points = [
             (origin[0] + radius * math.cos(angle), origin[1] + radius * math.sin(angle), origin[2])
             for radius in (22, 32)
             for angle in (turn * math.pi / 8 for turn in range(16))
         ]
-        best = None
-        best_risk = current_risk
-        for candidate in sorted(candidates, key=risk)[:8]:
-            ground = await ctx.action("project_walkable", *candidate, search=(3, 3, 6))
-            if ground is None or math.dist(ground, origin) > CORPSE_RECLAIM_SAFE_RANGE:
+        candidates = sorted(points, key=lambda p: policy.reclaim_value(snapshot, p), reverse=True)
+        for point in candidates[:8]:
+            if policy.reclaim_value(snapshot, point) <= baseline:
+                break
+            try:
+                ground = await ctx.action("project_walkable", *point, search=(3, 3, 6))
+                if (
+                    ground is not None
+                    and math.dist(ground, origin) <= CORPSE_RECLAIM_SAFE_RANGE
+                    and not self._reclaim_underwater(snapshot, ground)
+                    and policy.reclaim_value(snapshot, ground) > baseline
+                    and await ctx.action("can_route_to", ground)
+                ):
+                    return ground
+            except NavigationError:
                 continue
-            if self._reclaim_underwater(snapshot, ground):
-                continue
-            ground_risk = risk(ground)
-            # Avoid moving for a negligible difference in clearance.
-            if ground_risk >= best_risk or (
-                ground_risk[0] == current_risk[0] and ground_risk[1] > current_risk[1] - 4
-            ):
-                continue
-            if await ctx.action("can_route_to", ground):
-                best, best_risk = ground, ground_risk
-                if best_risk[0] == 0:
-                    break
-        return best
+        return None
 
     async def release_as_ghost(self, ctx):
         snapshot = ctx.snapshot()
@@ -569,21 +490,15 @@ class ScenarioSkills(ProfessionSkills):
             return SkillResult(
                 "needs_replan", "A ghost with a ready Hearthstone and known bind is required."
             )
-        # A patrol can close a safe window while the player is moving. Re-evaluate
-        # before giving up the escape, without fitting a death to an untried cast.
-        for attempt in range(7):
-            recovery = await self.recover_corpse(ctx, require_clear=True)
-            if recovery.status == "done":
-                break
-            if recovery.reason != CORPSE_DANGER or attempt == 6:
-                return recovery
-            await asyncio.sleep(6)
+        recovery = await self.recover_corpse(ctx)
+        if recovery.status != "done":
+            return recovery
         fresh = ctx.snapshot()
         char = fresh["character"]
         # The new life can end during the cast, before the outer loop polls.
         self.observe_reclaim(fresh)
-        if not char.get("alive") or char.get("in_combat"):
-            return SkillResult("needs_replan", "Reassess safety before casting Hearthstone.")
+        if not char.get("alive"):
+            return SkillResult("needs_replan", "Not alive to cast Hearthstone.")
         item = carried_item(fresh["inventory"], HEARTHSTONE_ITEM)
         if not item or not (fresh.get("home_travel") or {}).get("call"):
             return SkillResult("needs_replan", "Hearthstone is no longer available.")
@@ -594,7 +509,7 @@ class ScenarioSkills(ProfessionSkills):
             await ctx.action("wait_for_hearthstone", fresh["event_sequence"]), "arrived"
         )
 
-    async def recover_corpse(self, ctx, *, require_clear=False):
+    async def recover_corpse(self, ctx):
         release = await self.release_as_ghost(ctx)
         if release.status != "done":
             return release
@@ -657,10 +572,7 @@ class ScenarioSkills(ProfessionSkills):
             ):
                 return SkillResult("needs_replan", "Corpse marker changed during reclaim delay.")
             corpse = snapshot["corpse"]
-        for _ in range(4):
-            point = await self._safer_reclaim_position(ctx, snapshot, corpse)
-            if not point:
-                break
+        if point := await self._reclaim_position(ctx, snapshot, corpse):
             moved = await ctx.action("move_to", *point)
             snapshot = ctx.snapshot()
             corpse = snapshot.get("corpse") or {}
@@ -669,19 +581,10 @@ class ScenarioSkills(ProfessionSkills):
                 or corpse.get("map") != snapshot["character"]["map_id"]
                 or corpse.get("distance_yards", math.inf) > CORPSE_RECLAIM_SAFE_RANGE
             ):
-                return SkillResult("needs_replan", "Could not reach the safer reclaim position.")
-            ctx.log("Moved away from observed hostiles before reclaiming the corpse.")
-            if not require_clear:
-                break
-        if (
-            require_clear
-            and (position := snapshot["character"].get("position"))
-            and any(
-                math.dist(coordinates(position)[:2], threat[:2]) < radius
-                for threat, radius in self._reclaim_threats(snapshot, corpse)
-            )
-        ):
-            return SkillResult("needs_replan", CORPSE_DANGER)
+                return SkillResult(
+                    "needs_replan", "Could not reach the predicted reclaim position."
+                )
+            ctx.log("Repositioned using previous reclaim outcomes.")
         return await self.reclaim(ctx)
 
     async def say(self, ctx):

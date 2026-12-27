@@ -9,7 +9,6 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from wowswarm.client import structures
-from wowswarm.runtime.route_risk import route_exposure
 from wowswarm.runtime.spatial import Hypotheses, Region
 
 _LOG = logging.getLogger(__name__)
@@ -66,10 +65,9 @@ class SearchState:
 
 
 class Exploration:
-    def __init__(self, player, path: Path | None = None, risk=None):
+    def __init__(self, player, path: Path | None = None):
         self.player = player
         self.path = path
-        self.risk = risk or route_exposure
         self.predictions = None
         self.states: dict[str, SearchState] = {}
         if path and path.exists():
@@ -264,22 +262,17 @@ class Exploration:
             if len(shortlist) >= 16:
                 break
 
-        # Compare expected visible mass per unit of cost. The fixed cost and
-        # extra-pull penalty use equivalent yards to discourage tiny or risky legs.
+        # Coverage per distance is the search objective. Contact and survival
+        # costs are predicted from the candidate paths below.
         async def score(p):
             path = await self.player.walkable_route(p, max_yards=MAX_LEG)
             if not path or math.dist(path[-1], p) > 6:
                 return None
             visible = await self.visible(path[-1], points)
             length = sum(math.dist(a, b) for a, b in itertools.pairwise(path))
-            danger = self.risk(snapshot, path)["extra_pull"]
             gain = sum(weights[q] for q in visible)
-            # A road bonus should not outweigh a known pull on a shortcut
-            # between two bends. Compare the actual route to visible threats.
-            if region or town:
-                gain *= math.exp(-4 * danger)
             coverage = sum(cell(q) not in state.misses for q in visible) / max(1, len(visible))
-            return preference(p) * gain / (60 + length + 180 * danger), p, path, coverage
+            return preference(p) * gain / (60 + length), p, path, coverage
 
         scores = []
         for batch in itertools.batched(shortlist, 4):

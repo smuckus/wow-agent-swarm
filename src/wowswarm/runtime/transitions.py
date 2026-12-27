@@ -363,7 +363,7 @@ class Transitions:
                 break
             name = action.removeprefix("skill:")
             # An intervening menu or a different argument does not make an
-            # unchanged failure new. Pause for at most three other attempts.
+            # unchanged failure new. Report only recently observed failures.
             if isinstance(failure, str) and failure:
                 key = (name, revision, failure)
                 failures[key] += 1
@@ -499,6 +499,8 @@ class Transitions:
             if len(dest) == 3 and all(isinstance(n, (float, int)) for n in dest):
                 route = (p, dest)
                 loc = (snapshot["character"]["map_id"], *dest)
+        if action == "action:reclaim_corpse" and (point := position(snapshot["character"])):
+            loc = (snapshot["character"]["map_id"], *point)
         inputs = None
         if self.staged and self.staged[0] == action:
             _, expected, values, decision, stamp = self.staged
@@ -649,7 +651,10 @@ class Transitions:
                     self._merge_followup(key, metrics)
             # A skill can finish before the first combat packet arrives.
             if char.get("alive") and (
-                action.startswith("skill:") or labels.get("contact") or char.get("in_combat")
+                action.startswith("skill:")
+                or action == "action:reclaim_corpse"
+                or labels.get("contact")
+                or char.get("in_combat")
             ):
                 self.pending[row] = (
                     time.monotonic(),

@@ -1,4 +1,4 @@
-"""Static exposure heuristic for the reference search and retreat skills."""
+"""Observable geometry features for predicting movement outcomes."""
 
 from __future__ import annotations
 
@@ -83,7 +83,7 @@ def _visible_risk(snapshot: Mapping, route: Sequence[Point]) -> dict:
 
     start_distance = min((before for before, _ in attacker_distances), default=0.0)
     exit_distance = min((after for _, after in attacker_distances), default=0.0)
-    safe_positions = (snapshot.get("control") or {}).get("recent_safe_positions", ())
+    safe_positions = (snapshot.get("control") or {}).get("recent_traversed_positions", ())
     return {
         "exposed_hostiles": exposed_hostiles,
         "pull_pressure": round(1 - unexposed, 3),
@@ -100,35 +100,4 @@ def _visible_risk(snapshot: Mapping, route: Sequence[Point]) -> dict:
         if yards
         else 0.0,
         "known_exit": int(any(math.dist(end, _xyz(position)) < 6 for position in safe_positions)),
-    }
-
-
-def _prior(features: Mapping) -> tuple[float, float]:
-    """Weak priors from visible exposure, travel, and escape separation."""
-    pull = features["pull_pressure"]
-    baseline = 0.025 + 0.001 * min(60, features["route_yards"])
-    extra = baseline + (1 - baseline) * pull
-    clearance = (
-        -0.65
-        + min(1.5, features["attacker_exit_distance"] / 35)
-        + _bounded(features["attacker_distance_gain"] / 32, -1, 1)
-        + 0.8 * (features["health_fraction"] - 0.5)
-        - 0.38 * features["attacker_count"]
-        - 0.15 * max(0, features["attacker_level_delta"])
-        - 1.25 * features["exit_pressure"]
-        - 0.9 * pull
-        - 0.7 * features["detour_fraction"]
-        + 0.25 * features["known_exit"]
-    )
-    return extra, 1 / (1 + math.exp(-clearance))
-
-
-def route_exposure(snapshot: Mapping, route: Sequence[Point]) -> dict:
-    """Score a nonempty candidate path against currently visible enemies."""
-    features = _visible_risk(snapshot, route)
-    extra, clearance = _prior(features)
-    return {
-        "extra_pull": extra,
-        "clearance": clearance,
-        "exposed_hostiles": features["exposed_hostiles"],
     }

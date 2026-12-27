@@ -53,6 +53,9 @@ def opportunities(snapshot, tags, loot, services, markers):
         "survey",
         "talk",
         "rest",
+        "recover_geometry",
+        "leave_water",
+        "unstuck",
     ):
         yield {"action": name}, {}
 
@@ -82,12 +85,6 @@ def rank(policy, snapshot, available, tags, loot, services, markers, identities)
             - 0.4 * y("interrupted")
             - 0.12 * min(1, y("seconds") / 40)
         )
-        if "copper_if_sold" in facts:
-            score += 0.2
-        if "repair" in facts:
-            score += 0.15
-        if "changes_only" in facts and (facts.get("stat_change") or {}).get("armor", 0) < 0:
-            score -= 0.25
         multi = ("horizon_gain", "horizon_death")
         keys = (
             *(k for k in est.mean if k.startswith("effect:")),

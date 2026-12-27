@@ -43,22 +43,6 @@ def _target(snapshot: dict, guid: str, *, alive: bool = True) -> dict | None:
     )
 
 
-def _eligible(snapshot: dict) -> bool:
-    character = snapshot["character"]
-    attackers = _attackers(snapshot)
-    level, maximum = character.get("level"), character.get("max_health")
-    return bool(
-        character.get("alive")
-        and len(attackers) == 1
-        and attackers[0].get("type") == "creature"
-        and level
-        and attackers[0].get("level")
-        and attackers[0]["level"] <= level + 1
-        and maximum
-        and character.get("health", 0) >= 0.30 * maximum
-    )
-
-
 class DefenseTrials:
     """Prefer shipped defense until a live situation has an eligible comparison."""
 
@@ -98,9 +82,7 @@ class DefenseTrials:
     def _valid_target(snapshot: dict, target: str) -> bool:
         return any(unit["guid"].casefold() == target.casefold() for unit in _attackers(snapshot))
 
-    async def run(
-        self, scheduler: ReactionScheduler, tactic: str, args: dict, *, allow_trial: bool = True
-    ) -> SkillResult:
+    async def run(self, scheduler: ReactionScheduler, tactic: str, args: dict) -> SkillResult:
         """Dispatch one fight or retreat and preserve the next shipped fallback when needed."""
         if tactic == "fight":
             target = args.get("target")
@@ -130,8 +112,8 @@ class DefenseTrials:
             self._starter_next.remove(tactic)
             card, selection = starter, "starter_fallback"
         elif latest.trial_status == "pending":
-            card, selection = starter, "emergency_starter"
-            if allow_trial and _eligible(before) and len(latest.ref.revision) == 49:
+            card, selection = starter, "unverified_revision"
+            if len(latest.ref.revision) == 49:
                 try:
                     async with asyncio.timeout(_PROBE_SECONDS):
                         pending_hypothesis, selection = await asyncio.to_thread(
@@ -151,8 +133,7 @@ class DefenseTrials:
                 ):
                     return SkillResult("needs_replan", "The local defense target changed.")
                 if hypothesis and (
-                    not _eligible(fresh)
-                    or [unit["guid"] for unit in _attackers(before)]
+                    [unit["guid"] for unit in _attackers(before)]
                     != [unit["guid"] for unit in _attackers(fresh)]
                     or any(
                         before["character"].get(field) != fresh["character"].get(field)

@@ -154,7 +154,7 @@ def test_local_retreat_samples_starter_then_accepts_comparable_candidate(tmp_pat
     asyncio.run(scenario())
 
 
-def test_emergency_and_missing_witness_protect_the_starter_fallback(tmp_path, monkeypatch):
+def test_changed_comparison_and_missing_witness_protect_the_starter_fallback(tmp_path, monkeypatch):
     monkeypatch.setattr(hypothesis_runtime, "ESCAPE_WINDOW_SECONDS", 0)
 
     async def scenario():
@@ -162,10 +162,8 @@ def test_emergency_and_missing_witness_protect_the_starter_fallback(tmp_path, mo
         await defense.adapter.run(defense.scheduler, "retreat", {})
         defense.extra_attacker = True
         await defense.adapter.run(defense.scheduler, "retreat", {})
-        assert defense.dispatches()[-1]["selection"] == "emergency_starter"
+        assert defense.dispatches()[-1]["selection"] == "no_comparable_starter"
         defense.extra_attacker = False
-        await defense.adapter.run(defense.scheduler, "retreat", {}, allow_trial=False)
-        assert defense.dispatches()[-1]["selection"] == "emergency_starter"
         assert defense.library.latest_assessment(defense.candidate) is None
 
         defense.sync_available = False
@@ -216,5 +214,18 @@ def test_local_adapter_never_attempts_unrelated_skills_or_rebinds_fight(tmp_path
         assert result.status == "done"
         assert defense.dispatches()[-1]["args"] == {"target": defense.attacker}
         assert defense.fight_calls == [defense.attacker]
+
+    asyncio.run(scenario())
+
+
+def test_matching_pack_does_not_disable_a_defense_trial(tmp_path, monkeypatch):
+    monkeypatch.setattr(hypothesis_runtime, "ESCAPE_WINDOW_SECONDS", 0)
+
+    async def scenario():
+        defense = DefenseFixture(tmp_path)
+        defense.extra_attacker = True
+        for _ in range(2):
+            await defense.adapter.run(defense.scheduler, "retreat", {})
+        assert defense.dispatches()[-1]["revision"] == defense.candidate.revision
 
     asyncio.run(scenario())

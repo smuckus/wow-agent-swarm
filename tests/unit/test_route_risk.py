@@ -5,7 +5,7 @@ from wowswarm.client.objects import Position
 from wowswarm.evaluation.quest_skills import QuestSkills
 from wowswarm.navigation import NavigationError, Path
 from wowswarm.player import PlayerAPI
-from wowswarm.runtime.route_risk import route_exposure
+from wowswarm.runtime.route_risk import _visible_risk
 
 
 def position(x, y=0, z=0):
@@ -50,27 +50,30 @@ def test_polyline_exposure_depends_on_reaction_relative_level_and_the_existing_a
     snapshot = escape_snapshot()
     straight = [(0, 0, 0), (42, 0, 0)]
     bend = [(0, 0, 0), (18, 28, 0), (42, 0, 0)]
-    exposed = route_exposure(snapshot, bend)
-    safe = route_exposure(snapshot, straight)
+    exposed = _visible_risk(snapshot, bend)
+    safe = _visible_risk(snapshot, straight)
     assert exposed["exposed_hostiles"] == 1
     assert safe["exposed_hostiles"] == 0
-    assert exposed["extra_pull"] > safe["extra_pull"]
-    assert exposed["clearance"] < safe["clearance"]
+    assert exposed["pull_pressure"] > safe["pull_pressure"]
+    assert exposed["detour_fraction"] > safe["detour_fraction"]
 
     grunt = snapshot["nearby"][1]
     grunt["position"] = position(20, 26)
-    high_level = route_exposure(snapshot, straight)
+    high_level = _visible_risk(snapshot, straight)
     grunt["level"] = 5
-    assert high_level["extra_pull"] > route_exposure(snapshot, straight)["extra_pull"]
+    assert high_level["pull_pressure"] > _visible_risk(snapshot, straight)["pull_pressure"]
     grunt["static_faction_reaction"] = "friendly"
-    assert route_exposure(snapshot, bend)["exposed_hostiles"] == 0
+    assert _visible_risk(snapshot, bend)["exposed_hostiles"] == 0
     snapshot["nearby"] = snapshot["nearby"][:1]
     toward_attacker = [(0, 0, 0), (-10, 0, 0)]
-    assert route_exposure(snapshot, toward_attacker)["exposed_hostiles"] == 0
-    assert route_exposure(snapshot, toward_attacker)["clearance"] < safe["clearance"]
+    assert _visible_risk(snapshot, toward_attacker)["exposed_hostiles"] == 0
+    assert (
+        _visible_risk(snapshot, toward_attacker)["attacker_distance_gain"]
+        < safe["attacker_distance_gain"]
+    )
 
 
-def test_retreat_chooses_a_safe_reachable_leg_over_a_detour_past_the_grunt():
+def test_retreat_compares_all_walkable_legs_including_an_exposed_detour():
     async def scenario():
         snapshot = escape_snapshot()
         blocked = (44, -4, 0)
@@ -96,6 +99,12 @@ def test_retreat_chooses_a_safe_reachable_leg_over_a_detour_past_the_grunt():
                 snapshot["nearby"] = []
             return {"result": "arrived"}
 
+        def choose(scope, state, candidates):
+            assert scope == "escape"
+            assert [p for p, *_ in candidates] == [detour, escape]
+            return escape
+
+        skill.predictions = SimpleNamespace(routes=choose)
         skill.preview_retreat_routes = preview
         ctx = SimpleNamespace(snapshot=lambda **_: snapshot, action=action)
         assert (await skill.retreat(ctx)).status == "done"
