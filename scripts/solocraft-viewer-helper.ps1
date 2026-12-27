@@ -1,15 +1,16 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('start', 'status', 'enter-world', 'reload-ui', 'stop', 'login', 'screen-status', 'keepalive')]
-    [string]$Action
+    [ValidateSet('start', 'status', 'enter-world', 'stop', 'screen-status', 'keepalive', 'recover')]
+    [string]$Action,
+    [switch]$Elevated
 )
 
 $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
 if ($sessionId -eq 0) { throw 'An interactive Windows session is required.' }
-$pipeName = "WowSwarm-SoloCraft-v4-$sessionId-$($identity.User.Value)"
-$opcodes = @{ status = 0; 'enter-world' = 1; 'reload-ui' = 2; stop = 3; login = 4; 'screen-status' = 5; keepalive = 6 }
+$pipeName = "WowSwarm-SoloCraft-v5-$sessionId-$($identity.User.Value)"
+$opcodes = @{ status = 0; 'enter-world' = 1; stop = 3; 'screen-status' = 5; keepalive = 6; recover = 7 }
 
 function Invoke-ViewerAction([byte]$Opcode, [int]$ConnectTimeout = 1500, [string]$TargetPipe = $pipeName) {
     $access = [IO.Pipes.PipeAccessRights]::ReadData -bor [IO.Pipes.PipeAccessRights]::WriteData `
@@ -20,7 +21,7 @@ function Invoke-ViewerAction([byte]$Opcode, [int]$ConnectTimeout = 1500, [string
     try {
         $pipe.Connect($ConnectTimeout)
         $pipe.WriteByte($Opcode)
-        if ($Opcode -eq 4) {
+        if ($Opcode -eq 7) {
             $secret = [Console]::In.ReadLine()
             if (!$secret -or $secret.Length -gt 64 -or $secret -match '[^ -~]') {
                 throw 'Unsupported SoloCraft login input.'
@@ -37,13 +38,29 @@ function Invoke-ViewerAction([byte]$Opcode, [int]$ConnectTimeout = 1500, [string
         $pipe.Flush()
         $buffer = [byte[]]::new(512)
         $read = $pipe.ReadAsync($buffer, 0, $buffer.Length)
-        $replyTimeout = if ($Opcode -eq 4) { 25000 } else { 5000 }
+        $replyTimeout = if ($Opcode -eq 7) { 25000 } else { 5000 }
         if (!$read.Wait($replyTimeout)) { throw 'The SoloCraft helper did not reply.' }
         $pipe.WriteByte(0)
         [Text.Encoding]::UTF8.GetString($buffer, 0, $read.Result)
     } finally {
         $pipe.Dispose()
     }
+}
+
+function Stop-LegacyHelpers {
+    foreach ($version in @('v4', 'v3', 'v2')) {
+        try { Invoke-ViewerAction 3 250 ($pipeName.Replace('-v5-', "-$version-")) }
+        catch [TimeoutException] { }
+    }
+}
+
+if ($Action -eq 'stop') {
+    $replies = @(Stop-LegacyHelpers)
+    try { $replies += Invoke-ViewerAction $opcodes.stop }
+    catch [TimeoutException] { }
+    if (!$replies) { exit 20 }
+    $replies -replace '^(OK|ERR) ', ''
+    return
 }
 
 if ($Action -ne 'start') {
@@ -55,42 +72,27 @@ if ($Action -ne 'start') {
     return
 }
 
+[void](Stop-LegacyHelpers)
 try {
     $reply = Invoke-ViewerAction 0 200
     Write-Output ('Helper is already running. ' + ($reply -replace '^(OK|ERR) ', ''))
     return
 } catch [TimeoutException] { }
 
-# Embed the reviewed source before elevation. The elevated process does not execute
-# scripts or read executable commands from the shared workspace or from the pipe.
+# The standing process runs this embedded helper and accepts only fixed pipe actions.
 $sourcePath = Join-Path $PSScriptRoot 'solocraft-window-input.cs'
-Add-Type -TypeDefinition ([IO.File]::ReadAllText($sourcePath)) -ReferencedAssemblies 'System.Windows.Forms.dll'
+Add-Type -TypeDefinition ([IO.File]::ReadAllText($sourcePath)) -ReferencedAssemblies 'System.Drawing.dll'
 if ([SoloCraftWindowInput]::BattleNetRunning()) { throw 'Close Battle.net before starting the SoloCraft helper.' }
 $source = [IO.File]::ReadAllText($sourcePath).Replace("'", "''")
 $server = @'
 $ErrorActionPreference = 'Stop'
 $source = '__SOURCE__'
-Add-Type -TypeDefinition $source -ReferencedAssemblies 'System.Windows.Forms.dll'
+Add-Type -TypeDefinition $source -ReferencedAssemblies 'System.Drawing.dll'
 $battleNetWatch = [SoloCraftWindowInput]::WatchForBattleNet()
-
-# The initial viewer installation used a separate elevated F15 loop.
-# Match its encoded source and session before retiring that instance.
-$sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
-$legacyProcesses = Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe' AND SessionId = $sessionId"
-foreach ($legacy in $legacyProcesses) {
-    if ($legacy.CommandLine -notmatch '(?i)-EncodedCommand\s+"?([A-Za-z0-9+/=]+)') { continue }
-    try { $legacyCode = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1])) }
-    catch [FormatException] { continue }
-    if ($legacyCode.Contains('Local\SoloCraftKeepalive-') -and
-        $legacyCode.Contains('[WowViewerInput]::TapF15($window)') -and
-        $legacyCode.Contains('[WowViewerInput]::ForegroundClient($client.FullName)')) {
-        Stop-Process -Id $legacy.ProcessId -ErrorAction Stop
-    }
-}
-
 [void][SoloCraftWindowInput]::SetProcessDPIAware()
 $pipe = [SoloCraftWindowInput]::OpenLocalPipe('__PIPE__', '__OWNER__')
-function Invoke-LocalLogin($Pipe) {
+[SoloCraftWindowInput]::StartViewer()
+function Invoke-ViewerRecovery($Pipe) {
     $length = [byte[]]::new(1)
     $read = $Pipe.ReadAsync($length, 0, 1)
     if (!$read.Wait(2000) -or $read.Result -ne 1 -or $length[0] -eq 0 -or $length[0] -gt 64) {
@@ -104,7 +106,7 @@ function Invoke-LocalLogin($Pipe) {
             if (!$read.Wait(2000) -or $read.Result -eq 0) { throw 'Incomplete SoloCraft login input.' }
             $offset += $read.Result
         }
-        [SoloCraftWindowInput]::Login([Text.Encoding]::ASCII.GetString($data))
+        [SoloCraftWindowInput]::Recover([Text.Encoding]::ASCII.GetString($data))
     } finally { [Array]::Clear($data, 0, $data.Length) }
 }
 try {
@@ -118,9 +120,11 @@ try {
             $stop = $buffer[0] -eq 3
             if ($stop) {
                 $text = 'OK SoloCraft helper stopped.'
+            } elseif ($buffer[0] -eq 4) {
+                $text = 'ERR The previous sign-in action has been removed.'
             } else {
                 try {
-                    if ($buffer[0] -eq 4) { $text = 'OK ' + (Invoke-LocalLogin $pipe) }
+                    if ($buffer[0] -eq 7) { $text = 'OK ' + (Invoke-ViewerRecovery $pipe) }
                     else { $text = 'OK ' + [SoloCraftWindowInput]::Apply($buffer[0]) }
                 }
                 catch { $text = 'ERR ' + $_.Exception.GetBaseException().Message }
@@ -157,16 +161,20 @@ try { $code = $reader.ReadToEnd() } finally { $reader.Dispose() }
 '@
 $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($loader.Replace('__PAYLOAD__', $payload)))
 if ($encoded.Length -gt 30000) { throw 'The embedded helper is too large for the Windows launch command.' }
-Write-Output 'Opening one Windows approval prompt for the SoloCraft session helper.'
-$process = Start-Process -Verb RunAs -PassThru -FilePath (Join-Path $PSHOME 'powershell.exe') `
-    -WorkingDirectory $env:SystemRoot -ArgumentList @(
+$startArguments = @{
+    PassThru = $true
+    FilePath = Join-Path $PSHOME 'powershell.exe'
+    WorkingDirectory = $env:SystemRoot
+    ArgumentList = @(
         '-NoProfile', '-STA', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', $encoded
     )
+}
+if ($Elevated) {
+    $startArguments.Verb = 'RunAs'
+    Write-Output 'Opening one Windows approval prompt for the SoloCraft session helper.'
+}
+$process = Start-Process @startArguments
 Write-Output "Waiting for SoloCraft helper PID $($process.Id)."
 $reply = Invoke-ViewerAction 0 12000
 if (!$reply.StartsWith('OK ')) { throw ($reply -replace '^ERR ', '') }
-foreach ($version in @('v3', 'v2')) {
-    try { [void](Invoke-ViewerAction 3 250 ($pipeName.Replace('-v4-', "-$version-"))) }
-    catch [TimeoutException] { }
-}
 Write-Output "SoloCraft helper ready (PID $($process.Id)). $($reply.Substring(3))"

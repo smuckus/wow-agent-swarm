@@ -4,7 +4,8 @@ using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Threading;
-using System.Windows.Forms;
+using System.Drawing;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 public static class SoloCraftWindowInput
@@ -12,9 +13,6 @@ public static class SoloCraftWindowInput
     private static readonly string ClientPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         @"Downloads\SoloCraft\SoloCraft 1.12.1\WoW.exe");
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Point { public int X, Y; }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect { public int Left, Top, Right, Bottom; }
@@ -27,33 +25,6 @@ public static class SoloCraftWindowInput
         public int Inherit;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MouseInput
-    {
-        public int X, Y;
-        public uint Data, Flags, Time;
-        public UIntPtr ExtraInfo;
-    }
-
-    // The native INPUT union is as large as its mouse member on both architectures.
-    [StructLayout(LayoutKind.Sequential)]
-    private struct KeyInput
-    {
-        public ushort Key, Scan;
-        public uint Flags, Time;
-        public UIntPtr ExtraInfo;
-    }
-
-    [StructLayout(LayoutKind.Explicit)]
-    private struct InputData
-    {
-        [FieldOffset(0)] public MouseInput Mouse;
-        [FieldOffset(0)] public KeyInput Key;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Input { public uint Type; public InputData Data; }
-
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("kernel32.dll")] private static extern bool GetNamedPipeClientSessionId(SafePipeHandle pipe, out uint sessionId);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -63,19 +34,15 @@ public static class SoloCraftWindowInput
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafePipeHandle CreateNamedPipe(string name, uint access, uint mode,
         uint instances, uint outputSize, uint inputSize, uint timeout, ref SecurityAttributes security);
-    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window, out Rect rect);
-    [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr window, ref Point point);
-    [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
-    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
-    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
-    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
-    [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr window);
-    [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr window, IntPtr dc);
-    [DllImport("gdi32.dll")] private static extern uint GetPixel(IntPtr dc, int x, int y);
-    [DllImport("user32.dll")] private static extern uint SendInput(uint count, Input[] input, int size);
+    [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool SetWindowText(IntPtr window, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr window, StringBuilder title, int capacity);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool PostMessage(IntPtr window, uint message, IntPtr parameter, IntPtr position);
 
     private static bool IsBattleNetProcess(Process process)
     {
@@ -156,271 +123,218 @@ public static class SoloCraftWindowInput
         finally { LocalFree(descriptor); }
     }
 
-    private static Process FindClient()
+    public const string WindowTitle = "SoloCraft Swarmstream Viewer";
+    private static Process viewer;
+
+    public static void StartViewer()
     {
-        Process match = null;
-        foreach (Process candidate in Process.GetProcessesByName("WoW"))
-        {
-            try
-            {
-                if (candidate.SessionId == Process.GetCurrentProcess().SessionId
-                    && candidate.MainWindowHandle != IntPtr.Zero
-                    && String.Equals(candidate.MainModule.FileName, ClientPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    if (match != null) throw new InvalidOperationException("More than one SoloCraft window is open.");
-                    match = candidate;
-                }
-            }
-            catch (System.ComponentModel.Win32Exception) { }
-        }
-        if (match == null) throw new InvalidOperationException("The configured SoloCraft window was not found.");
-        return match;
+        ExitForBattleNet();
+        viewer = Process.Start(new ProcessStartInfo(ClientPath) {
+            WorkingDirectory = Path.GetDirectoryName(ClientPath), UseShellExecute = false,
+        });
+        if (viewer == null) throw new InvalidOperationException("SoloCraft did not launch.");
     }
 
-    private static void RequireForeground(IntPtr window, int processId)
+    private static IntPtr ViewerWindow()
+    {
+        ExitForBattleNet();
+        if (viewer == null || viewer.HasExited) throw new InvalidOperationException("The dedicated viewer has exited.");
+        viewer.Refresh();
+        var window = viewer.MainWindowHandle;
+        uint owner;
+        if (window == IntPtr.Zero || GetWindowThreadProcessId(window, out owner) == 0 || owner != viewer.Id
+            || viewer.SessionId != Process.GetCurrentProcess().SessionId)
+            throw new InvalidOperationException("The dedicated viewer window is unavailable.");
+
+        var title = new StringBuilder(128);
+        GetWindowText(window, title, title.Capacity);
+        if (title.ToString() != WindowTitle && !SetWindowText(window, WindowTitle))
+            throw new InvalidOperationException("Could not label the dedicated viewer window.");
+        return window;
+    }
+
+    private static Rect ClientBounds(IntPtr window)
+    {
+        Rect bounds;
+        if (!GetClientRect(window, out bounds) || bounds.Right < 640 || bounds.Bottom < 480
+            || bounds.Right > 7680 || bounds.Bottom > 4320)
+            throw new InvalidOperationException("The viewer window has an unsupported size.");
+        return bounds;
+    }
+
+    private static Color Sample(Bitmap image, double x, double y)
+    {
+        return image.GetPixel((int)(image.Width * x), (int)(image.Height * y));
+    }
+
+    private static bool Gold(Color pixel)
+    {
+        return pixel.R > 135 && pixel.G > 100 && pixel.G > pixel.B + 30;
+    }
+
+    private static bool Red(Color pixel)
+    {
+        return pixel.R > 55 && pixel.R > 2 * pixel.G && pixel.R > 2 * pixel.B;
+    }
+
+    private static bool Green(Color pixel)
+    {
+        return pixel.G > 85 && pixel.G > 3 * pixel.R && pixel.G > 3 * pixel.B;
+    }
+
+    private static bool DrawClient(IntPtr window, Bitmap image)
+    {
+        using (var graphics = Graphics.FromImage(image))
+        {
+            IntPtr dc = graphics.GetHdc();
+            try { return PrintWindow(window, dc, 3); }
+            finally { graphics.ReleaseHdc(dc); }
+        }
+    }
+
+    private static string Screen(IntPtr window, Rect bounds)
+    {
+        using (var image = new Bitmap(bounds.Right, bounds.Bottom))
+        {
+            if (!DrawClient(window, image)) return "unknown";
+            if (Red(Sample(image, .44, .920)) && Red(Sample(image, .56, .920))
+                && Gold(Sample(image, .765, .137)) && Gold(Sample(image, .90, .137)))
+                return "characters";
+            if (Red(Sample(image, .46, .703)) && Red(Sample(image, .55, .703))
+                && !Red(Sample(image, .51, .620)))
+                return "login";
+            if (Green(Sample(image, .095, .066)) && Green(Sample(image, .165, .066))
+                && Gold(Sample(image, .120, .050)))
+                return "world";
+            return "unknown";
+        }
+    }
+
+    private static int CountFieldMarks(Bitmap image, double top, double bottom)
+    {
+        int marks = 0;
+        for (int y = (int)(image.Height * top); y < (int)(image.Height * bottom); y++)
+            for (int x = (int)(image.Width * .444); x < (int)(image.Width * .576); x++)
+            {
+                var pixel = image.GetPixel(x, y);
+                if (pixel.R > 120 && pixel.G > 120 && pixel.B > 120) marks++;
+            }
+        return marks;
+    }
+
+    private static void Send(IntPtr window, uint message, int parameter, int position)
     {
         ExitForBattleNet();
         uint owner;
-        if (GetForegroundWindow() != window || GetWindowThreadProcessId(window, out owner) == 0 || owner != processId)
-            throw new InvalidOperationException("Bring the SoloCraft window to the foreground and try again.");
+        if (viewer == null || viewer.HasExited
+            || GetWindowThreadProcessId(window, out owner) == 0 || owner != viewer.Id
+            || !PostMessage(window, message, (IntPtr)parameter, (IntPtr)position))
+            throw new InvalidOperationException("The dedicated viewer stopped accepting input.");
     }
 
-    private static Point ScreenPoint(IntPtr window, Rect rect, double x, double y)
+    private static void Click(IntPtr window, Rect bounds, double x, double y)
     {
-        var point = new Point { X = (int)(rect.Right * x), Y = (int)(rect.Bottom * y) };
-        if (!ClientToScreen(window, ref point) || GetAncestor(WindowFromPoint(point), 2) != window)
-            throw new InvalidOperationException("Another window covers the SoloCraft control.");
-        return point;
+        int point = (int)(bounds.Right * x) | ((int)(bounds.Bottom * y) << 16);
+        Send(window, 0x201, 1, point);
+        Send(window, 0x202, 0, point);
+        Thread.Sleep(150);
     }
 
-    private static uint Sample(IntPtr dc, Point point)
+    private static void Type(IntPtr window, string value)
     {
-        uint color = GetPixel(dc, point.X, point.Y);
-        if (color == UInt32.MaxValue) throw new InvalidOperationException("The SoloCraft screen could not be checked.");
-        return color;
+        foreach (char letter in value)
+            Send(window, 0x102, letter, 1);
+        Thread.Sleep(150);
     }
 
-    private static bool Gold(uint color)
+    private static void Press(IntPtr window, int key)
     {
-        return (color & 255) > 135 && ((color >> 8) & 255) > 100
-            && ((color >> 8) & 255) > ((color >> 16) & 255) + 30;
+        Send(window, 0x100, key, 1);
+        Send(window, 0x101, key, unchecked((int)0xc0000001));
+        Thread.Sleep(150);
     }
 
-    private static bool Red(uint color)
+    public static string Recover(string password)
     {
-        return (color & 255) > 55 && (color & 255) > 2 * ((color >> 8) & 255)
-            && (color & 255) > 2 * ((color >> 16) & 255);
-    }
-
-    private static bool LooksLikeGammySelection(IntPtr window, Rect rect)
-    {
-        IntPtr dc = GetDC(IntPtr.Zero);
-        if (dc == IntPtr.Zero) throw new InvalidOperationException("The interactive desktop is unavailable.");
-        try
-        {
-            return Gold(Sample(dc, ScreenPoint(window, rect, .85, .215)))
-                && Gold(Sample(dc, ScreenPoint(window, rect, .90, .213)))
-                && !Gold(Sample(dc, ScreenPoint(window, rect, .89, .137)))
-                && Red(Sample(dc, ScreenPoint(window, rect, .44, .920)))
-                && Red(Sample(dc, ScreenPoint(window, rect, .54, .925)));
-        }
-        finally { ReleaseDC(IntPtr.Zero, dc); }
-    }
-
-    private static void EnterWorld(IntPtr window, int processId)
-    {
-        Rect rect;
-        if (!GetClientRect(window, out rect) || rect.Right < 640 || rect.Bottom < 480
-            || !LooksLikeGammySelection(window, rect))
-            throw new InvalidOperationException("The expected character selection screen and Enter World button were not verified.");
-        // The selected second row is Gammy in this viewer account.
-        var button = ScreenPoint(window, rect, .50, .923);
-
-        Point previous;
-        if (!GetCursorPos(out previous)) throw new InvalidOperationException("The mouse is unavailable.");
-        RequireForeground(window, processId);
-        if (!SetCursorPos(button.X, button.Y)) throw new InvalidOperationException("The mouse could not reach Enter World.");
-        try
-        {
-            RequireForeground(window, processId);
-            Point cursor;
-            if (!GetCursorPos(out cursor) || cursor.X != button.X || cursor.Y != button.Y
-                || GetAncestor(WindowFromPoint(cursor), 2) != window)
-                throw new InvalidOperationException("The mouse left the SoloCraft button before the click.");
-            var click = new[] {
-                new Input { Data = new InputData { Mouse = new MouseInput { Flags = 2 } } },
-                new Input { Data = new InputData { Mouse = new MouseInput { Flags = 4 } } },
-            };
-            if (SendInput((uint)click.Length, click, Marshal.SizeOf(typeof(Input))) != click.Length)
-                throw new InvalidOperationException("Windows did not accept the SoloCraft click.");
-        }
-        finally
-        {
-            Thread.Sleep(100);
-            Point cursor;
-            if (GetCursorPos(out cursor) && cursor.X == button.X && cursor.Y == button.Y)
-                SetCursorPos(previous.X, previous.Y);
-        }
-    }
-
-    private static bool LooksLikeLogin(IntPtr window, Rect rect)
-    {
-        IntPtr dc = GetDC(IntPtr.Zero);
-        if (dc == IntPtr.Zero) throw new InvalidOperationException("The interactive desktop is unavailable.");
-        try
-        {
-            return Red(Sample(dc, ScreenPoint(window, rect, .46, .703)))
-                && Red(Sample(dc, ScreenPoint(window, rect, .55, .703)))
-                && !Red(Sample(dc, ScreenPoint(window, rect, .51, .620)));
-        }
-        finally { ReleaseDC(IntPtr.Zero, dc); }
-    }
-
-    // The standard disconnect dialog places a red Okay button over the login form.
-    private static bool HasLoginDialog(IntPtr window, Rect rect)
-    {
-        IntPtr dc = GetDC(IntPtr.Zero);
-        if (dc == IntPtr.Zero) throw new InvalidOperationException("The interactive desktop is unavailable.");
-        try
-        {
-            return Red(Sample(dc, ScreenPoint(window, rect, .45, .515)))
-                && Red(Sample(dc, ScreenPoint(window, rect, .56, .515)));
-        }
-        finally { ReleaseDC(IntPtr.Zero, dc); }
-    }
-
-    private static void ClickField(IntPtr window, int pid, Point point)
-    {
-        RequireForeground(window, pid);
-        if (GetAncestor(WindowFromPoint(point), 2) != window || !SetCursorPos(point.X, point.Y))
-            throw new InvalidOperationException("The SoloCraft login field is covered.");
-        RequireForeground(window, pid);
-        var click = new[] {
-            new Input { Data = new InputData { Mouse = new MouseInput { Flags = 2 } } },
-            new Input { Data = new InputData { Mouse = new MouseInput { Flags = 4 } } },
-        };
-        if (SendInput(2, click, Marshal.SizeOf(typeof(Input))) != 2)
-            throw new InvalidOperationException("Windows rejected the SoloCraft login click.");
-        Thread.Sleep(180);
-    }
-
-    private static void TypeField(IntPtr window, int pid, string value)
-    {
-        RequireForeground(window, pid);
-        try
-        {
-            SendKeys.SendWait("^a");
-            RequireForeground(window, pid);
-            SendKeys.SendWait(System.Text.RegularExpressions.Regex.Replace(value, @"[+^%~(){}\[\]]", "{$0}"));
-        }
-        catch (ArgumentException)
-        {
-            throw new InvalidOperationException("Windows could not enter the SoloCraft login field.");
-        }
-    }
-
-    public static string Login(string password)
-    {
-        ExitForBattleNet();
         if (String.IsNullOrEmpty(password) || password.Length > 64)
             throw new InvalidOperationException("Unsupported SoloCraft login input.");
-        foreach (char c in password)
-            if (c < 32 || c > 126) throw new InvalidOperationException("Unsupported SoloCraft login input.");
-        using (Process client = FindClient())
+        foreach (char letter in password)
+            if (letter < 32 || letter > 126) throw new InvalidOperationException("Unsupported SoloCraft login input.");
+
+        IntPtr window = IntPtr.Zero;
+        Rect bounds = new Rect();
+        if (!viewer.HasExited)
         {
-            IntPtr window = client.MainWindowHandle;
-            int pid = client.Id;
-            RequireForeground(window, pid);
-            Rect rect;
-            if (!GetClientRect(window, out rect) || rect.Right < 640 || rect.Bottom < 480 || !LooksLikeLogin(window, rect))
-                throw new InvalidOperationException("The expected SoloCraft login form was not verified.");
-            if (HasLoginDialog(window, rect))
-            {
-                ClickField(window, pid, ScreenPoint(window, rect, .50, .515));
-                if (!LooksLikeLogin(window, rect) || HasLoginDialog(window, rect))
-                    throw new InvalidOperationException("The SoloCraft login dialog did not clear.");
-            }
-            ClickField(window, pid, ScreenPoint(window, rect, .50, .525));
-            TypeField(window, pid, "GAMEMASTER");
-            ClickField(window, pid, ScreenPoint(window, rect, .50, .623));
-            TypeField(window, pid, password);
-            RequireForeground(window, pid);
-            var submit = new[] {
-                new Input { Type = 1, Data = new InputData { Key = new KeyInput { Key = 13 } } },
-                new Input { Type = 1, Data = new InputData { Key = new KeyInput { Key = 13, Flags = 2 } } },
-            };
-            if (SendInput(2, submit, Marshal.SizeOf(typeof(Input))) != 2)
-                throw new InvalidOperationException("Windows did not accept Enter in the SoloCraft login form.");
-            Thread.Sleep(3000);
-            RequireForeground(window, pid);
-            if (LooksLikeLogin(window, rect) && !HasLoginDialog(window, rect))
-                ClickField(window, pid, ScreenPoint(window, rect, .50, .703));
-            for (int attempt = 0; attempt < 22; attempt++)
-            {
-                Thread.Sleep(500);
-                RequireForeground(window, pid);
-                if (!LooksLikeLogin(window, rect))
-                {
-                    try
-                    {
-                        EnterWorld(window, pid);
-                        return "Signed in and clicked Enter World.";
-                    }
-                    catch (InvalidOperationException exception)
-                    {
-                        if (!exception.Message.StartsWith("The expected character selection screen")) throw;
-                    }
-                }
-            }
-            throw new InvalidOperationException("Login did not reach the verified Gammy character selection.");
+            window = ViewerWindow();
+            if (Screen(window, ClientBounds(window)) != "login")
+                throw new InvalidOperationException("The dedicated viewer login screen was not verified.");
+            if (!viewer.CloseMainWindow() || !viewer.WaitForExit(3500))
+                throw new InvalidOperationException("The disconnected viewer did not close.");
         }
+        viewer.Dispose();
+        StartViewer();
+        bool ready = false;
+        for (int attempt = 0; attempt < 50 && !viewer.HasExited; attempt++)
+        {
+            Thread.Sleep(250);
+            try
+            {
+                window = ViewerWindow();
+                bounds = ClientBounds(window);
+                if (Screen(window, bounds) != "login") continue;
+                ready = true;
+                break;
+            }
+            catch (InvalidOperationException) { } // The new window is still starting.
+        }
+        if (!ready) throw new InvalidOperationException("The fresh viewer login screen was not verified.");
+
+        // Credentials are sent only before the first login submission of this replacement process.
+        Click(window, bounds, .50, .525);
+        for (int index = 0; index < 32; index++) Send(window, 0x102, 8, 1);
+        Type(window, "SWARMSTREAM");
+        Press(window, 9);
+        if (Screen(window, bounds) != "login")
+            throw new InvalidOperationException("The viewer left the login screen.");
+        using (var image = new Bitmap(bounds.Right, bounds.Bottom))
+        {
+            if (!DrawClient(window, image)) throw new InvalidOperationException("Could not verify the login fields.");
+            int accountMarks = CountFieldMarks(image, .515, .537);
+            int passwordMarks = CountFieldMarks(image, .613, .635);
+            Type(window, password);
+            if (!DrawClient(window, image)
+                || Math.Abs(CountFieldMarks(image, .515, .537) - accountMarks) > 40
+                || CountFieldMarks(image, .613, .635) - passwordMarks <= 12)
+            {
+                viewer.CloseMainWindow();
+                throw new InvalidOperationException("The masked password field could not be verified.");
+            }
+        }
+        Press(window, 13);
+        return "Submitted sign-in in the dedicated viewer.";
     }
 
     public static string Apply(byte action)
     {
         ExitForBattleNet();
-        using (Process client = FindClient())
+        if (action == 0) return "Dedicated SoloCraft session helper is ready.";
+        if (action == 5 && viewer.HasExited) return "closed";
+        IntPtr window = ViewerWindow();
+        Rect bounds = ClientBounds(window);
+        if (action == 5) return Screen(window, bounds);
+        if (action == 1)
         {
-            IntPtr window = client.MainWindowHandle;
-            if (action == 0) return "SoloCraft window found in the current session.";
-            if (action == 5)
-            {
-                if (GetForegroundWindow() != window) return "background";
-                Rect rect;
-                if (!GetClientRect(window, out rect) || rect.Right < 640 || rect.Bottom < 480) return "unknown";
-                if (LooksLikeGammySelection(window, rect)) return "characters";
-                return LooksLikeLogin(window, rect) ? "login" : "unknown";
-            }
-            if (GetForegroundWindow() != window && action == 2) SetForegroundWindow(window);
-            for (int attempt = 0; attempt < 15 && GetForegroundWindow() != window; attempt++)
-                Thread.Sleep(100);
-            RequireForeground(window, client.Id);
-            if (action == 1)
-            {
-                EnterWorld(window, client.Id);
-                return "Clicked Enter World.";
-            }
-            if (action == 2)
-            {
-                foreach (string keys in new[] { "/", "^a", "/console reloadui", "{ENTER}" })
-                {
-                    RequireForeground(window, client.Id);
-                    SendKeys.SendWait(keys);
-                    Thread.Sleep(160);
-                }
-                return "Sent /console reloadui to SoloCraft.";
-            }
-            if (action == 6)
-            {
-                var tap = new[] {
-                    new Input { Type = 1, Data = new InputData { Key = new KeyInput { Scan = 0x66, Flags = 8 } } },
-                    new Input { Type = 1, Data = new InputData { Key = new KeyInput { Scan = 0x66, Flags = 10 } } },
-                };
-                if (SendInput(2, tap, Marshal.SizeOf(typeof(Input))) != 2)
-                    throw new InvalidOperationException("Windows rejected the SoloCraft keepalive.");
-                return "Sent the SoloCraft keepalive.";
-            }
-            throw new InvalidOperationException("Unknown SoloCraft action.");
+            if (Screen(window, bounds) != "characters")
+                throw new InvalidOperationException("The dedicated character screen was not verified.");
+            Press(window, 13);
+            return "Selected Enter World.";
         }
+        if (action == 6)
+        {
+            Send(window, 0x100, 0x7e, 1);
+            Send(window, 0x101, 0x7e, unchecked((int)0xc0000001));
+            return "Sent the dedicated viewer keepalive.";
+        }
+        throw new InvalidOperationException("Unknown SoloCraft action.");
     }
 }

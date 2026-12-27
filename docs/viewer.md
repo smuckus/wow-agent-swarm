@@ -151,38 +151,30 @@ For a custom bridge character, run `/wsv bridge <name>` once in the viewer clien
 
 ### Windows session helper
 
-Start the helper and reconnect monitor from WSL, then approve one Windows prompt
-for the interactive session.
+Create a dedicated `SWARMSTREAM` viewer account with a single `Swarmstream`
+character. Set `WOWSWARM_STREAM_VIEWER_ACCOUNT` and `WOWSWARM_STREAM_VIEWER_PASSWORD`
+in `.env`. Start the helper and reconnect monitor from WSL.
 
 ```bash
 python3 scripts/solocraft-reconnect.py --start-helper
 ```
 
-Use `scripts/solocraft-viewer-helper.ps1` with `-Action status`, `-Action enter-world`,
-`-Action reload-ui`, or `-Action stop` for manual requests. The helper accepts those actions from the
-same Windows user and session over a local-only named pipe. Before an input action,
-it checks the foreground window against the exact SoloCraft executable path. For
-`enter-world`, first verify Gammy is selected on the character screen. The helper
-checks the selection highlight and button before clicking. Keep the SoloCraft window
-in the foreground for automatic recovery and keepalive. Camera adjustments still use
-the local dashboard.
+The helper launches its own process from the SoloCraft installation. It addresses
+input to the window owned by that process and labels it **SoloCraft Swarmstream
+Viewer**. Set OBS Window Capture to that title with **Window title must match**.
+The helper accepts local `status`, `enter-world`, and `stop` requests from the
+same Windows user and session. Camera adjustments use the local dashboard.
 
 The helper refuses startup while Battle.net is open, checks before sending input,
 and exits when its 250 ms Windows process check detects Battle.net. The reconnect
 monitor also exits when the helper ends. Windows process detection can briefly lag
 behind the launch of Battle.net. Start a new helper session to resume recovery.
 
-The monitor sends the foreground keepalive while the bridge sees the viewer in
-world. It reenters Gammy from the verified character selection or signs in from
-the verified login form using the dedicated credentials in `.env`. It pauses the
-LAN relay before sending a password and restores playback when sign-in returns.
-Run one reconnect monitor per WSL user.
-
-The `login` action reads the graphical viewer’s password from standard input and
-accepts it only on the SoloCraft login screen. Pause the LAN relay before invoking
-it. It submits the dedicated viewer login and waits for the expected character
-selection before clicking **Enter World**. Pass the password through standard input
-so it stays out of the command line and terminal output.
+The monitor sends keepalive to the viewer while the bridge sees it in world. It
+reenters from the verified character selection. If the viewer returns to sign-in,
+the monitor pauses the LAN relay and restarts its own client process. It sends the
+password once to the fresh login screen and resumes the relay after the viewer
+returns in world. Run one reconnect monitor per WSL user.
 
 The bridge follows the selected agent across map and instance changes by
 watching the dashboard roster. It waits through long loading screens and retries
