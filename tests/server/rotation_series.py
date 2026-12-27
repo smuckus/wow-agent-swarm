@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from wowswarm.client.objects import F
 from wowswarm.evaluation.rotation_trial import abilities, outside_ready
+from wowswarm.evaluation.supplies import KIT, counts
 
 # Outdoor locations in Elwynn away from natural Highland Strider spawns.
 SITES = {
@@ -32,7 +33,7 @@ if FIELD in {"C", "D"}:
     SITES = {"Shadow": SITES["Fire"], "Frost": SITES["Arms"]}
 elif FIELD in {"E", "F"}:
     SITES = {"Shadow": SITES["Arms"], "Frost": SITES["Fire"]}
-SUPPLIES = {3927: "eat", 1645: "drink"}
+SUPPLIES = {entry: spec[0] for entry, spec in KIT.items()}
 
 
 def maximum_power(client, tree):
@@ -78,6 +79,7 @@ async def outside(client, player, tree, script, phase):
         book = abilities(snap["spellbook"])
         res = resources(client, player, tree)
         state = dict(
+            **counts(res["inventory_counts"]),
             hp=res["hp"] / res["max_hp"],
             power=res["power"],
             max_power=res["max_power"],
@@ -211,7 +213,8 @@ async def _run_series(client, player, admin, tree, script, series, path, fight, 
     report = dict(
         entry=entry, tree=tree, series=series, cycle=cycle, site=SITES[tree], pulls=pulls, rounds=[]
     )
-    evocation = abilities(player.spellbook()).get("Evocation")
+    book = abilities(player.spellbook())
+    evocation = book.get("Evocation")
     start = time.monotonic()
 
     def save():
@@ -235,6 +238,10 @@ async def _run_series(client, player, admin, tree, script, series, path, fight, 
                 break
         async with opponent(admin, client, player, tree, entry) as guid:
             row["pull"] = resources(client, player, tree)
+            row["cooldowns_at_pull_ms"] = {
+                name: client.cooldown(spell["id"], include_global=False)["remaining_ms"]
+                for name, spell in book.items()
+            }
             if evocation:
                 row["evocation_at_pull"] = client.cooldown(evocation["id"], include_global=False)
             then = time.monotonic()

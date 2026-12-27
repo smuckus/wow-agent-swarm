@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import time
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from rotation_series import SITES, maximum_power, pull_count, run_series
 from wowswarm.client.factions import combat_target_blocker
 from wowswarm.evaluation.encounter_script import EncounterScript
 from wowswarm.evaluation.rotation_trial import AREA, SELF, abilities, available, probe
+from wowswarm.evaluation.supplies import counts
 from wowswarm.player import PlayerAPI
 
 pytestmark = [pytest.mark.server, pytest.mark.long_scenario]
@@ -223,10 +225,26 @@ def test_rotation_profile(tree, world, db, eventually, query, gm, temp_account, 
                     )
                 account = temp_account()
                 gm.execute(f"account set gmlevel {account} 4")
+                # World login reads access once. Wait for the asynchronous account
+                # update before connecting this disposable referee.
+                await asyncio.to_thread(
+                    eventually,
+                    "realmd",
+                    "SELECT a.id FROM account a JOIN account_access aa ON aa.id=a.id "
+                    "WHERE a.username=%s AND aa.gmlevel=4",
+                    account,
+                )
                 admin = await new_client(account=account)
                 await admin.say(".gm on")
                 await admin.say(".gm visible off")
-                await asyncio.sleep(0.5)
+                assert await admin.wait_until(
+                    lambda: any(
+                        e.get("chat_type") == "system"
+                        and e.get("message", "").startswith("You are now invisible")
+                        for e in admin.journal.query(("chat",))
+                    ),
+                    timeout=5,
+                ), "referee access did not take effect"
                 path = Path(os.environ["WOWSWARM_ROTATION_RESULTS"]) / f"{tree}.{series}.json"
                 script = EncounterScript(source, rotation=not cycle, cycle=cycle)
                 await run_series(client, player, admin, tree, script, series, path, fight)
@@ -303,7 +321,11 @@ async def fight(client, player, tree, rotation, *, expected=None, entry=2559):
             continue
         await player.face(guid)
         book = abilities(snap["spellbook"])
+        inventory = Counter()
+        for item in snap["inventory"]:
+            inventory[str(item["entry"])] += item["count"]
         state = dict(
+            **counts(inventory),
             max_power=maximum_power(client, tree),
             hp=me["health"] / me["max_health"],
             enemy_hp=unit["health"] / unit["max_health"],

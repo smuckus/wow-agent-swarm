@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 type SkillFactory = Callable[[Mapping[str, Any]], Skill]
 type Outcome = Literal["success", "failure", "interrupted", "progress"]
 
+SANDBOX_ARTIFACT = "sandbox-artifact"
 MAX_SKILL_DESCRIPTION = 500
 MAX_SKILL_SCHEMA_BYTES = 8192
 MAX_SKILL_TAGS = 16
@@ -381,6 +382,20 @@ class SkillLibrary:
                 )
             """)
 
+    def save_artifact(self, ref: SkillRef, source: str, *, episode: str | None = None) -> None:
+        """Keep an inert artifact in a private library for an external interpreter."""
+        if not source or len(source.encode()) > MAX_SOURCE_BYTES:
+            raise ValueError("Expected a bounded program")
+        self.save(ref, SANDBOX_ARTIFACT, _program=source, _trial_episode=episode)
+
+    def artifact(self, ref: SkillRef) -> str:
+        with closing(sqlite3.connect(self._path)) as db:
+            if self._lookup(db, ref)[0] == SANDBOX_ARTIFACT:
+                source = self._source(db, ref)
+                if source is not None:
+                    return source
+        raise ValueError("Expected a sandbox artifact")
+
     def save(
         self,
         ref: SkillRef,
@@ -401,6 +416,9 @@ class SkillLibrary:
         if implementation == IMPLEMENTATION:
             if _program is None:
                 raise ValueError("use publish_authored for a program")
+        elif implementation == SANDBOX_ARTIFACT:
+            if not _program or implementation in self._implementations:
+                raise ValueError("Use save_artifact in an isolated library")
         elif implementation not in self._implementations:
             raise KeyError(f"unknown skill implementation: {implementation}")
         if isinstance(expected_effects, str):
@@ -451,6 +469,7 @@ class SkillLibrary:
                 db.execute("BEGIN IMMEDIATE")
             if (
                 _program is not None
+                and implementation != SANDBOX_ARTIFACT
                 and (
                     ref.name in self._implementations
                     or db.execute(
@@ -461,6 +480,14 @@ class SkillLibrary:
                 and (_connection is None or self.starter_card(ref.name) is None)
             ):
                 raise ValueError(f"authored skills cannot replace a built-in skill: {ref.name}")
+            if implementation == SANDBOX_ARTIFACT and (
+                ref.name in self._implementations
+                or db.execute(
+                    "SELECT 1 FROM skill_revision WHERE name=? AND implementation!=?",
+                    (ref.name, SANDBOX_ARTIFACT),
+                ).fetchone()
+            ):
+                raise ValueError("A sandbox artifact cannot replace a scheduler skill")
             inserted = db.execute(
                 "INSERT INTO skill_revision "
                 "(name, revision, implementation, defaults, expected_effects, description, "
@@ -1039,7 +1066,9 @@ class SkillLibrary:
             revision.tags,
             self.metrics(ref),
             revision.guidance,
-            self.trial_status(ref) if revision.implementation == IMPLEMENTATION else None,
+            self.trial_status(ref)
+            if revision.implementation in (IMPLEMENTATION, SANDBOX_ARTIFACT)
+            else None,
         )
 
     def latest(self, name: str, *, released_only: bool = False) -> SkillCard:
@@ -1209,6 +1238,8 @@ class SkillLibrary:
 
     def resolve(self, ref: SkillRef, inputs: Mapping[str, Any]) -> tuple[Skill, dict[str, Any]]:
         revision = self.describe(ref)
+        if revision.implementation == SANDBOX_ARTIFACT:
+            raise KeyError("Sandbox artifacts require their own interpreter")
         if revision.implementation not in self._implementations and (
             revision.implementation != IMPLEMENTATION
         ):

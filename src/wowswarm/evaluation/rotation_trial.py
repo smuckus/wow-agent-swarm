@@ -9,6 +9,7 @@ from copy import deepcopy
 
 from .encounter_script import EncounterScript
 from .skill_types import FIELD_DOCS, SUPPLY_DOCS, action_docs, command_spells, validate
+from .supplies import ITEM_COMMANDS, SUPPLY_INTERFACE
 
 CONTRACT = """Write a solo combat rotation for this level 40 WoW Classic character. Inspect the
 learned talents and spellbook. Use the build's synergies and keep dealing damage until
@@ -148,6 +149,7 @@ def initial_messages(raw, *, cycle=False):
     contract += "\n" + FIELD_DOCS + "\nCombat: " + command_docs(raw, "combat")
     if cycle:
         contract += "\nPrepare and recover: " + command_docs(raw, "recover") + ". " + SUPPLY_DOCS
+        contract += SUPPLY_INTERFACE
     return [
         dict(role="system", content=contract),
         dict(role="user", content=json.dumps(profile(raw), separators=(",", ":"))),
@@ -265,6 +267,8 @@ def probes(raw):
                         power=power,
                         max_power=100 if warrior else 1800,
                         enemies=1,
+                        food_count=0,
+                        drink_count=0,
                         casting=False,
                         combat=True,
                         buffs=set(),
@@ -329,6 +333,9 @@ def cycle_probes(raw):
                         debuffs=set(),
                     )
                     for supplies in (set(), {"eat"} if warrior else {"eat", "drink"}):
+                        state.update(
+                            food_count=int("eat" in supplies), drink_count=int("drink" in supplies)
+                        )
                         ready = outside_ready(book, state, supplies)
                         yield phase, dict(state, ready=ready)
                         yield phase, dict(state, ready={"wait", "done"})
@@ -364,7 +371,7 @@ def _probe(raw, script, cycle):
 
     legal = set(abilities(raw["spellbook"])) | {"basic", "wait"}
     if cycle:
-        legal.update(("done", "eat", "drink"))
+        legal.update(("done", "eat", "drink", *ITEM_COMMANDS))
     impossible = sorted(
         {
             node.value.value

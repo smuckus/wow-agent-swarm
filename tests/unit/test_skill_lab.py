@@ -387,3 +387,98 @@ def test_old_review_resumes_with_its_original_index(lab, tmp_path):
     replay = tmp_path / "restored"
     run(lab, replay, lambda _: pytest.fail("unexpected inference"), resume_from=old)
     assert json.loads((replay / "initial.json").read_text()) == prompt
+
+
+def test_experiment_evidence_is_read_only_and_locally_numbered(lab):
+    prior = dict(lab.events[0], target="historical", seconds=2, result="done")
+    lab.past[2] = [[prior]]
+    request = dict(tool="inspect_experiment", trial=2, session=1)
+    assert lab.call(request)["history"][0][:4] == [1, 1, "recover", "historical"]
+    assert lab.call(dict(request, event=1))[0]["actions"] == prior["actions"]
+    for wrong in [dict(session=0), dict(trial=1), dict(event=2)]:
+        with pytest.raises(ValueError):
+            lab.call({**request, **wrong})
+    assert prior not in lab.events
+
+
+def test_truncation_explains_failure_and_bounds_retries(tmp_path, lab):
+    import json
+    import runpy
+    from pathlib import Path
+
+    run = runpy.run_path(str(Path(__file__).parents[2] / "scripts/interactive-review.py"))["run"]
+    calls = []
+    for i, event in enumerate(lab.events):
+        event.update(target=f"target {i}", seconds=2, result="done")
+
+    def ask(messages):
+        calls.append(messages)
+        if len(calls) == 2:
+            assert messages[-2]["content"] == ""
+            feedback = json.loads(messages[-1]["content"])["result"]
+            assert "output token limit (16384)" in feedback["error"]
+        return dict(
+            message=dict(content='{"tool":"decline","reason":"ignore partial"}'),
+            prompt_eval_count=100,
+            done_reason="length",
+            eval_count=16384,
+        )
+
+    with pytest.raises(SystemExit, match="consecutive token"):
+        run(lab, tmp_path / "review", ask)
+    assert len(calls) == 2
+    with pytest.raises(SystemExit, match="consecutive token"):
+        run(
+            lab,
+            tmp_path / "copy",
+            lambda _: pytest.fail("unexpected inference"),
+            resume_from=tmp_path / "review",
+        )
+
+
+def test_combat_history_exposes_only_recorded_timers():
+    from wowswarm.evaluation.skill_review import inspect, session
+
+    fight = dict(
+        number=1,
+        pull={},
+        end={},
+        combat=dict(seconds=12, alive=True, dead=True, level=30, trace=[]),
+    )
+    old = dict(fight, evocation_at_pull=dict(remaining_ms=461302))
+    timers = {"Evocation": 0, "Ice Block": 125000}
+    records = session([], dict(rounds=[fight, old, dict(old, cooldowns_at_pull_ms=timers)]))
+    unknown, partial, current = inspect([1, 2, 3], records)
+    assert "cooldowns_at_start_ms" not in unknown
+    assert partial["cooldowns_at_start_ms"] == {"Evocation": 461302}
+    assert current["cooldowns_at_start_ms"] == timers
+
+
+def test_named_supplies_and_counts_work_across_one_consumed_stack(lab):
+    event = lab.events[0]
+    for row in lab.events:
+        row.update(target="x", seconds=1, result="done")
+        row["start"]["inventory_counts"] = {"1645": 3, "3927": 1}
+        row["end"]["inventory_counts"] = {"1645": 2, "3927": 1}
+    event["actions"][0]["command"] = "drink"
+    lab.sources["recover"] = (
+        "def recover(s): return 'drink' if s.drink_count==3 and 'drink' in s.ready else 'done'"
+    )
+    for row in lab.events[1:]:
+        row["start"]["inventory_counts"]["1645"] = 2
+    view = lab.overview()
+    assert "inspect_supplies" in view["supply_api"]
+    assert view["supply_changes"][0]["items"]["Moonberry Juice"] == dict(before=3, after=2)
+    receipt = lab.call(dict(tool="inspect_supplies", event=1, step=1))
+    assert receipt["items"]["Moonberry Juice"] == dict(before=3, after=2)
+    assert receipt["changes"] == {"hp": 0, "power": 85}
+    assert receipt["items"]["Fine Aged Cheddar"] == dict(before=1, after=1)
+    source = """def recover(s):
+    if s.food_count>0 and s.drink_count>1 and 'drink Moonberry Juice' in s.ready:
+        return 'drink Moonberry Juice'
+    return 'done'"""
+    result = lab.edit_skill("recover", source)
+    assert result["changed"] == 2
+    assert lab.submit_for_trial(1, 2, 1, "drink Moonberry Juice", "claim", "test")["accepted"]
+    with pytest.raises(ValueError, match="not a recover command"):
+        lab.edit_skill("recover", source.replace("Moonberry Juice", "Unknown Juice"))

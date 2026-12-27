@@ -1,11 +1,8 @@
 import json
-import runpy
-from pathlib import Path
 
 import pytest
 
-runner = runpy.run_path(str(Path(__file__).parents[2] / "scripts" / "frost-generations.py"))
-promote = runner["promote"]
+from wowswarm.evaluation.frost_trials import PROGRAM, entry, promote, review, score
 
 
 def site(kills, seconds=100, stall=False):
@@ -37,7 +34,7 @@ def test_unfinished_and_dead_targets_are_scored_separately():
         ({"combat": dict(alive=True, dead=False)}, False),
         ({"combat": dict(alive=False, dead=True)}, True),
     ]:
-        result = runner["score"](dict(rounds=[*rounds, last], seconds=82))
+        result = score(dict(rounds=[*rounds, last], seconds=82))
         assert result == dict(kills=5, death=death, complete=False, seconds=82)
 
 
@@ -46,15 +43,15 @@ def test_memory_keeps_rejected_revisions_and_rejects_different_history(tmp_path)
     candidate = tmp_path / "candidate"
     for path, choice in [(original, "basic"), (candidate, "wait")]:
         path.mkdir()
-        (path / runner["PROGRAM"]).write_text(
+        (path / PROGRAM).write_text(
             "def prepare(s): return 'done'\n"
             f"def combat(s): return '{choice}'\ndef recover(s): return 'done'\n"
         )
     (candidate / "submission.json").write_text(json.dumps({"hypothesis": "try waiting"}))
-    record = runner["entry"](1, original, candidate, [site(6)] * 6, [site(1)] * 6, False)
+    record = entry(1, original, candidate, [site(6)] * 6, [site(1)] * 6, False)
     assert record["skill"] == "combat" and not record["promoted"]
     assert record["before"]["complete"] == 6 and record["after"]["deaths"] == 6
     assert "wait" in record["patch"] and record["hypothesis"] == "try waiting"
     (tmp_path / "memory.json").write_text("{}")
     with pytest.raises(ValueError, match="Different experimental memory"):
-        runner["review"](tmp_path, original, [], [record], 27, tmp_path / "Frost.json")
+        review(tmp_path, original, [], [record], 27, tmp_path / "Frost.json")

@@ -5,6 +5,7 @@ from collections import Counter
 
 from .encounter_script import EncounterScript
 from .skill_types import FIELD_DOCS, SUPPLY_DOCS, TOWN_ACTIONS, action_docs, validate
+from .supplies import counts
 
 TOWN = tuple(TOWN_ACTIONS)
 
@@ -54,8 +55,13 @@ def session(town, field):
                 outcome = step["status"]
                 actions = step["actions"]
                 start, end = actions[0]["before"], step["end"]
+            # Older captures logged only one timer. Missing entries are unknown.
+            timers = r.get("cooldowns_at_pull_ms")
+            if timers is None and r.get("evocation_at_pull"):
+                timers = {"Evocation": r["evocation_at_pull"]["remaining_ms"]}
             rows.append(
                 dict(
+                    **({"cooldowns_at_start_ms": timers} if key == "combat" and timers else {}),
                     skill=key,
                     fight=r["number"],
                     level=r["combat"]["level"] if key == "combat" else None,
@@ -193,6 +199,11 @@ def inspect(ids, events, offset=0):
         records.append(
             dict(
                 id=i,
+                **(
+                    {"cooldowns_at_start_ms": event["cooldowns_at_start_ms"]}
+                    if "cooldowns_at_start_ms" in event
+                    else {}
+                ),
                 skill=event["skill"],
                 start=event["start"],
                 end=event["end"],
@@ -248,6 +259,7 @@ def compare_decisions(original, revision, sessions, name):
             if name in TOWN:
                 state.update(distance=action["distance"])
             elif name == "combat":
+                state.update(counts(event["start"].get("inventory_counts")))
                 state.update(
                     hp=action["hp"] / event["start"]["max_hp"],
                     power=action["power"],
@@ -263,6 +275,7 @@ def compare_decisions(original, revision, sessions, name):
                 )
             else:
                 before = action["before"]
+                state.update(counts(before.get("inventory_counts")))
                 state.update(
                     hp=before["hp"] / before["max_hp"],
                     power=before["power"],

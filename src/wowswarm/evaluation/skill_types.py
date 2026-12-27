@@ -3,6 +3,8 @@
 import ast
 from enum import StrEnum, auto
 
+from .supplies import ITEM_COMMANDS
+
 
 class Action(StrEnum):
     BASIC = auto()
@@ -56,6 +58,8 @@ FIELDS = {
     "max_power": Kind.POINTS,
     "distance": Kind.YARDS,
     "enemies": Kind.COUNT,
+    "food_count": Kind.COUNT,
+    "drink_count": Kind.COUNT,
     "ready": Kind.READY,
     "buffs": Kind.SELF,
     "debuffs": Kind.TARGET,
@@ -124,6 +128,8 @@ def validate(name, body, *, book=(), self_spells=(), area=(), line_offset=0):
     """Check every branch before probing. Spells extend the literal command enum per build."""
     spells = set(book)
     legal = actions(name) | command_spells(name, spells, self_spells)
+    if name in {"prepare", "recover"}:
+        legal.update(ITEM_COMMANDS)
 
     def fail(node, message):
         snippet = ast.unparse(node)[:120]

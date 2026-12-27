@@ -8,6 +8,7 @@ import ast
 import operator
 
 from .skill_types import ALIASES, FIELDS, Action
+from .supplies import ITEM_COMMANDS
 
 STATE = {
     "combat",
@@ -242,6 +243,9 @@ class EncounterScript:
     def decide(self, state, routes=(), *, phase="combat"):
         if len(routes) > 8:
             raise ValueError("more than eight route previews")
+        if phase in {"prepare", "recover"}:
+            named = {item for item, cmd in ITEM_COMMANDS.items() if cmd in state["ready"]}
+            state = dict(state, ready=set(state["ready"]) | named)
         values = {"s": state, "routes": routes}
         fuel = 4096
 
@@ -339,7 +343,8 @@ class EncounterScript:
                 result = run(self.functions[phase])
                 if result not in state["ready"]:
                     raise ValueError(f"unavailable command {result!r}")
-                return result
+                # Keep exact-item and shortcut spellings equivalent for replay.
+                return ITEM_COMMANDS.get(result, result)
             phase = "escape" if state["escaping"] else "combat" if state["combat"] else "pull"
             result = run(self.functions["decide" if "decide" in self.functions else phase])
         except (KeyError, TypeError, ArithmeticError, RecursionError) as exc:

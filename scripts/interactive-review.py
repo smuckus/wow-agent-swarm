@@ -156,7 +156,10 @@ def run(
         messages = read(saved / "initial.json")
         if len(messages) == 2:
             deltas = "observed changes" in json.loads(messages[1]["content"])["columns"]
-    overview = lab.overview(deltas=deltas)
+    supplies = not saved or (
+        len(messages) == 2 and "supply_api" in json.loads(messages[1]["content"])
+    )
+    overview = lab.overview(deltas=deltas, supplies=supplies)
     if experiments is not None:
         overview["previous_experiments"] = experiments
     if trial is not None:
@@ -165,6 +168,11 @@ def run(
         skill, source = prior
         overview["previous_attempt"] = dict(source=source, replay=lab.edit_skill(skill, source))
     prompt = PROMPT if len(lab.sources) == 6 else PROMPT.replace("All six", "All listed")
+    if lab.past:
+        prompt += """
+inspect_experiment(trial: previous trial number, session: 1-based series, event: optional
+local event ID, offset: optional action offset) returns your prior live candidate outcomes.
+These historical IDs are local to that series. Use the current index for editing and submission."""
     if isinstance(lab, SimulationLab):
         prompt += INSTRUCTIONS
     root = [dict(role="system", content=prompt), dict(role="user", content=encode(overview))]
@@ -176,6 +184,7 @@ def run(
         raise ValueError("Cannot resume a different prompt or history")
     exchanges = []
     (directory / "initial.json").write_text(json.dumps(root, indent=2))
+    consecutive_caps = 0
     for turn in range(TURNS):
         # Keep the same index and source in view. Only evict complete tool exchanges.
         while exchanges and sum(len(m["content"]) for m in exchanges) > 14500:
@@ -187,6 +196,8 @@ def run(
             # A gap ends the saved prefix. Never mix later saved turns into a new branch.
             resume_from = None
             res = ask(messages)
+            if "replayed_turn" not in res:
+                res = dict(res, review_version=2)
         else:
             res = previous["response"]
 
@@ -196,7 +207,16 @@ def run(
         if res["prompt_eval_count"] >= context - RESPONSE_MARGIN:
             raise ValueError("Review context exhausted")
         request = None
+        # Prior recordings must reproduce the old parser receipts during replay.
+        current = res.get("review_version", 1) >= 2
+        capped = current and res.get("done_reason") == "length"
+        consecutive_caps = consecutive_caps + 1 if capped else 0
         try:
+            if capped:
+                raise ValueError(
+                    f"Generation reached the output token limit ({res.get('eval_count')}). "
+                    "No tool ran. Return one short, complete JSON tool request."
+                )
             request = json.loads(text)
             if not isinstance(request, dict):
                 raise ValueError("Use a JSON object")
@@ -204,6 +224,13 @@ def run(
                 receipt = {"declined": True}
             else:
                 receipt = lab.call(request)
+                if (
+                    not current
+                    and request.get("tool") in {"inspect_history", "inspect_experiment"}
+                    and isinstance(receipt, list)
+                ):
+                    for row in receipt:
+                        row.pop("cooldowns_at_start_ms", None)
         except (ValueError, KeyError, TypeError, SyntaxError, RecursionError) as exc:
             receipt = dict(error=str(exc)[:650])
         print(encode(receipt)[:260], flush=True)
@@ -211,6 +238,8 @@ def run(
         if previous is not None and record != previous:
             raise ValueError("Tool receipt changed during resume")
         (directory / f"turn-{turn + 1:02}.json").write_text(json.dumps(record, indent=2))
+        if consecutive_caps >= 2:
+            raise SystemExit("Review budget exhausted after two consecutive token limits")
         if lab.selected:
             (directory / "submission.json").write_text(json.dumps(request, indent=2))
             if lab.selected.town:
@@ -224,7 +253,7 @@ def run(
             receipt = dict(error="Response too large. Request fewer records.")
         exchanges.extend(
             [
-                dict(role="assistant", content=text),
+                dict(role="assistant", content="" if capped else text),
                 dict(
                     role="user", content=encode(dict(result=receipt, turns_left=TURNS - turn - 1))
                 ),
@@ -336,6 +365,7 @@ def main():
         help="Continue an earlier review at its first newly rejected edit",
     )
     parser.add_argument("--model", default=MODEL)
+    parser.add_argument("--past", type=Path, help="Prior verified live trial directories")
     parser.add_argument("--experiments", type=Path, help="Saved experimental memory")
     parser.add_argument(
         "--simulate", type=Path, help="Enable live isolated Frost trials, recording here"
@@ -388,6 +418,11 @@ def main():
         )
     else:
         lab = SkillLab(sources, raw, sessions)
+    if args.past:
+        for previous in read(args.past):
+            lab.past[previous["trial"]] = field_history(
+                Path(previous["program"]), list(map(Path, previous["histories"])), args.build
+            )
     with httpx.Client(base_url="http://127.0.0.1:11434", timeout=600) as client:
 
         def ask(messages):

@@ -17,6 +17,7 @@ from .skill_review import (
     replace_skill,
     unchanged,
 )
+from .supplies import ITEM_COMMANDS, SUPPLY_INTERFACE, stock
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,7 @@ def predict(events, event_id, step, command):
     """Next observation under similar recorded commands, never a simulated future."""
     event = events[event_id - 1]
     current = event["actions"][step - 1]
+    command = ITEM_COMMANDS.get(command, command)
     if command not in current["ready"]:
         raise ValueError(f"Unavailable command. Ready: {current['ready']}")
     model = OutcomeModel()
@@ -92,18 +94,52 @@ class SkillLab:
         self.sources = sources
         self.raw = raw
         self.sessions = sessions
+        self.past = {}
         self.events = list(chain.from_iterable(sessions))
         self.drafts = {}
         self.selected = None
 
-    def overview(self, *, deltas=True):
-        return dict(
+    def overview(self, *, deltas=True, supplies=True):
+        view = dict(
             index(self.sessions, expanded=True, deltas=deltas),
             implementations={n: self.read_skill(n) for n in sorted(self.sources)},
         )
 
+        if supplies:
+            view["supply_changes"] = [
+                dict(event=i, items=stock(event["start"], event["end"]))
+                for i, event in enumerate(self.events, 1)
+                if event["start"].get("inventory_counts") != event["end"].get("inventory_counts")
+            ]
+            view["supply_api"] = SUPPLY_INTERFACE.strip() + (
+                " Tool inspect_supplies(event: ID, step: command number) shows named quantities "
+                "before and after an action and observed resource changes. "
+                "Combat counts cover the encounter."
+            )
+        return view
+
     def read_skill(self, skill):
         return dict(source=self.sources[skill], api=interface(skill, self.raw))
+
+    def inspect_supplies(self, event, step):
+        action = self._action(event, step)
+        record = self.events[event - 1]
+        actions = record["actions"]
+        if record["skill"] not in PHASES:
+            raise ValueError("Supply observations are available for field skills")
+        if record["skill"] == "combat":
+            # During combat, the field kit is locked. Avoid claiming a per-step
+            # observation when only encounter boundaries were captured.
+            return dict(scope="encounter", items=stock(record["start"], record["end"]))
+        before = action["before"]
+        after = actions[step]["before"] if step < len(actions) else record["end"]
+        return dict(
+            scope="action",
+            command=action["command"],
+            receipt=action.get("receipt"),
+            items=stock(before, after),
+            changes={key: after[key] - before[key] for key in ("hp", "power")},
+        )
 
     def edit_skill(self, skill, source):
         """Keep separate drafts against the same original, even for failed hypotheses."""
@@ -179,6 +215,7 @@ class SkillLab:
             raise ValueError("State a hypothesis and observable test")
         if self.events[event - 1]["skill"] != d.skill:
             raise ValueError("Cite a decision for the edited skill")
+        command = ITEM_COMMANDS.get(command, command)
         if command not in action["ready"]:
             raise ValueError(f"Unavailable at that decision. Ready: {action['ready']}")
         row = next(r for r in d.rows if (r["event"], r["step"]) == (event, step))
@@ -187,10 +224,23 @@ class SkillLab:
         self.selected = d
         return dict(accepted=True, decision=row)
 
+    def inspect_experiment(self, trial, session, event=None, offset=0):
+        if type(trial) is not int or trial not in self.past:
+            raise ValueError("Expected a previous trial number")
+        series = self.past[trial]
+        if type(session) is not int or not 1 <= session <= len(series):
+            raise ValueError(f"Expected a session from 1 to {len(series)}")
+        rows = series[session - 1]
+        if event is None:
+            return index([rows])
+        return inspect([event], rows, offset)
+
     def call(self, request):
         if self.selected:
             raise ValueError("Submission already frozen")
         tools = dict(
+            inspect_experiment=self.inspect_experiment,
+            inspect_supplies=self.inspect_supplies,
             inspect_history=lambda ids, offset=0: inspect(ids, self.events, offset),
             read_skill=self.read_skill,
             profile=lambda: profile(self.raw),
