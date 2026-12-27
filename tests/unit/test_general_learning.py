@@ -1095,3 +1095,68 @@ def test_known_wins_can_exhaust_the_current_reserve_but_do_not_ban_an_opponent(t
     assert not policy.avoid(s, "fight", "0xab", "balanced")
     assert not policy.approach(s, "fight", "0xab", "balanced")
     h.db.close()
+
+
+def test_historical_openings_use_only_prior_resolved_contacts(tmp_path):
+    import runpy
+    from pathlib import Path
+
+    replay = runpy.run_path(str(Path(__file__).parents[2] / "scripts/replay-commitments.py"))
+    modern = replay["modern"]
+    s, h = store(tmp_path)
+    # This recording predates the commitment model. The first opening is
+    # fatal. The next two end in a kill, the last one clears after the skill.
+    for i in (1, 2, 3):
+        before = deepcopy(s)
+        after = deepcopy(s)
+        after["character"].update(alive=i != 1, health=0 if i == 1 else 80, in_combat=i == 3)
+        after["event_sequence"] = i
+        events = [] if i == 1 else [dict(kind="xp_gained", target=0xAA, total_exp=50, sequence=i)]
+        action = "skill:fight"
+        h.db.execute("INSERT INTO decisions(id,scope) VALUES (?, 'approach')", (i,))
+        h.db.execute(
+            """INSERT INTO transitions(id,stamp,decision,action,args,before,inputs,labels,details)
+        VALUES(?,?,?,?,?,?,?,?,?)""",
+            (
+                i,
+                10 * i,
+                i,
+                action,
+                json.dumps(dict(target="0xaa")),
+                json.dumps(before),
+                json.dumps(dict(features(before, target="0xaa"), failures=0)),
+                json.dumps(dict(death=int(i == 1), seconds=3, contact=1)),
+                json.dumps(dict(after=after, events=events)),
+            ),
+        )
+        s["event_sequence"] = i
+    (tmp_path / "client.jsonl").write_text(
+        json.dumps(
+            dict(
+                kind="unit_changed",
+                guid="me",
+                flags=0,
+                health=80,
+                journal_id="session",
+                sequence=4,
+                t=34,
+            )
+        )
+        + "\n"
+    )
+
+    def simulate(**kwargs):
+        policy = PredictivePolicy(SimpleNamespace(db=h.db, model=OutcomeModel()), "active")
+        rows = modern(h.db, tmp_path, 35, policy, False, **kwargs)
+        return rows, policy.history.model.private["combat:commit"]
+
+    rows, trained = simulate(probe_hp=[20, 100])
+    assert rows[0]["evidence"] == 0 and rows[1]["choice"] == "defer"
+    assert rows[2]["resolved_at"] == 34 and rows[2]["actual"]["xp"] == 50
+    assert rows[1]["probes"][20]["hp"] == 20
+    assert [x.inputs["health"] for x in trained] == [100] * 3
+    assert [r["choice"] for r in rows] == [r["choice"] for r in simulate()[0]]
+    assert len(simulate(skip_deferred=True)[1]) == 1
+    assert not simulate(train_until=12)[1]
+    assert len(simulate(train_until=33)[1]) == 2
+    h.db.close()

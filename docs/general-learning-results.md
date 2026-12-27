@@ -178,3 +178,100 @@ The independent mid-fight replay continued 375 of 377 fights with measured
 progress and usable observations, including all three Tegokami Whelp wins.
 Two more progress cases lacked a usable checkpoint. The pull and mid-fight
 replays overlap and must not be added together.
+
+## Eighteen-hour combat replay
+
+I replayed the first 18 hours of `generalized.KVtQsxmC` with ten separate
+private models. The archive continued well beyond the original three-hour
+window. Each model started empty. The original frozen prior covered movement
+only. I used balanced stance throughout and scored decisions before exposing
+their results. I matched top-level `fight` and `engage` dispatches to the
+recorded pre-contact decision. Of 2,202 linked dispatches, 12 lacked a
+resolvable target and four already showed combat. Of the 2,186 scored,
+421 had no recorded contact and 1,765 had a combat outcome.
+
+### Did continued learning change the decision?
+
+The first three hours had 897 scored approaches and no fatal openings.
+The table covers the remaining 15 hours. Declining includes recommending
+rest. All comparisons use the same 1,289 historical states.
+
+| Experience available | Fatal openings declined (27) | Surviving XP wins accepted (749) | All declines |
+| --- | ---: | ---: | ---: |
+| Frozen after hour 3 | 0 | 748 | 1 |
+| Updated after each observed result | 14 | 729 | 238 |
+| Updated while withholding declined encounters | 14 | 728 | 239 |
+
+Withholding drops both the opening and the skill observations during that
+declined encounter. It addresses feedback from choices the model would skip.
+Later states still come from the original run. Even the conservative replay
+that stops all training per character after the first disagreement still
+declines 6 of 27 fatal openings, while accepting 747 of 749 XP wins.
+
+The chronological model declined 239 approaches over the full run including
+one rest recommendation. It accepted 1,424 of 1,445 surviving XP wins.
+The aggregate hides a late cost. It declined 11 of 91 XP wins in hours
+15–18, alongside 9 of 16 fatal openings. Another 144 declines were in
+survived encounters with the targeted GUID observed at zero HP but no
+matching XP or quest kill. A zero-XP kill might still have loot value.
+
+### Low-health sensitivity
+
+The older controller restricted low-health openings. The lowest observed
+HP fraction in the scored set was 54.6%. To isolate the effect of HP,
+I changed only current HP and its fraction before each prediction. The
+hypothetical inputs and decisions never became training examples. For the
+749 surviving XP wins after hour 3, I compared the hypothetical reserve
+against the recorded drop to the lowest sampled HP. The comparison can
+miss damage between observations. Changing the starting HP could also
+change how the fight unfolds.
+
+| Starting reserve | Recorded cost at least this high | Declined with hour-3 experience | Declined with continued updates | Lower-cost fights accepted with updates |
+| --- | ---: | ---: | ---: | ---: |
+| 20% | 60 | 4 | 40 | 666/689 |
+| 35% | 28 | 2 | 21 | 701/721 |
+
+As a separate check, the shorter `predictive.mpNulDQ6` and `credit.tD3vfwH5`
+runs through timestamp 1798342295 contained 12 real openings below 35% HP.
+The replay declined 5 of 7 fatal openings, accepted all 4 surviving XP wins
+and accepted one other fight. These include the Tegokami example used during
+development. They are a small regression sample.
+
+### Which deaths could the pull check affect?
+
+The journals show 283 distinct zero-HP events for the player, counting the
+first per life and resetting on observed resurrection. This is a lower
+bound when receipts are missing. All 27 linked fatal openings matched such
+events within two seconds. In 232 of 283 cases a top-level retreat was in
+progress at death or had ended within half a second. These categories
+overlap. A death during retreat does not establish that continuing combat
+would have been better. Mifezoka accounted for 92 observed deaths and only
+two linked fatal openings. Of those 92 deaths, 51 occurred within a minute
+of a recorded resurrection.
+
+A separate replay of mid-fight checkpoints would continue 1,919 of 1,920
+evaluable fights with progress. It would also continue 282 of 302 fights
+the old controller broke off. For these interrupted fights we cannot observe
+the result of continuing. This is a large behavioral change worth testing
+in matched live encounters before estimating a survival benefit.
+
+### Reproduction
+
+Set `run` to the archived run directory. Each line of output is a decision.
+Use `actual.death` and, for survivors, positive `actual.xp` to identify the
+two groups. The first three hours end at 1798273691.0484462. Use
+`resolved_at` for outcome timing and `stamp` to group decisions.
+
+```sh
+run="$HOME/.local/share/wowswarm/benchmarks/generalized.KVtQsxmC"
+out=$(mktemp -d)
+for agent in "$run"/[A-Z]*/; do
+    name=$(basename "$agent")
+    replay=(python scripts/replay-commitments.py "$agent" --end 1798327691.0484462)
+    "${replay[@]}" --probe-hp 20 35 > "$out/$name.updated.jsonl"
+    "${replay[@]}" --probe-hp 20 35 --train-until 1798273691.0484462 > "$out/$name.fixed.jsonl"
+    "${replay[@]}" --skip-deferred > "$out/$name.withheld.jsonl"
+    "${replay[@]}" --freeze > "$out/$name.first-change.jsonl"
+done
+python scripts/replay-breakoffs.py "$run" --seconds 64800 > "$out/continuation.jsonl"
+```

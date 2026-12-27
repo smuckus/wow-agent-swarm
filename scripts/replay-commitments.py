@@ -17,11 +17,14 @@ from wowswarm.client.objects import UNIT_FLAG_IN_COMBAT
 from wowswarm.evaluation.outcome_policy import PredictivePolicy
 from wowswarm.evaluation.survival import SurvivalPolicy, _exposures
 from wowswarm.runtime.commitment import Commitment
-from wowswarm.runtime.prediction import Example, OutcomeModel, target_unit
+from wowswarm.runtime.consequences import effects
+from wowswarm.runtime.prediction import SCALES, Example, OutcomeModel, target_unit
 
 
-def score(policy, snapshot, target, route=False, inputs=None):
-    options = policy._approaches(snapshot, "fight", target, "balanced", inputs=inputs)
+def score(policy, snapshot, target, route=False, inputs=None, action="skill:fight"):
+    options = policy._approaches(
+        snapshot, action.removeprefix("skill:"), target, "balanced", inputs=inputs
+    )
     choice = policy._preferred(options)["name"]
     if route:
         choice = "defer" if policy.exposed(snapshot, target, "balanced") else "proceed"
@@ -45,35 +48,51 @@ def observed(directory, until):
                 yield event
 
 
-def modern(db, directory, until, policy, freeze):
-    """Play top-level skills and observed server combat exits, in timestamp order."""
-    frozen = False
+def health_probe(policy, before, target, inputs, action, percent):
+    """Change HP alone, never learn from this hypothetical decision."""
+    maximum = before["character"]["max_health"]
+    hp = max(1, round(maximum * percent / 100))
+    state = dict(before, character=dict(before["character"], health=hp))
+    changed = dict(inputs, health=hp, health_fraction=round(hp / maximum, 4))
+    return dict(hp=hp, **score(policy, state, target, inputs=changed, action=action))
+
+
+def modern(
+    db,
+    directory,
+    until,
+    policy,
+    freeze,
+    train_until=float("inf"),
+    *,
+    skip_deferred=False,
+    probe_hp=(),
+):
+    """Score a dispatch before revealing its result. Never merge across a session."""
     model = policy.history.model
     events = observed(directory, until)
     event = next(events, None)
     trace = row = None
     results = []
-    for i, t, raw, args, action, data, x, labels, scope in db.execute(
-        """
-        SELECT t.id,t.stamp,t.before,t.args,t.action,t.details,t.inputs,t.labels,d.scope
-        FROM transitions t LEFT JOIN decisions d ON d.id=t.decision
-        WHERE t.action IN ('skill:fight','skill:engage','skill:retreat','skill:rest')
-        AND t.labels IS NOT NULL AND t.stamp<? ORDER BY t.stamp""",
-        (until,),
-    ):
-        before, detail, inputs, y = map(json.loads, (raw, data, x, labels))
-        finish = t + y["seconds"]
-        if finish > until:
-            break
-        char = before["character"]
-        # The compact view omits spellbook and consumables. Their observed
-        # counts are part of the recorded pre-dispatch features.
-        target = json.loads(args).get("target")
-        unit = target_unit(before, target)
-        if trace and trace.journal != before["journal_id"]:
-            trace = row = None
-        # The previous skill can finish while the combat flag is still set.
-        # Only consume server events up to this decision, never its outcome.
+    previous_finish = 0
+    owner = db.execute("SELECT guid FROM identity").fetchone()[0]
+
+    def withheld():
+        return skip_deferred and row is not None and row["choice"] != "proceed"
+
+    def resolve(char, when):
+        nonlocal trace, row
+        sample = trace.result(char, when)
+        if row:
+            row.update(actual=sample.outcomes, resolved_at=when)
+        if when <= train_until and not withheld():
+            model.learn(sample)
+        trace = row = None
+
+    def advance(t):
+        nonlocal event, trace, row
+        # A skill may end with the combat flag still set. Use the first
+        # server-confirmed clearance/death in the gap, even after the last skill.
         while event and event["t"] <= t:
             if (
                 trace
@@ -84,54 +103,80 @@ def modern(db, directory, until, policy, freeze):
                     trace = row = None
                 elif (
                     event["kind"] == "unit_changed"
-                    and event["guid"] == char["guid"]
+                    and event["guid"] == owner
                     and "flags" in event
                     and event.get("health") is not None
                     and (not event["health"] or not event["flags"] & UNIT_FLAG_IN_COMBAT)
                 ):
-                    sample = trace.result(
-                        dict(alive=bool(event["health"]), health=event["health"]), event["t"]
-                    )
-                    if row:
-                        row.update(actual=sample.outcomes)
-                    if not frozen:
-                        model.learn(sample)
-                    trace = row = None
+                    resolve(dict(alive=bool(event["health"]), health=event["health"]), event["t"])
                 elif event["kind"] in ("xp_gained", "quest_kill"):
                     trace.observe({"character": {}, "event_sequence": event["sequence"]}, [event])
             event = next(events, None)
-        if trace and not char.get("in_combat"):
-            # No precise observed end in the gap. Don't use later regenerated HP.
+
+    for i, t, raw, args, action, data, x, labels, scope in db.execute(
+        """
+        SELECT t.id,t.stamp,t.before,t.args,t.action,t.details,t.inputs,t.labels,d.scope
+        FROM transitions t LEFT JOIN decisions d ON d.id=t.decision
+        WHERE t.action IN ('skill:fight','skill:engage','skill:retreat','skill:rest')
+        AND t.parent IS NULL AND t.labels IS NOT NULL AND t.stamp<? ORDER BY t.stamp,t.id""",
+        (until,),
+    ):
+        before, detail, inputs, y = map(json.loads, (raw, data, x, labels))
+        finish = t + y["seconds"]
+        if finish > until:
+            break
+        if t < previous_finish:
+            raise ValueError(f"Overlapping top-level actions at {directory.name} row {i}")
+        previous_finish = finish
+        advance(t)
+        char = before["character"]
+        # Retired features (failures, recent_progress) have no current scale.
+        inputs = {k: v for k, v in inputs.items() if k in SCALES}
+        before.setdefault("spellbook", range(inputs.get("abilities", 0)))
+        before.setdefault("consumables", range(inputs.get("consumables", 0)))
+        target = json.loads(args).get("target")
+        unit = target_unit(before, target)
+        if trace and (trace.journal != before["journal_id"] or not char.get("in_combat")):
             trace = row = None
-        if scope == "approach" and unit:
+        if scope == "approach" and unit and not char.get("in_combat"):
             row = dict(
                 id=i,
+                stamp=t,
+                action=action,
                 enemy=unit.get("name"),
                 hp=char["health"],
                 maximum=char["max_health"],
                 delta=inputs.get("target_delta"),
-                **score(policy, before, target, inputs=inputs),
+                **score(policy, before, target, inputs=inputs, action=action),
             )
+            if probe_hp:
+                row["probes"] = {
+                    pct: health_probe(policy, before, target, inputs, action, pct)
+                    for pct in probe_hp
+                }
             results.append(row)
-            frozen |= freeze and row["choice"] != "proceed"
+            if freeze and row["choice"] != "proceed":
+                train_until = min(train_until, t)
+        # Capture this before resolve() clears the active row.
+        learn = finish <= train_until and not withheld()
+        after = detail["after"]
+        if "work" not in y:
+            y.update(effects(before, after, detail["events"]))
         if not trace:
             trace = Commitment.from_attempt(action, y, i, t, before, target, inputs)
+            if row:
+                row["contact"] = bool(trace)
         if trace:
             trace.withdrew |= action == "skill:retreat"
-            after = detail["after"]
             if not trace.observe(after, detail["events"]):
                 trace = row = None
             elif not after["character"]["alive"] or not after["character"].get("in_combat"):
-                sample = trace.result(after["character"], finish)
-                if row:
-                    row.update(actual=sample.outcomes)
-                if not frozen:
-                    model.learn(sample)
-                trace = row = None
+                resolve(after["character"], finish)
         else:
             row = None
-        if not frozen:
+        if learn:
             model.learn(Example(action, inputs, y))
+    advance(until)
     return results
 
 
@@ -272,13 +317,35 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--end", type=float, required=True)
-    parser.add_argument("--freeze", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--freeze", action="store_true")
+    group.add_argument(
+        "--train-until", type=float, help="Freeze at this timestamp (transition archives)"
+    )
     parser.add_argument("--data-dir", default=os.getenv("WOWSWARM_DATA_DIR"))
+    group.add_argument(
+        "--skip-deferred",
+        action="store_true",
+        help="Keep updating but withhold the evidence from approaches the policy declines",
+    )
+    parser.add_argument(
+        "--probe-hp",
+        type=int,
+        nargs="+",
+        metavar="PERCENT",
+        help="Also rescore these starting HP percentages without updating memory",
+    )
     args = parser.parse_args()
+    if any(not 1 <= pct <= 100 for pct in args.probe_hp or ()):
+        parser.error("Health probes must be between 1 and 100 percent")
     directory = args.directory.resolve()
     path = directory / "transitions.sqlite"
     current = path.exists()
     if not current:
+        if args.train_until is not None or args.skip_deferred or args.probe_hp:
+            parser.error(
+                "Time cutoff, withheld examples and health probes require recorded transitions"
+            )
         path = directory / "encounters.sqlite"
     with (
         closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db,
@@ -287,7 +354,12 @@ def main():
         scratch.execute("CREATE TABLE decisions (reference TEXT, chosen TEXT)")
         policy = PredictivePolicy(SimpleNamespace(model=OutcomeModel(), db=scratch), "active")
         call = (db, directory, args.end, policy, args.freeze)
-        rows = modern(*call) if current else legacy(*call, args.data_dir)
+        cutoff = args.train_until if args.train_until is not None else float("inf")
+        rows = (
+            modern(*call, cutoff, skip_deferred=args.skip_deferred, probe_hp=args.probe_hp)
+            if current
+            else legacy(*call, args.data_dir)
+        )
         for row in rows:
             print(json.dumps(row))
 

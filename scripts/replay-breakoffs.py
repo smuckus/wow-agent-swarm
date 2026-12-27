@@ -7,7 +7,7 @@ No assumption is made about outcomes on the unplayed branch.
 import argparse
 import json
 import sqlite3
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,12 +16,17 @@ from wowswarm.evaluation.outcome_policy import PredictivePolicy
 from wowswarm.evaluation.quest_skills import active_attackers
 from wowswarm.evaluation.utility import Exchange
 from wowswarm.runtime.consequences import effects
-from wowswarm.runtime.prediction import Example, OutcomeModel, fraction, target_unit
+from wowswarm.runtime.prediction import SCALES, Example, OutcomeModel, fraction, target_unit
 
 
 def replay(db, start, end):
     model = OutcomeModel()
     policy = PredictivePolicy(SimpleNamespace(model=model, db=db), "active")
+    # Older archives have no parent index. Avoid scanning hundreds of MB
+    # per fight while keeping observations in the read-only archive.
+    children = defaultdict(list)
+    for parent, ident in db.execute("SELECT parent,id FROM transitions WHERE parent IS NOT NULL"):
+        children[parent].append(ident)
     previous = None
     for row, stamp, token, action, inputs, args, raw, labels, details, revision in db.execute(
         """SELECT id,stamp,token,action,inputs,args,before,labels,details,revision FROM transitions
@@ -31,6 +36,7 @@ def replay(db, start, end):
     ):
         before, y, detail = json.loads(raw), json.loads(labels), json.loads(details)
         after = detail["after"]
+        inputs = {k: v for k, v in json.loads(inputs).items() if k in SCALES}
         finish = stamp + y["seconds"]
         if finish > end:
             continue
@@ -58,8 +64,9 @@ def replay(db, start, end):
             for when, state, duration, child in db.execute(
                 """SELECT stamp,before,json_extract(labels,'$.seconds'),
                    json_extract(details,'$.after')
-                   FROM transitions WHERE parent=? AND stamp<=? ORDER BY stamp""",
-                (token, finish),
+                   FROM transitions WHERE id IN (SELECT value FROM json_each(?))
+                   AND stamp<=? ORDER BY stamp,id""",
+                (json.dumps(children.get(token, [])), finish),
             ):
                 checkpoints.append((when, json.loads(state)))
                 if child and duration is not None and when + duration <= finish:
@@ -74,7 +81,11 @@ def replay(db, start, end):
                     or unit not in active_attackers(snapshot)
                 ):
                     continue
+                # Compact legacy snapshots omit spellbook and supplies. Use
+                # their last observed counts at skill dispatch in this fight.
                 checks += 1
+                snapshot.setdefault("spellbook", range(inputs.get("abilities", 0)))
+                snapshot.setdefault("consumables", range(inputs.get("consumables", 0)))
                 observations = exchange.observe(snapshot, unit["guid"], when)
                 leave, options = policy.continuation(
                     snapshot, unit["guid"], "balanced", observations, None
@@ -92,6 +103,7 @@ def replay(db, start, end):
                 y["censored"] = 1
             if switch:
                 switch["lead"] = round(finish - origin - switch["at"], 1)
+            y.update(effects(before, after, detail["events"]))
             # Classify *after* the decision. Never feed future receipts or
             # observed end state back into an earlier checkpoint.
             group = (
@@ -115,21 +127,24 @@ def replay(db, start, end):
             )
         else:
             previous = None
+            y.update(effects(before, after, detail["events"]))
         # Combat skills execute serially. Old traces have no clock-sampled
         # labels. Use direct outcomes only, never post-action followups.
-        y.update(effects(before, after, detail["events"]))
-        model.learn(Example(action, json.loads(inputs), y))
+        model.learn(Example(action, inputs, y))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
     parser.add_argument("--seconds", type=int, required=True)
+    parser.add_argument("--agent")
     args = parser.parse_args()
     root = args.run.resolve()
     start = json.loads((root / "window.json").read_text())["start"]
     counts = Counter()
     for agent in json.loads((root / "roster.json").read_text()):
+        if args.agent and agent["name"] != args.agent:
+            continue
         path = root / agent["name"] / "transitions.sqlite"
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
             for result in replay(db, start, start + args.seconds):
