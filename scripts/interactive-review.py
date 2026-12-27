@@ -9,7 +9,7 @@ import httpx
 
 from wowswarm.evaluation.encounter_script import PHASES
 from wowswarm.evaluation.skill_lab import SkillLab
-from wowswarm.evaluation.skill_review import TOWN, functions, session
+from wowswarm.evaluation.skill_review import TOWN, compare_decisions, functions, session
 
 MODEL = "qwen3-coder:30b"
 TURNS = 24
@@ -50,21 +50,28 @@ def read(path):
     return json.loads(path.read_text())
 
 
-def trial_history(candidate, histories):
-    """Replay only scored field trials of this exact submitted program."""
-    digest = hashlib.sha256((candidate / "Shadow.candidate.txt").read_bytes()).hexdigest()
-    submission = read(candidate / "submission.json")
+def field_history(candidate, histories, build):
+    """Load verified field sessions of this exact program without prior advice."""
+    digest = hashlib.sha256((candidate / f"{build}.candidate.txt").read_bytes()).hexdigest()
     sessions = []
     for path in histories:
         hashes = (path / "digest").read_text().split()
         if not hashes or hashes[0] != digest:
             raise ValueError(f"Trial uses a different program: {path}")
-        report = read(path / "Shadow.cycle.json")
+        report = read(path / f"{build}.cycle.json")
+        if report.get("tree", build) != build:
+            raise ValueError(f"Wrong build: {path}")
         if "1 passed" not in (path / "pytest.log").read_text() or any(
             row.get("external_hits") for row in report["rounds"]
         ):
             raise ValueError(f"Invalid trial fixture: {path}")
         sessions.append(session([], report))
+    return sessions
+
+
+def trial_history(candidate, histories):
+    sessions = field_history(candidate, histories, "Shadow")
+    submission = read(candidate / "submission.json")
     return sessions, {k: submission[k] for k in ("hypothesis", "measure")}
 
 
@@ -112,7 +119,16 @@ def feedback_prefix(directory, root, ask):
     return next_request
 
 
-def run(lab, directory, ask, prior=None, resume_from=None, trial=None, replay_until_error=None):
+def run(
+    lab,
+    directory,
+    ask,
+    prior=None,
+    resume_from=None,
+    trial=None,
+    replay_until_error=None,
+    build="Shadow",
+):
     directory.mkdir(parents=True, exist_ok=False)
     overview = lab.overview()
     if trial is not None:
@@ -120,7 +136,8 @@ def run(lab, directory, ask, prior=None, resume_from=None, trial=None, replay_un
     if prior:
         skill, source = prior
         overview["previous_attempt"] = dict(source=source, replay=lab.edit_skill(skill, source))
-    root = [dict(role="system", content=PROMPT), dict(role="user", content=encode(overview))]
+    prompt = PROMPT if len(lab.sources) == 6 else PROMPT.replace("All six", "All listed")
+    root = [dict(role="system", content=prompt), dict(role="user", content=encode(overview))]
     if replay_until_error:
         ask = feedback_prefix(replay_until_error, root, ask)
     if resume_from and read(resume_from / "initial.json") != root:
@@ -163,8 +180,9 @@ def run(lab, directory, ask, prior=None, resume_from=None, trial=None, replay_un
         (directory / f"turn-{turn + 1:02}.json").write_text(json.dumps(record, indent=2))
         if lab.selected:
             (directory / "submission.json").write_text(json.dumps(request, indent=2))
-            (directory / "town.py.txt").write_text(lab.selected.town)
-            (directory / "Shadow.candidate.txt").write_text(lab.selected.field)
+            if lab.selected.town:
+                (directory / "town.py.txt").write_text(lab.selected.town)
+            (directory / f"{build}.candidate.txt").write_text(lab.selected.field)
             (directory / "replay.json").write_text(json.dumps(lab.selected.rows, indent=2))
             return
         if isinstance(receipt, dict) and receipt.get("declined"):
@@ -191,6 +209,8 @@ def main():
     mode.add_argument(
         "--trial-profile", type=Path, help="Profile JSON for reviewing a submission's field trials"
     )
+    mode.add_argument("--field-profile", type=Path, help="Blind review of field skills only")
+    parser.add_argument("--build", choices=("Frost", "Shadow", "Fire", "Arms"), default="Shadow")
     mode.add_argument("--prior", type=Path, help="Previous blind review directory")
     replay = parser.add_mutually_exclusive_group()
     replay.add_argument("--resume-from", type=Path, help="Replay prior turns into a new directory")
@@ -205,11 +225,20 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.max_output <= 8192:
         parser.error("--max-output must be 1 to 8192")
-    sources = functions((args.original / "town.py.txt").read_text(), TOWN)
-    sources.update(functions((args.original / "Shadow.candidate.txt").read_text(), PHASES))
-    raw = read(args.trial_profile or args.histories[0] / "profile.json")
+    if args.build != "Shadow" and not args.field_profile:
+        parser.error("Non-Shadow builds require --field-profile")
+    program = (args.original / f"{args.build}.candidate.txt").read_text()
+    sources = (
+        {} if args.field_profile else functions((args.original / "town.py.txt").read_text(), TOWN)
+    )
+    sources.update(functions(program, PHASES))
+    raw = read(args.field_profile or args.trial_profile or args.histories[0] / "profile.json")
     trial = None
-    if args.trial_profile:
+    if args.field_profile:
+        sessions = field_history(args.original, args.histories, args.build)
+        for name in PHASES:
+            compare_decisions(program, program, sessions, name)
+    elif args.trial_profile:
         sessions, trial = trial_history(args.original, args.histories)
     else:
         sessions = [
@@ -247,6 +276,7 @@ def main():
             args.resume_from,
             trial,
             args.replay_until_error,
+            args.build,
         )
 
 

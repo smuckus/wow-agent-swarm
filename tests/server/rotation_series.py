@@ -25,11 +25,11 @@ if FIELD in {"B", "D", "F"}:
         "Shadow": (-9765, -425, 44.72),
         "Arms": (-9600, -140, 59.10),
     }
-# Extra Shadow-only fields for concurrent comparisons at separated locations.
+# Extra fields per build for concurrent comparisons at separated locations.
 if FIELD in {"C", "D"}:
-    SITES = {"Shadow": SITES["Fire"]}
+    SITES = {"Shadow": SITES["Fire"], "Frost": SITES["Arms"]}
 elif FIELD in {"E", "F"}:
-    SITES = {"Shadow": SITES["Arms"]}
+    SITES = {"Shadow": SITES["Arms"], "Frost": SITES["Fire"]}
 SUPPLIES = {3927: "eat", 1645: "drink"}
 
 
@@ -86,6 +86,7 @@ async def outside(client, player, tree, script, phase):
         row = dict(
             command=cmd,
             before=res,
+            combat=state["combat"],
             ready=sorted(state["ready"]),
             at=round(time.monotonic() - start, 2),
         )

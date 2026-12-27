@@ -117,7 +117,7 @@ class SkillLab:
         base = "\n\n".join(self.sources[n] for n in names)
         identical = unchanged(original, source)
         if identical:
-            town = "\n\n".join(self.sources[n] for n in TOWN)
+            town = "\n\n".join(self.sources[n] for n in TOWN if n in self.sources)
             field = "\n\n".join(self.sources[n] for n in PHASES)
         else:
             town, field = replace_skill(self.sources, skill, source, self.raw)

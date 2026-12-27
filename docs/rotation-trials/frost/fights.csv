@@ -1,0 +1,37 @@
+enemy,site,arm,series_seconds,pull,level,result,drink_starts,drink_seconds,mana_gained_during_drinks,prepare_seconds,prepare,hp_at_pull,mana_at_pull,fight_seconds,cast_launches,damage_events_by_spell_id,effects,end_hp,end_mana,recovery,recovery_status,recovery_seconds,recovered_hp,recovered_mana
+Highland Strider,A,control,64.98,1,31,kill,3,8.62,445,11.02,Ice Barrier | Cold Snap | drink | Frost Armor | drink | Mana Shield | drink,1110,1938,14.51,Frostbolt x4 | Frost Nova x1,6131 x1 | 8408 x4,Frostbolt,1110,1183,,done,0.01,1110,1183
+Highland Strider,A,control,64.98,2,31,kill,0,0,0,0.01,,1110,1183,12.73,Frostbolt x4,8408 x4,Frostbolt,1110,543,,done,0.01,1110,543
+Highland Strider,A,control,64.98,3,30,kill,0,0,0,0.01,,1110,543,22.79,Frostbolt x4 | Evocation x1 | Frost Nova x1,6131 x1 | 8408 x4,Evocation | Frostbolt,1110,1445,,,,,
+Highland Strider,A,candidate,55.15,1,30,kill,3,8.62,445,11.02,Ice Barrier | Cold Snap | drink | Frost Armor | drink | Mana Shield | drink,1110,1938,10.81,Arcane Missiles x2 | Frost Nova x1,6131 x1 | 8418 x9,Arcane Missiles,1110,1003,,done,0.01,1110,1003
+Highland Strider,A,candidate,55.15,2,31,kill,0,0,0,0.01,,1110,1003,11.28,Arcane Missiles x2,8418 x10,Arcane Missiles,1110,219,,done,0.01,1110,219
+Highland Strider,A,candidate,55.15,3,30,kill,0,0,0,0.01,,1110,219,18.24,Frostbolt x1 | Scorch x1 | Evocation x1 | Arcane Missiles x1 | Frost Nova x1,6131 x1 | 8408 x1 | 8418 x5 | 8446 x1,Arcane Missiles | Evocation,1110,1071,,,,,
+Highland Strider,B,control,70.67,1,31,kill,3,8.72,445,11.12,Ice Barrier | Cold Snap | drink | Frost Armor | drink | Mana Shield | drink,1110,1938,17.37,Frostbolt x4 | Frost Nova x1,6131 x1 | 8408 x4,Frostbolt,1110,1219,,done,0.0,1110,1219
+Highland Strider,B,control,70.67,2,31,kill,0,0,0,0.0,,1110,1219,12.85,Frostbolt x4,8408 x4,Frostbolt,1110,571,,done,0.0,1110,571
+Highland Strider,B,control,70.67,3,31,kill,0,0,0,0.0,,1110,571,25.31,Frostbolt x4 | Scorch x1 | Evocation x1 | Frost Nova x1,6131 x1 | 8408 x4 | 8446 x1,Evocation | Frostbolt,851,1421,,,,,
+Highland Strider,B,candidate,53.34,1,30,kill,3,8.32,445,10.82,Ice Barrier | Cold Snap | drink | Frost Armor | drink | Mana Shield | drink,1110,1938,10.02,Arcane Missiles x2,8418 x9,Arcane Missiles,1110,1118,,done,0.0,1110,1118
+Highland Strider,B,candidate,53.34,2,30,kill,0,0,0,0.0,,1110,1154,9.91,Arcane Missiles x2,8418 x9,Arcane Missiles,1110,334,,done,0.0,1110,334
+Highland Strider,B,candidate,53.34,3,30,kill,0,0,0,0.0,,1110,334,19.24,Frostbolt x2 | Evocation x1 | Arcane Missiles x1 | Frost Nova x1,8408 x2 | 8418 x5,Arcane Missiles | Evocation | Frostbolt,1110,1185,,,,,
+River Crocolisk,C,control,68.78,1,31,kill,3,8.71,445,11.22,Ice Barrier | Cold Snap | drink | Frost Armor | drink | Mana Shield | drink,1110,1938,16.98,Frostbolt x5 | Frost Nova x1,6131 x1 | 8408 x5,Frostbolt,1110,1023,,done,0.0,1110,1023
+River Crocolisk,C,control,68.78,2,31,kill,0,0,0,0.0,,1110,1023,15.41,Frostbolt x5,8408 x5,Frostbolt,1110,223,,done,0.0,1110,223
+River Crocolisk,C,control,68.78,3,30,kill,0,0,0,0.0,,1110,223,21.37,Frostbolt x4 | Evocation x1 | Frost Nova x1,6131 x1 | 8408 x4,Evocation | Frostbolt,1110,971,,,,,
+River Crocolisk,C,candidate,63.36,1,31,kill,3,8.52,445,10.92,Ice Barrier | Cold Snap | drink | Frost Armor | drink | Mana Shield | drink,1110,1938,14.45,Arcane Missiles x3 | Frost Nova x1,6131 x1 | 8418 x10,Arcane Missiles,1110,593,,done,0.0,1110,593
+River Crocolisk,C,candidate,63.36,2,31,kill,0,0,0,0.0,,1110,593,20.2,Arcane Missiles x2 | Frostbolt x1 | Evocation x1,8408 x1 | 8418 x7,Arcane Missiles | Evocation | Frostbolt,1110,1426,,done,0.0,1110,1426
+River Crocolisk,C,candidate,63.36,3,31,kill,0,0,0,0.56,Ice Barrier,1110,1121,12.76,Arcane Missiles x2,8418 x9,Arcane Missiles,1110,301,,,,,
+River Crocolisk,D,control,66.57,1,30,kill,3,8.52,445,10.92,Ice Barrier | Cold Snap | drink | Frost Armor | drink | Mana Shield | drink,1110,1938,12.91,Frostbolt x4 | Frost Nova x1,6131 x1 | 8408 x4,Frostbolt,1110,1183,,done,0.0,1110,1183
+River Crocolisk,D,control,66.57,2,30,kill,0,0,0,0.0,,1110,1183,15.8,Frostbolt x5,8408 x5,Frostbolt,1110,383,,done,0.0,1110,383
+River Crocolisk,D,control,66.57,3,31,kill,0,0,0,0.0,,1110,383,23.15,Frostbolt x4 | Evocation x1,8408 x4,Evocation | Frostbolt,1110,1378,,,,,
+River Crocolisk,D,candidate,54.95,1,31,kill,3,8.41,445,10.92,Ice Barrier | Cold Snap | drink | Frost Armor | drink | Mana Shield | drink,1110,1938,10.61,Arcane Missiles x2 | Frost Nova x1,6131 x1 | 8418 x9,Arcane Missiles,1110,1003,,done,0.0,1110,1003
+River Crocolisk,D,candidate,54.95,2,30,kill,0,0,0,0.0,,1110,1003,10.94,Arcane Missiles x2,8418 x10,Arcane Missiles,1110,219,,done,0.0,1110,219
+River Crocolisk,D,candidate,54.95,3,30,kill,0,0,0,0.0,,1110,219,18.84,Frostbolt x1 | Evocation x1 | Arcane Missiles x2,8408 x1 | 8418 x7,Arcane Missiles | Evocation,1110,1100,,,,,
+Cave Yeti,E,control,64.37,1,31,kill,3,8.31,445,10.92,Ice Barrier | Cold Snap | drink | Frost Armor | drink | Mana Shield | drink,1110,1938,14.42,Frostbolt x4 | Frost Nova x1,6131 x1 | 8408 x4,Frostbolt,1110,1183,,done,0.0,1110,1183
+Cave Yeti,E,control,64.37,2,31,kill,0,0,0,0.0,,1110,1183,16.66,Frostbolt x5,8408 x5,Frostbolt,1110,383,,done,0.0,1110,383
+Cave Yeti,E,control,64.37,3,31,kill,0,0,0,0.0,,1110,383,18.51,Frostbolt x3 | Evocation x1 | Frost Nova x1,6131 x1 | 8408 x3,Evocation | Frostbolt,1110,1403,,,,,
+Cave Yeti,E,candidate,54.64,1,31,kill,3,8.41,445,10.91,Ice Barrier | Cold Snap | drink | Frost Armor | drink | Mana Shield | drink,1110,1938,10.62,Arcane Missiles x2 | Frost Nova x1,8418 x10,Arcane Missiles,1110,1003,,done,0.0,1110,1003
+Cave Yeti,E,candidate,54.64,2,31,kill,0,0,0,0.0,,1110,1003,11.15,Arcane Missiles x2,8418 x10,Arcane Missiles,1110,219,,done,0.0,1110,219
+Cave Yeti,E,candidate,54.64,3,30,kill,0,0,0,0.0,,1110,219,18.25,Frostbolt x1 | Scorch x1 | Evocation x1 | Arcane Missiles x1 | Frost Nova x1,8408 x1 | 8418 x5 | 8446 x1,Arcane Missiles | Evocation,1110,1271,,,,,
+Cave Yeti,F,control,64.17,1,30,kill,3,8.32,445,10.72,Ice Barrier | Cold Snap | drink | Frost Armor | drink | Mana Shield | drink,1110,1938,14.26,Frostbolt x4 | Frost Nova x1,8408 x4,Frostbolt,1110,1183,,done,0.0,1110,1183
+Cave Yeti,F,control,64.17,2,30,kill,0,0,0,0.0,,1110,1183,16.85,Frostbolt x5,8408 x5,Frostbolt,1110,383,,done,0.0,1110,383
+Cave Yeti,F,control,64.17,3,30,kill,0,0,0,0.0,,1110,383,18.51,Frostbolt x3 | Evocation x1 | Frost Nova x1,6131 x1 | 8408 x3,Evocation | Frostbolt,1110,1469,,,,,
+Cave Yeti,F,candidate,53.48,1,31,kill,3,8.42,445,10.82,Ice Barrier | Cold Snap | drink | Frost Armor | drink | Mana Shield | drink,1110,1938,9.72,Arcane Missiles x2,8418 x9,Arcane Missiles,1110,1118,,done,0.0,1110,1118
+Cave Yeti,F,candidate,53.48,2,31,kill,0,0,0,0.0,,1110,1154,10.69,Arcane Missiles x2 | Frost Nova x1,8418 x10,Arcane Missiles,1110,219,,done,0.0,1110,219
+Cave Yeti,F,candidate,53.48,3,31,kill,0,0,0,0.0,,1110,219,18.83,Frostbolt x1 | Evocation x1 | Arcane Missiles x2,8408 x1 | 8418 x7,Arcane Missiles | Evocation,1110,976,,,,,

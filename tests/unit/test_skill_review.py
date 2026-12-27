@@ -89,3 +89,33 @@ def test_expanded_index_includes_all_skills_without_selection():
     for before, after in zip(plain["history"], full["history"], strict=True):
         assert before == after[:-3]
         assert after[-2:] == ["done", ["done", "other"]]
+
+
+def test_combat_replay_retains_target_and_encounter_observations():
+    source = """
+def prepare(s): return 'done'
+def combat(s):
+    if s.enemy_hp < 0.25 and s.combat and s.casting and s.enemies > 1:
+        return 'wait'
+    return 'basic'
+def recover(s): return 'done'
+"""
+    action = dict(
+        command="wait",
+        ready=["wait", "basic"],
+        hp=100,
+        power=30,
+        distance=4,
+        enemy_hp=0.2,
+        combat=True,
+        casting=True,
+        enemies=2,
+        buffs=[],
+        debuffs=[],
+    )
+    event = dict(skill="combat", start=dict(max_hp=100, max_power=100), actions=[action])
+    (row,) = compare_decisions(source, source.replace("0.25", "0.10"), [[event]], "combat")
+    assert row["original"] == "wait" and row["revision"] == "basic"
+    del action["casting"]
+    with pytest.raises(ValueError, match="invalid decision"):
+        compare_decisions(source, source, [[event]], "combat")

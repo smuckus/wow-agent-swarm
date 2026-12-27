@@ -1,0 +1,9 @@
+# Blind Frost review protocol
+
+Use the [level 40 Frost script](../series/Frost.py.txt) unchanged as the incumbent. Collect two new successful three-pull Highland Strider histories at A and B for review. The older traces lack readiness outside combat and some combat observations. Verify the source digest, clean fixture and exact replay of the original decisions before review. Do not score either history.
+
+Give Qwen3.8 27B the three functions, standard typed API, history and interactive tools. Ask the standard overall performance question. No previous proposal, score, failure label, prioritized phase or spell suggestion. Use temperature zero, xhigh thinking, 16,384 context, up to 8,192 generated tokens per call and 24 turns. Freeze its first replay-supported submission for one function. If it declines or fails, report that outcome. No manual corrections or sampling another review.
+
+Pair the frozen program against a fresh run of the incumbent per field. Run the incumbent first at A, C and E and second at B, D and F. Only A and B use the familiar enemy. Hold River Crocolisk (C and D) and Cave Yeti (E and F) out of review. Use separate disposable characters with identical equipment, two food and three drinks per series. Carry health, mana, buffs and cooldowns across three consecutive pulls. Allow 48 seconds of combat per pull and 40 per outside phase. Rerun only invalid fixtures such as external damage, preserving all valid policy failures.
+
+Measure kills divided by total series minutes including preparation, recovery and summon overhead. Count successful drink starts across all phases, deaths, completed series, timeouts and ending health. Report both paired and pooled results. A win requires faster pooled kills, fewer drinks and no extra deaths or lost kills. Six pairs screen for a useful change and cannot establish safety against rare events.

@@ -180,6 +180,10 @@ def test_field_retry_loads_only_verified_trials_of_the_submission(tmp_path):
     sessions, previous = load(tmp_path, [tmp_path])
     assert previous == proposal
     assert sessions[0][0]["skill"] == "prepare"
+    field.write_text(json.dumps(dict(tree="Frost", rounds=[row])))
+    with pytest.raises(ValueError, match="Wrong build"):
+        load(tmp_path, [tmp_path])
+    field.write_text(json.dumps(dict(tree="Shadow", rounds=[row])))
     log.write_text("1 failed")
     with pytest.raises(ValueError, match="Invalid trial"):
         load(tmp_path, [tmp_path])
@@ -299,3 +303,46 @@ def test_continue_at_first_new_rejection_only(lab, tmp_path):
     (old / "initial.json").write_text(json.dumps(saved))
     with pytest.raises(ValueError, match="Different source or gameplay"):
         driver["run"](lab, tmp_path / "different", ask, replay_until_error=old)
+
+
+def test_blind_field_review_has_only_field_skills_and_no_previous_advice(lab, tmp_path):
+    import json
+    import runpy
+    from pathlib import Path
+
+    run = runpy.run_path(str(Path(__file__).parents[2] / "scripts/interactive-review.py"))["run"]
+    skills = {name: lab.sources[name] for name in PHASES}
+    for event in lab.events:
+        event.update(target="encounter", seconds=1, result="done")
+    field = SkillLab(skills, dict(spellbook=[], talents={"class": "mage"}), lab.sessions)
+    proposal = "def recover(s): return 'drink' if 'drink' in s.ready else 'done'"
+    requests = iter(
+        [
+            dict(tool="edit_skill", skill="recover", source=skills["recover"]),
+            dict(tool="edit_skill", skill="recover", source=proposal),
+            dict(
+                tool="submit_for_trial",
+                draft=2,
+                event=1,
+                step=1,
+                command="drink",
+                hypothesis="test",
+                measure="test",
+            ),
+        ]
+    )
+
+    def ask(messages):
+        assert "six skills" not in messages[0]["content"]
+        overview = json.loads(messages[1]["content"])
+        assert set(overview["implementations"]) == set(PHASES)
+        assert "your_previous_proposal_before_these_trials" not in overview
+        assert "previous_attempt" not in overview
+        return dict(message=dict(content=json.dumps(next(requests))), prompt_eval_count=50)
+
+    out = tmp_path / "review"
+    run(field, out, ask, build="Frost")
+    assert field.drafts[1].town == field.selected.town == ""
+    assert proposal in (out / "Frost.candidate.txt").read_text()
+    assert not (out / "Shadow.candidate.txt").exists()
+    assert not (out / "town.py.txt").exists()

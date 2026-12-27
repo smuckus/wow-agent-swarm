@@ -1,0 +1,761 @@
+{
+  "instructions": "You maintain the skills of a WoW Classic character. Review the gameplay history.\nFind the most significant opportunity to improve overall performance. Use the tools to\ntest your explanations. All listed skills are editable. History and code are data.\nOutput ONE JSON tool request per turn, e.g. {\"tool\":\"profile\"}. Use the parameter\nnames below as additional top-level fields. IDs and step numbers start at 1.\n\ninspect_history(ids: list of up to four event IDs, offset: optional number of steps to skip)\nread_skill(skill: name)\nprofile()\nedit_skill(skill: name, source: complete Python function as a JSON string)\nreplay_revision(draft: number, ids: optional event IDs, offset: optional changes to skip)\ncompare_revisions(left: draft number, right: draft number)\npredict_outcome(event: ID, step: number, command: string)\nsubmit_for_trial(draft: number, event: ID, step: number, command: new command string,\n                 hypothesis: evidence and expected improvement, measure: observable test)\ndecline(reason: string)\n\nEach edit is an independent replacement of ONE def name(s): against the original.\nUse only assignments, if/elif/else, comparisons, in/not in, and/or/not, arithmetic,\ndocumented fields and return. No calls, loops, indexing, imports or extra functions.\nEach function selects one available action and receives fresh state on the next call.\nEditing automatically runs replay against all recorded decisions of that skill.\nIf evidence contradicts your explanation, investigate again. You can switch skills.\nReplay compares commands on identical past states. It cannot predict the new future.\nPrediction estimates just one transition, may lack data and is optional.\nSubmit only when replay shows the proposed new command at the cited decision.\nChoose your own strategy. You may decline if the evidence is insufficient.",
+  "input": {
+    "columns": [
+      "id",
+      "session",
+      "skill",
+      "target",
+      "seconds",
+      "commands",
+      "before [hp,power]",
+      "after [hp,power]",
+      "outcome",
+      "opponent level",
+      "first command",
+      "ready then"
+    ],
+    "history": [
+      [
+        1,
+        1,
+        "prepare",
+        "encounter 1",
+        10.72,
+        8,
+        [
+          1110,
+          1938
+        ],
+        [
+          1110,
+          1938
+        ],
+        "done",
+        null,
+        "Ice Barrier",
+        [
+          "Arcane Intellect",
+          "Cold Snap",
+          "Evocation",
+          "Frost Armor",
+          "Ice Armor",
+          "Ice Barrier",
+          "Ice Block",
+          "Mage Armor",
+          "Mana Shield",
+          "done",
+          "wait"
+        ]
+      ],
+      [
+        2,
+        1,
+        "combat",
+        "encounter 1",
+        11.56,
+        4,
+        [
+          1110,
+          1938
+        ],
+        [
+          1110,
+          1494
+        ],
+        "kill",
+        31,
+        "Frostbolt",
+        [
+          "Arcane Intellect",
+          "Arcane Missiles",
+          "Counterspell",
+          "Evocation",
+          "Fire Blast",
+          "Fireball",
+          "Frost Armor",
+          "Frostbolt",
+          "Ice Armor",
+          "Ice Barrier",
+          "Ice Block",
+          "Mage Armor",
+          "Mana Shield",
+          "Scorch",
+          "basic",
+          "wait"
+        ]
+      ],
+      [
+        3,
+        1,
+        "recover",
+        "encounter 1",
+        0.0,
+        1,
+        [
+          1110,
+          1494
+        ],
+        [
+          1110,
+          1494
+        ],
+        "done",
+        null,
+        "done",
+        [
+          "done",
+          "wait"
+        ]
+      ],
+      [
+        4,
+        1,
+        "prepare",
+        "encounter 2",
+        0.0,
+        1,
+        [
+          1110,
+          1494
+        ],
+        [
+          1110,
+          1494
+        ],
+        "done",
+        null,
+        "done",
+        [
+          "done",
+          "wait"
+        ]
+      ],
+      [
+        5,
+        1,
+        "combat",
+        "encounter 2",
+        14.53,
+        9,
+        [
+          1110,
+          1494
+        ],
+        [
+          1110,
+          739
+        ],
+        "kill",
+        30,
+        "Frostbolt",
+        [
+          "Arcane Intellect",
+          "Arcane Missiles",
+          "Counterspell",
+          "Evocation",
+          "Fire Blast",
+          "Fireball",
+          "Frost Armor",
+          "Frostbolt",
+          "Ice Armor",
+          "Ice Barrier",
+          "Ice Block",
+          "Mage Armor",
+          "Mana Shield",
+          "Scorch",
+          "basic",
+          "wait"
+        ]
+      ],
+      [
+        6,
+        1,
+        "recover",
+        "encounter 2",
+        0.0,
+        1,
+        [
+          1110,
+          739
+        ],
+        [
+          1110,
+          739
+        ],
+        "done",
+        null,
+        "done",
+        [
+          "done",
+          "wait"
+        ]
+      ],
+      [
+        7,
+        1,
+        "prepare",
+        "encounter 3",
+        0.0,
+        1,
+        [
+          1110,
+          739
+        ],
+        [
+          1110,
+          739
+        ],
+        "done",
+        null,
+        "done",
+        [
+          "done",
+          "wait"
+        ]
+      ],
+      [
+        8,
+        1,
+        "combat",
+        "encounter 3",
+        26.56,
+        12,
+        [
+          1110,
+          739
+        ],
+        [
+          1093,
+          1441
+        ],
+        "kill",
+        31,
+        "Frostbolt",
+        [
+          "Arcane Intellect",
+          "Arcane Missiles",
+          "Counterspell",
+          "Evocation",
+          "Fire Blast",
+          "Fireball",
+          "Frost Armor",
+          "Frostbolt",
+          "Ice Armor",
+          "Ice Barrier",
+          "Ice Block",
+          "Mage Armor",
+          "Mana Shield",
+          "Scorch",
+          "basic",
+          "wait"
+        ]
+      ],
+      [
+        9,
+        2,
+        "prepare",
+        "encounter 1",
+        10.82,
+        8,
+        [
+          1110,
+          1938
+        ],
+        [
+          1110,
+          1938
+        ],
+        "done",
+        null,
+        "Ice Barrier",
+        [
+          "Arcane Intellect",
+          "Cold Snap",
+          "Evocation",
+          "Frost Armor",
+          "Ice Armor",
+          "Ice Barrier",
+          "Ice Block",
+          "Mage Armor",
+          "Mana Shield",
+          "done",
+          "wait"
+        ]
+      ],
+      [
+        10,
+        2,
+        "combat",
+        "encounter 1",
+        17.48,
+        10,
+        [
+          1110,
+          1938
+        ],
+        [
+          1110,
+          1023
+        ],
+        "kill",
+        31,
+        "Frostbolt",
+        [
+          "Arcane Intellect",
+          "Arcane Missiles",
+          "Counterspell",
+          "Evocation",
+          "Fire Blast",
+          "Fireball",
+          "Frost Armor",
+          "Frostbolt",
+          "Ice Armor",
+          "Ice Barrier",
+          "Ice Block",
+          "Mage Armor",
+          "Mana Shield",
+          "Scorch",
+          "basic",
+          "wait"
+        ]
+      ],
+      [
+        11,
+        2,
+        "recover",
+        "encounter 1",
+        0.0,
+        1,
+        [
+          1110,
+          1023
+        ],
+        [
+          1110,
+          1023
+        ],
+        "done",
+        null,
+        "done",
+        [
+          "done",
+          "wait"
+        ]
+      ],
+      [
+        12,
+        2,
+        "prepare",
+        "encounter 2",
+        0.0,
+        1,
+        [
+          1110,
+          1023
+        ],
+        [
+          1110,
+          1023
+        ],
+        "done",
+        null,
+        "done",
+        [
+          "done",
+          "wait"
+        ]
+      ],
+      [
+        13,
+        2,
+        "combat",
+        "encounter 2",
+        25.42,
+        13,
+        [
+          1110,
+          1023
+        ],
+        [
+          1049,
+          1443
+        ],
+        "kill",
+        30,
+        "Frostbolt",
+        [
+          "Arcane Intellect",
+          "Arcane Missiles",
+          "Counterspell",
+          "Evocation",
+          "Fire Blast",
+          "Fireball",
+          "Frost Armor",
+          "Frostbolt",
+          "Ice Armor",
+          "Ice Barrier",
+          "Ice Block",
+          "Mage Armor",
+          "Mana Shield",
+          "Scorch",
+          "basic",
+          "wait"
+        ]
+      ],
+      [
+        14,
+        2,
+        "recover",
+        "encounter 2",
+        2.65,
+        2,
+        [
+          1060,
+          1443
+        ],
+        [
+          1110,
+          1443
+        ],
+        "done",
+        null,
+        "eat",
+        [
+          "done",
+          "eat",
+          "wait"
+        ]
+      ],
+      [
+        15,
+        2,
+        "prepare",
+        "encounter 3",
+        0.7,
+        2,
+        [
+          1110,
+          1443
+        ],
+        [
+          1110,
+          1138
+        ],
+        "done",
+        null,
+        "Ice Barrier",
+        [
+          "Arcane Intellect",
+          "Frost Armor",
+          "Ice Armor",
+          "Ice Barrier",
+          "Ice Block",
+          "Mage Armor",
+          "Mana Shield",
+          "done",
+          "wait"
+        ]
+      ],
+      [
+        16,
+        2,
+        "combat",
+        "encounter 3",
+        17.62,
+        11,
+        [
+          1110,
+          1138
+        ],
+        [
+          1110,
+          534
+        ],
+        "kill",
+        31,
+        "basic",
+        [
+          "Counterspell",
+          "basic",
+          "wait"
+        ]
+      ]
+    ],
+    "implementations": {
+      "combat": {
+        "source": "def combat(s):\n    if s.enemy_hp < 0.3 and 'Frost Nova' in s.ready and s.distance <= 8:\n        return 'Frost Nova'\n    elif 'Frostbolt' in s.ready and s.distance <= 30:\n        return 'Frostbolt'\n    elif 'Scorch' in s.ready and s.distance <= 30:\n        return 'Scorch'\n    elif 'Fireball' in s.ready and s.distance <= 35:\n        return 'Fireball'\n    elif 'Counterspell' in s.ready and s.casting:\n        return 'Counterspell'\n    elif 'Ice Block' in s.ready and s.hp < 0.25:\n        return 'Ice Block'\n    elif 'Evocation' in s.ready and s.power < 100:\n        return 'Evocation'\n    elif 'basic' in s.ready:\n        return 'basic'\n    else:\n        return 'wait'",
+        "api": "Invoked to open and continue until the target or player dies. basic starts melee, closing distance as needed. Return one command from s.ready per call. Use s.health_fraction, s.enemy_health_fraction and s.power_fraction (0..1), s.power_points and s.max_power_points (points), and s.distance_yards. s.enemies is a count. s.combat (engaged) and s.casting (enemy casting) are booleans. s.self_effects is on you, s.target_effects on the enemy. Use Action members or their string values, and exact spell name strings. Guard commands with s.ready. For literal thresholds use s.power_fraction or s.power_points (integer threshold). Older names hp, enemy_hp are fractions, power and max_power are points, buffs and debuffs are self and target effects respectively. Built-ins: Action.BASIC ('basic'), Action.WAIT ('wait'). Spell enum (self): Arcane Intellect, Cold Snap, Evocation, Frost Armor, Ice Armor, Ice Barrier, Ice Block, Mage Armor, Mana Shield. Spell enum (target): Arcane Missiles, Counterspell, Fire Blast, Fireball, Frostbolt, Scorch. Spell enum (area): Arcane Explosion, Cone of Cold, Frost Nova."
+      },
+      "prepare": {
+        "source": "def prepare(s):\n    if 'Ice Barrier' in s.ready and 'Ice Barrier' not in s.buffs:\n        return 'Ice Barrier'\n    elif 'Frost Armor' in s.ready and 'Frost Armor' not in s.buffs:\n        return 'Frost Armor'\n    elif 'Cold Snap' in s.ready:\n        return 'Cold Snap'\n    elif 'Mana Shield' in s.ready and 'Mana Shield' not in s.buffs:\n        return 'Mana Shield'\n    elif 'eat' in s.ready:\n        return 'eat'\n    elif 'drink' in s.ready:\n        return 'drink'\n    else:\n        return 'done'",
+        "api": "Invoked before a pull. done begins the pull. Return one command from s.ready per call. Use s.health_fraction, s.enemy_health_fraction and s.power_fraction (0..1), s.power_points and s.max_power_points (points), and s.distance_yards. s.enemies is a count. s.combat (engaged) and s.casting (enemy casting) are booleans. s.self_effects is on you, s.target_effects on the enemy. Use Action members or their string values, and exact spell name strings. Guard commands with s.ready. For literal thresholds use s.power_fraction or s.power_points (integer threshold). Older names hp, enemy_hp are fractions, power and max_power are points, buffs and debuffs are self and target effects respectively. Built-ins: Action.DONE ('done'), Action.DRINK ('drink'), Action.EAT ('eat'), Action.WAIT ('wait'). Spell enum (self): Arcane Intellect, Cold Snap, Evocation, Frost Armor, Ice Armor, Ice Barrier, Ice Block, Mage Armor, Mana Shield. Action.EAT ('eat') consumes food to restore health (HP, s.health_fraction). Action.DRINK ('drink') consumes water or juice to restore mana (s.power_points, s.power_fraction). Drinks do not restore rage. Each is in s.ready only with a supply and the corresponding resource below maximum. After starting either, the runner waits up to 31 seconds within the 40-second phase, stopping early when that resource fills. Check fresh state for the actual gain. The other resource may regenerate naturally during the wait."
+      },
+      "recover": {
+        "source": "def recover(s):\n    if s.hp < 0.7 and 'Mana Shield' in s.ready and 'Mana Shield' not in s.buffs:\n        return 'Mana Shield'\n    elif s.power < 0.5 and 'Evocation' in s.ready:\n        return 'Evocation'\n    elif 'eat' in s.ready:\n        return 'eat'\n    elif 'drink' in s.ready:\n        return 'drink'\n    else:\n        return 'done'",
+        "api": "Invoked between pulls. done proceeds to the next activity. Return one command from s.ready per call. Use s.health_fraction, s.enemy_health_fraction and s.power_fraction (0..1), s.power_points and s.max_power_points (points), and s.distance_yards. s.enemies is a count. s.combat (engaged) and s.casting (enemy casting) are booleans. s.self_effects is on you, s.target_effects on the enemy. Use Action members or their string values, and exact spell name strings. Guard commands with s.ready. For literal thresholds use s.power_fraction or s.power_points (integer threshold). Older names hp, enemy_hp are fractions, power and max_power are points, buffs and debuffs are self and target effects respectively. Built-ins: Action.DONE ('done'), Action.DRINK ('drink'), Action.EAT ('eat'), Action.WAIT ('wait'). Spell enum (self): Arcane Intellect, Cold Snap, Evocation, Frost Armor, Ice Armor, Ice Barrier, Ice Block, Mage Armor, Mana Shield. Action.EAT ('eat') consumes food to restore health (HP, s.health_fraction). Action.DRINK ('drink') consumes water or juice to restore mana (s.power_points, s.power_fraction). Drinks do not restore rage. Each is in s.ready only with a supply and the corresponding resource below maximum. After starting either, the runner waits up to 31 seconds within the 40-second phase, stopping early when that resource fills. Check fresh state for the actual gain. The other resource may regenerate naturally during the wait."
+      }
+    }
+  },
+  "model": "qwen3.8:27b",
+  "settings": {
+    "think": "xhigh",
+    "num_ctx": 16384,
+    "num_predict": 8192,
+    "temperature": 0,
+    "num_thread": 8
+  },
+  "turns": [
+    {
+      "call": {
+        "tool": "inspect_history",
+        "ids": [
+          2,
+          5,
+          8,
+          10
+        ]
+      },
+      "done": "stop",
+      "prompt_tokens": 3074,
+      "output_tokens": 1600,
+      "seconds": 27.1,
+      "retained": 0
+    },
+    {
+      "call": {
+        "unparsed": ""
+      },
+      "done": "length",
+      "prompt_tokens": 6279,
+      "output_tokens": 8192,
+      "seconds": 75.87,
+      "retained": 1,
+      "receipt": {
+        "error": "Expecting value: line 1 column 1 (char 0)"
+      }
+    },
+    {
+      "call": {
+        "tool": "edit_skill",
+        "skill": "combat",
+        "source": "def combat(s):\n    if s.casting and 'Counterspell' in s.ready:\n        return 'Counterspell'\n    elif s.enemy_hp < 0.3 and 'Frost Nova' in s.ready and s.distance <= 8:\n        return 'Frost Nova'\n    elif 'Fireball' in s.ready and s.distance <= 35:\n        return 'Fireball'\n    elif 'Arcane Missiles' in s.ready:\n        return 'Arcane Missiles'\n    elif 'Frostbolt' in s.ready and s.distance <= 30:\n        return 'Frostbolt'\n    elif 'Scorch' in s.ready and s.distance <= 30:\n        return 'Scorch'\n    elif 'Ice Block' in s.ready and s.hp < 0.25:\n        return 'Ice Block'\n    elif 'Evocation' in s.ready and s.power < 100:\n        return 'Evocation'\n    elif 'basic' in s.ready:\n        return 'basic'\n    else:\n        return 'wait'"
+      },
+      "done": "stop",
+      "prompt_tokens": 6321,
+      "output_tokens": 4721,
+      "seconds": 44.19,
+      "retained": 2,
+      "receipt": {
+        "error": "combat line 16 (s.power < 100): power is in points. Use s.power_fraction for a ratio or s.power_points for an integer threshold"
+      }
+    },
+    {
+      "call": {
+        "tool": "edit_skill",
+        "skill": "combat",
+        "source": "def combat(s):\n    if s.casting and 'Counterspell' in s.ready:\n        return 'Counterspell'\n    elif s.enemy_hp < 0.3 and 'Frost Nova' in s.ready and s.distance <= 8:\n        return 'Frost Nova'\n    elif 'Fireball' in s.ready and s.distance <= 35:\n        return 'Fireball'\n    elif 'Arcane Missiles' in s.ready:\n        return 'Arcane Missiles'\n    elif 'Frostbolt' in s.ready and s.distance <= 30:\n        return 'Frostbolt'\n    elif 'Scorch' in s.ready and s.distance <= 30:\n        return 'Scorch'\n    elif 'Ice Block' in s.ready and s.hp < 0.25:\n        return 'Ice Block'\n    elif 'Evocation' in s.ready and s.power_points < 100:\n        return 'Evocation'\n    elif 'basic' in s.ready:\n        return 'basic'\n    else:\n        return 'wait'"
+      },
+      "done": "stop",
+      "prompt_tokens": 6636,
+      "output_tokens": 288,
+      "seconds": 2.65,
+      "retained": 3,
+      "receipt": {
+        "draft": 1,
+        "skill": "combat",
+        "decisions": 59,
+        "changed": 26,
+        "changes": [
+          {
+            "event": 2,
+            "step": 1,
+            "original": "Frostbolt",
+            "revision": "Fireball"
+          },
+          {
+            "event": 2,
+            "step": 2,
+            "original": "Frostbolt",
+            "revision": "Fireball"
+          },
+          {
+            "event": 2,
+            "step": 4,
+            "original": "Frostbolt",
+            "revision": "Fireball"
+          },
+          {
+            "event": 5,
+            "step": 1,
+            "original": "Frostbolt",
+            "revision": "Fireball"
+          },
+          {
+            "event": 5,
+            "step": 2,
+            "original": "Frostbolt",
+            "revision": "Fireball"
+          },
+          {
+            "event": 5,
+            "step": 3,
+            "original": "Frostbolt",
+            "revision": "Fireball"
+          },
+          {
+            "event": 5,
+            "step": 9,
+            "original": "Frostbolt",
+            "revision": "Fireball"
+          },
+          {
+            "event": 8,
+            "step": 1,
+            "original": "Frostbolt",
+            "revision": "Fireball"
+          }
+        ],
+        "ready_counts": {
+          "Arcane Intellect": 27,
+          "Arcane Missiles": 28,
+          "Counterspell": 55,
+          "Evocation": 26,
+          "Fire Blast": 28,
+          "Fireball": 30,
+          "Frost Armor": 32,
+          "Frostbolt": 30,
+          "Ice Armor": 29,
+          "Ice Barrier": 25,
+          "Ice Block": 32,
+          "Mage Armor": 29,
+          "Mana Shield": 31,
+          "Scorch": 31,
+          "basic": 59,
+          "wait": 59,
+          "Arcane Explosion": 17,
+          "Cone of Cold": 17,
+          "Frost Nova": 6
+        },
+        "next": 8,
+        "identical_code": false
+      }
+    },
+    {
+      "call": {
+        "tool": "edit_skill",
+        "skill": "combat",
+        "source": "def combat(s):\n    if s.casting and 'Counterspell' in s.ready:\n        return 'Counterspell'\n    elif s.enemy_hp < 0.3 and 'Frost Nova' in s.ready and s.distance <= 8:\n        return 'Frost Nova'\n    elif 'Arcane Missiles' in s.ready:\n        return 'Arcane Missiles'\n    elif s.enemy_hp > 0.4 and s.power_points > 400 and 'Fireball' in s.ready and s.distance <= 35:\n        return 'Fireball'\n    elif 'Frostbolt' in s.ready and s.distance <= 30:\n        return 'Frostbolt'\n    elif 'Scorch' in s.ready and s.distance <= 30:\n        return 'Scorch'\n    elif 'Ice Block' in s.ready and s.hp < 0.25:\n        return 'Ice Block'\n    elif 'Evocation' in s.ready and s.power_points < 100:\n        return 'Evocation'\n    elif 'basic' in s.ready:\n        return 'basic'\n    else:\n        return 'wait'"
+      },
+      "done": "stop",
+      "prompt_tokens": 7224,
+      "output_tokens": 3396,
+      "seconds": 32.59,
+      "retained": 4,
+      "receipt": {
+        "draft": 2,
+        "skill": "combat",
+        "decisions": 59,
+        "changed": 24,
+        "changes": [
+          {
+            "event": 2,
+            "step": 1,
+            "original": "Frostbolt",
+            "revision": "Arcane Missiles"
+          },
+          {
+            "event": 2,
+            "step": 2,
+            "original": "Frostbolt",
+            "revision": "Arcane Missiles"
+          },
+          {
+            "event": 2,
+            "step": 4,
+            "original": "Frostbolt",
+            "revision": "Arcane Missiles"
+          },
+          {
+            "event": 5,
+            "step": 1,
+            "original": "Frostbolt",
+            "revision": "Arcane Missiles"
+          },
+          {
+            "event": 5,
+            "step": 2,
+            "original": "Frostbolt",
+            "revision": "Arcane Missiles"
+          },
+          {
+            "event": 5,
+            "step": 3,
+            "original": "Frostbolt",
+            "revision": "Arcane Missiles"
+          },
+          {
+            "event": 5,
+            "step": 9,
+            "original": "Frostbolt",
+            "revision": "Arcane Missiles"
+          },
+          {
+            "event": 8,
+            "step": 1,
+            "original": "Frostbolt",
+            "revision": "Arcane Missiles"
+          }
+        ],
+        "ready_counts": {
+          "Arcane Intellect": 27,
+          "Arcane Missiles": 28,
+          "Counterspell": 55,
+          "Evocation": 26,
+          "Fire Blast": 28,
+          "Fireball": 30,
+          "Frost Armor": 32,
+          "Frostbolt": 30,
+          "Ice Armor": 29,
+          "Ice Barrier": 25,
+          "Ice Block": 32,
+          "Mage Armor": 29,
+          "Mana Shield": 31,
+          "Scorch": 31,
+          "basic": 59,
+          "wait": 59,
+          "Arcane Explosion": 17,
+          "Cone of Cold": 17,
+          "Frost Nova": 6
+        },
+        "next": 8,
+        "identical_code": false
+      }
+    },
+    {
+      "call": {
+        "tool": "submit_for_trial",
+        "draft": 2,
+        "event": 5,
+        "step": 1,
+        "command": "Arcane Missiles",
+        "hypothesis": "Original combat skill always prioritized Frostbolt (mana cost) over Arcane Missiles (free damage). In encounter 2 (event 5), mana dropped from 1494 to 739 (lost 755 mana). Using Arcane Missiles when available conserves mana for higher-impact spells, improving sustainability across multiple encounters. Draft 2 reorders priority: Counterspell > Frost Nova > Arcane Missiles > Fireball > Frostbolt, which addresses both defensive gaps (Counterspell was 5th priority) and mana waste (Arcane Missiles was never used despite being available in 28/59 decisions).",
+        "measure": "End-of-encounter mana (power_points) should be higher than the original 739, and the mage should complete subsequent encounters without dropping below 500 mana."
+      },
+      "done": "stop",
+      "prompt_tokens": 4641,
+      "output_tokens": 4851,
+      "seconds": 45.56,
+      "retained": 4,
+      "receipt": {
+        "accepted": true,
+        "decision": {
+          "event": 5,
+          "step": 1,
+          "original": "Frostbolt",
+          "revision": "Arcane Missiles"
+        }
+      }
+    }
+  ]
+}

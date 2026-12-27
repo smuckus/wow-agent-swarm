@@ -172,9 +172,10 @@ def replace_skill(sources, name, draft, raw):
     if unchanged(sources[name], draft):
         raise ValueError("Same code as incumbent. No behavior can change.")
     updated = {**sources, name: draft.strip()}
-    town = "\n\n".join(updated[n] for n in TOWN) + "\n"
+    town = "\n\n".join(updated[n] for n in TOWN) + "\n" if any(n in updated for n in TOWN) else ""
     field = "\n\n".join(updated[n] for n in PHASES) + "\n"
-    town_scripts(town, edited=name)
+    if town:
+        town_scripts(town, edited=name)
     report = (
         probe(raw, field, cycle=True)
         if name in TOWN
@@ -210,6 +211,11 @@ def compare_decisions(original, revision, sessions, name):
                     distance=action["distance"],
                     buffs=set(action["buffs"]),
                     debuffs=set(action["debuffs"]),
+                    **{
+                        k: action[k]
+                        for k in ("casting", "combat", "enemies", "enemy_hp")
+                        if k in action
+                    },
                 )
             else:
                 before = action["before"]
@@ -223,7 +229,7 @@ def compare_decisions(original, revision, sessions, name):
                     enemies=0,
                     enemy_hp=0,
                     casting=False,
-                    combat=False,
+                    combat=action.get("combat", False),
                 )
             phase = "combat" if name in TOWN else name
             previous = old.decide(state, phase=phase)
