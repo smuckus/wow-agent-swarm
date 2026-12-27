@@ -98,6 +98,7 @@ from wowswarm.runtime.services import (
 from wowswarm.runtime.spatial import dot_location
 from wowswarm.runtime.survey import SPEC as SURVEY_SPEC
 from wowswarm.runtime.survey import TownSurvey
+from wowswarm.runtime.tactics import executing
 from wowswarm.runtime.transitions import Transitions
 
 from .action_choices import rank as rank_actions
@@ -2270,6 +2271,8 @@ class QuestBaseline:
                 tags=spec.get("tags", ()),
             )
         self.library = library
+        if self.survival:
+            self.survival.library = library
         self.telemetry.track_skills(library)
         if inference_admission is not None and learning_backends is not None:
             reflector, author = learning_backends
@@ -2281,6 +2284,11 @@ class QuestBaseline:
                     author, inference_admission, self.character, "authoring", self._audit
                 ),
             )
+        prediction_model = (
+            self.predictions.history.model
+            if self.predictions and self.predictions.mode == "active"
+            else None
+        )
         self.learning = (
             LearningLoop(
                 self.episodes.directory,
@@ -2289,6 +2297,7 @@ class QuestBaseline:
                 memory=self.memory,
                 prioritize_recent=inference_admission is not None,
                 recurring_only=survival,
+                prediction_model=prediction_model,
             )
             if learning_backends is not None
             else None
@@ -2323,29 +2332,11 @@ class QuestBaseline:
             actions["find_dry_escape"] = dry_escape
         if interrupt_after_accept:
             actions["accept_quest"] = self._interrupting_accept
-        stops = {
-            name: SkillStop(
-                ("attack_started", "unit_changed"), _search_in_danger, SEARCH_COMBAT_STOP
-            )
-            for name in ("search", "map_search", "survey")
-        }
-        if self.survival:
-            danger = SkillStop(
-                ("attack_started", "unit_changed"),
-                _search_in_danger,
-                "Contact interrupted movement. Reassess after local defense.",
-            )
-            stops.update(dict.fromkeys(INTERRUPTIBLE_ACTIONS | {"rest", "scout_waypoint"}, danger))
-            stops["fight"] = SkillStop(
-                ("attack_started", "unit_changed", "melee", "spell_damage"),
-                self.survival.disengage,
-                "Risk changed during combat. Break contact.",
-            )
         self.scheduler = ReactionScheduler(
             player,
             actions,
             library=library,
-            stops=stops,
+            prediction_model=prediction_model,
             skill_observations=self.survival.observations if self.survival else None,
             transitions=self.predictions.history if self.predictions else None,
         )
@@ -2561,7 +2552,8 @@ class QuestBaseline:
         def factory(inputs):
             async def execute(context):
                 try:
-                    result = await function(context)
+                    with executing(action, getattr(context, "revision", "starter")):
+                        result = await function(context)
                 except TimeoutError:
                     result = SkillResult("needs_replan", "local skill timed out")
                 if self._active_step_id is not None and context.cause is None:
@@ -2577,6 +2569,30 @@ class QuestBaseline:
                         self.professions.tracked_node(snapshot, inputs["target"], event) is not None
                     )
 
+            stop = None
+            before_dispatch = None
+            if action in {"search", "map_search", "survey"}:
+                stop = SkillStop(
+                    ("attack_started", "unit_changed"), _search_in_danger, SEARCH_COMBAT_STOP
+                )
+            if getattr(self, "survival", None):
+                if action in INTERRUPTIBLE_ACTIONS | {"rest", "scout_waypoint"}:
+                    stop = SkillStop(
+                        ("attack_started", "unit_changed"),
+                        _search_in_danger,
+                        "Contact interrupted movement. Reassess after local defense.",
+                    )
+                if action == "fight":
+                    stop = SkillStop(
+                        ("attack_started", "unit_changed", "melee", "spell_damage"),
+                        self.survival.disengage,
+                        "Risk changed during combat. Break contact.",
+                    )
+                if action in ("fight", "engage"):
+
+                    def before_dispatch(snapshot):
+                        return self.survival.check_target(snapshot, action, inputs)
+
             movable = action in INTERRUPTIBLE_ACTIONS
 
             def can_resume_movement(snapshot):
@@ -2591,6 +2607,8 @@ class QuestBaseline:
                 action,
                 execute,
                 precondition=can_start,
+                stop=stop,
+                before_dispatch=before_dispatch,
                 interruptible=movable,
                 restart_on_interrupt=movable,
                 can_resume_after_reaction_failure=(
@@ -3850,7 +3868,8 @@ class QuestBaseline:
                             for name in RECOVERY_SKILLS
                             if (name == "recover_corpse" or options[name]["available"])
                         ]
-                        method = self.predictions.recovery(snapshot, methods)
+                        with self.survival.standing("recover_corpse"):
+                            method = self.predictions.recovery(snapshot, methods)
                         if method:
                             card = self.library.latest(method)
                             if card.trial_status in (None, "accepted"):
@@ -4342,11 +4361,6 @@ class QuestBaseline:
                         continue
                 if self.survival and not ghost_choice:
                     self.survival.policy = stance
-                    if risk := self.survival.check_target(snapshot, action, args):
-                        feedback = risk + ". Reconsider the target or approach."
-                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
-                        self._audit("deferred", action=action, args=args, reason=feedback)
-                        continue
                 if card.trial_status == "pending":
                     opening = await asyncio.to_thread(self.library.start_workspace_trial, ref)
                     if opening:

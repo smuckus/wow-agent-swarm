@@ -18,6 +18,7 @@ from .authoring import IMPLEMENTATION, bind_authored, child_calls, validate_defi
 from .hypothesis import assess_hypothesis, comparable, has_escape_outcome
 from .replay_protocol import MAX_SOURCE_BYTES, SkillRef, bind_source
 from .skill_effects import STARTER_EFFECTS, Effect, authored_effects
+from .tactics import specialize
 
 if TYPE_CHECKING:
     from .scheduler import Skill
@@ -1041,15 +1042,17 @@ class SkillLibrary:
             self.trial_status(ref) if revision.implementation == IMPLEMENTATION else None,
         )
 
-    def latest(self, name: str) -> SkillCard:
+    def latest(self, name: str, *, released_only: bool = False) -> SkillCard:
         """Return the newest saved revision of a skill."""
         if not isinstance(name, str) or not name:
             raise ValueError("skill name is required")
         with closing(sqlite3.connect(self._path)) as db:
             row = db.execute(
-                "SELECT revision FROM visible_skill_revision WHERE name = ? "
-                "ORDER BY (implementation = ?) DESC, id DESC LIMIT 1",
-                (name, IMPLEMENTATION),
+                "SELECT r.revision FROM visible_skill_revision r "
+                "LEFT JOIN skill_trial t USING (name, revision) WHERE r.name = ? "
+                "AND (NOT ? OR t.status IS NOT 'pending') "
+                "ORDER BY (r.implementation = ?) DESC, r.id DESC LIMIT 1",
+                (name, released_only, IMPLEMENTATION),
             ).fetchone()
         if row is None:
             raise KeyError(f"unknown skill: {name}")
@@ -1227,12 +1230,23 @@ class SkillLibrary:
         if revision.implementation == IMPLEMENTATION:
             if source is None:
                 raise ValueError("authored skill revision has no definition")
-            skill = bind_authored(
-                validate_definition(
-                    json.loads(source),
-                    inherited_inputs=revision.input_schema,
-                )
+            program = validate_definition(
+                json.loads(source), inherited_inputs=revision.input_schema
             )
+            skill = bind_authored(program)
+            # Fuse only exact forwards to a pinned, shipped implementation.
+            if rules := program.get("tactics"):
+                call = program["body"][0].get("call") or {}
+                pin = call.get("revision")
+                forwarded = {k: {"get": ["inputs", k]} for k in arguments}
+                if pin and program["body"] == [
+                    {"call": {"skill": ref.name, "inputs": forwarded, "revision": pin}}
+                ]:
+                    original = SkillRef(ref.name, pin)
+                    if self.describe(original).implementation != IMPLEMENTATION:
+                        self.validate_inputs(original, arguments)
+                        starter, arguments = self.resolve(original, arguments)
+                        skill = specialize(starter, ref, rules)
         elif isinstance(binding, SkillSource):
             if source != binding.text:
                 raise ValueError("approved source does not match the saved skill revision")

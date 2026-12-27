@@ -1,0 +1,134 @@
+"""Shipped decision rules for skill alternatives. An authored score replaces
+both the default utility and its uncertainty/exploration tie breaking.
+"""
+
+import math
+
+from wowswarm.runtime.authoring import compile_score, evaluate
+from wowswarm.runtime.prediction import WINDOWS
+from wowswarm.runtime.tactics import current
+
+
+def value(est, stance="balanced", *, reserve=False):
+    # These cumulative observations overlap. Blend them, don't award a kill
+    # four times or assign the next skill's work as direct credit.
+    def metric(name):
+        total = weight = 0
+        for suffix, w in zip(("", *(f"_{n}s" for n in WINDOWS)), (1, 0.5, 0.3, 0.12), strict=True):
+            key = name + suffix
+            if est.support.get(key):
+                total += w * est.adjusted(key)
+                weight += w
+        return total / weight if weight else 0
+
+    death = max(est.adjusted("death"), metric("death"), 0.65 * est.adjusted("delayed_death"))
+    if reserve:
+        # Death and exhausting the current HP reserve overlap.
+        death = max(death, est.adjusted("depleted"))
+    return (
+        0.6 * metric("work")
+        + 0.38 * math.tanh(metric("xp") / 20)
+        + 0.08 * metric("loot")
+        + 0.22 * est.adjusted("found")
+        + 0.35 * metric("health_change")
+        + 0.1 * metric("power_change")
+        - 0.12 * math.tanh(metric("durability_loss") / 10)
+        + est.adjusted("recovery", 0.5)
+        - 0.5
+        - 2.4 * death * (1 if stance == "balanced" else 1.5)
+        - 0.12 * min(1, est.adjusted("seconds") / 45)
+    )
+
+
+def uncertainty(est):
+    # Approximate standard error, with a weak floor for sparse observations.
+    spread = math.hypot(
+        *(
+            scale * est.deviation.get(k, 0)
+            for k, scale in (("death", 2.4), ("work", 0.6), ("health_change", 0.35))
+        )
+    )
+    support = max(
+        (est.support.get(k, 0) for k in ("death", "work", "health_change", "xp")), default=0
+    )
+    return min(0.18, math.hypot(0.085, spread) / math.sqrt(1 + support))
+
+
+def score(hook, snapshot, options):
+    """Evaluate a pinned revision on exactly the candidates the client supplied."""
+    owner = current.get()
+    if not owner or hook not in owner.scores:
+        return False
+    combat = (
+        {o["name"]: o["prediction"]["mean"].get("death") for o in options}
+        if hook == "continuation"
+        else {}
+    )
+    scores = []
+    for option in options:
+        candidate = dict(
+            name=option["name"].split("@")[0],
+            target=option.get("bind"),
+            inputs=option.get("inputs", {}),
+            starter=option["value"],
+            base=option.get("base", 0),
+            risk=option.get("projected_risk", 0),
+            uncertainty=option.get("uncertainty", 0),
+        )
+        result = evaluate(
+            compile_score(owner.scores[hook]["score"]),
+            dict(
+                combat=combat,
+                snapshot=snapshot,
+                candidate=candidate,
+                prediction=option.get("prediction", {}),
+            ),
+        )
+        if type(result) not in (int, float) or not -1e12 <= result <= 1e12:
+            # Never compare different units on partial data.
+            for item in options:
+                item["fallback"] = "missing_or_invalid_score"
+            return False
+        scores.append(result)
+    if len(options) > 1 and len(set(scores)) == 1:
+        for item in options:
+            item["fallback"] = "tied_scores"
+        return False
+    for option, result in zip(options, scores, strict=True):
+        option["starter"] = option["value"]
+        option["value"] = result
+        option["scored_by"] = owner.revision
+    return True
+
+
+def contact_value(est, stance, risk, *, fleeing):
+    # Only charge incremental risk beyond losses already observed.
+    return value(est, stance, reserve=fleeing) - 2.4 * max(0, risk - est.adjusted("death"))
+
+
+def preferred(options):
+    first = options[0]
+    best = max(options, key=lambda o: o["value"])
+    if "scored_by" in first:
+        return best
+    margin = math.hypot(best["uncertainty"], first["uncertainty"])
+    return best if best["value"] - first["value"] > margin else first
+
+
+def select(hook, options, rng, *, explore=False):
+    best = max(options, key=lambda o: o["value"])
+    if "scored_by" in options[0]:
+        return best, False
+    if hook in ("approach", "continuation", "exposure"):
+        return preferred(options), False
+    if explore and len(options) > 1 and rng.random() < 0.12:
+        for o in options:
+            o["draw"] = o["value"] + o["uncertainty"] * max(-1, min(1, rng.gauss(0, 1)))
+        return max(options, key=lambda o: o["draw"]), True
+    if (
+        hook == "defense"
+        and best["action"] != options[0]["action"]
+        and not any(o.get("projected_risk") for o in options)
+    ):
+        return preferred(options), False
+    return best, False

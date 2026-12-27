@@ -25,8 +25,23 @@ from .memory import AgentMemory, pending_quest_items
 from .prediction import FEATURE_SCHEMA, proposed_feature
 from .replay_protocol import SkillRef, SkillResult
 from .skill_workspace import SkillWorkspace, SkillWorkspaceTrial
+from .tactics import HOOKS, Forecasts
 
 _LOG = logging.getLogger(__name__)
+TACTIC_HELP = {
+    "approach": "proceed or defer before pulling. rest recommends recovery to planner.",
+    "defense": "fight or retreat on contact after promotion. Fight candidates have targets.",
+    "continuation": "fight or retreat during combat. risk is projected loss. "
+    "Inputs include health_fraction, target_hp, incoming_rate and outgoing_rate.",
+    "escape": "Rank walkable exits. Inputs include route_yards, "
+    "attacker_distance_gain, pull_pressure, exit_pressure, detour_fraction, climb. "
+    "attacker_distance_gain means yards the PLAYER gains away from the nearest attacker, "
+    "positive means farther away. Pressures increase with danger.",
+    "exposure": "proceed or defer on approaching a visible hostile along a path.",
+    "search": "Rank walkable destinations with candidate.base and candidate.inputs.coverage.",
+    "recovery": "Rank available resurrection skill names after promotion.",
+    "reclaim": "Rank locations with candidate.inputs.reclaim_clearance in yards to hostiles.",
+}
 _REPEAT_WINDOW_SECONDS = 600
 _RECURRENCE_HISTORY = 64
 REFLECTION_SCHEMA = {
@@ -36,12 +51,54 @@ REFLECTION_SCHEMA = {
         "strategy": {"type": "string", "maxLength": 240},
         "event_sequences": {"type": "array", "items": {"type": "integer"}, "maxItems": 6},
         "author_skill": {"type": "boolean"},
+        "revision_kind": {"enum": ["body", "tactic"]},
         "dependency_to_revise": {"type": ["string", "null"]},
         "feature": {"anyOf": [FEATURE_SCHEMA, {"type": "null"}]},
     },
     "required": ["observation", "strategy", "event_sequences", "author_skill"],
     "additionalProperties": False,
 }
+
+
+def _score_examples(hook):
+    """Synthetic, unlabeled unit tests for a proposed rule. Never train on these."""
+    examples = []
+    for hp in (0.15, 0.9):
+        pair = {}
+        for i, key in enumerate(
+            ("fight", "retreat") if hook == "continuation" else ("short", "long")
+        ):
+            risk = (0.7 if hp < 0.5 else 0.05) if not i else 0.35
+            inputs = dict(
+                health_fraction=hp,
+                target_hp=0.75,
+                attackers=1,
+                incoming_rate=0.05,
+                outgoing_rate=0.07,
+            )
+            if hook == "escape":
+                inputs.update(
+                    route_yards=15 + 12 * i,
+                    attacker_distance_gain=7 + 12 * i,
+                    exit_pressure=risk,
+                    pull_pressure=risk,
+                    detour_fraction=0.1 * i,
+                    climb=i,
+                )
+            pair[key] = dict(
+                candidate=dict(
+                    name=("fight", "retreat")[i] if hook == "continuation" else "route",
+                    inputs=inputs,
+                    risk=risk if not i and hook == "continuation" else 0,
+                    uncertainty=0.08,
+                    starter=0.3 - risk,
+                ),
+                prediction=dict(
+                    mean=dict(death=risk), support=dict(death=3), deviation=dict(death=0.2)
+                ),
+            )
+        examples.append(pair)
+    return examples
 
 
 def _evidence(episode: dict, *, include_quest_state: bool = False) -> dict:
@@ -351,6 +408,15 @@ async def _reflect(
             "its behavior. Keep its name and inputs so the next call can try your revision. "
             "Record a strategy instead if a missing external prerequisite explains the failure."
         )
+        if evidence["starter_revision"]["name"] in HOOKS:
+            task += (
+                " You can revise how the skill ranks alternatives using private "
+                "consequence forecasts. Fight can change when to continue or retreat. "
+                "Retreat can select among walkable exits using path length, visible "
+                "threats, distance gained and learned outcomes. For fight and retreat, "
+                "set revision_kind to tactic to change these decisions or body for "
+                "other changes such as rotations, casting and child calls."
+            )
     if evidence.get("kind") == "trial_failed":
         task = (
             "Review the failed authored entry and the observed action result. If changing "
@@ -434,6 +500,7 @@ async def _reflect(
                         or not reflection["author_skill"]
                     )
                 )
+                or reflection.get("revision_kind", "body") not in ("body", "tactic")
                 or type(reflection["author_skill"]) is not bool
                 or (focused is not None and reflection["author_skill"])
                 or any(
@@ -472,7 +539,9 @@ async def _reflect(
 class _DryRun:
     cause = None
 
-    def __init__(self, library, snapshot, events, inputs, workspace, calls=None):
+    def __init__(self, library, snapshot, events, inputs, workspace, calls=None, model=None):
+        self.model = model
+        self.predict = Forecasts(model, inputs).read
         self.library = library
         self.observations = snapshot
         self.events = events
@@ -512,6 +581,7 @@ class _DryRun:
                 validated,
                 self.workspace,
                 self.calls,
+                self.model,
             )
             result = await bind_authored(linked).run(child)
             return result, False, None
@@ -525,6 +595,7 @@ async def _validate_candidate(
     episode: dict,
     *,
     edited_skills: set[str],
+    model=None,
 ) -> dict:
     """Exercise the proposed program on recorded state without binding live actions."""
     program = programs[entry]
@@ -552,7 +623,7 @@ async def _validate_candidate(
         for row in episode.get("events", [])
         if row["sequence"] > before.get("event_sequence", 0)
     ]
-    context = _DryRun(library, before, events, args, programs)
+    context = _DryRun(library, before, events, args, programs, model=model)
     result = await bind_authored(program).run(context)
     exercised = {entry.name} | {
         call["skill"] for call in context.calls if call["revision"] == entry.revision
@@ -609,7 +680,9 @@ class LearningLoop:
         memory: AgentMemory | None = None,
         prioritize_recent: bool = False,
         recurring_only: bool = False,
+        prediction_model=None,
     ):
+        self.prediction_model = prediction_model
         self.propose_feature = None
         self.episodes = episodes
         self.outputs = episodes.parent / "learning"
@@ -942,11 +1015,58 @@ class LearningLoop:
                     candidate.entry,
                     episode,
                     edited_skills={edit["name"] for edit in proposal["edits"]},
+                    model=self.prediction_model,
                 )
             except (ValueError, KeyError) as exc:
                 self._report_activity(path.name, "authoring")
                 raise ValueError(f"Workspace or sandbox validation: {exc}") from exc
 
+        owner = (starter_revision or previous or {}).get("name")
+        if owner:
+            evidence["tactic_contract"] = {
+                "instructions": (
+                    "Attach tactics e.g. "
+                    '{"continuation":{"score":"starter-risk if name == \'fight\' else starter"}}. '
+                    "Call the shipped skill in body. Highest Python expression wins. Use "
+                    "bare names death, support, xp, health_change, seconds, work, risk, name, "
+                    "starter or input names with + - * comparisons and X if TEST else Y. "
+                    "Missing variables are None. No calls or attributes."
+                ),
+                "hooks": {key: TACTIC_HELP[key] for key in (*HOOKS.get(owner, ()), "exposure")},
+            }
+        if (
+            starter_revision
+            and owner in ("fight", "retreat")
+            and self.recurring_only
+            and evidence["reflection"].get("revision_kind", "tactic") == "tactic"
+            and episode.get("kind") == "starter_failed"
+        ):
+            hook = "escape" if owner == "retreat" else "continuation"
+            proof = (
+                {"kind": "sustained_escape"}
+                if owner == "retreat"
+                else {
+                    "kind": "event",
+                    "event": "target_defeated",
+                    "field": "target",
+                    "input": "target",
+                }
+            )
+            opening = evidence["episode"].get("observations_before_action", {})
+            evidence = {
+                "tactic_task": {
+                    "skill": owner,
+                    "hook": hook,
+                    "observed": evidence["reflection"]["observation"],
+                    "opening": opening.get("character"),
+                    "result": evidence["episode"].get("failed_attempt", {}).get("result"),
+                    "decision": TACTIC_HELP[hook],
+                    "prediction": "death is the private forecast for each option. "
+                    "Missing data uses the starter. Health is the same for both choices.",
+                    "proof": proof,
+                    "examples": _score_examples(hook),
+                }
+            }
         candidate = sandbox = None
         starters = await asyncio.to_thread(self.library.starter_cards)
         candidates = {card["name"] for card in cards}
@@ -964,6 +1084,8 @@ class LearningLoop:
             check_workspace=check_workspace,
         )
         assert candidate is not None and sandbox is not None
+        if "expected" in proposal:
+            sandbox["expected"] = proposal["expected"]
         return proposal, candidate, sandbox
 
     def _candidate_children(self, episode: dict, previous: dict | None = None) -> list[dict]:

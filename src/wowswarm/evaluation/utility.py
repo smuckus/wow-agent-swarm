@@ -4,52 +4,9 @@ from __future__ import annotations
 
 import math
 
-from wowswarm.runtime.prediction import WINDOWS, fraction, target_unit
+from wowswarm.runtime.prediction import fraction, target_unit
 
-
-def value(est, stance="balanced", *, reserve=False):
-    # These cumulative observations overlap. Blend them, don't award a kill
-    # four times or assign the next skill's work as direct credit.
-    def metric(name):
-        total = weight = 0
-        for suffix, w in zip(("", *(f"_{n}s" for n in WINDOWS)), (1, 0.5, 0.3, 0.12), strict=True):
-            key = name + suffix
-            if est.support.get(key):
-                total += w * est.adjusted(key)
-                weight += w
-        return total / weight if weight else 0
-
-    death = max(est.adjusted("death"), metric("death"), 0.65 * est.adjusted("delayed_death"))
-    if reserve:
-        # Death and exhausting the current HP reserve overlap.
-        death = max(death, est.adjusted("depleted"))
-    return (
-        0.6 * metric("work")
-        + 0.38 * math.tanh(metric("xp") / 20)
-        + 0.08 * metric("loot")
-        + 0.22 * est.adjusted("found")
-        + 0.35 * metric("health_change")
-        + 0.1 * metric("power_change")
-        - 0.12 * math.tanh(metric("durability_loss") / 10)
-        + est.adjusted("recovery", 0.5)
-        - 0.5
-        - 2.4 * death * (1 if stance == "balanced" else 1.5)
-        - 0.12 * min(1, est.adjusted("seconds") / 45)
-    )
-
-
-def uncertainty(est):
-    # Approximate standard error, with a weak floor for sparse observations.
-    spread = math.hypot(
-        *(
-            scale * est.deviation.get(k, 0)
-            for k, scale in (("death", 2.4), ("work", 0.6), ("health_change", 0.35))
-        )
-    )
-    support = max(
-        (est.support.get(k, 0) for k in ("death", "work", "health_change", "xp")), default=0
-    )
-    return min(0.18, math.hypot(0.085, spread) / math.sqrt(1 + support))
+from .starter_tactics import value as value
 
 
 class Exchange:

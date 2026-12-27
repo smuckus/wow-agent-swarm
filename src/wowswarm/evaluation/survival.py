@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from wowswarm.client.client import guard_route
 from wowswarm.client.factions import combat_target_blocker
 from wowswarm.runtime.encounters import EncounterContext, EncounterRecorder
+from wowswarm.runtime.tactics import current, executing
 
 from .quest_skills import RADIUS, active_attackers, combat_target, coordinates
 from .utility import Exchange
@@ -72,13 +73,14 @@ class SurvivalPolicy:
         self.history = history
         self.publish = publish
         self.trials = None
+        self.library = None
         self.predictions = None
         self.policy = policy if policy in POLICIES else "balanced"
         self.last = {}
         self.traversed = deque(maxlen=24)
         self._last_map = None
         self._route_view = {}
-        self._deferred_targets: set[tuple[str, str]] = set()
+        self._deferred_targets = {}
         self._local_cooldown = 0.0
         self._fighting = None
         self._exchange = Exchange()
@@ -158,6 +160,17 @@ class SurvivalPolicy:
             self.last = row
             self.publish("tactic", **row)
 
+    @contextmanager
+    def standing(self, name):
+        """Automatic dispatch uses released rules. Pending edits only run inside trials."""
+        if not self.library:
+            yield
+            return
+        card = self.library.latest(name, released_only=True)
+        program = self.library.authored_definition(card.ref) or {}
+        with executing(name, card.ref.revision, program.get("tactics", {})):
+            yield
+
     def contact(self, snapshot, *, dispatch=False):
         char = snapshot.get("character") or {}
         attackers = active_attackers(snapshot)
@@ -191,13 +204,14 @@ class SurvivalPolicy:
                     snapshot, target, self.policy, exchange, known
                 )
                 if leave:
-                    self._breakoff = (now, snapshot.get("journal_id"), target, exchange)
+                    self._breakoff = (now, snapshot.get("journal_id"), target, options)
                     self.publish(
                         "continuation",
                         target=target,
                         chosen="retreat",
                         values=[o["value"] for o in options],
                         projected_risk=options[0]["projected_risk"],
+                        revision=options[0].get("scored_by"),
                     )
                 return "retreat" if leave else "fight", ctx, target
             # Timeouts can re-enter defense without combat ever clearing.
@@ -210,27 +224,27 @@ class SurvivalPolicy:
                 targets.insert(0, previous)
                 exchange = self._exchange.observe(snapshot, previous, now)
             if dispatch and self._breakoff:
-                stamp, journal, opponent, observed = self._breakoff
+                stamp, journal, opponent, options = self._breakoff
                 self._breakoff = None
                 if (
                     journal == snapshot.get("journal_id")
                     and now - stamp < 3
                     and opponent in targets
                 ):
-                    # Finish the same decision, comparing the same opponent
-                    # on fresh health bars. A second attacker's undamaged
-                    # bar cannot stand in for the measured opponent.
-                    targets = [opponent]
-                    exchange = observed
-            tactic, target = self.predictions.defense(
-                snapshot,
-                targets,
-                tactic,
-                dispatch=dispatch,
-                stance=self.policy,
-                exchange=exchange,
-                exit_known=known,
-            )
+                    # Finish the already selected breakoff exactly once. Re-scoring
+                    # with the standing rules here could undo a revision's choice.
+                    self.predictions.commit_breakoff(options)
+                    return "retreat", ctx, opponent
+            with self.standing("fight"):
+                tactic, target = self.predictions.defense(
+                    snapshot,
+                    targets,
+                    tactic,
+                    dispatch=dispatch,
+                    stance=self.policy,
+                    exchange=exchange,
+                    exit_known=known,
+                )
         return tactic, ctx, target
 
     def disengage(self, snapshot, event=None):
@@ -272,7 +286,10 @@ class SurvivalPolicy:
             target=target["guid"],
         )
         if reason:
-            self._deferred_targets.add((action, target["guid"]))
+            owner = current.get()
+            self._deferred_targets[action, target["guid"]] = (
+                owner.revision if owner and owner.name == action else None
+            )
         return reason
 
     def deferred_targets(self, snapshot):
@@ -285,11 +302,20 @@ class SurvivalPolicy:
             self._deferred_targets.clear()
             return {}
         visible = {u["guid"] for u in snapshot["nearby"] if u.get("alive") and u.get("position")}
-        self._deferred_targets = {
-            (action, guid)
-            for action, guid in self._deferred_targets
-            if guid in visible and self.predictions.avoid(snapshot, action, guid, self.policy)
-        }
+        for (action, guid), revision in list(self._deferred_targets.items()):
+            # A starter's previous refusal must never hide a candidate trial.
+            with self.standing(action):
+                owner = current.get()
+                changed = owner and (
+                    revision != (owner.revision if owner.revision.startswith("authored-") else None)
+                    or self.library.latest(action).trial_status == "pending"
+                )
+                if (
+                    changed
+                    or guid not in visible
+                    or not self.predictions.avoid(snapshot, action, guid, self.policy)
+                ):
+                    del self._deferred_targets[action, guid]
         result = {}
         for action, guid in self._deferred_targets:
             result.setdefault(action, set()).add(guid)

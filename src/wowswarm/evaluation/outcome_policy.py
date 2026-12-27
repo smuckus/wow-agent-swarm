@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import random
 import time
 from dataclasses import asdict
@@ -11,8 +10,10 @@ from dataclasses import asdict
 from wowswarm.runtime.commitment import forecast
 from wowswarm.runtime.prediction import features
 
-from .utility import projected_risk, uncertainty
-from .utility import value as utility
+from . import starter_tactics
+from .starter_tactics import uncertainty
+from .starter_tactics import value as utility
+from .utility import projected_risk
 
 
 class PredictivePolicy:
@@ -37,30 +38,13 @@ class PredictivePolicy:
         )
 
     def _choose(self, scope, options, *, explore=False):
-        # First entry is always the unmodified controller choice. Explore only
-        # alternatives close in predicted utility, regardless of raw state.
-        best = (
-            self._preferred(options)
-            if scope == "approach"
-            else max(options, key=lambda x: x["value"])
-        )
-        sampled = False
-        if explore and len(options) > 1 and self.rng.random() < 0.12:
-            # Bounded Gaussian posterior draws, once per dispatch, never per tick.
-            for o in options:
-                sigma = o["uncertainty"]
-                o["draw"] = o["value"] + sigma * max(-1, min(1, self.rng.gauss(0, 1)))
-            best = max(options, key=lambda o: o["draw"])
-            sampled = True
-        elif (
-            scope == "defense"
-            and best["action"] != options[0]["action"]
-            and not any(o.get("projected_risk") for o in options)
-            and best["value"] - options[0]["value"]
-            <= math.hypot(best["uncertainty"], options[0]["uncertainty"])
-        ):
-            # Tiny differences alone cannot override the standing preference.
-            best = options[0]
+        best, sampled = starter_tactics.select(scope, options, self.rng, explore=explore)
+        return self._record(scope, options, best, sampled)
+
+    def commit_breakoff(self, options):
+        self._record("continuation", options, options[1], False)
+
+    def _record(self, scope, options, best, sampled):
         reference = options[0]["name"]
         pick = best if self.mode == "active" else options[0]
         chosen = pick["name"]
@@ -116,6 +100,7 @@ class PredictivePolicy:
             est = self.history.model.predict(action, x)
             value = utility(est)
             options.append(self._option(action, None, x, est, value, name))
+        starter_tactics.score("recovery", snapshot, options)
         if self.mode != "active" or len({o["value"] for o in options}) < 2:
             return None
         return self._choose("recovery", options)["name"]
@@ -125,10 +110,13 @@ class PredictivePolicy:
         projected = dict(
             snapshot, character=dict(char, position=dict(zip("xyz", point, strict=True)))
         )
+        x = features(projected)
         est = self.history.model.predict(
-            "action:reclaim_corpse", features(projected), location=(char["map_id"], *point)
+            "action:reclaim_corpse", x, location=(char["map_id"], *point)
         )
-        return utility(est)
+        option = self._option("action:reclaim_corpse", point, x, est, utility(est), "reclaim")
+        starter_tactics.score("reclaim", snapshot, [option])
+        return option["value"]
 
     def _defenses(self, snapshot, targets, starter, stance, exchange, exit_known):
         options = []
@@ -142,10 +130,8 @@ class PredictivePolicy:
                 x.update({k: v for k, v in exchange.items() if k != "span"})
             key = "skill:" + name
             est = self.history.model.predict(key, x)
-            value = utility(est, stance, reserve=bind is None)
             risk = projected_risk(x, exchange.get("span", 0)) if bind and exchange else 0
-            # Only charge incremental risk beyond losses already in the history.
-            value -= 2.4 * max(0, risk - est.adjusted("death"))
+            value = starter_tactics.contact_value(est, stance, risk, fleeing=bind is None)
             label = name if bind is None or bind == targets[0] else f"fight@{bind}"
             options.append(self._option(key, bind, x, est, value, label, projected_risk=risk))
         return options
@@ -153,9 +139,8 @@ class PredictivePolicy:
     def continuation(self, snapshot, target, stance, exchange, exit_known):
         """Switch only on evidence beyond uncertainty. No draws or staged dispatch."""
         options = self._defenses(snapshot, [target], "fight", stance, exchange, exit_known)
-        stay, leave = options
-        margin = math.hypot(stay["uncertainty"], leave["uncertainty"])
-        return self.mode == "active" and leave["value"] - stay["value"] > margin, options
+        starter_tactics.score("continuation", snapshot, options)
+        return self.mode == "active" and starter_tactics.preferred(options) is options[1], options
 
     def defense(
         self,
@@ -169,6 +154,7 @@ class PredictivePolicy:
         exit_known=None,
     ):
         options = self._defenses(snapshot, targets, starter, stance, exchange, exit_known)
+        starter_tactics.score("defense", snapshot, options)
         if dispatch:
             pick = self._choose(
                 "defense",
@@ -196,16 +182,10 @@ class PredictivePolicy:
                 options.append(
                     self._option(None, None, state, recovery, utility(recovery, stance), "rest")
                 )
+        starter_tactics.score("approach", snapshot, options)
         return options
 
-    @staticmethod
-    def _preferred(options):
-        proceed = options[0]
-        best = max(options, key=lambda o: o["value"])
-        # As for continuation, require evidence beyond sampling noise to
-        # override the requested action. Don't assign a bonus to pulling.
-        margin = math.hypot(best["uncertainty"], proceed["uncertainty"])
-        return best if best["value"] - proceed["value"] > margin else proceed
+    _preferred = staticmethod(starter_tactics.preferred)
 
     def approach(self, snapshot, action, target, stance):
         options = self._approaches(snapshot, action, target, stance)
@@ -229,7 +209,10 @@ class PredictivePolicy:
             return False
         x = features(snapshot, target=target)
         est = forecast(self.history.model, snapshot, target, x, fallback=None)
-        return utility(est, stance, reserve=True) < -uncertainty(est)
+        proceed = self._option(None, target, x, est, utility(est, stance, reserve=True), "proceed")
+        options = [proceed, dict(name="defer", value=0, uncertainty=0)]
+        starter_tactics.score("exposure", snapshot, options)
+        return starter_tactics.preferred(options) is not proceed
 
     def routes(self, scope, snapshot, candidates):
         # candidates are validated routes in reference order, retaining the
@@ -253,4 +236,5 @@ class PredictivePolicy:
                     base=base,
                 )
             )
+        starter_tactics.score(scope, snapshot, options)
         return self._choose(scope, options, explore=scope == "search")["bind"][1:]

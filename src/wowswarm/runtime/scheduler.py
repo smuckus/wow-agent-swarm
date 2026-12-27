@@ -23,6 +23,7 @@ from .planner import PlannerWakeups, WakeupCause
 from .replay_capture import ReplayCapture
 from .replay_protocol import WAITING_FOR_REWARD, SkillRef, SkillResult, Status
 from .skill_effects import EVENTS, Effect, measure
+from .tactics import Forecasts
 
 type Action = Callable[..., Awaitable[Any]]
 type Condition = Callable[[ObservationEvent, dict], bool]
@@ -43,6 +44,8 @@ class Skill:
     expected_effects: tuple[str, ...] = ()
     can_resume_after_reaction_failure: Callable[[dict], bool] | None = None
     effects: tuple[Effect, ...] = ()
+    stop: SkillStop | None = None
+    before_dispatch: Callable[[dict], str | None] | None = None
     _library: SkillLibrary | None = field(default=None, repr=False, compare=False)
     _source_digest: str | None = field(default=None, repr=False, compare=False)
 
@@ -74,6 +77,8 @@ class SkillContext:
     def __init__(self, scheduler: ReactionScheduler, invocation: _Invocation) -> None:
         self.cause = invocation.cause
         self.inputs = MappingProxyType(invocation.inputs)
+        self.revision = invocation.skill.revision
+        self.predict = Forecasts(scheduler._prediction_model, self.inputs).read
         self._scheduler = scheduler
         self._invocation = invocation
         self._owner: asyncio.Task | None = None
@@ -246,11 +251,13 @@ class ReactionScheduler:
         max_pending: int = 256,
         trace_limit: int = 1024,
         transitions=None,
+        prediction_model=None,
     ) -> None:
         if max_pending < 1 or trace_limit < 1 or max_nesting < 1:
             raise ValueError("queue, trace and nesting limits must be positive")
         self._player = player
         self._transitions = transitions
+        self._prediction_model = prediction_model
         self._actions = dict(actions)
         self._library = library
         self._wakeups = wakeups
@@ -378,7 +385,7 @@ class ReactionScheduler:
     def _stop_reason(
         self, skill: Skill, event: ObservationEvent | None = None, *, snapshot: dict | None = None
     ) -> str | None:
-        stop = self._stops.get(skill.name)
+        stop = skill.stop or self._stops.get(skill.name)
         if stop is None or (event is not None and event.kind not in stop.kinds):
             return None
         current = self._player.snapshot() if snapshot is None else snapshot
@@ -572,6 +579,8 @@ class ReactionScheduler:
                 trigger_sequence=None,
             )
             return SkillResult("needs_replan", "child_watch_matched")
+        if skill.before_dispatch and (reason := skill.before_dispatch(snapshot)):
+            return SkillResult("needs_replan", reason)
         if reason := self._stop_reason(skill, snapshot=snapshot):
             return SkillResult("needs_replan", reason)
         cursor = snapshot["event_sequence"]
@@ -579,7 +588,12 @@ class ReactionScheduler:
         if child is None:
             return SkillResult("needs_replan", "precondition")
         try:
-            if skill.precondition is None and watch is None and skill.name not in self._stops:
+            if (
+                skill.precondition is None
+                and watch is None
+                and not skill.stop
+                and skill.name not in self._stops
+            ):
                 await asyncio.wait((child.task,))
             else:
                 interrupted = await self._watch_child(
@@ -620,7 +634,7 @@ class ReactionScheduler:
                     if child_kinds is None or watch_kinds is None
                     else watch_kinds.union(child_kinds)
                 )
-        stop = self._stops.get(invocation.skill.name)
+        stop = invocation.skill.stop or self._stops.get(invocation.skill.name)
         if stop is not None:
             if watch is None and precondition is None:
                 kinds = frozenset(stop.kinds)
@@ -792,14 +806,19 @@ class ReactionScheduler:
         pending_event = None
         suspended: list[_Invocation] = []
         kinds = self._kinds
-        possible_skills = {foreground.name, *(reaction.skill.name for reaction in self._reactions)}
+        possible_skills = [foreground, *(reaction.skill for reaction in self._reactions)]
         if self._temporary_reaction is not None:
             kinds = kinds.union(self._temporary_reaction.kinds)
-            possible_skills.add(self._temporary_reaction.skill.name)
-        for name in possible_skills & self._stops.keys():
-            kinds = kinds.union(self._stops[name].kinds)
+            possible_skills.append(self._temporary_reaction.skill)
+        for skill in possible_skills:
+            if stop := skill.stop or self._stops.get(skill.name):
+                kinds = kinds.union(stop.kinds)
         async with self._player.observe_events(kinds, max_pending=self._max_pending) as events:
             try:
+                if foreground.before_dispatch and (
+                    reason := foreground.before_dispatch(self._player.snapshot(radius=None))
+                ):
+                    return SkillResult("needs_replan", reason)
                 if reason := self._stop_reason(foreground):
                     return SkillResult("needs_replan", reason)
                 active = self._start(self._new_invocation(foreground, inputs=inputs))
@@ -873,7 +892,12 @@ class ReactionScheduler:
                         await self._interrupt(
                             previous, "preempted", by=invocation.id, trigger_sequence=event.sequence
                         )
-                        active = self._start(invocation)
+                        check = invocation.skill.before_dispatch
+                        active = (
+                            None
+                            if check and check(self._player.snapshot(radius=None))
+                            else self._start(invocation)
+                        )
                         if active is None:
                             active = self._resume(previous.invocation, after_reaction_failure=True)
                             if active is None:
