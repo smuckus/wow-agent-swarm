@@ -9,3 +9,7 @@ Compare against fresh controls at two sites per opponent, reversing order betwee
 ## Follow-up after the first result
 
 The first proposal returned exactly the incumbent. This failed the blind selection test. Keep it separate. A live comparison of identical code cannot measure a policy change. For a second exploratory pass, resume the same review with a mechanical no-change receipt. Ask for a successful and unsuccessful example, an available alternative and a prediction. Leave the choice open. Reject identical syntax trees on all skills. Allow one new review with at most eight tool turns and up to two mechanical corrections. Run the first changed, valid script against the frozen incumbent using the planned live protocol. Record a second failure if this also fails.
+
+## Separate evidence-format experiment
+
+After the follow-up declined to revise, run one new review of the exact same sessions with the same model, temperature and tools. Provide all six sources and contracts at once. Include the first action, its available alternatives and observed opponent level where applicable on every record. Ask for a comparison across the sequence before selection. Do not share previous conclusions or identify an activity or resource. This changes both evidence presentation and the review instruction. Keep its results separate. Test any valid revision live with the planned controls, without choosing or editing the strategy for the model.
