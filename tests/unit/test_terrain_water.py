@@ -43,6 +43,17 @@ def terrain_data(tmp_path):
     return tmp_path
 
 
+@pytest.mark.parametrize("width, rows", [(129, 129), (130, 129), (129, 130)])
+def test_boundary_water_samples(terrain_data, width, rows):
+    path = terrain_data / "mangosd/extracted-data/maps/0004932.map"
+    liquid = struct.pack("<4sBBHBBBBf", b"MLIQ", 0, 0, 0, 0, 0, width, rows, -500)
+    liquid += bytes(512) + bytes([8]) * 256 + struct.pack("<f", LEVEL) * (width * rows)
+    data = bytearray(path.read_bytes()[:56])
+    struct.pack_into("<I", data, 28, len(liquid))
+    path.write_bytes(data + liquid)
+    assert TerrainWater(terrain_data).submerged(0, FIRST_SITE) == (width == rows == 129)
+
+
 def test_terrain_liquid_offsets_type_and_route_height(terrain_data):
     water = TerrainWater(terrain_data)
     assert water.depth(0, FIRST_SITE) == pytest.approx(7.231, abs=0.001)

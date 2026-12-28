@@ -129,11 +129,12 @@ def _liquid(data: bytes) -> _Liquid | None:
     magic, layout, flags, _, offset_x, offset_y, width, height, level = _LIQUID_HEADER.unpack_from(
         data
     )
+    # A 128-cell tile can include the final boundary sample on either axis.
     if (
         magic != b"MLIQ"
         or layout & ~3
-        or not 0 < width <= 128 - offset_x
-        or not 0 < height <= 128 - offset_y
+        or not 0 < width <= 129 - offset_x
+        or not 0 < height <= 129 - offset_y
     ):
         return None
     start = _LIQUID_HEADER.size
@@ -164,7 +165,7 @@ def _tile(path: Path) -> tuple[_Terrain | None, _Liquid | None]:
                 return data if len(data) == size else b""
 
             height = read_section(4, _HEIGHT_HEADER.size + 4 * _HEIGHT_SAMPLES)
-            liquid = read_section(6, _LIQUID_HEADER.size + 768 + 4 * 128**2)
+            liquid = read_section(6, _LIQUID_HEADER.size + 768 + 4 * 129**2)
             holes = read_section(8, 512)
             return _terrain(height, holes if len(holes) == 512 else b""), _liquid(liquid)
     except (OSError, struct.error):
