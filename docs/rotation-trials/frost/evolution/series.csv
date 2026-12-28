@@ -1,0 +1,161 @@
+stage,arm,lane,enemy,program,kills,death,complete,seconds,before_first,drinks,food,used_at,replayed
+generation-0,1,0,1150,7de1b95ef856,6,False,True,174.07,0,3,0,1r 4r 5p,99
+generation-0,12,10,1150,0ed303284835,6,False,True,256.13,0,2,1,4p 5r,202
+generation-0,9,14,1150,d360bdbe19af,5,False,False,286.65,0,2,2,3r 5r,262
+generation-0,0,15,1150,c67b113e2129,6,False,True,203.72,0,2,0,3r 4r,150
+generation-0,3,16,1150,1ebbca326aae,6,False,True,210.14,0,3,0,1r 2r 3r,188
+generation-0,14,19,1150,84ae08ad540d,4,True,False,142.1,0,0,0,,135
+generation-0,4,2,1150,b8efbadcbba3,6,False,True,193.3,2,3,1,1p 1p 2r,152
+generation-0,15,22,1150,51a238ef4d5e,6,False,True,167.95,1,3,0,1p 1r 4r,88
+generation-0,7,23,1150,2e57560e04ad,6,False,True,154.25,0,3,0,2r 3r 4r,44
+generation-0,8,25,1150,56020181acb3,4,True,False,233.31,0,1,0,3r,256
+generation-0,5,26,1150,45402c573a57,6,False,True,152.02,0,3,0,1r 2r 4r,69
+generation-0,11,30,1150,a77a3271aae2,6,False,True,260.35,0,3,0,3r 4r 5p,206
+generation-0,6,31,1150,80dabf3858c2,4,True,False,202.85,0,3,0,1r 3p 3p,218
+generation-0,13,5,1150,02af910636b4,5,True,False,156.04,2,2,0,1p 1p,140
+generation-0,10,7,1150,fe8ccbaf2428,6,False,True,144.1,0,3,0,1r 2r 4r,43
+generation-0,2,8,1150,46e1c6afac8d,5,True,False,321.67,0,0,2,,365
+generation-0,14,1,2559,84ae08ad540d,4,True,False,115.56,0,0,0,,100
+generation-0,10,11,2559,fe8ccbaf2428,6,False,True,159.94,0,3,0,1r 3r 4r,68
+generation-0,11,12,2559,a77a3271aae2,6,False,True,207.13,0,3,0,3r 4r 5p,135
+generation-0,5,13,2559,45402c573a57,6,False,True,151.92,0,3,0,1r 2r 3r,53
+generation-0,0,17,2559,c67b113e2129,6,False,True,161.24,0,3,0,2r 3r 4r,56
+generation-0,1,18,2559,7de1b95ef856,6,False,True,152.52,0,3,0,3r 4r 5p,61
+generation-0,7,20,2559,2e57560e04ad,6,False,True,169.86,0,3,1,1r 2r 5r,59
+generation-0,12,21,2559,0ed303284835,5,True,False,238.0,0,2,1,3p 5p,165
+generation-0,6,24,2559,80dabf3858c2,5,True,False,243.51,0,3,1,3r 4r 5p,218
+generation-0,15,27,2559,51a238ef4d5e,5,True,False,261.26,1,3,1,1p 2r 3r,240
+generation-0,2,28,2559,46e1c6afac8d,5,True,False,270.57,0,0,2,,275
+generation-0,4,29,2559,b8efbadcbba3,1,True,False,97.93,2,2,0,1p 1p,121
+generation-0,8,3,2559,56020181acb3,2,True,False,115.06,0,0,0,,126
+generation-0,3,4,2559,1ebbca326aae,4,True,False,157.44,0,3,0,1r 2r 3r,130
+generation-0,9,6,2559,d360bdbe19af,6,False,True,215.55,0,3,2,1r 4r 5p,135
+generation-0,13,9,2559,02af910636b4,4,True,False,135.88,2,2,0,1p 1p,114
+generation-1,2,0,1150,2e57560e04ad,6,False,True,146.36,0,3,0,2r 3r 5r,41
+generation-1,13,1,1150,99af9e22e6f5,6,False,True,128.56,0,3,0,1r 2r 3p,40
+generation-1,10,10,1150,48f6b4f3fc6c,6,False,True,184.93,0,3,0,2r 3r 4r,96
+generation-1,8,12,1150,72bc43ade2f8,6,False,True,190.35,0,3,0,2r 3r 4p,149
+generation-1,15,14,1150,2c342487e1e3,6,False,True,155.48,0,3,0,3r 4r 5p,76
+generation-1,6,16,1150,885a3d37b3b9,6,False,True,204.46,0,3,0,2r 3r 4r,124
+generation-1,4,17,1150,7f800a8a3732,5,True,False,168.22,0,3,0,2r 3r 4p,119
+generation-1,1,18,1150,fe8ccbaf2428,6,False,True,137.15,0,3,0,1r 2r 3r,51
+generation-1,11,22,1150,7451d8fcc9cc,6,False,True,159.08,0,3,0,2r 3r 5r,48
+generation-1,12,24,1150,fc870940a357,6,False,True,196.95,0,2,0,1r 4r,155
+generation-1,14,26,1150,53f942caeeb2,5,True,False,226.91,0,3,0,2r 3r 4r,160
+generation-1,7,27,1150,f50d83f2b29a,3,True,False,132.95,0,0,0,,130
+generation-1,9,3,1150,029ffa7f57ed,6,False,True,180.44,0,3,0,1r 2r 5r,92
+generation-1,5,30,1150,93d246cb4df6,6,False,True,165.4,0,3,0,2r 3r 4r,94
+generation-1,3,5,1150,7de1b95ef856,6,False,True,133.14,0,3,0,3r 4r 5p,55
+generation-1,0,9,1150,45402c573a57,5,True,False,203.7,0,3,0,2r 3r 4r,150
+generation-1,3,11,2559,7de1b95ef856,6,False,True,133.64,0,3,0,2r 4r 5p,52
+generation-1,12,13,2559,fc870940a357,6,False,True,148.96,0,3,0,2r 3r 4r,44
+generation-1,15,15,2559,2c342487e1e3,6,False,True,138.24,0,3,0,3r 4r 5p,68
+generation-1,4,19,2559,7f800a8a3732,5,True,False,168.2,0,3,0,1r 2r 3p,110
+generation-1,7,2,2559,f50d83f2b29a,4,True,False,193.76,0,0,1,,188
+generation-1,0,20,2559,45402c573a57,6,False,True,144.06,0,3,0,2r 3r 4r,44
+generation-1,6,21,2559,885a3d37b3b9,6,False,True,174.51,0,3,0,2r 3r 4r,80
+generation-1,14,23,2559,53f942caeeb2,6,False,True,172.01,0,3,0,2r 3r 4r,72
+generation-1,1,25,2559,fe8ccbaf2428,6,False,True,160.09,0,3,0,2r 3r 4r,64
+generation-1,9,28,2559,029ffa7f57ed,6,False,True,174.41,0,3,0,2r 3r 5r,85
+generation-1,10,29,2559,48f6b4f3fc6c,6,False,True,199.96,0,3,1,1r 2r 5r,92
+generation-1,8,31,2559,72bc43ade2f8,6,False,True,149.36,0,3,0,2r 3r 4r,61
+generation-1,11,4,2559,7451d8fcc9cc,6,False,True,171.01,0,3,0,2r 3r 4r,79
+generation-1,5,6,2559,93d246cb4df6,6,False,True,154.58,0,3,0,1r 2r 3r,67
+generation-1,13,7,2559,99af9e22e6f5,4,True,False,174.91,0,3,0,2r 3r 4p,139
+generation-1,2,8,2559,2e57560e04ad,6,False,True,200.55,0,3,1,1r 3r 5r,99
+validation,original,0,2248,23ae73a53999,4,True,False,142.61,3,3,0,1p 1p 1p,138
+validation,random,0,2248,d360bdbe19af,6,False,True,201.07,0,3,2,3r 5r 6p,123
+validation,winner,0,2248,7de1b95ef856,6,False,True,180.64,0,3,0,2r 3r 4p,123
+validation,original,1,2248,23ae73a53999,4,True,False,231.71,3,3,1,1p 1p 1p,244
+validation,random,1,2248,80dabf3858c2,5,True,False,237.0,0,3,0,3r 4r 5p,237
+validation,winner,1,2248,7de1b95ef856,6,False,True,163.6,0,3,0,1r 2r 3p,96
+validation,original,10,2248,23ae73a53999,6,False,True,248.9,3,3,2,1p 1p 1p,246
+validation,random,10,2248,a77a3271aae2,4,True,False,177.22,0,1,0,3r,141
+validation,winner,10,2248,7de1b95ef856,6,False,True,147.75,0,3,0,3r 4r 5p,73
+validation,original,11,2248,23ae73a53999,4,True,False,206.86,3,3,1,1p 1p 1p,221
+validation,random,11,2248,45402c573a57,6,False,True,159.19,0,3,0,1r 3r 4r,57
+validation,winner,11,2248,7de1b95ef856,6,False,True,151.81,0,3,0,2r 4r 5p,56
+validation,original,12,2248,23ae73a53999,4,True,False,160.97,3,3,1,1p 1p 1p,154
+validation,random,12,2248,fe8ccbaf2428,6,False,True,174.75,0,3,0,2r 3r 4r,96
+validation,winner,12,2248,7de1b95ef856,6,False,True,140.66,0,3,0,2r 4r 5p,57
+validation,original,13,2248,23ae73a53999,4,True,False,165.01,3,3,1,1p 1p 1p,149
+validation,random,13,2248,84ae08ad540d,4,True,False,135.93,0,0,0,,107
+validation,winner,13,2248,7de1b95ef856,6,False,True,138.39,0,3,0,1r 3r 4p,51
+validation,original,14,2248,23ae73a53999,4,True,False,150.96,3,3,1,1p 1p 1p,148
+validation,random,14,2248,b8efbadcbba3,6,False,True,247.1,2,3,1,1p 1p 2r,221
+validation,winner,14,2248,7de1b95ef856,6,False,True,182.7,0,3,1,3r 5r 6p,93
+validation,original,15,2248,23ae73a53999,4,True,False,148.99,3,3,1,1p 1p 1p,139
+validation,random,15,2248,84ae08ad540d,4,True,False,133.49,0,0,0,,124
+validation,winner,15,2248,7de1b95ef856,5,True,False,202.07,0,3,0,2r 3r 4p,147
+validation,original,16,2248,23ae73a53999,4,True,False,166.88,3,3,1,1p 1p 1p,166
+validation,random,16,2248,0ed303284835,6,False,True,256.57,0,2,1,2r 4r,183
+validation,winner,16,2248,7de1b95ef856,6,False,True,138.29,0,3,0,3r 5r 6p,55
+validation,original,17,2248,23ae73a53999,3,True,False,175.06,3,3,1,1p 1p 1p,193
+validation,random,17,2248,a77a3271aae2,6,False,True,177.72,0,3,0,3r 5r 6p,90
+validation,winner,17,2248,7de1b95ef856,6,False,True,137.15,0,3,0,2r 4r 5p,55
+validation,original,18,2248,23ae73a53999,4,True,False,147.94,3,3,1,1p 1p 1p,136
+validation,random,18,2248,1ebbca326aae,5,True,False,194.13,0,3,0,1r 2r 3r,170
+validation,winner,18,2248,7de1b95ef856,6,False,True,188.33,0,3,0,1r 2r 3p,125
+validation,original,19,2248,23ae73a53999,4,True,False,158.34,3,3,1,1p 1p 1p,151
+validation,random,19,2248,02af910636b4,2,True,False,127.16,2,2,0,1p 1p,152
+validation,winner,19,2248,7de1b95ef856,6,False,True,171.37,0,3,0,2r 3r 4p,114
+validation,original,2,2248,23ae73a53999,4,True,False,130.84,3,3,0,1p 1p 1p,112
+validation,random,2,2248,7de1b95ef856,6,False,True,139.19,0,3,0,1r 4r 5p,56
+validation,winner,2,2248,7de1b95ef856,6,False,True,153.78,0,3,0,2r 4r 5p,74
+validation,original,20,2248,23ae73a53999,4,True,False,136.27,3,3,0,1p 1p 1p,123
+validation,random,20,2248,b8efbadcbba3,4,True,False,275.87,2,3,1,1p 1p 3r,296
+validation,winner,20,2248,7de1b95ef856,5,True,False,197.02,0,3,0,2r 3r 4p,133
+validation,original,21,2248,23ae73a53999,3,True,False,179.78,3,3,1,1p 1p 1p,193
+validation,random,21,2248,56020181acb3,4,True,False,224.61,0,1,0,3r,240
+validation,winner,21,2248,7de1b95ef856,6,False,True,171.41,0,3,0,2r 4r 5p,65
+validation,original,22,2248,23ae73a53999,4,True,False,136.97,3,3,0,1p 1p 1p,125
+validation,random,22,2248,46e1c6afac8d,4,True,False,143.82,0,0,0,,142
+validation,winner,22,2248,7de1b95ef856,6,False,True,141.93,0,3,0,3r 5r 6p,53
+validation,original,23,2248,23ae73a53999,4,True,False,166.55,3,3,1,1p 1p 1p,174
+validation,random,23,2248,80dabf3858c2,5,True,False,217.08,0,3,0,3r 4r 5p,207
+validation,winner,23,2248,7de1b95ef856,6,False,True,138.85,0,3,0,3r 4r 5p,56
+validation,original,24,2248,23ae73a53999,4,True,False,146.51,3,3,1,1p 1p 1p,135
+validation,random,24,2248,7de1b95ef856,5,True,False,197.62,0,3,0,2r 3r 4p,143
+validation,winner,24,2248,7de1b95ef856,6,False,True,144.7,0,3,0,3r 4r 5r,55
+validation,original,25,2248,23ae73a53999,4,True,False,211.81,3,3,1,1p 1p 1p,236
+validation,random,25,2248,c67b113e2129,6,False,True,176.19,0,2,0,1r 4r,114
+validation,winner,25,2248,7de1b95ef856,6,False,True,164.04,0,3,0,1r 2r 3p,104
+validation,original,26,2248,23ae73a53999,4,True,False,223.8,3,3,1,1p 1p 1p,234
+validation,random,26,2248,1ebbca326aae,6,False,True,201.48,0,3,0,2r 3r 4r,167
+validation,winner,26,2248,7de1b95ef856,6,False,True,124.13,0,3,0,1r 4r 5p,49
+validation,original,27,2248,23ae73a53999,4,True,False,221.22,3,3,1,1p 1p 1p,234
+validation,random,27,2248,0ed303284835,6,False,True,225.39,0,3,1,3p 5p 6p,109
+validation,winner,27,2248,7de1b95ef856,6,False,True,143.6,0,3,0,3r 4r 5p,58
+validation,original,28,2248,23ae73a53999,4,True,False,169.91,3,3,1,1p 1p 1p,173
+validation,random,28,2248,2e57560e04ad,4,True,False,174.44,0,2,0,1r 3r,135
+validation,winner,28,2248,7de1b95ef856,6,False,True,144.9,0,3,0,4r 5r 6p,52
+validation,original,29,2248,23ae73a53999,4,True,False,151.18,3,3,1,1p 1p 1p,140
+validation,random,29,2248,56020181acb3,4,True,False,206.55,0,1,0,3r,212
+validation,winner,29,2248,7de1b95ef856,6,False,True,133.42,0,3,0,2r 4r 5p,51
+validation,original,3,2248,23ae73a53999,4,True,False,144.24,3,3,0,1p 1p 1p,136
+validation,random,3,2248,fe8ccbaf2428,6,False,True,168.11,0,3,0,2r 3r 4r,91
+validation,winner,3,2248,7de1b95ef856,6,False,True,215.86,0,3,1,2r 3r 4p,149
+validation,original,30,2248,23ae73a53999,3,True,False,199.12,3,3,1,1p 1p 1p,202
+validation,random,30,2248,02af910636b4,5,True,False,242.84,2,2,1,1p 1p,253
+validation,winner,30,2248,7de1b95ef856,6,False,True,150.56,0,3,0,3r 5r 6p,55
+validation,original,31,2248,23ae73a53999,4,True,False,147.74,3,3,0,1p 1p 1p,140
+validation,random,31,2248,45402c573a57,6,False,True,184.07,0,3,0,2r 3r 4r,96
+validation,winner,31,2248,7de1b95ef856,6,False,True,159.48,0,3,0,1r 4r 5p,63
+validation,original,4,2248,23ae73a53999,6,False,True,233.9,3,3,1,1p 1p 1p,232
+validation,random,4,2248,d360bdbe19af,6,False,True,187.08,0,2,1,3r 5r,113
+validation,winner,4,2248,7de1b95ef856,6,False,True,136.79,0,3,0,3r 4r 5p,53
+validation,original,5,2248,23ae73a53999,4,True,False,152.85,3,3,0,1p 1p 1p,155
+validation,random,5,2248,2e57560e04ad,6,False,True,159.23,0,3,0,2r 3r 5r,43
+validation,winner,5,2248,7de1b95ef856,6,False,True,150.38,0,3,0,3r 5r 6p,57
+validation,original,6,2248,23ae73a53999,6,False,True,242.1,3,3,2,1p 1p 1p,238
+validation,random,6,2248,c67b113e2129,6,False,True,152.86,0,3,0,1r 4r 5r,44
+validation,winner,6,2248,7de1b95ef856,6,False,True,138.62,0,3,0,1r 2r 3p,67
+validation,original,7,2248,23ae73a53999,4,True,False,147.55,3,3,1,1p 1p 1p,140
+validation,random,7,2248,51a238ef4d5e,5,True,False,186.2,1,3,0,1p 1r 3r,140
+validation,winner,7,2248,7de1b95ef856,6,False,True,143.15,0,3,0,1r 2r 3p,69
+validation,original,8,2248,23ae73a53999,4,True,False,146.02,3,3,1,1p 1p 1p,132
+validation,random,8,2248,46e1c6afac8d,3,True,False,157.19,0,0,1,,163
+validation,winner,8,2248,7de1b95ef856,6,False,True,135.75,0,3,0,3r 5r 6p,52
+validation,original,9,2248,23ae73a53999,5,True,False,247.24,3,3,2,1p 1p 1p,251
+validation,random,9,2248,51a238ef4d5e,5,True,False,179.93,1,3,0,1p 1r 3r,141
+validation,winner,9,2248,7de1b95ef856,6,False,True,141.5,0,3,0,3r 5r 6p,53

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from live_gear import deliver_kit
-from rotation_series import SITES, maximum_power, pull_count, run_series
+from rotation_series import FIELD_MAP, SITES, maximum_power, pull_count, run_series
 
 from wowswarm.client.factions import combat_target_blocker
 from wowswarm.evaluation.encounter_script import EncounterScript
@@ -145,9 +145,15 @@ def test_rotation_profile(tree, world, db, eventually, query, gm, temp_account, 
             cur.execute("UPDATE characters SET level=40 WHERE guid=%s", (guid,))
             if scripts:
                 cur.execute(
-                    "UPDATE characters SET health=65535,power1=65535,map=0,"
+                    "UPDATE characters SET health=65535,power1=65535,map=%s,"
                     "position_x=%s,position_y=%s,position_z=%s WHERE guid=%s",
-                    (pos["x"] + (19 if equipped and not series else 0), pos["y"], pos["z"], guid),
+                    (
+                        FIELD_MAP if series else 0,
+                        pos["x"] + (19 if equipped and not series else 0),
+                        pos["y"],
+                        pos["z"],
+                        guid,
+                    ),
                 )
                 if equipped:
                     cur.execute(
@@ -234,7 +240,23 @@ def test_rotation_profile(tree, world, db, eventually, query, gm, temp_account, 
                     "WHERE a.username=%s AND aa.gmlevel=4",
                     account,
                 )
-                admin = await new_client(account=account)
+
+                def place_referee(name):
+                    referee = eventually(
+                        "characters", "SELECT guid FROM characters WHERE name=%s", name
+                    )[0]
+                    query(
+                        "characters",
+                        "UPDATE characters SET map=%s, position_x=%s, position_y=%s, "
+                        "position_z=%s WHERE guid=%s",
+                        FIELD_MAP,
+                        *SITES[tree],
+                        referee["guid"],
+                    )
+
+                admin = await new_client(
+                    account=account, before_login=place_referee if FIELD_MAP else None
+                )
                 await admin.say(".gm on")
                 await admin.say(".gm visible off")
                 assert await admin.wait_until(

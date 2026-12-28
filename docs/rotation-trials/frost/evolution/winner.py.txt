@@ -1,0 +1,44 @@
+def prepare(s):
+    if 'Ice Barrier' in s.ready and 'Ice Barrier' not in s.buffs and s.power_fraction >= 0.8:
+        return 'Ice Barrier'
+    if 'Mana Shield' in s.ready and 'Mana Shield' not in s.buffs and s.power_fraction >= 0.9:
+        return 'Mana Shield'
+    if 'eat' in s.ready and s.hp < 0.6:
+        return 'eat'
+    if 'drink' in s.ready and s.drink_count > 1 and s.power_fraction < 0.5:
+        return 'drink'
+    if 'drink' in s.ready and s.drink_count == 1 and s.power_fraction < 1.0:
+        return 'drink'
+    return 'done'
+
+def combat(s):
+    if 'Counterspell' in s.ready and s.casting:
+        return 'Counterspell'
+    if 'Frost Nova' in s.ready and s.enemy_hp < 0.1 and s.distance <= 8:
+        return 'Frost Nova'
+    if 'Frostbolt' in s.ready and s.power_fraction >= 0.1:
+        return 'Frostbolt'
+    if 'Fireball' in s.ready and s.power_fraction >= 0.1:
+        return 'Fireball'
+    if 'Scorch' in s.ready and s.power_fraction >= 0.1:
+        return 'Scorch'
+    if 'Arcane Missiles' in s.ready and s.power_fraction >= 0.1:
+        return 'Arcane Missiles'
+    if 'Ice Block' in s.ready and s.hp < 0.25:
+        return 'Ice Block'
+    if 'Evocation' in s.ready and s.power_points < 100:
+        return 'Evocation'
+    if 'basic' in s.ready:
+        return 'basic'
+    return 'wait'
+
+def recover(s):
+    if 'Evocation' in s.ready and s.power_fraction < 0.5:
+        return 'Evocation'
+    if 'eat' in s.ready and s.hp < 0.6:
+        return 'eat'
+    if 'drink' in s.ready and s.drink_count > 1 and s.power_fraction < 0.5:
+        return 'drink'
+    if 'drink' in s.ready and s.drink_count == 1 and s.power_fraction < 1.0:
+        return 'drink'
+    return 'done'

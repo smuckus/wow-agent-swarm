@@ -181,8 +181,9 @@ def review(root, parent, history, memory, seed, profile, *, past=None):
     return dst
 
 
-def live(root, site, arm, program):
-    enemy = SITES[site]
+def live(root, site, arm, program, *, enemy=None):
+    if enemy is None:
+        enemy = SITES[site]
     path = root / "live" / f"{enemy}-{site}-{arm}"
     for attempt in range(3):
         if (

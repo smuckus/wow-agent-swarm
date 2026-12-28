@@ -33,6 +33,52 @@ if FIELD in {"C", "D"}:
     SITES = {"Shadow": SITES["Fire"], "Frost": SITES["Arms"]}
 elif FIELD in {"E", "F"}:
     SITES = {"Shadow": SITES["Arms"], "Frost": SITES["Fire"]}
+# Outdoor map 0 fields for parallel Frost trials, separated by >=150 yards.
+# Each has an 18-yard walkable pull with clear initial sight.
+FROST_FIELDS = (
+    (-9730, -1880, 49.67),
+    (-9720, 660, 32.01),
+    (-9840, 380, 37.86),
+    (-9340, 20, 62.76),
+    (-10020, 80, 33.92),
+    (-9500, 200, 54.31),
+    (-9640, -1340, 50.84),
+    (-9280, -1260, 72.88),
+    (-10075, -905, 35.71),
+    (-9750, -420, 45.91),
+    (-9110, -1100, 73.5),
+    (-9110, -1260, 74.49),
+    (-9670, -580, 51.52),
+    (-9350, -780, 65.98),
+    (-9540, 540, 50.49),
+    (-10060, -660, 41.18),
+    (-9790, -260, 41.46),
+    (-9500, -720, 59.86),
+    (-8830, -380, 73.44),
+    (-9390, -540, 69.25),
+    (-9670, 260, 46.66),
+    (-9380, -1000, 64.51),
+    (-9880, 600, 38.87),
+    (-9820, -1300, 39.67),
+    (-9430, 340, 54.7),
+    (-9685, -1640, 59.74),
+    (-9480, -1440, 58.93),
+    (-9750, -980, 40.78),
+    (-9750, -780, 42.61),
+    (-9670, -20, 43.97),
+    (-8920, -860, 71.88),
+    (-9160, -820, 71.35),
+)
+# Flat, unpopulated corner of Azshara Crater on the isolated test realm.
+FIELD_MAP = 37 if FIELD.startswith("flat-") else 0
+if FIELD_MAP == 37:
+    axis = (640, 800, 960, 1173, 1333, 1493)
+    FROST_FIELDS = tuple((x, -y, -29.55) for x in axis for y in reversed(axis))
+if FIELD.startswith(("lane-", "flat-")):
+    lane = int(FIELD.split("-", 1)[1])
+    if not 0 <= lane < len(FROST_FIELDS):
+        raise ValueError("Invalid Frost trial field")
+    SITES = {"Frost": FROST_FIELDS[lane]}
 SUPPLIES = {entry: spec[0] for entry, spec in KIT.items()}
 
 
@@ -148,7 +194,8 @@ async def opponent(admin, client, player, tree, entry):
     direction = 1 if pos.x <= SITES[tree][0] + yards / 2 else -1
     point = await player.project_walkable(pos.x + direction * yards, pos.y, pos.z)
     assert point is not None
-    await admin.say(".go xyzo " + " ".join(map(str, point)) + " 0 0")
+    assert client.map_id == FIELD_MAP
+    await admin.say(".go xyzo " + " ".join(map(str, point)) + f" 0 {FIELD_MAP}")
     assert await admin.wait_until(
         lambda: math.dist((admin.position.x, admin.position.y, admin.position.z), point) < 1, 5
     )
@@ -211,7 +258,14 @@ async def _run_series(client, player, admin, tree, script, series, path, fight, 
     path.parent.mkdir(parents=True, exist_ok=True)
     pulls = pull_count()
     report = dict(
-        entry=entry, tree=tree, series=series, cycle=cycle, site=SITES[tree], pulls=pulls, rounds=[]
+        entry=entry,
+        tree=tree,
+        series=series,
+        cycle=cycle,
+        map_id=client.map_id,
+        site=SITES[tree],
+        pulls=pulls,
+        rounds=[],
     )
     book = abilities(player.spellbook())
     evocation = book.get("Evocation")
@@ -256,6 +310,9 @@ async def _run_series(client, player, admin, tree, script, series, path, fight, 
             ]
             row["end"] = resources(client, player, tree)
             save()
+        if FIELD.startswith(("lane-", "flat-")):
+            assert not row["external_hits"], "outside assistance"
+            assert all(t["enemies"] == 1 for t in result["trace"]), "additional opponent"
         if not result["dead"] or not result["alive"] or number == pulls:
             break
         assert await client.wait_until(
