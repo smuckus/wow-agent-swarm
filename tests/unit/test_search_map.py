@@ -41,7 +41,8 @@ def test_search_learner_gets_coverage_and_the_previous_attempt():
 
 def test_vision_search_learner_sends_a_native_map_as_image_input():
     model = Mock(complete=AsyncMock(return_value=ModelReply('{"waypoint":2,"route":"scout"}')))
-    learner = SearchLearner(model, Mock(), player_view=True)
+    preview = Mock()
+    learner = SearchLearner(model, Mock(), player_view=True, preview=preview)
     images = [
         ({"image": name}, f"data:image/jpeg;base64,{name}")
         for name in ("local", "zone", "continent")
@@ -87,6 +88,16 @@ def test_vision_search_learner_sends_a_native_map_as_image_input():
     parts = messages[-1]["content"][1:]
     assert [json.loads(part["text"]) for part in parts[::2]] == [bounds for bounds, _ in images]
     assert [part["image_url"]["url"] for part in parts[1::2]] == [url for _, url in images]
+
+    submitted, proposed = [call.args[0] for call in preview.call_args_list]
+    assert submitted["phase"] == "submitted"
+    assert submitted["jpeg"] == "local"
+    assert submitted["bounds"] == images[0][0]
+    assert proposed == {
+        **submitted,
+        "phase": "proposed",
+        "point": {"waypoint": 2, "north": 25, "west": 75, "route": "scout"},
+    }
 
 
 def test_vision_retries_an_invalid_route_with_the_exact_error():

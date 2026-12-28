@@ -1,3 +1,4 @@
+import { updateMapSearch } from "/stream-search-map.js";
 import { questProgressRows } from "/quest-progress.js";
 
 import { displayVision } from "/vision-overlay.js";
@@ -170,6 +171,7 @@ function render(character, state) {
   updateMeter("health", "HP", character?.stats?.health, character?.stats?.max_health);
   updateMeter("experience", "XP", character?.xp, character?.next_level_xp);
   updateLoop(character, state);
+  updateMapSearch(character);
   updateEncounters(character?.lifecycle?.control?.encounters);
   updateQuests(character?.quests || [], character?.inventory);
   const inventory = character?.inventory;

@@ -1911,6 +1911,7 @@ class QuestBaseline:
                     player_view=player_view_search,
                     admission=inference_admission,
                     agent=self.character,
+                    preview=self.telemetry.set_search_preview,
                 ),
                 journal_path=memory_journal,
                 local_exploration=local_exploration,

@@ -520,6 +520,9 @@ class ViewerBridge:
             view.sent_at = now
             view.acknowledged = True
             view.retry_at = None
+            view.heading_sent = None
+            view.heading_sent_at = None
+            view.heading_confirmed = False
         elif state in ("OK", "OK:HEADING", "OK:CAMERA"):
             view.status = "attached"
             view.error = ""

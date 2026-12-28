@@ -24,6 +24,11 @@ from wowswarm.dashboard.areas import AreaLookup
 from wowswarm.dashboard.control import control_summary
 from wowswarm.dashboard.live import LiveStream
 from wowswarm.dashboard.player_map import compose_player_map
+from wowswarm.dashboard.search_preview import (
+    MAX_SEARCH_PREVIEW_BODY,
+    MAX_SEARCH_PREVIEWS,
+    validate_preview,
+)
 from wowswarm.dashboard.vision_overlay import VisionOverlay
 
 MAX_BODY = 32768
@@ -520,6 +525,8 @@ def validate_lifecycle(value) -> dict:
         if not local.get("rows"):
             return {}
         item = record(data, "quest clue origin")
+        if data.get("next_waypoint_source") == "local":
+            item["source"] = "local"
         item.update(local_map=local, world_map=search_chart(data.get("world_map")))
         if isinstance(view := data.get("view"), dict):
             origin = view.get("origin")
@@ -551,18 +558,26 @@ def validate_lifecycle(value) -> dict:
             for guess in guesses[:8]:
                 if not isinstance(guess, dict):
                     continue
+                is_local = guess.get("source") == "local"
                 cell = guess.get("cell")
+                cell_limit = 4000 if is_local else 100
                 if (
                     not isinstance(cell, list)
                     or len(cell) != 2
-                    or any(type(axis) is not int or abs(axis) > 100 for axis in cell)
+                    or any(type(axis) is not int or abs(axis) > cell_limit for axis in cell)
                 ):
                     continue
                 point = record(guess, "target status result")
+                offset_limit = 100000 if is_local else 1000
                 for axis in ("north", "west"):
                     offset = guess.get(axis)
-                    if type(offset) is int and abs(offset) <= 1000:
+                    if type(offset) is int and abs(offset) <= offset_limit:
                         point[axis] = offset
+                if is_local:
+                    point["source"] = "local"
+                    for flag in ("waypoint_reached", "target_seen"):
+                        if type(guess.get(flag)) is bool:
+                            point[flag] = guess[flag]
                 if {"north", "west"} <= point.keys():
                     item["guesses"].append({**point, "cell": cell})
         return item
@@ -737,6 +752,7 @@ class Store:
         self.entries: dict[str, tuple[float, float, dict]] = {}
         self.skill_catalogs: dict[str, tuple[int, int, list[dict]]] = {}
         self.agent_lifecycle: dict[str, dict] = {}
+        self.search_previews: dict[str, tuple[dict, bytes]] = {}
         self.llm_history: dict[tuple[str, float, int], dict] = {}
         self.llm_calls_by_agent: dict[str, dict[tuple[str, float, int], None]] = {}
 
@@ -746,6 +762,7 @@ class Store:
                 del self.entries[guid]
                 self.skill_catalogs.pop(guid, None)
                 self.agent_lifecycle.pop(guid, None)
+                self.search_previews.pop(guid, None)
 
     def put(self, report: object) -> None:
         data = validate(report)
@@ -786,6 +803,16 @@ class Store:
                 if key == "plan" and record.get("outcome_unknown") and not latest["active_skills"]:
                     latest["active_skills"] = previous.get("active_skills", [])
         self.agent_lifecycle[guid] = latest
+
+    def put_search_preview(self, guid: str, value: object) -> None:
+        if self.read(guid) is None:
+            return
+        preview, image = validate_preview(value)
+        preview["received_at"] = time.time()
+        self.search_previews.pop(guid, None)
+        self.search_previews[guid] = (preview, image)
+        if len(self.search_previews) > MAX_SEARCH_PREVIEWS:
+            del self.search_previews[next(iter(self.search_previews))]
 
     def put_skill_catalog(self, raw: bytes) -> None:
         guid, total, cards = validate_skill_catalog(json.loads(raw))
@@ -893,6 +920,8 @@ class Store:
                     row["skill_count"] = self.skill_catalogs[guid][1]
                 if guid in self.agent_lifecycle:
                     row["lifecycle"] = self.agent_lifecycle[guid]
+                if guid in self.search_previews:
+                    row["search_preview"] = self.search_previews[guid][0]
                 return row
             rows.append(
                 {
@@ -962,6 +991,10 @@ class Dashboard:
             "/stream-overlay.css": (
                 "text/css; charset=utf-8",
                 (root / "stream-overlay.css").read_bytes(),
+            ),
+            "/stream-search-map.js": (
+                "text/javascript; charset=utf-8",
+                (root / "stream-search-map.js").read_bytes(),
             ),
             "/stream-overlay.js": (
                 "text/javascript; charset=utf-8",
@@ -1038,18 +1071,19 @@ class Dashboard:
             return await self._viewer_attach(reader, headers)
         if method == "POST" and path == "/api/viewer/camera":
             return await self._viewer_camera(reader, headers)
-        endpoints = {
-            "/api/vision-player",
-            "/api/telemetry",
-            "/api/skill-catalog",
-            "/api/agent-lifecycle",
+        limits = {
+            "/api/vision-player": MAX_BODY,
+            "/api/telemetry": MAX_BODY,
+            "/api/skill-catalog": MAX_SKILL_BODY,
+            "/api/agent-lifecycle": MAX_BODY,
+            "/api/search-preview": MAX_SEARCH_PREVIEW_BODY,
         }
-        if method == "POST" and path in endpoints:
+        if method == "POST" and path in limits:
             # Only clients publish; browser cross-origin ingestion is unnecessary.
             if "origin" in headers:
                 return 403, "text/plain", b"Browser ingestion is disabled"
             size = int(headers.get("content-length", "0"))
-            limit = MAX_SKILL_BODY if path == "/api/skill-catalog" else MAX_BODY
+            limit = limits[path]
             if not 0 < size <= limit:
                 if 0 < size <= 1 << 20:
                     # Consume a bounded oversized request before closing so the
@@ -1069,6 +1103,11 @@ class Dashboard:
                 if not isinstance(report, dict) or not isinstance(guid := report.get("guid"), str):
                     raise ValueError("expected an agent lifecycle report")
                 self.store.put_lifecycle(guid, report.get("lifecycle"))
+            elif path == "/api/search-preview":
+                report = json.loads(body)
+                if not isinstance(report, dict) or not isinstance(guid := report.get("guid"), str):
+                    raise ValueError("expected a character map search preview")
+                self.store.put_search_preview(guid, report.get("preview"))
             else:
                 self.store.put(json.loads(body))
             return 204, "text/plain", b""
@@ -1171,6 +1210,13 @@ class Dashboard:
                     raise ValueError("invalid skill filter")
                 result = self.store.read_skills(guid, search, kind == "authored", offset)
                 return 200, "application/json", json.dumps(result).encode()
+            if path.startswith("/api/characters/") and path.endswith("/submitted-map"):
+                guid = path.removeprefix("/api/characters/").removesuffix("/submitted-map")
+                self.store.prune(time.monotonic())
+                entry = self.store.search_previews.get(guid)
+                if entry is not None and query == f"id={entry[0]['id']}":
+                    return 200, "image/jpeg", entry[1]
+                return 404, "text/plain", b"Map image unavailable"
             if path.startswith("/api/characters/") and path.endswith("/llm-history"):
                 guid = path.removeprefix("/api/characters/").removesuffix("/llm-history")
                 options = parse_qs(query, max_num_fields=3)

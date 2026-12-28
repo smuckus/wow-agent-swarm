@@ -75,12 +75,14 @@ class SearchLearner:
         player_view: bool = False,
         admission: InferenceAdmission | None = None,
         agent: str = "",
+        preview: Callable[[dict], None] | None = None,
     ):
         self.backend = backend
         self.record = record
         self.player_view = player_view
         self.admission = admission
         self.agent = agent
+        self.preview = preview
 
     async def propose(self, target, coverage, images=()):
         instructions = (
@@ -127,8 +129,25 @@ class SearchLearner:
         ]
         started = time.monotonic()
         queue_seconds = 0.0
+        preview = None
+        if self.preview is not None:
+            for bounds, image in images:
+                if bounds.get("image") == "local" and image.startswith("data:image/jpeg;base64,"):
+                    preview = {
+                        "id": str(time.time_ns()),
+                        "target": target[:160],
+                        "bounds": bounds,
+                        "jpeg": image.removeprefix("data:image/jpeg;base64,"),
+                    }
+                    break
+        submitted = False
+        proposed = None
 
         async def infer():
+            nonlocal submitted
+            if preview is not None and not submitted:
+                self.preview({**preview, "phase": "submitted"})
+                submitted = True
             async with asyncio.timeout(90 if self.player_view else 40):
                 if self.player_view:
                     return await self.backend.complete(
@@ -158,7 +177,14 @@ class SearchLearner:
                 try:
                     guess = json.loads(reply.content)
                     if self.player_view:
-                        guess = _route_to_waypoint(guess, coverage)
+                        selection = guess
+                        guess = _route_to_waypoint(selection, coverage)
+                        proposed = {
+                            "north": guess["north"],
+                            "west": guess["west"],
+                            "waypoint": selection["waypoint"],
+                            "route": guess["route_id"],
+                        }
                     elif (
                         not isinstance(guess, dict)
                         or guess.keys() != {"north", "west"}
@@ -193,6 +219,11 @@ class SearchLearner:
             )
             return guess
         finally:
+            if submitted:
+                if proposed is None:
+                    self.preview({**preview, "phase": "failed"})
+                else:
+                    self.preview({**preview, "phase": "proposed", "point": proposed})
             self.record(
                 "search_learner_call",
                 target=target,
