@@ -1,0 +1,64 @@
+#overlay[hidden], #vision[hidden] { display: none; }
+#vision {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template: 54px 558px 68px / 904px 340px;
+  gap: 8px 12px;
+  padding: 12px;
+  color: #f5f6ed;
+  font: 17px/1.35 system-ui, sans-serif;
+  --mint: #82e2c3;
+  --brass: #ffce7d;
+}
+#vision header, #vision footer, #vision aside {
+  background: linear-gradient(120deg, #172d2c, #0a151b);
+  border: 1px solid #32514c;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 0 18px;
+}
+#vision header { border-left: 4px solid var(--mint); }
+#pilot { font-size: 27px; letter-spacing: -.03em; }
+#pilot-model, #timing { color: #b5cfc9; }
+#pilot-phase { margin-left: auto; color: var(--mint); font-weight: 600; }
+#pilot-phase::before {
+  content: ""; display: inline-block; width: 9px; height: 9px;
+  border-radius: 50%; background: currentColor; margin-right: 9px;
+}
+#vision[data-reading="true"] #pilot-phase::before { animation: pulse-dot .65s alternate infinite; }
+@keyframes pulse-dot { to { opacity: .35; } }
+#vision aside {
+  grid-area: 1 / 2 / -1;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 22px 20px;
+  overflow: hidden;
+}
+#vision h2 { color: var(--brass); font-size: 14px; }
+.vision-caption, #keystroke { display: flex; align-items: center; }
+.vision-caption { justify-content: space-between; color: #bdd4ce; }
+#keystroke { gap: 16px; margin: 20px 0 10px; font-size: 27px; line-height: 1.12; }
+#vision kbd {
+  display: inline-grid; place-items: center; padding: 4px 8px;
+  background: #253c3d; color: #d7ede6; border: 1px solid #486962;
+  border-bottom-width: 3px; border-radius: 7px; font: 700 16px/1 system-ui;
+  min-width: 32px; height: 32px;
+}
+#keystroke kbd, #key-history li:last-child kbd {
+  background: var(--mint); color: #0c2923; border-color: #5ba38e;
+}
+#keystroke kbd { font-size: 26px; min-width: 60px; height: 58px; }
+#vision section { margin-top: 22px; border-top: 1px solid #36534f; padding-top: 18px; }
+#vision section p {
+  margin-top: 10px; font-size: 20px; line-height: 1.32; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 7; overflow: hidden;
+}
+#vision #intent { color: #b3f3df; }
+#key-history { display: flex; align-items: center; justify-content: end; gap: 10px; flex: 1; padding: 0; }
+#key-history li { display: flex; align-items: center; gap: 6px; color: #bdd4ce; font-size: 15px; }
+#key-history li:last-child { color: white; }
+#key-history li span { max-width: 80px; line-height: 1.15; }

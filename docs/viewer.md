@@ -375,3 +375,26 @@ Local checks:
 uv run pytest tests/unit/test_viewer_bridge.py tests/unit/test_dashboard.py -n 0
 uv run pytest tests/unit/test_viewer_deployment.py -n 0
 ```
+
+### Direct graphical player overlay
+
+The same 1280 × 720 OBS browser source at `/stream-overlay` can follow a directly controlled 800 × 600 client. While the graphical test is broadcasting, the overlay shows the last completed decision, the interaction outcomes and current intent reported by the vision model, inference time and the last six inputs. The next frame can be under analysis while the previous decision remains visible. “Key sent” confirms that the window accepted the input messages. Gameplay success needs separate evidence. The spectator overlay resumes at logout or after 15 seconds of silence.
+
+Run `tests/server/test_vision_buttons.py` with the live server fixtures, `--long-scenarios -n0`, and `WOWSWARM_PHASE2_AUDIT=1`. Use a dedicated private client directory in `WOWSWARM_BUTTON_CLIENT`, with stock bindings, no saved login, windowed 800 × 600 and both realm settings pointing to the same local test server. Supply an unused private directory in `WOWSWARM_BUTTON_OUTPUT`. Keep the spectator and its reconnect monitor offline for direct broadcasts. Set `WOWSWARM_BUTTON_BROADCAST=1` only when the dedicated OBS capture is ready. For a live demonstration, create an empty file called `hold` inside the output directory before launch. Remove it when the HLS relay is ready. The hold expires with an error after two minutes. Restore the spectator after the test with the relay paused during sign-in.
+
+The disposable account starts with stock bindings. At setup the fixture checks the supported keyboard and mouse bindings against `WTF\DefaultBindings.wtf` in the local client archives. The same control table supplies the model’s key reference, keyboard dispatch and overlay labels. Slot numbers describe keybinds only. Ability names depend on the visible action bar. Custom bindings and modifier chords are unsupported.
+
+The controller samples only the new game window. It never uses the in-game screenshot command. `WOWSWARM_BUTTON_FRAMES` accepts 1, 2 or 3. With two frames the model sees the previous view, the intervening key and the current view. No desktop, OBS decorations, gameplay API, or server reads enter the model input. The dashboard receives only display fields through `/api/vision-player`. Frames and decisions remain in the private output directory. Create a file named `stop` there for early teardown.
+
+The graphical player and `scripts/encounter-swarm.py` use the same level-20 objective from `wowswarm.evaluation.adventuring`. The graphical trial ends at its decision budget or when stopped. It does not inherit the swarm’s skills, memory or learning loop. The vision model gets a short controls and icon reference, two notes it rewrites each turn (confirmed interaction outcomes and current intent), its last six inputs, and a rolling window of frames. Mouse coordinates use a 0–1000 scale on each axis. The overlay reports the corresponding client pixels. The controller raises the dedicated window, moves the Windows pointer briefly for picking, and posts button input only to that game window. A hover persists until the next frame. Moving the pointer elsewhere cancels a pending click. Use this mode on an idle desktop.
+
+The graphical fixture enables Instant Quest Text for each new disposable account through its own `SavedVariables.lua`. For the quest trial, enable the stock click-to-move setting in the dedicated copy by setting `SET AutoInteract "1"` in `WTF/Config.wtf`. Set `WOWSWARM_BUTTON_MODEL=qwen3.8:27b`, `WOWSWARM_BUTTON_FRAMES=2`, and `WOWSWARM_BUTTON_REQUIRE_QUEST=1`. The last option affects scoring only. The fixture verifies an empty starting quest log and records server XP, position and quest rows in `outcome.json` after logout and before deleting the temporary account. Any active or rewarded quest qualifies. No NPC, quest name, route, or target position is supplied to the model.
+
+### Screen-only trial observations
+
+Two short trials used Qwen3.8 27B, two successive screenshots, click-to-move and the level-20 goal. The model wrote its own interaction outcomes and next intent each turn. These notes can contain visual mistakes.
+
+* At the normal human spawn, Silokago accepted A Threat Within on move 5. The server recorded quest 783, unrewarded, after 20 moves. The model confused the target’s level with its own.
+* With the expanded key reference, Nenefefe started with the weapons shop already open and blank notes. The model closed it, reopened it once, then recorded that the shop offered no quest and walked away. It overlooked a quest marker and tried to interact with an apparent NPC while facing a pillar. The controller was reattached after move 13 with its notes, inputs and previous frame preserved. After 25 moves the server recorded no quest.
+
+These are different starting conditions. Neither run isolates the effect of changing the prompt.

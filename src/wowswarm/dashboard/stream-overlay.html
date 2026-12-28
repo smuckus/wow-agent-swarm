@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>WoW agent stream overlay</title>
   <link rel="stylesheet" href="/stream-overlay.css">
+  <link rel="stylesheet" href="/vision-overlay.css">
   <script type="module" src="/stream-overlay.js"></script>
 </head>
 <body>
@@ -63,6 +64,25 @@
         <div class="section-title"><h2>Quest tracker</h2><span id="quest-count"></span></div>
         <ul id="quest-rows"></ul>
       </section>
+    </aside>
+  </main>
+  <main id="vision" hidden>
+    <header>
+      <strong id="pilot"></strong>
+      <span id="pilot-model"></span>
+      <span id="pilot-phase"></span>
+    </header>
+    <div class="game-frame" aria-hidden="true"></div>
+    <footer>
+      <h2>Recent inputs</h2>
+      <ol id="key-history"></ol>
+    </footer>
+    <aside>
+      <div class="vision-caption"><h2>Vision player</h2><span id="turn"></span></div>
+      <div id="keystroke"><kbd id="key"></kbd><strong id="key-action"></strong></div>
+      <p id="timing"></p>
+      <section><h2>On screen</h2><p id="sighting"></p></section>
+      <section><h2>Why this move</h2><p id="intent"></p></section>
     </aside>
   </main>
 </body>

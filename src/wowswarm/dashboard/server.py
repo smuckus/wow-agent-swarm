@@ -24,6 +24,7 @@ from wowswarm.dashboard.areas import AreaLookup
 from wowswarm.dashboard.control import control_summary
 from wowswarm.dashboard.live import LiveStream
 from wowswarm.dashboard.player_map import compose_player_map
+from wowswarm.dashboard.vision_overlay import VisionOverlay
 
 MAX_BODY = 32768
 MAX_SKILL_BODY = 512 * 1024
@@ -931,6 +932,7 @@ class Dashboard:
             icon_dir = str(Path(data_dir) / "item-icons")
         self.icon_dir = Path(icon_dir) if icon_dir else None
         self.icon_manifest = self._load_icon_manifest()
+        self.vision = VisionOverlay()
         self.active = 0
         root = Path(__file__).parent
         self.assets = {
@@ -944,6 +946,14 @@ class Dashboard:
             "/quest-progress.js": (
                 "text/javascript; charset=utf-8",
                 (root / "quest-progress.js").read_bytes(),
+            ),
+            "/vision-overlay.css": (
+                "text/css; charset=utf-8",
+                (root / "vision-overlay.css").read_bytes(),
+            ),
+            "/vision-overlay.js": (
+                "text/javascript; charset=utf-8",
+                (root / "vision-overlay.js").read_bytes(),
             ),
             "/stream-overlay": (
                 "text/html; charset=utf-8",
@@ -1028,7 +1038,12 @@ class Dashboard:
             return await self._viewer_attach(reader, headers)
         if method == "POST" and path == "/api/viewer/camera":
             return await self._viewer_camera(reader, headers)
-        endpoints = {"/api/telemetry", "/api/skill-catalog", "/api/agent-lifecycle"}
+        endpoints = {
+            "/api/vision-player",
+            "/api/telemetry",
+            "/api/skill-catalog",
+            "/api/agent-lifecycle",
+        }
         if method == "POST" and path in endpoints:
             # Only clients publish; browser cross-origin ingestion is unnecessary.
             if "origin" in headers:
@@ -1045,7 +1060,9 @@ class Dashboard:
             if headers.get("content-type") != "application/json":
                 return 415, "text/plain", b"Expected application/json"
             body = await reader.readexactly(size)
-            if path == "/api/skill-catalog":
+            if path == "/api/vision-player":
+                self.vision.put(json.loads(body))
+            elif path == "/api/skill-catalog":
                 self.store.put_skill_catalog(body)
             elif path == "/api/agent-lifecycle":
                 report = json.loads(body)
@@ -1061,6 +1078,8 @@ class Dashboard:
                 return 200, mime, body
             if path == "/healthz":
                 return 200, "text/plain", b"ok"
+            if path == "/api/vision-player":
+                return 200, "application/json", json.dumps(self.vision.read()).encode()
             if path == "/api/viewer":
                 return await self._viewer_status()
             if path == "/api/dreaming":

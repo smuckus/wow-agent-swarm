@@ -1,5 +1,7 @@
 import { questProgressRows } from "/quest-progress.js";
 
+import { displayVision } from "/vision-overlay.js";
+
 const $ = id => document.getElementById(id);
 const number = new Intl.NumberFormat("en-US");
 const phases = [...$("phases").children];
@@ -181,6 +183,10 @@ function render(character, state) {
 
 async function refresh() {
   try {
+    if (displayVision(await get("/api/vision-player"))) {
+      target = null;
+      return;
+    }
     const viewer = await get("/api/viewer");
     if (viewer.status !== "attached" || !viewer.viewer_connected || !viewer.guid) {
       target = null;
@@ -195,9 +201,10 @@ async function refresh() {
     if (String(character.guid) === String(target)) render(character);
     else render(null, "Awaiting telemetry");
   } catch (_) {
+    displayVision(null);
     render(null, "Awaiting telemetry");
   } finally {
-    setTimeout(refresh, 1200);
+    setTimeout(refresh, $("vision").hidden ? 1200 : 300);
   }
 }
 

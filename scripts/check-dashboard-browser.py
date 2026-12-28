@@ -732,7 +732,33 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(overlay.locator("#encounter-count")).to_have_text("12 recorded")
             expect(overlay.locator("#encounter-rows")).to_contain_text("Work resumed")
             expect(overlay.locator("#encounter-rows")).to_contain_text("1 death")
+            pilot = base + "/api/vision-player"
+            decision = dict(
+                name="Example",
+                model="Qwen",
+                phase="sent",
+                turn=1,
+                ms=910,
+                key="2",
+                action="Fireball",
+                observation="A wolf.",
+                reason="Attack from range.",
+            )
+            assert overlay.request.post(pilot, data=decision).ok
+            expect(overlay.locator("#overlay")).to_be_hidden()
+            expect(overlay.locator("#keystroke")).to_contain_text("Fireball")
+            expect(overlay.locator("#intent")).to_have_text("Attack from range.")
+            expect(overlay.locator("#sighting")).to_have_text("A wolf.")
+            expect(overlay.locator("#timing")).to_contain_text("Key sent")
+            assert overlay.request.post(pilot, data=dict(decision, phase="reading", turn=2)).ok
+            expect(overlay.locator("#pilot-phase")).to_contain_text("Reading frame 2")
+            expect(overlay.locator("#key-history li")).to_have_count(1)
+            assert overlay.request.post(pilot, data=dict(name="Example", phase="offline")).ok
+            expect(overlay.locator("#vision")).to_be_hidden()
+            expect(overlay.locator("#encounter-rows")).to_be_visible()
             overlay.close()
+            # Refresh the synthetic client after the independent overlay polling cycles.
+            send(99)
             expect(control).to_contain_text("12 recorded")
             expect(control).to_contain_text("Useful work resumed · 1 death")
             expect(lifecycle).to_contain_text("Deliver the necklace")

@@ -24,6 +24,7 @@ from wowswarm.evaluation import (
     new_character_name,
     wait_for_account,
 )
+from wowswarm.evaluation.adventuring import ADVENTURING_GOAL
 from wowswarm.evaluation.quest_baseline import QuestBaseline
 from wowswarm.inference import InferenceSettings, OpenAICompatibleBackend, QwenChatTokens
 from wowswarm.inference.admission import InferenceAdmission
@@ -130,11 +131,6 @@ async def play(entry, stop, ready, admission):
     client = None
     name = entry["name"]
     state = ROOT / name
-    goal = (
-        "Reach level 20 through normal adventuring. Explore, discover and complete quests, "
-        "train useful abilities when affordable, fight level-appropriate enemies, "
-        "loot equipment and supplies, and recover from deaths. Continue until your level is 20."
-    )
     while not stop.is_set():
         baseline = task = disconnected = stopped = None
         try:
@@ -145,7 +141,7 @@ async def play(entry, stop, ready, admission):
             player = PlayerAPI(client)
 
             async with AgentTelemetry.session(client, SETTINGS.dashboard_url) as telemetry:
-                baseline = agent_session(player, state, goal, telemetry, admission)
+                baseline = agent_session(player, state, ADVENTURING_GOAL, telemetry, admission)
                 task = asyncio.create_task(baseline.run(max_decisions=5000))
 
                 disconnected = asyncio.create_task(client.closed.wait())
