@@ -84,6 +84,9 @@ def test_planner_sees_live_breath_and_recent_own_environmental_damage(monkeypatc
         damage = observations["recent_environmental_damage"]
         assert (damage["damage_type"], damage["damage"], damage["resisted"]) == ("drowning", 24, -3)
         assert damage["age_seconds"] == 1
+        own_hit = player.snapshot()["environmental_damage"]
+        assert own_hit["position"] == client.position.rounded()
+        assert own_hit["map_id"] == client.map_id
         assert [
             (row["damage_type"], row["event_source"])
             for row in player.events(("environmental_damage",))

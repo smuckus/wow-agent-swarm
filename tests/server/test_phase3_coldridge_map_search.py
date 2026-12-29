@@ -203,7 +203,7 @@ def test_coldridge_map_search(world, settings, tmp_path, eventually, saveall, mo
                 2,
             ),
             "waypoint_steps": [
-                row for row in audit if row["kind"] == "step" and row["action"] == "map_search"
+                row for row in audit if row["kind"] == "step" and row["action"] == "explore_for"
             ],
             "search_available_in_planner": len(maps),
             "learner_calls": learner_calls,

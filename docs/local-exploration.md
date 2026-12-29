@@ -1,9 +1,18 @@
 # Local exploration
 
-The fleet launcher uses local `map_search` by default. The vision policy
+The fleet launcher uses local `explore_for` by default. The vision policy
 is available in the separate comparison fixture. The planner picks the target and decides whether to search
 again after each leg. The local implementation never requests an image or
 calls a model. Planning, combat and other learning still run as configured.
+
+The local planner, adviser and runtime report the same traversal skill names.
+Use `approach_known_target` for a visible target, marker or remembered point,
+`travel_to_known_place` for a learned destination, `follow_road_segment` for a
+road leg and `move_by_bearing` for a single relative move. `search_nearby`
+probes a local area. An adviser can request `explore_for` with scope
+`one_viewpoint` or finish a plan with scope `objective`. The latter starts
+only after the preceding steps have verified receipts. A failed travel step
+ends the attempt before exploration starts.
 
 ## What the engine knows
 
@@ -181,7 +190,7 @@ check confirmed the disposable characters were removed.
 ## Remote search
 
 Use `--hierarchical-search` on the encounter swarm to enable revision 49 of
-`map_search`. The original local policy is the default. Both run one movement leg per planner request.
+`explore_for`. The original local policy is the default. Both run one movement leg per planner request.
 
 The new policy first chooses a candidate area, then ranks reachable viewpoints.
 The area proposals come from compass words in the quest text relative to an
@@ -196,7 +205,13 @@ with its observations. It does not train the rules for interpreting language.
 Each leg can use nearby road samples projected to walkable ground, with
 a penalty for estimated exposure along the actual proposed path. A matching
 named minimap dot overrides broad search with a temporary estimate from
-bearing and approximate range. Visual contact is required for discovery.
+a compass bearing, horizontal distance (`approx_yards`) and signed elevation
+relative to the observer (`approx_vertical_yards`, positive above). Both distances
+are rounded to five yards. The horizontal distance controls marker range.
+Elevation is a headless extension derived from the position in the client update.
+We have verified the stock marker and name but have no evidence that the original
+minimap displays numeric elevation. Both local search and `approach_known_target` project near
+the estimated floor. Visual contact is required for discovery.
 The client reads road boards at board height and applies the pointer axis of
 five calibrated display models. An arrow indicates a direction from the
 post. Only the post has a known position. A bend can take a road away from

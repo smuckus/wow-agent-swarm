@@ -380,7 +380,7 @@ def run_browser(base, bridge_requests, dream_dir):
                     "started_at": float(10 + index),
                     "updated_at": float(10 + index),
                     "text": json.dumps(
-                        {"action": "scout", "heading": "E", "reason": f"Pass {index}"}
+                        {"action": "move_by_bearing", "heading": "E", "reason": f"Pass {index}"}
                     ),
                     "action_result": {"status": "done", "reason": "arrived"},
                 }
@@ -458,13 +458,15 @@ def run_browser(base, bridge_requests, dream_dir):
         with urllib.request.urlopen(request, timeout=2) as response:
             assert response.status == 204
 
-    def send_lifecycle(*, trial_running=False):
+    def send_lifecycle(
+        *, trial_running=False, local=False, exchange=None, searching=False, subgoal=None
+    ):
         payload = {
             "guid": "99",
             "lifecycle": {
                 "plan": {
                     "goal": "Deliver the necklace",
-                    "skill": "follow_road",
+                    "skill": "follow_road_segment",
                     "version": 12,
                     "status": "progress",
                     "outcome_unknown": True,
@@ -472,16 +474,16 @@ def run_browser(base, bridge_requests, dream_dir):
                     "arguments": "heading=S · yards=45",
                 },
                 "decision": {
-                    "action": "follow_road",
+                    "action": "follow_road_segment",
                     "reason": "The guide pointed south.",
                     "arguments": "heading=S · avoid_combat=true",
                 },
                 "active_skills": [
-                    {"id": 1, "skill": "follow_road", "revision": "43"},
+                    {"id": 1, "skill": "follow_road_segment", "revision": "43"},
                     {
                         "id": 2,
                         "parent": 1,
-                        "skill": "scout",
+                        "skill": "move_by_bearing",
                         "revision": "43",
                         "arguments": "yards=15",
                     },
@@ -614,6 +616,42 @@ def run_browser(base, bridge_requests, dream_dir):
                 },
             },
         }
+        if local:
+            report = payload["lifecycle"]
+            report["decision"] = {}
+            report["plan"].update(skill="fight", arguments="target=0xF130000000000039")
+            report["active_skills"] = [dict(skill="fight", arguments=report["plan"]["arguments"])]
+            report["local_plan"] = dict(
+                time=201,
+                action="fight",
+                subject="A nearby wolf",
+                sequence="fight",
+                target="0xF130000000000039",
+                options=3,
+                elapsed_ms=2.42,
+            )
+            report["timeline"] = [
+                dict(
+                    kind="step",
+                    title="move_by_bearing",
+                    status="interrupted",
+                    detail="Interrupted by combat",
+                )
+            ]
+        if searching:
+            args = "target=Kobold Vermin · quest=7"
+            report["plan"].update(skill="explore_for", arguments=args)
+            report["active_skills"] = [dict(skill="explore_for", arguments=args)]
+            report["local_plan"].update(
+                action="explore_for",
+                subject="Kobold Vermin",
+                sequence="explore_for",
+                target="Kobold Vermin",
+                options=8,
+            )
+        if exchange:
+            payload["lifecycle"]["correspondence"] = exchange
+        payload["lifecycle"]["subgoal"] = subgoal
         if trial_running:
             payload["lifecycle"]["active_skills"].append(
                 {"id": 3, "skill": "safe_search", "revision": "new-candidate"}
@@ -732,6 +770,181 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(overlay.locator("#encounter-count")).to_have_text("12 recorded")
             expect(overlay.locator("#encounter-rows")).to_contain_text("Work resumed")
             expect(overlay.locator("#encounter-rows")).to_contain_text("1 death")
+            expect(overlay.locator("#action")).to_have_text("move by bearing")
+            expect(overlay.locator("#action-detail small")).to_have_text(["yards"])
+            expect(overlay.locator("#action-detail strong")).to_have_text(["15"])
+            expect(overlay.locator("#context-detail")).to_have_text("Waiting for a response")
+
+            expect(overlay.locator("#gear-wear")).to_have_text("Avg durability —")
+            expect(overlay.locator("#wallet")).to_have_text("—")
+            funds = dict(money=12345, equipment_durability_pct=100)
+
+            ranking = dict(
+                source="planner",
+                rows=[
+                    dict(rank=1, action="fight", detail="A nearby wolf", score=0.52, selected=True),
+                    dict(
+                        rank=2,
+                        action="move_by_bearing",
+                        detail="NE 30 yd",
+                        score=0.38,
+                        selected=False,
+                    ),
+                    dict(rank=3, action="rest", score=-0.21, selected=False),
+                ],
+            )
+
+            delayed = False
+
+            def local_character(route):
+                data = route.fetch().json()
+                data["stats"].update(funds)
+                data["ranking"] = ranking
+                data["stale"] = delayed
+                data.pop("llm", None)
+                data["lifecycle"]["episodes"] = []
+                route.fulfill(json=data)
+
+            overlay.route("**/api/characters/99", local_character)
+            expect(overlay.locator("#context-detail")).to_have_text("The guide pointed south.")
+            send_lifecycle(local=True)
+            expect(overlay.locator("#planner-source")).to_have_text("Local planner")
+            expect(overlay.locator("#action")).to_have_text("fight")
+            expect(overlay.locator("#action-detail small")).to_have_text(["target"])
+            expect(overlay.locator("#action-detail strong")).to_have_text(["A nearby wolf"])
+            expect(overlay.locator("#plan-detail")).to_contain_text("3 candidate plans")
+            expect(overlay.locator("#context-title")).to_have_text("Last survival check")
+            expect(overlay.locator("#context-detail")).to_contain_text("retreat")
+            expect(overlay.locator("#receipt")).to_contain_text("Interrupted by combat")
+            expect(overlay.locator(".rail")).not_to_contain_text("0xF130")
+            assert overlay.locator(".rail").evaluate("el => el.scrollHeight <= el.clientHeight")
+            expect(overlay.locator("#ranking-title")).to_have_text("Plan scores")
+            expect(overlay.locator("#rank-rows li")).to_have_count(3)
+            expect(overlay.locator("#rank-rows li").nth(1)).to_contain_text("NE 30 yd")
+            pick = overlay.locator("#rank-rows [data-selected=true]")
+            expect(pick).to_contain_text("fight")
+            plans = ranking
+            ranking = dict(
+                source="combat",
+                rows=[
+                    dict(rank=i, action=name, score=-i / 20, selected=i == 5)
+                    for i, name in [(1, "Autoattack"), (2, "Bolt"), (3, "Shock"), (5, "Heal")]
+                ],
+            )
+            expect(overlay.locator("#ranking-title")).to_have_text("Combat scores")
+            expect(pick).to_contain_text("Heal")
+            expect(pick).to_contain_text("-0.250")
+            expect(overlay.locator("#rank-rows li")).to_have_count(4)
+            assert overlay.locator(".rail").evaluate("el => el.scrollHeight <= el.clientHeight")
+            delayed = True
+            expect(overlay.locator("#ranking")).to_be_hidden()
+            delayed = False
+            ranking = plans
+            expect(overlay.locator("#ranking-title")).to_have_text("Plan scores")
+            expect(overlay.locator("#wallet")).to_have_text("1g 23s 45c")
+            expect(overlay.locator("#gear-wear")).to_have_text("Avg durability 100%")
+            assert overlay.locator(".group-title").evaluate_all(
+                "rows => rows.every(row => [row, ...row.children]"
+                ".every(el => el.scrollWidth <= el.clientWidth))"
+            )
+            exchange = dict(
+                question="Where can I find a Pearl?",
+                channel="whisper",
+                direction="outgoing",
+                peer="Mira",
+                sent=time.time() - 185,
+                expires=time.time() + 240,
+                phase="Waiting for advice",
+            )
+            send_lifecycle(local=True, exchange=exchange)
+            expect(overlay.locator("#exchange-question")).to_have_text(exchange["question"])
+            expect(overlay.locator("#exchange-time")).to_contain_text("Waiting 3:")
+            exchange.update(
+                answer="I looted a Pearl from a Tide Crab.",
+                received=time.time(),
+                phase="Unverified lead",
+            )
+            send_lifecycle(local=True, exchange=exchange)
+            expect(overlay.locator("#exchange-answer")).to_have_text(exchange["answer"])
+            expect(overlay.locator("#exchange-state")).to_have_text("Unverified lead")
+            expect(overlay.locator("#action")).to_have_text("fight")
+            assert overlay.locator(".rail").evaluate("el => el.scrollHeight <= el.clientHeight")
+            send_lifecycle(local=True, exchange=exchange, searching=True)
+            expect(overlay.locator("#action")).to_have_text("explore for")
+            expect(overlay.locator("#action-detail small")).to_have_text(["target", "quest"])
+            expect(overlay.locator("#action-detail strong")).to_have_text(
+                ["Kobold Vermin", "Kobold Camp Cleanup"]
+            )
+            expect(overlay.locator("#plan-detail")).to_contain_text("8 candidate plans")
+            assert overlay.locator(".rail").evaluate("el => el.scrollHeight <= el.clientHeight")
+            send_lifecycle(local=True)
+            expect(overlay.locator("#exchange")).to_be_hidden()
+            funds.update(money=0, equipment_durability_pct=0)
+            expect(overlay.locator("#wallet")).to_have_text("0g 0s 0c")
+            expect(overlay.locator("#gear-wear")).to_have_text("Avg durability 0%")
+            url = base + "/api/consultation"
+            report = dict(
+                session="abc",
+                name="Player",
+                guid="99",
+                model="qwen3.8:27b",
+                seconds=94,
+                subject="Stalled in town",
+                replay=False,
+                phase="investigating",
+                turn=1,
+                reads=[],
+                advice="",
+            )
+            panel = overlay.locator("#consultation")
+            assert overlay.request.post(url, data=report).ok
+            expect(panel).to_contain_text("Live consultation")
+            expect(panel).to_contain_text("Reading the stall report")
+            report.update(turn=2, reads=[dict(request="read_events()", result="2 matches")])
+            assert overlay.request.post(url, data=report).ok
+            expect(panel).to_contain_text("read_events()")
+            expect(panel).to_contain_text("2 matches")
+            report.update(phase="advice", advice="Check the road.")
+            assert overlay.request.post(url, data=report).ok
+            expect(panel).to_contain_text("Check the road.")
+            goal = dict(
+                subject="Guide",
+                evidence="observe",
+                attempts=3,
+                limit=12,
+                yards=240,
+                followups=0,
+                maximum=2,
+                status="active",
+            )
+            send_lifecycle(local=True, searching=True, subgoal=goal)
+            expect(panel).to_be_hidden()
+            expect(overlay.locator("#context-meta")).to_contain_text("3/12 steps")
+            expect(overlay.locator("#context-detail")).to_contain_text("Find Guide")
+            assert overlay.locator(".rail").evaluate("el => el.scrollHeight <= el.clientHeight")
+            send_lifecycle(local=True, subgoal=dict(goal, status="follow-up", reason="no progress"))
+            expect(overlay.locator("#context-title")).to_have_text("Follow-up queued")
+            send_lifecycle(local=True)
+            assert overlay.request.post(url, data=dict(report, phase="offline")).ok
+            expect(panel).to_be_hidden()
+            report.update(replay=True, reads=report["reads"] * 5)
+            assert overlay.request.post(url, data=report).ok
+            overlay.route("**/api/viewer", lambda r: r.fulfill(json={"status": "detached"}))
+            expect(panel).to_contain_text("Recorded gameplay")
+            expect(panel.locator("li")).to_have_count(5)
+            assert panel.evaluate("el => el.scrollHeight <= el.clientHeight")
+            assert overlay.request.post(url, data=dict(report, phase="offline")).ok
+            expect(panel).to_be_hidden()
+            overlay.unroute("**/api/viewer")
+            overlay.route(
+                "**/api/viewer",
+                lambda r: r.fulfill(
+                    json={"status": "attached", "viewer_connected": True, "guid": "99"}
+                ),
+            )
+            overlay.unroute("**/api/characters/99")
+            send_lifecycle()
+            send(99)
             pilot = base + "/api/vision-player"
             decision = dict(
                 name="Example",
@@ -762,12 +975,12 @@ def run_browser(base, bridge_requests, dream_dir):
             expect(control).to_contain_text("12 recorded")
             expect(control).to_contain_text("Useful work resumed · 1 death")
             expect(lifecycle).to_contain_text("Deliver the necklace")
-            expect(lifecycle).to_contain_text("follow_road → scout")
+            expect(lifecycle).to_contain_text("follow_road_segment → move_by_bearing")
             expect(lifecycle).to_contain_text("The guide pointed south.")
             expect(lifecycle.locator(".agent-loop-arguments")).to_have_text(
                 [
                     "heading=S · yards=45",
-                    "scout · yards=15",
+                    "move_by_bearing · yards=15",
                     "heading=S · avoid_combat=true",
                 ]
             )

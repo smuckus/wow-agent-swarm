@@ -142,7 +142,7 @@ class SurvivalPolicy:
             "traversed" if self.exits(snapshot) else "unknown",
         )
 
-    def _record(self, context, tactic, reason, *, target=None, route=None):
+    def _record(self, snapshot, context, tactic, reason, *, target=None, route=None):
         basis = self.history.record_choice(context, tactic, target=target, route=route)
         if basis is None:
             return
@@ -156,6 +156,11 @@ class SurvivalPolicy:
             level_delta=context.level_delta,
             exit_kind=context.exit_kind,
         )
+        if target:
+            for u in snapshot.get("nearby", ()):
+                if u.get("guid") == target and u.get("name"):
+                    row["target_name"] = u["name"]
+                    break
         if row != self.last:
             self.last = row
             self.publish("tactic", **row)
@@ -175,7 +180,10 @@ class SurvivalPolicy:
         char = snapshot.get("character") or {}
         attackers = active_attackers(snapshot)
         if not attackers or not char.get("alive"):
-            self._exchange = Exchange()
+            # The opening hit may precede the target acquiring us. Preserve
+            # its HP delta until the first contact observation on this pull.
+            if not self._fighting or not char.get("alive"):
+                self._exchange = Exchange()
             self._breakoff = None
             return None
         ctx = self._context(snapshot, "contact", attackers)
@@ -211,6 +219,7 @@ class SurvivalPolicy:
                         chosen="retreat",
                         values=[o["value"] for o in options],
                         projected_risk=options[0]["projected_risk"],
+                        exchange=exchange,
                         revision=options[0].get("scored_by"),
                     )
                 return "retreat" if leave else "fight", ctx, target
@@ -257,11 +266,23 @@ class SurvivalPolicy:
             if opening and opening["tactic"] == "fight" and not opening.get("superseded"):
                 # Stop attribution at the interrupt, before the next dispatch.
                 reason = "Break off the active fight"
-                self._record(ctx, tactic, reason, target=target)
+                self._record(snapshot, ctx, tactic, reason, target=target)
             return True
         if not self.history.opening("contact") or self.last.get("target") != target:
-            self._record(ctx, tactic, "Continue the active fight", target=target)
+            self._record(snapshot, ctx, tactic, "Continue the active fight", target=target)
         return False
+
+    def assess_pull(self, snapshot, action, guid):
+        """Preview the same policy as dispatch, without committing an attempt."""
+        if not self.predictions or self.predictions.mode != "active" or active_attackers(snapshot):
+            return "proceed"
+        if self.library and self.library.latest(action).trial_status == "pending":
+            return "proceed"
+        target = combat_target(snapshot, guid)
+        if not target or not target.get("position"):
+            return "proceed"
+        with self.standing(action):
+            return self.predictions.preview_approach(snapshot, action, target["guid"], self.policy)
 
     def check_target(self, snapshot, action, args):
         if (
@@ -280,11 +301,15 @@ class SurvivalPolicy:
             else None
         )
         self._record(
+            snapshot,
             self._context(snapshot, "approach", threats),
             "defer" if reason else "proceed",
             reason or "Proceed with the requested target",
             target=target["guid"],
         )
+        if not reason and action == "fight" and self._fighting:
+            self._exchange = Exchange()
+            self._exchange.observe(snapshot, target["guid"], time.monotonic())
         if reason:
             owner = current.get()
             self._deferred_targets[action, target["guid"]] = (
@@ -357,6 +382,7 @@ class SurvivalPolicy:
                 ):
                     reason = "Predicted poor combat outcome along this route. Reassess."
                     self._record(
+                        snapshot,
                         self._context(snapshot, "approach", threats),
                         "defer",
                         reason,
@@ -365,6 +391,7 @@ class SurvivalPolicy:
                     )
                     return reason
             self._record(
+                snapshot,
                 self._context(snapshot, "approach", threats),
                 "proceed",
                 "Observed hostiles along the route",
@@ -375,7 +402,7 @@ class SurvivalPolicy:
 
     @contextmanager
     def guarding(self, action, target=None):
-        if action not in {"goto", "fight", "engage"}:
+        if action not in {"approach_known_target", "fight", "engage"}:
             target = None
         self._route_view = {}
         self._fighting = target if action == "fight" else None
@@ -394,7 +421,10 @@ class SurvivalPolicy:
 
     async def defend(self, scheduler, library):
         snapshot = self.player.snapshot(radius=RADIUS)
-        if time.monotonic() < self._local_cooldown:
+        # A fight ending in a selected breakoff has a pending next action.
+        # Let contact revalidate it now, before normal planning can start
+        # another skill and clear it. Failed retreats still back off.
+        if not self._breakoff and time.monotonic() < self._local_cooldown:
             return None
         self.remember(snapshot)
         decision = self.contact(snapshot, dispatch=True)
@@ -404,7 +434,7 @@ class SurvivalPolicy:
         args = {"target": target} if tactic == "fight" else {}
         hp = snapshot["character"].get("health")
         reason = f"{ctx.threat_count} active attacker(s), health {hp}"
-        self._record(ctx, tactic, reason, target=target)
+        self._record(snapshot, ctx, tactic, reason, target=target)
         with self.guarding(tactic, target):
             if self.trials:
                 result = await self.trials.run(scheduler, tactic, args)

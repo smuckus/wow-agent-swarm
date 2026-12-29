@@ -60,12 +60,12 @@ class DefenseFixture:
             directory / "skills.sqlite",
             {
                 "retreat": lambda _: Skill("retreat", retreat),
-                "scout": lambda _: Skill("scout", scout),
+                "move_by_bearing": lambda _: Skill("move_by_bearing", scout),
                 "fight": lambda _: Skill("fight", fight),
             },
         )
         self.library.save(_STARTER, "retreat", input_schema={})
-        self.library.save(SkillRef("scout", "1"), "scout", input_schema={})
+        self.library.save(SkillRef("move_by_bearing", "1"), "move_by_bearing", input_schema={})
         self.library.save(
             SkillRef("fight", "1"),
             "fight",
@@ -79,7 +79,7 @@ class DefenseFixture:
             "body": [
                 {
                     "call": {"skill": "retreat", "inputs": {}},
-                    "on_failure": [{"call": {"skill": "scout", "inputs": {}}}],
+                    "on_failure": [{"call": {"skill": "move_by_bearing", "inputs": {}}}],
                 }
             ],
             "hypothesis": _HYPOTHESIS,
@@ -205,7 +205,7 @@ def test_local_adapter_never_attempts_unrelated_skills_or_rebinds_fight(tmp_path
         defense = DefenseFixture(tmp_path)
 
         with pytest.raises(ValueError, match="not a local defense skill"):
-            await defense.adapter.run(defense.scheduler, "scout", {})
+            await defense.adapter.run(defense.scheduler, "move_by_bearing", {})
         stale = await defense.adapter.run(defense.scheduler, "fight", {"target": "0xDEAD"})
         assert stale.status == "needs_replan"
         assert not defense.dispatches()

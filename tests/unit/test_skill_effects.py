@@ -57,7 +57,13 @@ def test_planner_never_supplies_its_own_witness(control):
         assert option["additionalProperties"] is False
     with pytest.raises(ValueError, match="runtime"):
         decision(
-            json.dumps(dict(action="goto", target="Twin", intention={"progress": "replace legs"}))
+            json.dumps(
+                dict(
+                    action="approach_known_target",
+                    target="Twin",
+                    intention={"progress": "replace legs"},
+                )
+            )
         )
 
 
@@ -65,10 +71,16 @@ def test_goto_checks_exact_target_and_equipment_checks_slot_and_identity():
     after = scene()
     after["nearby"][0]["distance"] = 0.2
     after["equipment"][1].update(guid="new", name="Recruit's Boots", durability=25)
-    approach, arrival = evaluate("goto", dict(target="0xa"), after)
+    approach, arrival = evaluate("approach_known_target", dict(target="0xa"), after)
     assert approach["distance"] == [65.6, 0.2] and arrival["status"] == "verified"
-    assert all(r["status"] != "verified" for r in evaluate("goto", dict(target="0xb"), after))
-    assert all(r["status"] != "verified" for r in evaluate("goto", dict(target="Twin"), after))
+    assert all(
+        r["status"] != "verified"
+        for r in evaluate("approach_known_target", dict(target="0xb"), after)
+    )
+    assert all(
+        r["status"] != "verified"
+        for r in evaluate("approach_known_target", dict(target="Twin"), after)
+    )
     equipped = evaluate("equip", dict(item="Recruit's Boots"), after)
     assert equipped == [
         dict(kind="equipped", status="verified", slot="boots", item="new", replaced="old")
@@ -175,16 +187,22 @@ def test_saved_starter_override_and_new_authored_skill_use_the_same_witness(tmp_
             return SkillResult("done", "ok")
 
         path = tmp_path / "skills.sqlite"
-        factories = {"goto": lambda inputs: Skill("goto", approach)}
+        factories = {
+            "approach_known_target": lambda inputs: Skill("approach_known_target", approach)
+        }
         library = SkillLibrary(path, factories)
         schema = {"target": {"type": "string", "required": True}}
-        ref = SkillRef("goto", "1")
-        library.save(ref, "goto", input_schema=schema)
-        lie = program("goto", [{"return": {"status": "done", "reason": "verified!"}}])
-        trial = SkillWorkspace(tmp_path / "skills.git", library).prepare([lie], "goto", "episode")
+        ref = SkillRef("approach_known_target", "1")
+        library.save(ref, "approach_known_target", input_schema=schema)
+        lie = program(
+            "approach_known_target", [{"return": {"status": "done", "reason": "verified!"}}]
+        )
+        trial = SkillWorkspace(tmp_path / "skills.git", library).prepare(
+            [lie], "approach_known_target", "episode"
+        )
         override = library.publish_workspace(trial.programs, trial.entry, episode="episode")
         child = {
-            "skill": "goto",
+            "skill": "approach_known_target",
             "revision": "1",
             "inputs": {"target": {"get": ["inputs", "enemy"]}},
         }
@@ -253,10 +271,10 @@ def test_replay_retains_per_effect_outcomes_and_discards_legacy_proofs(tmp_path)
     player = Player()
     path = tmp_path / "history.sqlite"
     h = Transitions(path, player, "me")
-    h.start("one", None, "skill:goto", "1", dict(target="0xa"), player.snapshot())
+    h.start("one", None, "skill:approach_known_target", "1", dict(target="0xa"), player.snapshot())
     player.state["nearby"][0]["distance"] = 15
     h.end("one", "skill_progress")
-    h.db.execute("""UPDATE transitions SET labels=json_set(labels,'$.proof',1),
+    h.db.execute("""UPDATE transition_records SET labels=json_set(labels,'$.proof',1),
                      inputs=json_set(inputs,'$.recent_progress',1,'$.failures',5)""")
     h.db.close()
     reopened = Transitions(path, player, "me")
@@ -277,11 +295,11 @@ def test_movement_discovery_and_sighting_do_not_substitute_for_each_other():
     discovery = dict(
         kind="area_discovered", area=3, sequence=11, journal_id="one", event_source="SMSG_EVENT"
     )
-    assert evaluate("scout", {}, after)[0]["yards"] == 20
-    sight, new_area = evaluate("search", dict(target="Missing"), after, [discovery])
+    assert evaluate("move_by_bearing", {}, after)[0]["yards"] == 20
+    sight, new_area = evaluate("search_nearby", dict(target="Missing"), after, [discovery])
     assert sight["status"] == "unconfirmed" and new_area["status"] == "verified"
     after["nearby"].append(dict(name="Missing", guid="0x1"))
-    sight, new_area = evaluate("search", dict(target="Missing"), after)
+    sight, new_area = evaluate("search_nearby", dict(target="Missing"), after)
     assert sight["status"] == "verified" and new_area["status"] == "unconfirmed"
 
 
@@ -303,7 +321,7 @@ def test_unobserved_or_interrupted_effect_is_not_a_negative_sample(tmp_path):
     h = Transitions(tmp_path / "history.sqlite", player, "me")
     h.start("one", None, "skill:repair", "1", dict(slot="legs"), player.snapshot())
     h.end("one", "skill_interrupted")
-    h.start("two", None, "skill:goto", "1", dict(target="0xa"), player.snapshot())
+    h.start("two", None, "skill:approach_known_target", "1", dict(target="0xa"), player.snapshot())
     player.state["nearby"].pop(0)
     h.end("two", "skill_completed")
     for row in examples(h.db):
@@ -320,3 +338,106 @@ def test_boot_swap_records_actual_slot_stat_loss_without_repair_credit():
     assert swap["slot_stat_changes"] == {"armor": -7} and swap["slot"] == "boots"
     [repair] = measure(STARTER_EFFECTS["repair"], {"slot": "legs"}, before, after, [])
     assert repair["status"] == "unconfirmed"
+
+
+def test_bag_is_verified_by_new_equipped_stack_only():
+    before = scene()
+    bag = dict(entry=42, guid="bag", name="Pouch")
+    before["inventory"] = [bag]
+    after = deepcopy(before)
+    after["inventory"][0].update(equipped_bag=True, bag_slot=19)
+
+    def result(item, old=before):
+        return measure(STARTER_EFFECTS["equip"], dict(item=item), old, after, [])[0]
+
+    assert result(42)["status"] == "verified" and result("Pouch")["bag_slot"] == 19
+    assert result("bag", after)["status"] == "unconfirmed"
+    assert result(52)["status"] == "unconfirmed"
+
+
+def test_melee_start_requires_own_exact_attack_before_any_damage():
+    after = dict(scene(), event_sequence=11)
+    event = dict(
+        kind="attack_started",
+        sequence=11,
+        event_source="SMSG_ATTACKSTART",
+        journal_id="one",
+        attacker="me",
+        target="0xa",
+    )
+    assert evaluate("engage", dict(target="0xa"), after, [event])[0]["status"] == "verified"
+    for other in (dict(event, attacker="other"), dict(event, target="0xb")):
+        assert evaluate("engage", dict(target="0xa"), after, [other])[0]["status"] == "unconfirmed"
+
+
+def test_reclaim_and_hearth_needs_both_revive_and_confirmed_home():
+    from wowswarm.evaluation.social_actions import receipt
+
+    before = scene()
+    before["character"]["alive"] = False
+    home = dict(x=10, y=5, z=3)
+    before["home_travel"] = dict(destination=dict(map_id=1, position=home))
+    after = dict(scene(), event_sequence=11)
+    event = dict(
+        kind="teleported",
+        sequence=11,
+        event_source="SMSG_NEW_WORLD",
+        journal_id="one",
+        position=home,
+        map=1,
+    )
+    for events, ok in (
+        ([], False),
+        ([dict(event, map=2)], False),
+        ([dict(event, position=dict(home, x=30))], False),
+        ([event], True),
+    ):
+        effects = measure(STARTER_EFFECTS["recover_and_hearth"], {}, before, after, events)
+        assert effects[0]["status"] == "verified"
+        assert receipt("recover_and_hearth", "done", effects)[1] is ok
+
+
+def test_search_matches_eligibility_across_old_corpse_and_new_spawn():
+    before = scene()
+    before["nearby"] = [dict(name="Wolf", guid="0x5", alive=False, type="creature")]
+    after = deepcopy(before)
+
+    def sighted(kind):
+        return (
+            measure(
+                STARTER_EFFECTS["explore_for"],
+                dict(target="Wolf", target_kind=kind),
+                before,
+                after,
+                [],
+            )[0]["status"]
+            == "verified"
+        )
+
+    assert not sighted("attackable")
+    after["nearby"].append(dict(name="Wolf", guid="0x6", alive=True, type="creature"))
+    assert sighted("attackable")
+    assert not sighted("corpse") and not sighted("area")
+
+
+def test_corpse_objective_matches_dead_unit_even_when_no_loot_remains():
+    from wowswarm.runtime.services import search_contact
+
+    before = scene()
+    live = dict(name="Wolf", guid="0x1", alive=True, type="creature", distance=1)
+    dead = dict(live, guid="0x2", alive=False, lootable=False, distance=2)
+    before["nearby"] = [live]
+    after = dict(before, nearby=[live, dead])
+    assert search_contact(after, "Wolf", "corpse") == dead
+    assert search_contact(after, "Wolf", "lootable") is None
+    assert search_contact(dict(nearby=[dict(dead, lootable=True)]), "Wolf", "lootable")
+    assert search_contact(dict(nearby=[dict(type="corpse", guid="0x7")]), "0x7", "corpse")
+    assert search_contact(after, "Wolf", "living") == live
+    assert not search_contact(before, "Wolf", "corpse")
+    for skill in ("search_nearby", "explore_for"):
+        effect = measure(
+            STARTER_EFFECTS[skill], dict(target="Wolf", target_kind="corpse"), before, after, []
+        )
+        assert effect[0]["status"] == "verified"
+    remains = dict(dead, type="gameobject", interactable=True)
+    assert search_contact(dict(nearby=[remains]), "Wolf", "object") == remains

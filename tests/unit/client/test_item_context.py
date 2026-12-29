@@ -97,3 +97,25 @@ def test_combat_consumables_expose_cooldown_and_food_restrictions():
     assert "call" not in heal
     assert not meal["usable_in_combat"] and meal["blockers"] == ["Cannot be used in combat."]
     assert "call" not in meal
+
+
+def test_offhand_requires_a_free_hand_and_rechecks_after_weapon_swap():
+    shield = dict(
+        name="Shield",
+        entry=8,
+        guid="1",
+        category="Armor",
+        subtype="Shield",
+        inventory_type=14,
+        requirements=REQUIREMENTS,
+    )
+    hammer = dict(name="Hammer", guid="2", slot_name="main_hand", inventory_type=17)
+
+    def option():
+        return equipment_options([shield], [hammer], {}, {}, {433: 1}, set())[0]
+
+    assert option()["eligibility"] == "blocked"
+    assert "call" not in option()
+    hammer["inventory_type"] = 13
+    assert option()["eligibility"] == "eligible"
+    assert option()["call"]["item"] == "Shield"

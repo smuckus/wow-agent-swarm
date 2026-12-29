@@ -907,3 +907,32 @@ def test_chest_deactivating_during_template_lookup_cannot_be_opened():
     client._ensure_gameobject_info = lookup
     assert asyncio.run(client.loot(2))["reason"] == "not_visible"
     assert not client.journal.query(["action_sent"])
+
+
+@pytest.mark.parametrize(
+    "seated, error, expected",
+    [
+        (True, None, ["stand", 2]),
+        (False, None, [2]),
+        (False, "notstanding", [2, "stand", 2]),
+        (False, "not_lootable", [2]),
+        (True, "notstanding", ["stand", 2]),
+    ],
+)
+def test_client_loot_handles_posture_without_retargeting(seated, error, expected):
+    client = client_with_unit()
+    client.objects.objects[1] = WorldObject(1, "player", {F.UNIT_BYTES_1: 256 + int(seated)})
+    log = []
+
+    async def open_window(guid, timeout):
+        log.append(guid)
+        return dict(result="failed", reason=error) if error else dict(result="opened")
+
+    async def stand():
+        log.append("stand")
+        return dict(result="stood")
+
+    client._stand = stand
+    client._open_loot = open_window
+    asyncio.run(asyncio.wait_for(client.loot(2), 1))
+    assert log == expected

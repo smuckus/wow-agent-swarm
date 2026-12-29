@@ -50,6 +50,24 @@ def reporting_client():
     return client
 
 
+def test_overlay_balance_and_average_durability_ignore_backpack_and_nonwearing_gear():
+    client = reporting_client()
+    assert snapshot(client)["stats"]["money"] == 0
+    assert "equipment_durability_pct" not in snapshot(client)["stats"]
+    client.me.fields[F.PLAYER_FIELD_COINAGE] = 12345
+    for slot, current, maximum in [(0, 5, 10), (1, 0, 0), (2, 0, 60), (24, 10, 10)]:
+        guid = 0x4000000000000010 + slot
+        set_guid(client.me.fields, int(F.PLAYER_FIELD_INV_HEAD) + slot * 2, guid)
+        client.objects.objects[guid] = WorldObject(
+            guid,
+            "item",
+            {F.OBJECT_ENTRY: 25, F.ITEM_DURABILITY: current, F.ITEM_MAXDURABILITY: maximum},
+        )
+    stats = snapshot(client)["stats"]
+    assert stats["money"] == 12345
+    assert stats["equipment_durability_pct"] == 25
+
+
 def test_snapshot_uses_current_player_fields_without_secrets_or_nearby_objects():
     client = reporting_client()
     client.objects.objects[99] = WorldObject(99, "player", name="SomeoneElse")

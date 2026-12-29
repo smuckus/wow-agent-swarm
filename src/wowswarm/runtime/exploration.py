@@ -32,6 +32,7 @@ def cell(point: Point) -> str:
 class SearchState:
     origin: tuple[float, float]
     steps: int = 0
+    target_kind: str = "any"
     misses: dict[str, int] = field(default_factory=dict)
     recent: list[str] = field(default_factory=list)
     sighting: Point | None = None
@@ -55,6 +56,11 @@ class SearchState:
         if self.sighting:
             prior += 20 * math.exp(-math.dist(p, self.sighting) / 28)
         return prior * (0.08 ** self.misses.get(cell(p), 0))
+
+    def search_region(self, region):
+        if self.sighting and (not region or region.evidence != "minimap"):
+            return Region(self.sighting[:2], "last sighting", 1, height=self.sighting[2])
+        return region
 
     def eliminate(self, visible):
         # Evidence is soft. NPCs may move, despawn or be hidden by client rules.
@@ -173,6 +179,20 @@ class Exploration:
                     points[result[0]] = result[1]
         return list(points), {p for p in points if points[p]}
 
+    async def _transit_point(self, here, destination):
+        # Use a short leg of the known route, even if the first bend takes
+        # us away from the goal. The leg still has to pass score()'s checks.
+        path = await self.player.walkable_route(destination)
+        if not path or math.dist(path[-1], destination) > 6:
+            return None
+        remaining = MAX_LEG * 0.9
+        for a, b in itertools.pairwise(path):
+            length = math.dist(a, b)
+            if length > remaining:
+                return tuple(x + (y - x) * remaining / length for x, y in zip(a, b, strict=True))
+            remaining -= length
+        return path[-1]
+
     async def propose(
         self,
         snapshot,
@@ -198,12 +218,19 @@ class Exploration:
             and await self.visible(here, [state.sighting])
         ):
             state.sighting = None
-        if state.sighting and region and region.evidence != "minimap":
-            region = None
+        region = state.search_region(region)
+        transit = None
+        distant_contact = (
+            region is not None
+            and region.evidence in ("last sighting", "player directions")
+            and region.distance(here) > MAX_LEG
+        )
+        if distant_contact and region.height is not None:
+            transit = await self._transit_point(here, (*region.center, region.height))
         road = set()
         if region and region.road:
             road = await self._road_points(here, region)
-        if region:
+        if region and region.evidence != "last sighting":
             width = 35 if region.evidence == "minimap" else (300 if road else 135)
             weights = {
                 p: math.exp(-region.distance(p) / width) * 0.08 ** state.misses.get(cell(p), 0)
@@ -247,13 +274,19 @@ class Exploration:
         # current grid cell. Test its estimated point with the same route,
         # exposure and outcome checks as the other candidate viewpoints.
         marker = None
-        if region and region.evidence == "minimap":
-            point = await self.player.project_walkable(*region.center, here[2], search=(6, 6, 30))
+        if region and (
+            region.evidence == "minimap"
+            or (region.evidence == "player directions" and region.distance(here) <= MAX_LEG)
+        ):
+            height = region.height if region.height is not None else here[2]
+            point = await self.player.project_walkable(*region.center, height, search=(6, 6, 6))
             if point and 1 <= math.dist(here, point) <= MAX_LEG:
                 marker = point
                 weights[point] = 1.0
                 if point not in points:
                     points.append(point)
+        if transit and cell(transit) not in state.recent:
+            marker = transit
         shortlist = [marker] if marker else []
         ranked = sorted(pool, key=potential, reverse=True)
         for p in ranked:
@@ -272,7 +305,13 @@ class Exploration:
             length = sum(math.dist(a, b) for a, b in itertools.pairwise(path))
             gain = sum(weights[q] for q in visible)
             coverage = sum(cell(q) not in state.misses for q in visible) / max(1, len(visible))
-            return preference(p) * gain / (60 + length), p, path, coverage
+            value = preference(p) * gain / (60 + length)
+            if distant_contact:
+                # During transit, crossing previously checked ground is useful.
+                # Bound the local scan bonus so it cannot overwhelm route progress.
+                advance = (region.distance(here) - region.distance(p)) / MAX_LEG
+                value = (1 if p == transit else max(0, advance)) + 0.1 * coverage
+            return value, p, path, coverage
 
         scores = []
         for batch in itertools.batched(shortlist, 4):
@@ -315,9 +354,11 @@ class Exploration:
         observed = []
         for sample in samples:
             observed.extend(await self.visible(sample, points))
+        new_ground = any(cell(p) not in state.misses for p in observed)
         state.eliminate(observed)
         if state.hypotheses:
             state.hypotheses.update(set(observed), blocked)
         state.recent = [*state.recent[-11:], cell(destination)]
         state.steps += 1
         self.save()
+        return new_ground

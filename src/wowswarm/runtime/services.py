@@ -2,8 +2,10 @@
 
 import math
 
-from wowswarm.client.factions import compass_bearing
+from wowswarm.client.factions import combat_target_blocker, compass_bearing
 from wowswarm.client.objects import UNIT_NPC_FLAG_REPAIR, UNIT_NPC_FLAG_VENDOR
+from wowswarm.client.perception import loot_target
+from wowswarm.runtime.spatial import in_area
 
 SEARCH_SERVICES = {
     "auctioneer": "is_auctioneer",
@@ -23,6 +25,60 @@ def service_flag(target):
 
 def offers_service(unit, flag):
     return bool(flag and unit.get(flag) and unit.get("alive") and unit.get("interactable", True))
+
+
+SEARCH_KINDS = ("any", "area", "living", "attackable", "object", "service", "corpse", "lootable")
+
+
+def search_contact(snapshot, target, kind="any"):
+    """Share the caller's eligibility requirement across planning, motion and receipts."""
+    if kind not in SEARCH_KINDS or not isinstance(target, str) or not target.strip():
+        return None
+    name = target.strip().casefold()
+    flag = service_flag(name)
+    for unit in sorted(snapshot.get("nearby", ()), key=lambda u: u.get("distance", math.inf)):
+        if kind in ("service", "any") and offers_service(unit, flag):
+            return unit
+        if kind in ("area", "service") or name not in (
+            (unit.get("name") or "").casefold(),
+            (unit.get("guid") or "").casefold(),
+        ):
+            continue
+        if kind == "lootable":
+            if loot_target(unit):
+                return unit
+            continue
+        if unit.get("type") == "corpse" or (
+            unit.get("type") in ("creature", "player") and unit.get("alive") is False
+        ):
+            if kind == "corpse":
+                return unit
+            continue
+        if kind == "corpse":
+            continue
+        if unit.get("type") == "gameobject":
+            if kind in ("any", "object") and unit.get("interactable") is not False:
+                return unit
+            continue
+        if kind == "object" or unit.get("alive") is False:
+            continue
+        if kind == "living" and not unit.get("alive"):
+            continue
+        if kind == "attackable" and (
+            unit.get("type") != "creature"
+            or not unit.get("alive")
+            or combat_target_blocker(unit)
+            or unit.get("claim") == "other"
+        ):
+            continue
+        return unit
+    return None
+
+
+def search_satisfied(snapshot, target, kind="any"):
+    return (kind in ("area", "any") and in_area(snapshot.get("character") or {}, target)) or (
+        search_contact(snapshot, target, kind) is not None
+    )
 
 
 def repair_shortfall(snapshot):
@@ -52,13 +108,13 @@ def spare_junk(snapshot):
     ][:3]
 
 
-def service_context(snapshot, sightings):
+def service_context(snapshot, sightings, *, needs_space=False):
     """Offer contacts from this player's own view. A remembered NPC only supports travel."""
     char = snapshot["character"]
     if not char.get("alive") or char.get("in_combat") or not char.get("position"):
         return {}
     storage = snapshot.get("storage_capacity") or {}
-    full = storage.get("free_slots") == 0
+    full = needs_space or storage.get("free_slots") == 0
     broken = any(i and i.get("broken") for i in snapshot.get("equipment", ()))
     if not (full or broken):
         return {}
@@ -111,7 +167,7 @@ def service_context(snapshot, sightings):
                 dict(target=name, yards=round(math.hypot(dx, dy)), bearing=compass_bearing(dx, dy))
             )
         options[action] = (
-            {"last_seen_goto": sorted(remembered, key=lambda row: row["yards"])[:2]}
+            {"last_seen_targets": sorted(remembered, key=lambda row: row["yards"])[:2]}
             if remembered
             else {"search_for": "repairer" if action == "repair" else "vendor"}
         )

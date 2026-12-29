@@ -107,10 +107,10 @@ class TownSurvey:
         elif state.blocked_here(xyz(snapshot["character"]["position"])):
             info["status"] = "No new reachable viewpoint here. Approach from a different location."
         elif distance > MAX_LEG:
-            info["approach"] = dict(action="goto", target=name)
+            info["approach"] = dict(action="approach_known_target", target=name)
             info["purpose"] = "Return here to survey unexplored interiors for services."
         else:
-            info["action"] = "survey"
+            info["action"] = "survey_services"
             info["purpose"] = "Check buildings and covered passages outdoor searches can miss."
         services["settlement"] = info
 

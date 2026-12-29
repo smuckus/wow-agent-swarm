@@ -152,21 +152,24 @@ class GameplayMixin:
 
     async def stand(self) -> dict:
         async with self._actions:
-            if not self.me or not self.conn:
-                return self._failure("stand", "not_connected")
-            state = wm.UnitStandState.STAND
-            reply = await self._game_request(
-                "stand",
-                packets.CMSG_STANDSTATECHANGE,
-                state.value.to_bytes(4, "little"),
-                lambda packet: (
-                    packet.name == "SMSG_STANDSTATE_UPDATE" and packet.message.state == state
-                ),
-            )
-            if reply is None:
-                return self._failure("stand", "timeout")
-            self.journal.record("stood")
-            return {"result": "stood"}
+            return await self._stand()
+
+    async def _stand(self):
+        if not self.me or not self.conn:
+            return self._failure("stand", "not_connected")
+        state = wm.UnitStandState.STAND
+        reply = await self._game_request(
+            "stand",
+            packets.CMSG_STANDSTATECHANGE,
+            state.value.to_bytes(4, "little"),
+            lambda packet: (
+                packet.name == "SMSG_STANDSTATE_UPDATE" and packet.message.state == state
+            ),
+        )
+        if reply is None:
+            return self._failure("stand", "timeout")
+        self.journal.record("stood")
+        return {"result": "stood"}
 
     async def face(self, guid: int) -> dict:
         if not self._visible_unit(guid):
@@ -444,93 +447,111 @@ class GameplayMixin:
     async def loot(self, guid: int, *, timeout: float = 10.0) -> dict:
         """Open a visible corpse or chest's loot window. Taking items/money is explicit."""
         async with self._actions:
-            obj = self.objects.get(guid)
-            if obj is None:
+            # Serialize the posture change and open against the same GUID.
+            # A delayed update can leave the local posture byte stale.
+            me = self.me
+            posture = me.fields.get(F.UNIT_BYTES_1, 0) & 0xFF if me else 0
+            seated = posture not in (wm.UnitStandState.STAND.value, wm.UnitStandState.DEAD.value)
+            if seated and self.objects.get(guid):
+                stood = await self._stand()
+                if stood["result"] != "stood":
+                    return stood
+            result = await self._open_loot(guid, timeout)
+            if result.get("reason") == "notstanding" and not seated:
+                stood = await self._stand()
+                if stood["result"] != "stood":
+                    return stood
+                return await self._open_loot(guid, timeout)
+            return result
+
+    async def _open_loot(self, guid, timeout):
+        obj = self.objects.get(guid)
+        if obj is None:
+            return self._failure("loot", "not_visible")
+        opening_spell = None
+        if obj.kind == "gameobject":
+            if reason := interaction_blocker(obj):
+                return self._failure("loot", reason, target=guid_text(guid))
+            if obj.gameobject_type != 3:
+                return self._failure(
+                    "loot",
+                    "not_lootable",
+                    target=guid_text(guid),
+                    gameobject_type=obj.gameobject_type,
+                )
+            info = await self._ensure_gameobject_info(obj.entry, guid)
+            if self.objects.get(guid) is not obj:
                 return self._failure("loot", "not_visible")
-            opening_spell = None
-            if obj.kind == "gameobject":
-                if reason := interaction_blocker(obj):
-                    return self._failure("loot", reason, target=guid_text(guid))
-                if obj.gameobject_type != 3:
-                    return self._failure(
-                        "loot",
-                        "not_lootable",
-                        target=guid_text(guid),
-                        gameobject_type=obj.gameobject_type,
-                    )
-                info = await self._ensure_gameobject_info(obj.entry, guid)
-                if self.objects.get(guid) is not obj:
-                    return self._failure("loot", "not_visible")
-                if reason := interaction_blocker(obj):
-                    return self._failure("loot", reason, target=guid_text(guid))
-                if info is None:
-                    return self._failure(
-                        "loot",
-                        "unknown_gameobject",
-                        target=guid_text(guid),
-                    )
-                if self._gathering_requirements(info):
-                    return self._failure("loot", "requires_gathering", target=guid_text(guid))
-                raw_data = info.get("raw_data") or []
-                lock_id = int(raw_data[0]) if raw_data else 0
-                opening_spell = self._container_opening_spell(lock_id)
-                opcode = packets.CMSG_CAST_SPELL
-                body = packets.cast_spell_gameobject(opening_spell, guid)
-            elif obj.is_unit:
-                if obj.fields.get(F.UNIT_HEALTH, 0) > 0:
-                    return self._failure("loot", "target_alive", target=guid_text(guid))
-                if not obj.describe()["lootable"]:
-                    return self._failure("loot", "not_lootable", target=guid_text(guid))
-                opcode = packets.CMSG_LOOT
-                body = packets.guid_body(guid)
-            else:
-                return self._failure("loot", "not_visible")
-            p = await self._game_request(
+            if reason := interaction_blocker(obj):
+                return self._failure("loot", reason, target=guid_text(guid))
+            if info is None:
+                return self._failure(
+                    "loot",
+                    "unknown_gameobject",
+                    target=guid_text(guid),
+                )
+            if self._gathering_requirements(info):
+                return self._failure("loot", "requires_gathering", target=guid_text(guid))
+            raw_data = info.get("raw_data") or []
+            lock_id = int(raw_data[0]) if raw_data else 0
+            opening_spell = self._container_opening_spell(lock_id)
+            opcode = packets.CMSG_CAST_SPELL
+            body = packets.cast_spell_gameobject(opening_spell, guid)
+        elif obj.is_unit:
+            if obj.fields.get(F.UNIT_HEALTH, 0) > 0:
+                return self._failure("loot", "target_alive", target=guid_text(guid))
+            if not obj.describe()["lootable"]:
+                return self._failure("loot", "not_lootable", target=guid_text(guid))
+            opcode = packets.CMSG_LOOT
+            body = packets.guid_body(guid)
+        else:
+            return self._failure("loot", "not_visible")
+        p = await self._game_request(
+            "loot",
+            opcode,
+            body,
+            lambda p: (
+                p.name in ("SMSG_LOOT_RESPONSE", "SMSG_LOOT_RELEASE_RESPONSE")
+                and p.message.guid == guid
+                or (
+                    p.name == "SMSG_CAST_RESULT"
+                    and opening_spell is not None
+                    and p.message.spell == opening_spell
+                    and p.message.result != wm.SimpleSpellCastResult.SUCCESS
+                )
+                or (
+                    p.name == "SMSG_SPELL_FAILURE"
+                    and opening_spell is not None
+                    and p.message.guid == self.guid
+                    and p.message.spell == opening_spell
+                )
+            ),
+            timeout=timeout,
+        )
+        if p is None:
+            return self._failure("loot", "timeout")
+        if p.name == "SMSG_CAST_RESULT":
+            return self._failure(
                 "loot",
-                opcode,
-                body,
-                lambda p: (
-                    p.name in ("SMSG_LOOT_RESPONSE", "SMSG_LOOT_RELEASE_RESPONSE")
-                    and p.message.guid == guid
-                    or (
-                        p.name == "SMSG_CAST_RESULT"
-                        and opening_spell is not None
-                        and p.message.spell == opening_spell
-                        and p.message.result != wm.SimpleSpellCastResult.SUCCESS
-                    )
-                    or (
-                        p.name == "SMSG_SPELL_FAILURE"
-                        and opening_spell is not None
-                        and p.message.guid == self.guid
-                        and p.message.spell == opening_spell
-                    )
-                ),
-                timeout=timeout,
+                reason_name(p.message.reason or p.message.result),
+                target=guid_text(guid),
             )
-            if p is None:
-                return self._failure("loot", "timeout")
-            if p.name == "SMSG_CAST_RESULT":
-                return self._failure(
-                    "loot",
-                    reason_name(p.message.reason or p.message.result),
-                    target=guid_text(guid),
-                )
-            if p.name == "SMSG_SPELL_FAILURE":
-                return self._failure(
-                    "loot",
-                    reason_name(p.message.result),
-                    target=guid_text(guid),
-                )
-            if p.name == "SMSG_LOOT_RELEASE_RESPONSE":
-                return self._failure("loot", "server_released")
-            if p.message.loot_error is not None:
-                return {"result": "failed", "reason": self._loot_reason(p.message.loot_error)}
-            window = self.loot_window or {"guid": guid, "gold": 0, "items": []}
-            return {
-                "result": "opened",
-                **window,
-                "items": [dict(i) for i in window["items"]],
-            }
+        if p.name == "SMSG_SPELL_FAILURE":
+            return self._failure(
+                "loot",
+                reason_name(p.message.result),
+                target=guid_text(guid),
+            )
+        if p.name == "SMSG_LOOT_RELEASE_RESPONSE":
+            return self._failure("loot", "server_released")
+        if p.message.loot_error is not None:
+            return {"result": "failed", "reason": self._loot_reason(p.message.loot_error)}
+        window = self.loot_window or {"guid": guid, "gold": 0, "items": []}
+        return {
+            "result": "opened",
+            **window,
+            "items": [dict(i) for i in window["items"]],
+        }
 
     async def loot_item(self, slot: int, *, expected_window: dict | None = None) -> dict:
         async with self._actions:
@@ -634,31 +655,36 @@ class GameplayMixin:
         self.spells.discard(m.spell)
         self.journal.record("spell_removed", spell=m.spell)
 
+    def _combatants(self, attacker, target):
+        """Retain exact identities even when the units disappear before a later read."""
+        fields = {"attacker": guid_text(attacker), "target": guid_text(target)}
+        for role, guid in (("attacker", attacker), ("target", target)):
+            # An attack on us may be reported before its source is in sight.
+            unit = self.objects.get(guid)
+            if unit and unit.is_unit and unit.name:
+                fields[role + "_name"] = unit.name
+        return fields
+
     def _on_SMSG_ATTACKSTART(self, m):
         if not self.perception.witness(m.attacker, m.victim):
             return
         if m.attacker == self.guid:
             self.attacking = m.victim
-        self.journal.record(
-            "attack_started", attacker=guid_text(m.attacker), target=guid_text(m.victim)
-        )
+        self.journal.record("attack_started", **self._combatants(m.attacker, m.victim))
 
     def _on_SMSG_ATTACKSTOP(self, m):
         if not self.perception.witness(m.player, m.enemy):
             return
         if m.player == self.guid:
             self.attacking = None
-        self.journal.record(
-            "attack_stopped", attacker=guid_text(m.player), target=guid_text(m.enemy)
-        )
+        self.journal.record("attack_stopped", **self._combatants(m.player, m.enemy))
 
     def _on_SMSG_ATTACKERSTATEUPDATE(self, m):
         if not self.perception.witness(m.attacker, m.target):
             return
         self.journal.record(
             "melee",
-            attacker=guid_text(m.attacker),
-            target=guid_text(m.target),
+            **self._combatants(m.attacker, m.target),
             damage=m.total_damage,
             hit_info=m.hit_info,
             victim_state=m.damage_state,
@@ -671,8 +697,7 @@ class GameplayMixin:
             return
         self.journal.record(
             "spell_damage",
-            attacker=guid_text(m.attacker),
-            target=guid_text(m.target),
+            **self._combatants(m.attacker, m.target),
             spell=m.spell,
             damage=m.damage,
             absorbed=m.absorbed_damage,
@@ -874,7 +899,12 @@ class GameplayMixin:
         if m.guid == self.guid:
             self._environmental_damage = (
                 time.monotonic(),
-                {**fields, "sequence": event["sequence"]},
+                {
+                    **fields,
+                    "sequence": event["sequence"],
+                    "map_id": self.map_id,
+                    "position": self.position.rounded() if self.position else None,
+                },
             )
 
     def _on_SMSG_SPIRIT_HEALER_CONFIRM(self, m):

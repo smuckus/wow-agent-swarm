@@ -11,7 +11,7 @@ from typing import Literal
 
 from .backend import InferenceUnavailable, ModelBackend, ModelReply
 
-type BackgroundLane = Literal["learning", "map_search"]
+type BackgroundLane = Literal["learning", "map_search", "social", "consultation"]
 type AdmissionKey = tuple[str, bool, BackgroundLane | None]
 
 
@@ -135,7 +135,7 @@ class InferenceAdmission:
         planner: bool,
         lane: BackgroundLane = "learning",
     ):
-        if lane not in ("learning", "map_search"):
+        if lane not in ("learning", "map_search", "social", "consultation"):
             raise ValueError("unknown background inference lane")
         key = (agent, planner, None if planner else lane)
         if key in self._pending:
@@ -187,3 +187,51 @@ class BackgroundBackend:
         async with self.admission.lease(self.agent, planner=False) as slot:
             self.record("inference_admitted", role=self.role, queue_seconds=slot.queue_seconds)
             return await slot.run(lambda: self.backend.complete(messages, **options))
+
+
+class ProcessSocialAdmission:
+    """FIFO for process-isolated CPU planners sharing social and consultation inference.
+
+    A ticket has no character identity or payload. Each live owner holds a
+    kernel lock, so another worker can recover the queue after a crash.
+    """
+
+    def __init__(self, directory, timeout=155):
+        self.directory = directory
+        self.timeout = timeout
+
+    @asynccontextmanager
+    async def lease(self, agent, *, planner, lane):
+        import fcntl
+        import time
+        import uuid
+
+        if planner or lane not in ("social", "consultation"):
+            raise ValueError("only social and consultation calls use this fleet gate")
+        self.directory.mkdir(exist_ok=True)
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        token = uuid.uuid4().hex
+        scratch = self.directory / token
+        with scratch.open("xb") as handle, (self.directory / "slot").open("a") as slot:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            ticket = self.directory / f"{time.monotonic_ns():020}-{token}.ticket"
+            scratch.rename(ticket)
+            try:
+                while True:
+                    first = min(self.directory.glob("*.ticket"))
+                    try:
+                        if first == ticket:
+                            fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        with first.open("rb") as older:
+                            fcntl.flock(older, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            first.unlink(missing_ok=True)
+                    except FileNotFoundError:
+                        continue
+                    except BlockingIOError:
+                        await asyncio.sleep(0.2)
+                now = loop.time()
+                yield AdmissionLease(now - start, now + self.timeout, lambda: None)
+            finally:
+                ticket.unlink(missing_ok=True)

@@ -5,7 +5,6 @@ import { displayVision } from "/vision-overlay.js";
 
 const $ = id => document.getElementById(id);
 const number = new Intl.NumberFormat("en-US");
-const phases = [...$("phases").children];
 const PAGE_SECONDS = 12;
 const LEARNING = new Set(["reflecting", "authoring", "validating", "publishing"]);
 let target;
@@ -43,48 +42,179 @@ function updateMeter(id, title, value, maximum) {
   meter.querySelector("span").textContent = `${title} ${number.format(value)} / ${number.format(maximum)}`;
 }
 
-function updateLoop(character, state) {
-  const lifecycle = character?.lifecycle;
-  const skills = lifecycle?.active_skills || [];
-  const plan = lifecycle?.plan || {};
-  const control = lifecycle?.control;
-  const intention = control?.intention;
-  const llm = character?.llm?.active;
-  const thinking = llm?.status === "streaming" && llm.kind === "planner";
-  const acting = Boolean(skills.length || plan.outcome_unknown);
-  const learning = lifecycle?.episodes?.find(episode => LEARNING.has(episode.status));
-  const active = new Set();
-  if (character && !character.stale) {
-    if (!(thinking || acting)) active.add("observe");
-    if (thinking) active.add("plan");
-    if (acting) active.add("act");
-    if (learning) active.add("learn");
+function clean(text) {
+  return (text || "").replace(/\s*\(target 0x[\da-f]+\)/gi, "")
+    .replace(/0x[\da-f]{8,}/gi, "").trim();
+}
+
+// Only show arguments belonging to the running invocation. A planner subject
+// can name an opaque target, but must never replace the other arguments.
+function showArguments(args, character, choice) {
+  const rows = [];
+  for (const pair of (args || "").split(" · ")) {
+    const separator = pair.indexOf("=");
+    if (separator < 1) continue;
+    const key = pair.slice(0, separator);
+    const raw = pair.slice(separator + 1);
+    let value = raw;
+    if (key === "quest") {
+      value = character?.quests?.find(q => String(q.quest_id) === raw)?.title || raw;
+    } else if (key === "item") {
+      value = character?.inventory?.items?.[raw]?.name || raw;
+    } else if (key === "target" && /^0x/i.test(raw) && raw === choice?.target) {
+      value = choice.subject || raw;
+    }
+    if (/^0x[\da-f]+$/i.test(value)) value = "#" + value.slice(2).slice(-6);
+    const row = element("span", "", "argument");
+    row.append(element("small", label(key)), element("strong", value, "truncate"));
+    rows.push(row);
   }
-  for (const phase of phases) phase.classList.toggle("active", active.has(phase.dataset.phase));
-  $("telemetry-state").textContent = state || (character.stale ? "Updates delayed" : "Live");
-  $("overlay").dataset.stale = String(!character || Boolean(character.stale));
+  $("action-detail").replaceChildren(...rows);
+}
 
-  const skill = label(skills.at(-1)?.skill || plan.skill);
-  $("plan-step").textContent = plan.step || intention?.objective || skill || (character ? "Observing the world" : "");
-  $("plan-meta").textContent = [
-    skill && skill !== $("plan-step").textContent ? skill : "",
-    thinking ? "Planner running" : label(plan.status),
-    label(learning?.status),
-  ].filter(Boolean).join(" · ");
+// One bounded slot for the most relevant update. New sources such as player
+// advice and consultations can take this slot without moving the action or quests.
+function contextNote(life, local, thinking) {
+  const goal = life.subgoal;
+  if (goal?.subject) {
+    const pending = goal.status === "follow-up";
+    const verb = {observe: "Find", obtain: "Acquire", verify_steps: "Verify"}[goal.evidence];
+    const progress = [goal.limit ? goal.attempts + "/" + goal.limit + " steps" : goal.attempts + " viewpoints", goal.yards + " yd"];
+    const detail = pending ? goal.reason : "Follow-ups " + goal.followups + "/" + goal.maximum;
+    return [pending ? "Follow-up queued" : "Subgoal", progress.join(" · "),
+      (verb || "Check") + " " + goal.subject + " · " + detail, pending ? "warning" : ""];
+  }
+  const control = life.control;
+  const tactic = control?.last_decision;
+  const learning = life.episodes?.find(episode => LEARNING.has(episode.status));
+  if (thinking) return ["Planner", "In progress", "Waiting for a response"];
+  if (local?.seconds_without_progress >= 90 || local?.options === 0) {
+    const duration = seconds(local.seconds_without_progress);
+    const issue = local.blocker ? label(local.blocker) : "No XP or quest progress";
+    return ["Progress check", duration ? duration + " without progress" : "", issue, "warning"];
+  }
+  if (learning) return ["Learning", label(learning.status), learning.observation || learning.skill || label(learning.kind)];
+  if (!local && life.decision?.reason) {
+    return ["Planner rationale", label(life.decision.action), clean(life.decision.reason)];
+  }
+  if (tactic?.tactic) {
+    const name = label(tactic.tactic);
+    const reason = clean(tactic.reason);
+    return ["Last survival check", label(tactic.phase),
+      reason.toLowerCase().startsWith(name + " ") ? reason : [name, reason].filter(Boolean).join(" · ")];
+  }
+  if (local?.blocker) return ["Open question", "", label(local.blocker)];
+  const memory = life.memory;
+  if (memory?.world != null) return ["Memory", "", number.format(memory.world) + " world observations"];
+  return ["", "", ""];
+}
 
-  const decision = lifecycle?.decision;
-  const response = control?.last_decision;
-  $("decision-action").textContent = label(decision?.action || response?.tactic)
-    || (character ? "Waiting for a decision" : "");
-  const reason = decision?.reason || response?.reason || "";
-  $("decision-reason").textContent = reason.replace(/\s*\(target 0x[\da-f]+\)/gi, "");
-  const result = character?.llm?.recent?.at(-1)?.action_result;
-  $("decision-outcome").textContent = result?.status
-    ? `Latest outcome · ${label(result.status)}${result.reason ? ` · ${result.reason}` : ""}` : "";
+function updateExchange(data) {
+  const now = Date.now() / 1000;
+  const visible = Boolean(data?.question && data.expires > now);
+  $("exchange").hidden = !visible;
+  $("overlay").dataset.exchange = String(visible);
+  if (!visible) return;
+  const outgoing = data.direction === "outgoing";
+  const elapsed = Math.max(0, Math.floor((data.received || now) - data.sent));
+  const clock = Math.floor(elapsed / 60) + ":" + String(elapsed % 60).padStart(2, "0");
+  $("exchange-peer").textContent = data.channel === "say" && !data.peer
+    ? "Nearby chat" : (outgoing ? "Asked " : "From ") + data.peer;
+  $("exchange-time").textContent = (data.received ? "Reply in " : "Waiting ") + clock;
+  $("exchange-question").textContent = data.question;
+  $("exchange-answer").textContent = data.answer || "";
+  $("exchange-state").textContent = [data.phase, data.delay_label].filter(Boolean).join(" · ");
+}
+
+function updateRanking(character) {
+  const panel = $("ranking");
+  const ranking = character?.stale ? null : character?.ranking;
+  panel.hidden = !ranking?.rows?.length;
+  $("overlay").dataset.ranked = String(!panel.hidden);
+  if (panel.hidden) {
+    $("rank-rows").replaceChildren();
+    return;
+  }
+  const consult = $("consultation");
+  if (!consult.hidden && consult.dataset.replay !== "true") {
+    if (panel.parentElement !== consult) consult.prepend(panel);
+  } else if (panel.parentElement === consult) {
+    document.querySelector(".rail .work").after(panel);
+  }
+  $("ranking-title").textContent = ranking.source === "combat" ? "Combat scores" : "Plan scores";
+  const probe = ranking.source === "combat" && !ranking.rows[0].selected;
+  $("rank-key").textContent = probe ? "◆ Exploring" : "◆ Selected";
+  $("rank-rows").replaceChildren(...ranking.rows.map(choice => {
+    const row = element("li");
+    row.dataset.selected = String(choice.selected);
+    const title = element("span", label(choice.action), "truncate");
+    if (choice.detail) title.append(element("small", " · " + choice.detail));
+    row.append(element("b", String(choice.rank)), title,
+      element("strong", choice.score.toFixed(3)));
+    return row;
+  }));
+}
+
+function updateLoop(character, state) {
+  const life = character?.lifecycle || {};
+  updateExchange(life.correspondence);
+  const plan = life.plan || {};
+  const choice = life.local_plan?.time != null ? life.local_plan : null;
+  const active = life.active_skills?.at(-1);
+  const thinking = character?.llm?.active?.kind === "planner" && character.llm.active.status === "streaming";
+  const pending = Boolean(active || plan.outcome_unknown);
+  const action = active?.skill || (plan.outcome_unknown ? plan.skill : "");
+  const last = life.timeline?.findLast(event => event.kind === "step");
+  const stale = !character || Boolean(character.stale);
+  $("overlay").dataset.stale = String(stale);
+  $("telemetry-state").textContent = state || (stale ? "Updates delayed" : pending ? "Running" : "Observing");
+  $("planner-source").textContent = choice ? "Local planner"
+    : life.decision?.action || thinking ? "LLM planner" : "Current task";
+  $("goal").textContent = plan.goal || life.control?.intention?.objective || "";
+  $("action").textContent = label(action) || (character ? "Observing" : "Standby");
+
+  const args = active ? active.arguments : action ? plan.arguments : "";
+  const matching = choice && choice.action === action && plan.skill === action
+    && (!choice.target || (args || "").split(" · ").includes("target=" + choice.target));
+  const parent = active && plan.skill && plan.skill !== active.skill ? "During " + label(plan.skill) : "";
+  showArguments(args, character, matching ? choice : null);
+  let meta = parent;
+  if (choice) {
+    const proposal = choice.sequence?.includes("→") || (!matching && !parent) ? label(choice.sequence) : "";
+    meta = [
+      proposal ? "Plan · " + proposal : parent,
+      choice.options === 0 ? "No feasible plan" : choice.options === 1 ? "1 candidate plan" : choice.options + " candidate plans",
+      Number.isFinite(choice.elapsed_ms) ? choice.elapsed_ms.toFixed(1) + " ms" : "",
+    ].filter(Boolean).join(" · ");
+  } else if (!parent && action && plan.evidence && plan.evidence !== "ready for the selected action") {
+    meta = clean(plan.evidence);
+  } else if (!parent && action && plan.revision && action === plan.skill) {
+    meta = "Skill revision " + plan.revision;
+  }
+  $("plan-detail").textContent = meta;
+  const outcome = $("receipt");
+  outcome.textContent = last ? ["Last " + label(last.title), clean(last.detail) || label(last.status)].filter(Boolean).join(" · ") : "";
+  outcome.dataset.failed = String(Boolean(last?.status && !["done", "progress"].includes(last.status)));
+
+  const [title, tag, body, tone] = contextNote(life, choice, thinking);
+  $("context").hidden = !title;
+  $("context").dataset.tone = tone || "";
+  $("context-title").textContent = title;
+  $("context-meta").textContent = tag || "";
+  $("context-detail").textContent = body || "";
+  const prediction = life.control?.prediction;
+  $("model-stats").textContent = prediction?.decisions != null && prediction.changed != null
+    ? `${prediction.changed} of ${prediction.decisions} choices differed from starter` : "";
+  const history = life.character_history;
+  $("session").hidden = !history?.counts;
+  $("rewards").textContent = history?.counts?.quest_rewards ?? "–";
+  $("deaths").textContent = history?.counts?.deaths ?? "–";
+  $("distance").textContent = history?.distance_yards == null ? "–" : number.format(Math.round(history.distance_yards)) + " yd";
 }
 
 function updateEncounters(encounters) {
   const rows = (encounters?.recent || []).slice(-2).reverse();
+  $("encounters").hidden = !rows.length;
   $("encounter-count").textContent = Number.isInteger(encounters?.completed)
     ? `${encounters.completed} recorded` : "";
   $("encounter-rows").replaceChildren(...rows.map(outcome => {
@@ -94,13 +224,12 @@ function updateEncounters(encounters) {
     const facts = [
       seconds(outcome.duration_seconds),
       outcome.deaths ? `${outcome.deaths} ${outcome.deaths === 1 ? "death" : "deaths"}` : "",
-      outcome.additional_attackers ? `+${outcome.additional_attackers} attackers` : "",
-      ...(outcome.progress || []).slice(0, 1).map(label),
+      outcome.additional_attackers ? `+${outcome.additional_attackers} ${outcome.additional_attackers === 1 ? "attacker" : "attackers"}` : "",
+      ...(outcome.progress || []).slice(0, 1).map(item => item === "xp_gained" ? "XP" : label(item)),
     ].filter(Boolean);
     row.append(element("strong", title), element("p", facts.join(" · "), "truncate"));
     return row;
   }));
-  if (!rows.length) $("encounter-rows").append(element("p", "No encounters recorded", "muted"));
 }
 
 function updateQuests(quests, inventory) {
@@ -157,30 +286,71 @@ function updateSlots(id, summary, slots, items, size, counts) {
   }
   $(summary).textContent = [
     counts,
-    rows[0]?.[1]?.name,
     currentPage.pages > 1 ? `${currentPage.page + 1}/${currentPage.pages}` : "",
   ].filter(Boolean).join(" · ");
 }
 
 function render(character, state) {
   $("character-name").textContent = character?.name || "Waiting for the camera";
+  $("level").textContent = character?.level ?? "–";
   $("character-details").textContent = [
-    character?.level ? `Lvl ${character.level} ${character.race || ""} ${character.class || ""}`.trim() : "",
+    character?.level ? `${label(character.race)} ${character.class || ""}`.trim() : "",
     character?.location?.subzone || character?.location?.zone,
   ].filter(Boolean).join(" · ");
   updateMeter("health", "HP", character?.stats?.health, character?.stats?.max_health);
+  const stats = character?.stats || {};
+  const resource = stats.max_mana ? "mana" : character?.class === "warrior" ? "rage" : "energy";
+  const scale = resource === "rage" ? 10 : 1;
+  updateMeter("resource", resource, Math.floor(stats[resource] / scale), stats["max_" + resource] / scale);
   updateMeter("experience", "XP", character?.xp, character?.next_level_xp);
   updateLoop(character, state);
+  updateRanking(character);
   updateMapSearch(character);
   updateEncounters(character?.lifecycle?.control?.encounters);
   updateQuests(character?.quests || [], character?.inventory);
+  const money = stats.money;
+  const known = Number.isInteger(money);
+  $("gold").textContent = known ? Math.floor(money / 10000) + "g" : "—";
+  $("silver").textContent = known ? Math.floor(money / 100) % 100 + "s" : "";
+  $("copper").textContent = known ? money % 100 + "c" : "";
+  const wear = stats.equipment_durability_pct;
+  $("gear-wear").textContent = "Avg durability " + (Number.isInteger(wear) ? wear + "%" : "—");
   const inventory = character?.inventory;
   const gear = (inventory?.equipment || []).filter(Boolean);
   const bags = (inventory?.bags || []).flatMap(bag => bag.slots || []);
   const carried = bags.filter(Boolean);
   const items = inventory?.items || {};
-  updateSlots("gear-slots", "gear-summary", gear, items, 8, inventory ? `${gear.length} equipped` : "");
+  updateSlots("gear-slots", "gear-summary", gear, items, 8, inventory && gear.length <= 8 ? `${gear.length} items` : "");
   updateSlots("bag-slots", "bag-summary", carried, items, 14, inventory ? `${carried.length}/${bags.length} slots` : "");
+}
+
+function showConsultation(data) {
+  const panel = $("consultation");
+  panel.hidden = !data;
+  if (!data) return;
+  panel.dataset.replay = data.replay;
+  $("consult-label").textContent = data.replay ? "Recorded gameplay · Replay" : "Live consultation";
+  $("consult-model").textContent = data.model;
+  $("consult-name").textContent = data.name;
+  $("consult-subject").textContent = data.subject;
+  $("consult-meta").textContent = [
+    Math.floor(data.seconds / 60) + "m " + data.seconds % 60 + "s without progress",
+    "Turn " + data.turn
+  ].join("  ·  ");
+  $("read-count").textContent = data.reads.length + " / 5";
+  const rows = data.reads.map((read, index) => {
+    const row = element("li");
+    row.append(element("b", String(index + 1).padStart(2, "0")),
+      element("strong", read.request), element("p", read.result));
+    return row;
+  });
+  $("consult-reads").replaceChildren(...rows.slice(data.replay ? -5 : -2));
+  $("consult-phase").textContent = {
+    investigating: "Investigating", summarizing: "Reviewing evidence",
+    advice: "Suggested next test", failed: "Session ended"
+  }[data.phase];
+  $("consult-answer").textContent = data.advice || (rows.length
+    ? "Reviewing the returned records…" : "Reading the stall report…");
 }
 
 async function refresh() {
@@ -189,21 +359,27 @@ async function refresh() {
       target = null;
       return;
     }
-    const viewer = await get("/api/viewer");
+    const [viewer, sessions] = await Promise.all([
+      get("/api/viewer"), get("/api/consultation").catch(() => ({}))
+    ]);
     if (viewer.status !== "attached" || !viewer.viewer_connected || !viewer.guid) {
       target = null;
+      showConsultation(sessions.replay);
       render(null, "Camera detached");
       return;
     }
+    const session = sessions[viewer.guid];
     if (target !== viewer.guid) {
       target = viewer.guid;
       targetSince = Date.now();
     }
     const character = await get(`/api/characters/${encodeURIComponent(target)}`);
+    showConsultation(character.lifecycle?.subgoal?.subject && session?.phase === "advice" ? null : session);
     if (String(character.guid) === String(target)) render(character);
     else render(null, "Awaiting telemetry");
   } catch (_) {
     displayVision(null);
+    showConsultation(null);
     render(null, "Awaiting telemetry");
   } finally {
     setTimeout(refresh, $("vision").hidden ? 1200 : 300);

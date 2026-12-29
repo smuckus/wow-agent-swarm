@@ -18,16 +18,19 @@ LOCAL_EXIT_ONLY = "Escaped on foot. The onward route is still blocked."
 
 def blocked_routes(position: dict, recent: list[dict]) -> list[dict]:
     """Require repeated route evidence near the current point, not just inactivity."""
+    if not recent or "x" not in position or "y" not in position:
+        return []
+    here = position["x"], position["y"]
     local = []
     for step in reversed(recent[-18:]):
         point = step.get("position")
-        if point is None or math.dist(point, (position["x"], position["y"])) > 12:
+        if point is None or math.dist(point, here) > 85:
             break
         local.append(step)
     hard = [
         step
         for step in local
-        if any(error in step.get("result", "").lower() for error in _ROUTE_ERRORS)
+        if any(error in (step.get("result") or "").lower() for error in _ROUTE_ERRORS)
     ]
     if not hard:
         return []
@@ -36,11 +39,27 @@ def blocked_routes(position: dict, recent: list[dict]) -> list[dict]:
         for step in local
         if step in hard
         or (
-            step["action"] in {"search", "scout"}
-            and ("Reached 0 of " in step.get("result", "") or step.get("result") == "partial")
+            step["action"] in {"search_nearby", "move_by_bearing"}
+            and ("Reached 0 of " in (step.get("result") or "") or step.get("result") == "partial")
         )
     ]
-    return stalled if len(stalled) >= 3 else []
+    # A disconnected patch can be wider than a single stuck position.
+    # Multiple truncated bearings and exhausted search viewpoints warrant
+    # probing for an exit. The navigator checks connectivity independently.
+    truncated = {
+        step.get("args", {}).get("heading")
+        for step in stalled
+        if step["action"] == "move_by_bearing" and step["result"] == "partial"
+    }
+    if len(truncated - {None}) >= 3 and len(hard) >= 3:
+        return stalled
+    close = []
+    for step in local:
+        if math.dist(step["position"], here) > 12:
+            break
+        if step in stalled:
+            close.append(step)
+    return close if len(close) >= 3 and any(s in hard for s in close) else []
 
 
 def _point(snapshot):

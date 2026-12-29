@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 from zipfile import BadZipFile
 
 from wowswarm.dashboard.areas import AreaLookup
+from wowswarm.dashboard.consultation_overlay import ConsultationOverlay
 from wowswarm.dashboard.control import control_summary
 from wowswarm.dashboard.live import LiveStream
 from wowswarm.dashboard.player_map import compose_player_map
@@ -603,10 +604,25 @@ def validate_lifecycle(value) -> dict:
                 row["evidence"] = [seq for seq in evidence[:8] if type(seq) is int and seq >= 0]
     return {
         "plan": plan,
+        "subgoal": record(
+            value.get("subgoal"),
+            "evidence subject status reason method",
+            ("attempts", "limit", "yards", "followups", "maximum"),
+        ),
+        "correspondence": record(
+            value.get("correspondence"),
+            "phase peer question answer channel direction delay_label",
+            ("sent", "received", "expires"),
+        ),
+        "local_plan": record(
+            value.get("local_plan"),
+            "action subject target effect sequence blocker",
+            ("time", "elapsed_ms", "options", "seconds_without_progress"),
+        ),
         "decision": record(value.get("decision"), "action reason arguments", ("time",)),
         "active_skills": rows("active_skills", 9, "skill revision arguments", ("id", "parent")),
         "control": control_summary(value.get("control")),
-        "timeline": rows("timeline", 8, "kind phase title detail", ("time",)),
+        "timeline": rows("timeline", 8, "kind phase title detail status", ("time",)),
         "episodes": episodes,
         "memory": record(value.get("memory"), "", ("world", "episode", "social")),
         "world_facts": rows(
@@ -618,6 +634,45 @@ def validate_lifecycle(value) -> dict:
         "search_map": search_report(value.get("search_map")),
         "character_history": validate_character_history(value.get("character_history")),
     }
+
+
+def validate_ranking(value):
+    """Scores are signed utilities. A fourth row can show an exploratory pick."""
+    if not isinstance(value, dict) or value.get("source") not in ("planner", "combat"):
+        return
+    rows = value.get("rows")
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 4:
+        return
+    clean = []
+    for i, row in enumerate(rows, 1):
+        if not isinstance(row, dict):
+            return
+        name, detail = row.get("action"), row.get("detail", "")
+        score, rank = row.get("score"), row.get("rank")
+        if (
+            not isinstance(name, str)
+            or not name
+            or not isinstance(detail, str)
+            or type(score) not in (int, float)
+            or not -1e12 <= score <= 1e12
+            or type(rank) is not int
+            or not i <= rank <= 10000
+            or (i <= 3 and rank != i)
+            or type(row.get("selected")) is not bool
+            or (i == 4 and not row["selected"])
+        ):
+            return
+        clean.append(
+            dict(
+                action=name[:96],
+                detail=detail[:80],
+                rank=rank,
+                score=score,
+                selected=row["selected"],
+            )
+        )
+    if sum(row["selected"] for row in clean) == 1:
+        return dict(source=value["source"], rows=clean)
 
 
 def validate(report: object) -> dict:
@@ -732,6 +787,8 @@ def validate(report: object) -> dict:
         "journal": validate_journal(report.get("journal")),
         "llm": validate_llm(report.get("llm")),
     }
+    if ranking := validate_ranking(report.get("ranking")):
+        data["ranking"] = ranking
     flags = report.get("explored_area_flags")
     if flags is not None:
         if (
@@ -962,6 +1019,7 @@ class Dashboard:
         self.icon_dir = Path(icon_dir) if icon_dir else None
         self.icon_manifest = self._load_icon_manifest()
         self.vision = VisionOverlay()
+        self.consultations = ConsultationOverlay()
         self.active = 0
         root = Path(__file__).parent
         self.assets = {
@@ -1073,6 +1131,7 @@ class Dashboard:
             return await self._viewer_camera(reader, headers)
         limits = {
             "/api/vision-player": MAX_BODY,
+            "/api/consultation": MAX_BODY,
             "/api/telemetry": MAX_BODY,
             "/api/skill-catalog": MAX_SKILL_BODY,
             "/api/agent-lifecycle": MAX_BODY,
@@ -1096,6 +1155,8 @@ class Dashboard:
             body = await reader.readexactly(size)
             if path == "/api/vision-player":
                 self.vision.put(json.loads(body))
+            elif path == "/api/consultation":
+                self.consultations.put(json.loads(body))
             elif path == "/api/skill-catalog":
                 self.store.put_skill_catalog(body)
             elif path == "/api/agent-lifecycle":
@@ -1119,6 +1180,8 @@ class Dashboard:
                 return 200, "text/plain", b"ok"
             if path == "/api/vision-player":
                 return 200, "application/json", json.dumps(self.vision.read()).encode()
+            if path == "/api/consultation":
+                return 200, "application/json", json.dumps(self.consultations.read()).encode()
             if path == "/api/viewer":
                 return await self._viewer_status()
             if path == "/api/dreaming":

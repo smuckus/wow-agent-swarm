@@ -328,10 +328,14 @@ def run_search(world, query, eventually, tmp_path, policy, index, case, saveall=
         library = SkillLibrary(
             tmp_path / "skills.sqlite",
             {
-                "follow_road": lambda _: Skill("follow_road", skills.follow_road),
+                "follow_road_segment": lambda _: Skill(
+                    "follow_road_segment", skills.follow_road_segment
+                ),
             },
         )
-        library.save(SkillRef("follow_road", search.movement_revision), "follow_road")
+        library.save(
+            SkillRef("follow_road_segment", search.movement_revision), "follow_road_segment"
+        )
         scheduler = ReactionScheduler(
             player,
             {
@@ -341,14 +345,14 @@ def run_search(world, query, eventually, tmp_path, policy, index, case, saveall=
             library=library,
             transitions=history,
             stops={
-                "map_search": SkillStop(
+                "explore_for": SkillStop(
                     ("attack_started", "unit_changed"),
                     lambda now, _: now["character"]["in_combat"],
                     "combat",
                 )
             },
         )
-        skill = Skill("map_search", search.search)
+        skill = Skill("explore_for", search.search)
 
         async def drive():
             while True:

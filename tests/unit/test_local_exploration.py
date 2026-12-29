@@ -222,7 +222,10 @@ def test_contact_overrides_an_uncertain_region_without_inventing_a_sighting():
     prior = model.choose(data, HERE[:2], key, True)
     assert prior.evidence == "west"
     data["minimap_turn_ins"].append(dict(name="Messenger", bearing="N", approx_yards=70))
-    assert model.choose(data, HERE[:2], key, True).center == (70, 0)
+    data["minimap_turn_ins"][-1]["approx_vertical_yards"] = 55
+    contact = model.choose(data, HERE[:2], key, True)
+    assert contact.center == (70, 0)
+    assert contact.height == 55
     assert model.active is None
     del data["minimap_turn_ins"]
     assert model.choose(data, HERE[:2], key, True) == prior
@@ -284,7 +287,7 @@ def test_settlement_uses_own_services_and_is_available_before_gear_breaks(tmp_pa
     assert survey.available(view)
     options = {}
     survey.context(view, options)
-    assert options["settlement"]["action"] == "survey"
+    assert options["settlement"]["action"] == "survey_services"
     assert options["settlement"]["observed"] == {"vendor": 1, "trainer": 1}
     view["character"]["in_combat"] = True
     assert not survey.available(view)
@@ -369,3 +372,112 @@ def test_unreachable_survey_cools_down_by_location_across_restart(tmp_path):
     assert not restored.available(view)
     view["character"]["position"]["x"] = 60
     assert restored.available(view)
+
+
+def test_directional_search_uses_moving_preference_until_contact():
+    search = SearchMap(terrain(), local_exploration=True)
+    state = snapshot()
+    search.exploration.propose = AsyncMock(return_value=None)
+    ctx = SimpleNamespace(
+        inputs=dict(target="Guide", heading="E", prefer_road=True),
+        snapshot=Mock(return_value=state),
+        action=AsyncMock(),
+    )
+
+    def preference():
+        asyncio.run(search.search(ctx))
+        return search.exploration.propose.call_args.args[-1]
+
+    first = preference()
+    state["character"]["position"]["y"] = -75
+    second = preference()
+    assert first.road and second.road
+    assert second.center[1] == pytest.approx(first.center[1] - 75)
+    state["minimap_turn_ins"] = [dict(name="Guide", bearing="N", approx_yards=60)]
+    contact = preference()
+    assert contact.evidence == "minimap" and contact.center == (60, -75)
+    ctx.action.assert_not_called()
+    state["character"]["location"] = dict(subzone="Crossing")
+    ctx.inputs.update(target="Crossing")
+    assert asyncio.run(search.search(ctx)).reason == "Search area reached."
+
+
+def test_off_road_search_can_rejoin_an_observed_road_ahead():
+    player = terrain()
+    search = SearchMap(player, local_exploration=True)
+    state = snapshot()
+    state["travel"] = {"connections": [{"mode": "road"}]}
+    player.observed_road_polylines.return_value = [[(10, 35), (120, 0)], [(-50, 80), (-125, 95)]]
+    assert search._directed_region(state, "S", False).evidence == "proposed bearing"
+    player.observed_road_polylines.assert_not_called()
+    region = search._directed_region(state, "S", True)
+    assert region.center == (-125, 95) and region.evidence == "observed road"
+    player.observed_road_polylines.assert_called_once_with(0, state["travel"])
+    state["character"]["position"].update(x=-125, y=95)
+    assert search._directed_region(state, "S", True).evidence == "proposed bearing"
+    state["character"]["position"].update(x=-195)
+    assert search._directed_region(state, "S", True).evidence == "proposed bearing"
+
+
+def test_remote_sighting_guides_transit_over_already_checked_ground():
+    player = terrain()
+    engine = Exploration(player)
+    engine._ground = AsyncMock(return_value=[EAST, WEST])
+    state = SearchState(EAST[:2], sighting=(0, 550, 0))
+    for _ in range(3):
+        state.eliminate([WEST])
+    # No new cells on the outward path. The original clue points back east.
+    assert asyncio.run(engine.propose(snapshot(), state, (0, -1)))[0][1] >= 100
+    assert not asyncio.run(engine.finish(state, WEST, [WEST], [WEST]))
+    assert asyncio.run(engine.finish(state, EAST, [EAST], [EAST]))
+
+
+def test_remote_sighting_can_follow_validated_detour_instead_of_walking_into_wall():
+    player = terrain()
+    engine = Exploration(player)
+    engine._ground = AsyncMock(return_value=[WEST, EAST])
+    detour = (110, 0, 0)
+    sighting = (0, 480, 0)
+    player.walkable_route.side_effect = lambda p, **kw: (
+        [HERE, detour, sighting] if p == sighting else [HERE, p]
+    )
+    state = SearchState(HERE[:2], sighting=sighting)
+    destination, _ = asyncio.run(engine.propose(snapshot(), state, None))
+    assert destination[0] >= 100
+    assert sum(c * c for c in destination) <= 145**2
+
+
+def test_quest_bearing_uses_the_same_origin_across_a_lateral_detour():
+    player = terrain()
+    search = SearchMap(player, local_exploration=True, hierarchical_search=True)
+    data = snapshot()
+    data["quest_log"][7] = {}
+    data["quests"][7] = dict(title="Delivery")
+    data["character"]["position"]["y"] = -90
+    player.snapshot.return_value = data
+    search.exploration.propose = AsyncMock(return_value=None)
+    ctx = SimpleNamespace(
+        inputs=dict(target="Pass", target_kind="area", heading="S", from_origin=True),
+        snapshot=player.snapshot,
+    )
+    asyncio.run(search._explore(ctx, (0, 7, "pass"), "Pass", HERE[:2], None))
+    region = search.exploration.propose.await_args.args[-1]
+    assert region.center[0] < 0
+    assert region.center[1] == pytest.approx(0)
+
+
+def test_corpse_search_stops_only_on_dead_contact_and_keeps_its_own_coverage():
+    player = terrain()
+    search = SearchMap(player, local_exploration=True)
+    data = snapshot()
+    player.snapshot.return_value = data
+    data["nearby"] = [dict(type="creature", name="Wolf", guid="0x1", alive=False)]
+    search.exploration.propose = AsyncMock(return_value=None)
+    ctx = SimpleNamespace(
+        inputs=dict(target="Wolf", target_kind="attackable"), snapshot=player.snapshot
+    )
+    assert asyncio.run(search.search(ctx)).status == "needs_replan"
+    ctx.inputs["target_kind"] = "corpse"
+    assert asyncio.run(search.search(ctx)).status == "done"
+    assert len(search.exploration.states) == 2
+    search.exploration.propose.assert_awaited_once()

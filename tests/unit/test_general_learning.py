@@ -438,9 +438,10 @@ def test_return_compares_risk_with_actual_reclaims(tmp_path):
 
 def test_search_and_map_share_service_contacts():
     from wowswarm.evaluation.quest_skills import search_target
+    from wowswarm.runtime.exploration import SearchState
     from wowswarm.runtime.search_map import SearchMap
 
-    state = SimpleNamespace(sighting=None)
+    state = SearchState((0, 0), target_kind="service")
     search = SimpleNamespace(exploration=SimpleNamespace(save=lambda: None))
     s = scene()
     smith = s["nearby"][0]
@@ -479,8 +480,8 @@ def test_full_bags_and_broken_gear_recall_contacts_without_granting_interaction(
         dict(junk, sell_price=0),
     ]
     result = service_context(s, sightings)
-    assert [r["target"] for r in result["sell"]["last_seen_goto"]] == ["shop"]
-    assert result["repair"]["last_seen_goto"][0]["target"] == "smith"
+    assert [r["target"] for r in result["sell"]["last_seen_targets"]] == ["shop"]
+    assert result["repair"]["last_seen_targets"][0]["target"] == "smith"
     assert result["poor_quality_stacks"] == [
         dict(item="Pelt", count=2, stack="0x01", copper_each=5)
     ]
@@ -560,12 +561,12 @@ def test_reversible_progress_does_not_hide_a_cycle(tmp_path, name):
         h.start(str(i), None, "skill:" + name, "1", dict(target=i % 2), deepcopy(s))
         h.end(str(i), "skill_completed")
         h.db.execute(
-            "UPDATE transitions SET labels=? WHERE id=(select max(id) from transitions)",
+            "UPDATE transition_records SET labels=? WHERE id=(select max(id) from transitions)",
             ('{"credit":1,"equipment":1}' if name == "equip" else '{"effect":1}',),
         )
     assert h.plateau()["attempts"] == 12
     h.db.execute(
-        "UPDATE transitions SET labels=? WHERE id=(select max(id) from transitions)",
+        "UPDATE transition_records SET labels=? WHERE id=(select max(id) from transitions)",
         ('{"money":7}',),
     )
     assert h.plateau() is None
@@ -1115,7 +1116,8 @@ def test_historical_openings_use_only_prior_resolved_contacts(tmp_path):
         action = "skill:fight"
         h.db.execute("INSERT INTO decisions(id,scope) VALUES (?, 'approach')", (i,))
         h.db.execute(
-            """INSERT INTO transitions(id,stamp,decision,action,args,before,inputs,labels,details)
+            """INSERT INTO transition_records
+        (id,stamp,decision,action,args,before,inputs,labels,details)
         VALUES(?,?,?,?,?,?,?,?,?)""",
             (
                 i,
@@ -1160,3 +1162,175 @@ def test_historical_openings_use_only_prior_resolved_contacts(tmp_path):
     assert not simulate(train_until=12)[1]
     assert len(simulate(train_until=33)[1]) == 2
     h.db.close()
+
+
+def test_objective_evidence_survives_restart_and_waits_for_eligible_loot(tmp_path):
+    from wowswarm.runtime.objective_outcomes import outstanding, predictions
+
+    s, h = store(tmp_path)
+    unit = s["nearby"][0]
+    unit["entry"] = 19
+    s["quest_log"] = {1: {}, 2: {}}
+    s["quests"] = {
+        1: dict(objectives=[dict(creature_id=19, kill_count=5)]),
+        2: dict(
+            objectives=[
+                dict(creature_id=25, kill_count=5),
+                dict(required_item_id=70, required_item_count=5),
+            ]
+        ),
+    }
+
+    def run(skill, *events):
+        start = deepcopy(s)
+        h.start("token", None, "skill:" + skill, "1", dict(target=unit["guid"]), start)
+        if skill == "fight":
+            unit["alive"] = False
+        for e in events:
+            s["event_sequence"] += 1
+            e.update(sequence=s["event_sequence"], journal_id="session")
+        h.player.events = lambda kinds, **kw: [
+            e for e in events if e["kind"] in kinds and e["sequence"] > kw["after"]
+        ]
+        h.end("token", "skill_completed")
+
+    def rates():
+        return {
+            (r["quest"], r["kind"]): (r["trials"], r["rate"])
+            for r in predictions(h.model, outstanding(s), unit)
+        }
+
+    window = dict(kind="loot_opened", event_source="SMSG_LOOT_RESPONSE", guid=170, items=[])
+    kill = dict(kind="xp_gained", exp_type="kill", target=170, total_exp=60)
+    run("fight", dict(kill, target=171))
+    run("loot", dict(window))
+    assert set(rates().values()) == {(0, None)}
+    unit["alive"] = True
+    run("fight", kill, dict(kind="quest_kill", quest_id=1, creature_id=19, guid=170))
+    assert rates() == {(1, "kill"): (1, 1), (2, "kill"): (1, 0), (2, "item"): (0, None)}
+    run("loot", dict(window, guid=171))
+    assert rates()[2, "item"] == (0, None)
+    run("loot", dict(window))
+    run("loot", dict(window))
+    assert rates()[2, "item"] == (1, 0)
+    unit.update(alive=True, guid="0xbb")
+    run("fight", dict(kill, target=187))
+    run("loot", dict(window, guid=187, items=[dict(item=70)]))
+    h.db.close()
+    h = Transitions(tmp_path / "memory.sqlite", h.player, "me")
+    assert rates()[2, "item"] == (2, 0.5)
+    assert rates()[1, "kill"] == (2, 0.5)
+    unit["entry"] = 20
+    assert set(rates().values()) == {(0, None)}
+    h.db.close()
+
+
+def test_transition_replay_shares_unchanged_items_across_actions(tmp_path):
+    import sqlite3
+
+    s, h = store(tmp_path)
+    s["inventory"] = [dict(guid="bag", count=3, name=None)]
+    s["equipment"] = [dict(guid="helm", durability=2)]
+    for i in range(4):
+        h.start(str(i), None, "skill:talk", "1", {}, deepcopy(s))
+        if i == 1:
+            s["inventory"].clear()
+            s["equipment"][0]["durability"] = 1
+        h.end(str(i), "skill_completed")
+    h.db.close()
+    db = sqlite3.connect(tmp_path / "memory.sqlite")
+    assert db.execute("SELECT count(*) FROM loadouts").fetchone() == (2,)
+    before, after = db.execute("SELECT before, details FROM transitions WHERE id=2").fetchone()
+    assert json.loads(before)["inventory"] == [dict(guid="bag", count=3, name=None)]
+    assert json.loads(before)["equipment"][0]["durability"] == 2
+    assert json.loads(after)["after"]["inventory"] == []
+    assert json.loads(after)["after"]["equipment"] == s["equipment"]
+    db.close()
+
+
+def test_legacy_history_stays_readable_after_restart(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "memory.sqlite"
+    db = sqlite3.connect(path)
+    db.execute("""CREATE TABLE transitions(id INTEGER PRIMARY KEY, stamp, version, token, parent,
+        decision, action, revision, args, inputs, location, before, status,
+        details, labels, followup)""")
+    db.execute("INSERT INTO transitions(id,before) VALUES(1,?)", (json.dumps(scene()),))
+    db.commit()
+    db.close()
+    for _ in range(2):
+        _, h = store(tmp_path)
+        view, status = h.db.execute("SELECT before,status FROM transitions").fetchone()
+        assert json.loads(view) == scene()
+        assert status == "unknown"
+        h.db.close()
+
+
+def test_archived_history_is_not_silently_replaced(tmp_path):
+    (tmp_path / "memory.sqlite.zst").touch()
+    with pytest.raises(FileExistsError, match="Restore archived"):
+        store(tmp_path)
+    assert not (tmp_path / "memory.sqlite").exists()
+
+
+def test_live_retention_preserves_rare_and_delayed_predictions(tmp_path, monkeypatch):
+    from wowswarm.runtime import training_history, transitions
+    from wowswarm.runtime.prediction import PRIVATE_LIMIT
+
+    monkeypatch.setattr(training_history, "REPLAY_ROWS", 8)
+    monkeypatch.setattr(transitions, "SWEEP_INTERVAL", 5)
+    state = scene()
+    player = SimpleNamespace(snapshot=lambda **_: deepcopy(state), events=lambda *a, **kw: [])
+    path = tmp_path / "live.sqlite"
+    h = Transitions(path, player, "me", bounded=True)
+    # A rare observation precedes many identical actions. Receipt arrives after a sweep.
+    h.start("rare", None, "action:move_to", "1", {"positional": [4, 1, 0]}, deepcopy(state))
+    state["character"]["in_combat"] = True
+    h.end("rare", "action_interrupted")
+    h.start("outer", None, "skill:talk", "1", {}, deepcopy(state))
+    for i in range(PRIVATE_LIMIT + 30):
+        state["inventory"] = [dict(guid="item", count=i + 1)]
+        h.db.execute("INSERT INTO decisions(reference,chosen) VALUES('old','new')")
+        h.start(str(i), "outer", "action:look", "1", {}, deepcopy(state))
+        h.end(str(i), "action_completed")
+        if i == 20:
+            state["character"].update(health=0, alive=False)
+            h.follow(state)
+            state["character"].update(health=100, alive=True, in_combat=False)
+    h.end("outer", "skill_completed")
+    assert not h.db.execute("SELECT 1 FROM transitions WHERE token='rare'").fetchone()
+    assert h.db.execute("SELECT count(*) FROM transitions").fetchone()[0] <= 14
+    assert h.db.execute("SELECT count(*) FROM loadouts").fetchone()[0] <= 15
+    assert h.db.execute("SELECT count(*) FROM decisions").fetchone()[0] <= 13
+    assert len(h.model.private["action:look"]) == PRIVATE_LIMIT
+    before = h.model.predict("action:move_to", {})
+    assert before.mean["delayed_death"] == 1
+    h.db.close()
+    restored = Transitions(path, player, "me", bounded=True)
+    assert restored.model.predict("action:move_to", {}) == before
+    assert len(restored.model.private["action:look"]) == PRIVATE_LIMIT
+    assert restored.total == h.total
+    policy = PredictivePolicy(restored, "active")
+    assert policy.choices == policy.changed == PRIVATE_LIMIT + 30
+    assert restored.db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    restored.db.close()
+
+
+def test_imported_training_survives_expired_raw_rows(tmp_path, monkeypatch):
+    from wowswarm.runtime import training_history
+
+    monkeypatch.setattr(training_history, "REPLAY_ROWS", 2)
+    s, h = store(tmp_path)
+    for i in range(12):
+        h.start(str(i), None, "action:rare" if i == 0 else "action:look", "1", {}, deepcopy(s))
+        h.end(str(i), "action_completed")
+    before = h.model.predict("action:rare", {})
+    assert before.support
+    h.db.close()
+    for _ in range(2):
+        new = Transitions(tmp_path / "memory.sqlite", h.player, "me", bounded=True)
+        assert new.total == 12
+        assert new.db.execute("SELECT count(*) FROM transitions").fetchone() == (2,)
+        assert new.model.predict("action:rare", {}) == before
+        new.db.close()

@@ -110,7 +110,14 @@ def control_summary(value) -> dict:
     summary = _fields(value, (("policy", 96),))
     decision = _fields(
         value.get("last_decision"),
-        (("phase", 32), ("tactic", 64), ("reason", 240), ("basis", 48), ("status", 48)),
+        (
+            ("phase", 32),
+            ("tactic", 64),
+            ("target_name", 80),
+            ("reason", 240),
+            ("basis", 48),
+            ("status", 48),
+        ),
     )
     if decision:
         summary["last_decision"] = decision

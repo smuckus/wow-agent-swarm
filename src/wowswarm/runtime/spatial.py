@@ -16,18 +16,40 @@ def offset(origin, angle, distance):
     return origin[0] + distance * math.cos(angle), origin[1] + distance * math.sin(angle)
 
 
-def dot_location(snapshot, name):
-    """Coarse minimap contact. Never use another dot or look up its spawn."""
+def in_area(character, name):
+    """An exact client-reported location, independent of nearby entities."""
+    location = character.get("location") or {}
+    return (
+        isinstance(name, str)
+        and bool(name)
+        and any((location.get(k) or "").casefold() == name.casefold() for k in ("zone", "subzone"))
+    )
+
+
+def named_dot(snapshot, name):
+    """A single reported marker can support a prediction without granting sight."""
+    if not isinstance(name, str) or not name:
+        return None
+    name = name.casefold()
     dots = [
         d for d in snapshot.get("minimap_turn_ins", ()) if (d.get("name") or "").casefold() == name
     ]
+    return dots[0] if len(dots) == 1 else None
+
+
+def dot_location(snapshot, name):
+    """Coarse minimap estimate in world space. Never look up the spawn."""
+    dot = named_dot(snapshot, name)
     p = snapshot["character"].get("position")
-    if len(dots) != 1 or not name or not p:
+    if not dot or not p:
         return None
-    dot = dots[0]
     if dot.get("bearing") not in _SHORT or not isinstance(dot.get("approx_yards"), (int, float)):
         return None
-    return offset((p["x"], p["y"]), _SHORT.index(dot["bearing"]) * math.pi / 4, dot["approx_yards"])
+    vertical = dot.get("approx_vertical_yards", 0)
+    if not isinstance(vertical, (int, float)) or not math.isfinite(vertical) or "z" not in p:
+        return None
+    xy = offset((p["x"], p["y"]), _SHORT.index(dot["bearing"]) * math.pi / 4, dot["approx_yards"])
+    return (*xy, p["z"] + vertical)
 
 
 @dataclass
@@ -38,6 +60,7 @@ class Region:
     road: bool = False
     searched: float = 0
     blocked: int = 0
+    height: float | None = None
 
     def __post_init__(self):
         self.center = tuple(self.center)
@@ -145,7 +168,7 @@ class Hypotheses:
             )
         self.active = None
         if dot := dot_location(snapshot, name):
-            return Region(dot, "minimap", 1)
+            return Region(dot[:2], "minimap", 1, height=dot[2])
         if self.regions:
             best = max(self.regions, key=lambda k: self.regions[k].score(here))
             if self.regions[best].score(here) > 0.05:

@@ -56,7 +56,7 @@ def test_vision_search_learner_sends_a_native_map_as_image_input():
                 "west": 80,
                 "routes": {
                     "scout": [{"action": "scout_to", "destination": (0, 80, 20)}],
-                    "road": [{"action": "follow_road", "heading": "W", "yards": 80}],
+                    "road": [{"action": "follow_road_segment", "heading": "W", "yards": 80}],
                 },
             },
             {
@@ -257,8 +257,8 @@ def test_coverage_search_offers_new_ground_and_supplies_relevant_text(monkeypatc
         image = Mock(return_value=[({"image": "zone"}, "data:image/jpeg;base64,example")])
         monkeypatch.setattr("wowswarm.runtime.search_map.player_map_inputs", image)
         attempts = [
-            {"action": "search", "args": {"target": target}, "status": "needs_replan"},
-            {"action": "search", "args": {"target": target}, "status": "progress"},
+            {"action": "search_nearby", "args": {"target": target}, "status": "needs_replan"},
+            {"action": "search_nearby", "args": {"target": target}, "status": "progress"},
         ]
         assert search.stalled_targets(snapshot, attempts) == [target]
         unreachable = (100, 255, 20)

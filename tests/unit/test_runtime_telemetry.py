@@ -3,7 +3,7 @@ import json
 from types import SimpleNamespace
 
 from wowswarm.client.journal import Journal
-from wowswarm.dashboard.server import Dashboard, validate_llm
+from wowswarm.dashboard.server import Dashboard, validate_lifecycle, validate_llm
 from wowswarm.inference import ModelReply
 from wowswarm.runtime import (
     AgentTelemetry,
@@ -422,3 +422,84 @@ def test_unchanged_recordings_are_read_once_but_learning_result_and_activity_sta
     assert latest()["status"] == "published"
     episode.write_text('{"kind":"action_cycle"}')
     assert latest()["kind"] == "action_cycle"
+
+
+def test_local_plan_telemetry_keeps_selection_separate_from_result(tmp_path):
+    records = [
+        dict(
+            kind="local_progress",
+            t=9,
+            seconds_without_progress=101,
+            blockers=[{"reason": "action_cycle", "args": "private"}],
+        ),
+        dict(
+            kind="local_plan",
+            t=10,
+            elapsed_ms=2.5,
+            options=[
+                dict(
+                    goal=dict(kind="defeated"),
+                    subject="Wolf",
+                    steps=[dict(action="fight", target="0xF", _internal="private")],
+                )
+            ],
+        ),
+        dict(kind="step", t=11, action="fight", status="interrupted", result="Out of reach"),
+    ]
+    path = tmp_path / "decisions.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    payload = validate_lifecycle(agent_lifecycle(tmp_path))
+    assert payload["decision"] == {}
+    assert payload["local_plan"] == dict(
+        time=10,
+        elapsed_ms=2.5,
+        options=1,
+        sequence="fight",
+        action="fight",
+        subject="Wolf",
+        target="0xF",
+        effect="defeated",
+        seconds_without_progress=101,
+        blocker="action_cycle",
+    )
+    assert "private" not in json.dumps(payload)
+    assert payload["timeline"][-1]["status"] == "interrupted"
+    with path.open("a") as trace:
+        print(json.dumps(dict(kind="local_plan", t=12, options=[])), file=trace)
+    assert validate_lifecycle(agent_lifecycle(tmp_path))["local_plan"] == {"time": 12, "options": 0}
+    with path.open("a") as trace:
+        print(json.dumps(dict(kind="planner", t=13, response='{"action":"rest"}')), file=trace)
+    assert not agent_lifecycle(tmp_path)["local_plan"]
+
+
+def test_live_ranking_has_bounded_signed_scores_and_reverts_after_combat():
+    from wowswarm.dashboard.server import validate_ranking
+
+    telemetry = AgentTelemetry()
+    options = [
+        dict(
+            score=score,
+            steps=[dict(action="move_by_bearing", heading=h, yards=30, _private="hidden")],
+        )
+        for score, h in [(1, "N"), (0, "NE"), (-0.1, "W"), (-1, "S")]
+    ]
+    telemetry.set_plan_choices(options)
+    active = validate_ranking(telemetry.fields()["ranking"])
+    assert active["source"] == "planner"
+    assert [r["score"] for r in active["rows"]] == [1, 0, -0.1]
+    assert [r["selected"] for r in active["rows"]] == [True, False, False]
+    assert active["rows"][0]["detail"] == "N 30 yd"
+    assert "hidden" not in json.dumps(active)
+    probe = [dict(action="Cast", rank=i, score=-i, selected=i == 6) for i in (1, 2, 3, 6)]
+    telemetry.set_combat_choices(probe)
+    combat = validate_ranking(telemetry.fields()["ranking"])
+    assert combat["source"] == "combat" and combat["rows"][-1]["rank"] == 6
+    assert not validate_ranking(dict(combat, rows=probe[:3]))
+    assert not validate_ranking(dict(combat, rows=[*probe, probe[-1]]))
+    assert not validate_ranking(
+        dict(combat, rows=[dict(probe[0], selected=True, score=float("nan"))])
+    )
+    telemetry.set_combat_choices([])
+    assert validate_ranking(telemetry.fields()["ranking"]) == active
+    telemetry.set_plan_choices([])
+    assert "ranking" not in telemetry.fields()

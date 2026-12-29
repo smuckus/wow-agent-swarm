@@ -50,6 +50,18 @@ local current_ack = "ERR:idle"
 local next_update = 0
 local chase = {enabled = true, bridge = "viewerbridge"}
 
+-- Native 1.12 bars include the unit name. Use explicit show/hide functions
+-- because a world transfer or a repeated camera attach can fire more than once.
+function chase.apply_nameplates()
+  if WowSwarmViewerDB and WowSwarmViewerDB.nameplates == false then
+    HideNameplates()
+    HideFriendNameplates()
+  else
+    ShowNameplates()
+    ShowFriendNameplates()
+  end
+end
+
 function chase.speed()
   local speed = GetCVar and tonumber(GetCVar("cameraYawMoveSpeed"))
   if speed and speed > 0 and MoveViewLeftStart and MoveViewLeftStop
@@ -608,7 +620,10 @@ end
 
 local function check_attached_target(now, defer)
   camera_check_after = now + CAMERA_REFRESH
-  if defer then return end
+  if defer then
+    chase.apply_nameplates()
+    return
+  end
   if chase.recenter_at then
     camera_check_after = now + TARGET_POLL
     return
@@ -660,18 +675,23 @@ local function on_update()
     if pending_detach then
       pending_detach = not channel_send("DETACH")
     end
-    if announced_channel ~= channel then
-      -- Tell a reconnecting bridge or a reloaded addon that the viewer is back.
-      channel_send("HELLO")
+    if announced_channel ~= channel or now - last_heartbeat >= HEARTBEAT_INTERVAL then
+      -- Channel membership can appear before the bridge hears the login message.
+      -- Retry until VIEW arrives, even on a relog shorter than the bridge TTL.
+      if announced_channel ~= channel or (state == "idle" and not request_seq) then
+        channel_send("HELLO")
+      else
+        channel_send("HEARTBEAT")
+      end
       announced_channel = channel
       last_heartbeat = now
-    elseif now - last_heartbeat >= HEARTBEAT_INTERVAL then
-      channel_send("HEARTBEAT")
-      last_heartbeat = now
     end
-  elseif now - last_join_attempt >= JOIN_RETRY then
-    last_join_attempt = now
-    join_channel()
+  else
+    announced_channel = nil
+    if now - last_join_attempt >= JOIN_RETRY then
+      last_join_attempt = now
+      join_channel()
+    end
   end
 
   if reset_view_after and now >= reset_view_after then
@@ -731,7 +751,17 @@ local function handle_slash(text)
   end
   command = lower(command)
   if command == "help" then
-    message("Commands: /wsv list, /wsv view <agent>, /wsv behind, /wsv orbit, /wsv detach, /wsv channel <name>, /wsv init, /wsv hide, /wsv status")
+    message("Commands: /wsv list, /wsv view <agent>, /wsv plates on|off, /wsv behind, /wsv orbit, /wsv detach, /wsv channel <name>, /wsv init, /wsv hide, /wsv status")
+  elseif command == "plates" then
+    local option = lower(argument)
+    if option ~= "on" and option ~= "off" then
+      message("Usage: /wsv plates on|off")
+      return
+    end
+    WowSwarmViewerDB = WowSwarmViewerDB or {}
+    WowSwarmViewerDB.nameplates = option == "on"
+    chase.apply_nameplates()
+    message("Friendly and enemy nameplates " .. option .. ".")
   elseif command == "view" then
     if valid_name(argument) then
       begin_view(argument, 0)
@@ -825,6 +855,7 @@ frame:SetScript("OnEvent", function()
       end
     end
   elseif event == "PLAYER_ENTERING_WORLD" then
+    chase.apply_nameplates()
     last_join_attempt = GetTime()
     if not channel_id() then
       join_channel()

@@ -6,6 +6,8 @@ import math
 from dataclasses import dataclass
 
 from wowswarm.client.item_context import item_stat_changes
+from wowswarm.runtime.services import search_satisfied
+from wowswarm.runtime.spatial import in_area
 
 # Each receipt is bound to an input of the invoked revision. The author can't
 # write a predicate, choose an arbitrary snapshot path or manufacture a receipt.
@@ -28,6 +30,8 @@ EVENTS = {event for event, _ in _RECEIPTS.values()} | {
     "dialog_closed",
     "gossip_poi",
     "loot_opened",
+    "teleported",
+    "attack_started",
     "melee",
     "spell_damage",
     "xp_gained",
@@ -41,6 +45,7 @@ UNBOUND = (
     "mana_restored",
     "escaped",
     "revived",
+    "returned_home",
     "released",
     "dialog_changed",
 )
@@ -50,6 +55,7 @@ BOUND = (
     "in_range",
     "sighted",
     "damaged",
+    "melee_started",
     "defeated",
     "equipped",
     "repaired",
@@ -71,21 +77,23 @@ def _target(*kinds):
 _SEARCH = (*_target("sighted"), Effect("discovered"))
 _MOVE = (Effect("moved"), Effect("discovered"))
 _REVIVE = (Effect("revived"),)
+_FIGHT = _target("damaged", "defeated")
 STARTER_EFFECTS = {
-    "goto": _target("approached", "in_range"),
-    "search": _SEARCH,
-    "map_search": _SEARCH,
-    "scout": _MOVE,
-    "unstuck": _MOVE,
-    "recover_geometry": _MOVE,
+    "approach_known_target": _target("approached", "in_range"),
+    "search_nearby": _SEARCH,
+    "explore_for": (*_SEARCH, Effect("moved")),
+    "move_by_bearing": _MOVE,
+    "request_unstuck": _MOVE,
+    "walk_out_of_obstacle": _MOVE,
     "leave_water": _MOVE,
-    "follow_road": _MOVE,
-    "travel": _MOVE,
-    "survey": _MOVE,
+    "follow_road_segment": _MOVE,
+    "travel_to_known_place": _MOVE,
+    "survey_services": _MOVE,
     "scout_waypoint": _MOVE,
     "return_to_corpse": _MOVE,
-    "fight": _target("damaged", "defeated"),
-    "engage": _target("damaged"),
+    "fight": _FIGHT,
+    "adaptive_fight": _FIGHT,
+    "engage": _target("melee_started"),
     "cast": (Effect("cast", "spell"),),
     "talk": _target("dialog"),
     "choose_dialog_option": (Effect("dialog_changed"),),
@@ -110,7 +118,7 @@ STARTER_EFFECTS = {
     "reclaim": _REVIVE,
     "recover_corpse": _REVIVE,
     "spirit_heal": _REVIVE,
-    "recover_and_hearth": _REVIVE,
+    "recover_and_hearth": (*_REVIVE, Effect("returned_home")),
 }
 
 EFFECT_SCHEMA = {
@@ -194,6 +202,18 @@ def _gear(state):
 def _equipment(kind, value, slot, before, after):
     if "equipment" not in before or "equipment" not in after:
         return None
+    if kind == "equipped" and slot is None:
+        old_bags = {i["guid"] for i in before.get("inventory", ()) if i.get("equipped_bag")}
+        for bag in after.get("inventory", ()):
+            if (
+                bag.get("equipped_bag")
+                and bag.get("guid")
+                and bag["guid"] not in old_bags
+                and _matches(value, bag["guid"], bag.get("entry"), bag.get("name"))
+            ):
+                if "inventory" not in before:
+                    return None
+                return dict(item=bag["guid"], slot="bag", bag_slot=bag.get("bag_slot"))
     old, new = _gear(before), _gear(after)
     repairs = []
     for key, item in new.items():
@@ -259,6 +279,23 @@ def _measure(effect, args, before, after, events):
         return False
     if k in ("equipped", "repaired"):
         return _equipment(k, value, value if k == "repaired" else args.get("slot"), before, after)
+    if k == "returned_home":
+        home = (before.get("home_travel") or {}).get("destination") or {}
+        if not home.get("position") or home.get("map_id") is None:
+            return None
+        for e in events:
+            if (
+                e["kind"] == "teleported"
+                and e.get("map") == home["map_id"]
+                and e.get("position")
+                and math.dist(
+                    [home["position"][axis] for axis in "xyz"],
+                    [e["position"][axis] for axis in "xyz"],
+                )
+                <= 5
+            ):
+                return dict(sequence=e["sequence"], destination=home.get("name"))
+        return False
     if k == "moved":
         if a.get("map_id") != b.get("map_id") or not a.get("position") or not b.get("position"):
             return None
@@ -306,6 +343,17 @@ def _measure(effect, args, before, after, events):
         return None  # An ambiguous name cannot become specific when one mob leaves.
     guid = u.get("guid") if u else value
     v = _unit(after, guid)
+    if k == "melee_started":
+        return next(
+            (
+                dict(sequence=e["sequence"], target=guid)
+                for e in events
+                if e["kind"] == "attack_started"
+                and _matches(a["guid"], e.get("attacker"))
+                and _matches(guid, e.get("target"))
+            ),
+            False,
+        )
     if k == "dialog":
         return next(
             (
@@ -336,11 +384,10 @@ def _measure(effect, args, before, after, events):
     if "nearby" not in before or "nearby" not in after or a.get("map_id") != b.get("map_id"):
         return None
     if k == "sighted":
-        return (
-            not any(_matches(value, r.get("name"), r.get("guid")) for r in before["nearby"])
-            and any(_matches(value, r.get("name"), r.get("guid")) for r in after["nearby"])
-            and dict(target=value)
-        )
+        kind = args.get("target_kind", "any")
+        if search_satisfied(before, value, kind) or not search_satisfied(after, value, kind):
+            return False
+        return dict(target=value, **({"area": True} if in_area(b, value) else {}))
     if k in ("damaged", "defeated") and u:
         hit = any(
             e["kind"] in {"melee", "spell_damage"}

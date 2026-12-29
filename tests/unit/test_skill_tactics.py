@@ -8,15 +8,21 @@ from types import SimpleNamespace
 import pytest
 
 from wowswarm.client.journal import Journal
-from wowswarm.evaluation.quest_baseline import QuestBaseline
+from wowswarm.evaluation.local_tasks import LocalQuestPlanner
+from wowswarm.evaluation.quest_baseline import (
+    ADAPTIVE_FIGHT_REVISION,
+    FIGHT_SKILL_REVISION,
+    QuestBaseline,
+)
 from wowswarm.player import PlayerAPI
+from wowswarm.runtime import SkillRef
 from wowswarm.runtime.authoring import validate_definition
 from wowswarm.runtime.prediction import Example, features
 from wowswarm.runtime.skill_workspace import SkillWorkspace
 from wowswarm.runtime.tactics import Forecasts, current, executing
 
 
-def agent(tmp_path):
+def agent(tmp_path, *, local=False):
     journal = Journal()
     player = PlayerAPI(SimpleNamespace(journal=journal))
     char = dict(
@@ -85,13 +91,14 @@ def agent(tmp_path):
     player.preview_retreat_routes, player.move_to = preview, move
     baseline = QuestBaseline(
         player,
-        object(),
+        None if local else object(),
         lambda _: 1,
         tmp_path,
         "Observe",
         survival=True,
         dreaming=False,
         predictive_mode="active",
+        local_planner=LocalQuestPlanner() if local else None,
     )
     return baseline, char, mob, calls, journal
 
@@ -118,6 +125,31 @@ async def dispatch(baseline, ref):
     args = {"target": "0x02"} if ref.name == "fight" else {}
     with baseline.survival.guarding(ref.name, args.get("target")):
         return await baseline.scheduler.run(ref, **args)
+
+
+def test_local_fight_hands_off_to_retreat_before_planning_again(tmp_path, monkeypatch):
+    baseline, char, mob, calls, _ = agent(tmp_path)
+    survival = baseline.survival
+    evaluate = baseline.predictions.continuation
+
+    def choose_retreat(*args):
+        _, options = evaluate(*args)
+        return True, options
+
+    monkeypatch.setattr(baseline.predictions, "continuation", choose_retreat)
+
+    async def defend_twice():
+        first = await survival.defend(baseline.scheduler, baseline.library)
+        assert first.startswith("Local fight needs_replan")
+        assert survival._breakoff
+        # None here would send the main loop back to ordinary search and
+        # discard the pending decision on entry to the next movement guard.
+        second = await survival.defend(baseline.scheduler, baseline.library)
+        assert second and second.startswith("Local retreat")
+        assert survival._breakoff is None
+        assert any(call[0] == "move" for call in calls)
+
+    asyncio.run(defend_twice())
 
 
 def test_revision_owns_breakoff_and_one_handoff(tmp_path):
@@ -345,3 +377,75 @@ def test_learner_revises_starter_and_trials_its_own_forecast_rule(tmp_path, name
         assert baseline.survival.contact(snapshot, dispatch=True)[0] == "retreat"
     else:
         assert result.status == "done" and calls[-1][1][0] == pytest.approx(-20)
+
+
+def test_local_planner_uses_adaptive_revision_and_preserves_older_pins(tmp_path):
+    baseline, _, mob, calls, journal = agent(tmp_path, local=True)
+    baseline.player.combat_metadata = lambda: {}
+    starter = SkillRef("fight", FIGHT_SKILL_REVISION)
+    assert asyncio.run(dispatch(baseline, starter)).status == "done"
+    assert not (tmp_path / "abilities.json").exists()
+    current_ref = baseline.library.latest("fight").ref
+    assert current_ref.revision == ADAPTIVE_FIGHT_REVISION
+
+    async def attack(guid):
+        calls.append(("attack", guid))
+        return {"result": "started"}
+
+    async def face(guid):
+        if calls and calls[-1] == ("attack", guid):
+            mob.update(health=0, alive=False)
+            journal.record("melee", attacker="0x01", target="0x02", damage=10)
+
+    calls.clear()
+    baseline.scheduler._actions.update(attack=attack, face=face)
+    assert asyncio.run(dispatch(baseline, current_ref)).status == "done"
+    assert (tmp_path / "abilities.json").exists()
+    samples = baseline.predictions.history.model.private["ability:autoattack"]
+    assert len(samples) == 1 and samples[0].outcomes["damage"] == 10
+
+
+@pytest.mark.parametrize("hp_after_open,break_off", [(36, False), (60, True)])
+def test_continuation_includes_damage_before_contact(
+    tmp_path, monkeypatch, hp_after_open, break_off
+):
+    from wowswarm.evaluation import survival as module
+
+    baseline, char, mob, _, _ = agent(tmp_path, local=True)
+    guard = baseline.survival
+    now = 0
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now))
+    char.update(in_combat=False)
+    mob.update(target=None)
+    snap = baseline.player.snapshot
+    with guard.guarding("fight", mob["guid"]):
+        assert guard.check_target(snap(), "fight", {"target": mob["guid"]}) is None
+        now = 2
+        mob.update(health=hp_after_open)
+        assert guard.contact(snap()) is None
+        mob.update(target=char["guid"])
+        char.update(in_combat=True)
+        assert guard.contact(snap())[0] == "fight"
+        now = 3
+        char.update(health=81)
+        assert (guard.contact(snap())[0] == "retreat") is break_off
+
+
+def test_planner_can_propose_latest_fight_from_real_library(tmp_path):
+    baseline, char, mob, _, _ = agent(tmp_path, local=True)
+    char["in_combat"] = False
+    mob["target"] = None
+    state = baseline.player.snapshot()
+    state["quest_log"][1] = {}
+    state["quests"][1] = dict(
+        objective_text="Defeat two creatures.",
+        objectives=[dict(creature_id=mob["entry"], kill_count=2, server_count=1)]
+    )
+
+    def effects(name):
+        return baseline.library.describe(baseline.library.latest(name).ref).effects
+
+    for _ in range(2):
+        asyncio.run(baseline.local_planner.prepare(state,{},lambda pairs:[1]*len(pairs),0))
+    choice, _ = baseline.local_planner.choose(state, [], {}, effects)
+    assert choice.skill == "fight" and choice.inputs == {"target": mob["guid"]}

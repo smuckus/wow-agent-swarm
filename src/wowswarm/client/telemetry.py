@@ -70,6 +70,16 @@ def snapshot(client) -> dict:
         if quest_objectives_satisfied(quest, known, inventory):
             quest["complete"] = True
         quests.append(quest)
+    stats = me.unit_stats() if me else {}
+    if me:
+        stats["money"] = client.money
+        wear = [
+            item["durability"] / item["max_durability"]
+            for item in client.equipment
+            if item and item["max_durability"] > 0
+        ]
+        if wear:
+            stats["equipment_durability_pct"] = round(100 * sum(wear) / len(wear))
     data = {
         "guid": str(client.guid),
         "name": character.name,
@@ -81,7 +91,7 @@ def snapshot(client) -> dict:
         "map": client.map_id,
         "explored_area_flags": getattr(client, "explored_area_flags", None),
         "position": client.position.rounded() if client.position else None,
-        "stats": me.unit_stats() if me else {},
+        "stats": stats,
         "xp": fields.get(F.PLAYER_XP),
         "next_level_xp": fields.get(F.PLAYER_NEXT_LEVEL_XP),
         "quests": quests,

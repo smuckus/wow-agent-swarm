@@ -15,6 +15,9 @@ from urllib.request import urlopen
 ROOT = Path(__file__).resolve().parents[1]
 VIEWER_STATUS = "http://127.0.0.1:8091/api/viewer"
 RELAY = "wowswarm-viewer-stream-1"
+# This standalone WSL script runs without the package installed. Match the
+# bridge's VIEWER_TTL before trusting a heartbeat after an unconfirmed recovery.
+VIEWER_TTL = 30
 
 
 def read_viewer_password():
@@ -89,27 +92,46 @@ def monitor(start_helper):
     next_retry = 0
     attempts = 0
     previous_state = None
-    resume_relay = False
+    paused_at = None
     entered_world = False
     while not stopping:
-        screen = run_helper("screen-status")
+        try:
+            screen = run_helper("screen-status")
+        except (OSError, subprocess.TimeoutExpired):
+            # A missed poll must not end monitoring or confirm a screen transition.
+            previous_state = None
+            print("Viewer status unavailable. Retrying.", flush=True)
+            time.sleep(3)
+            continue
         if screen.returncode == 20:
             print("The SoloCraft helper has stopped. Reconnect monitor exiting.", flush=True)
             return
         state = screen.stdout.strip() if screen.returncode == 0 else "unknown"
         now = time.monotonic()
+        if previous_state != state:
+            print(time.strftime("%F %T"), "Viewer screen", state, flush=True)
         connected = viewer_connected()
         in_world = state == "world" or (state == "unknown" and connected)
-        if resume_relay and entered_world and state == "world" and previous_state == "world":
+        # The helper can reject a stale login detection after we've paused
+        # the relay. In that case there will never be an Enter World command.
+        if (
+            paused_at is not None
+            and state == previous_state == "world"
+            and (entered_world or (connected and now - paused_at > VIEWER_TTL))
+        ):
             try:
                 relay("start")
             except (OSError, subprocess.SubprocessError):
                 print("Could not resume the LAN relay. It will be retried.", flush=True)
             else:
-                resume_relay = False
+                paused_at = None
                 print("The dedicated viewer is back in world. LAN relay resumed.", flush=True)
 
-        recover = state in {"login", "closed"} and state == previous_state
+        # The color samples used to recognize a login button also occur
+        # in game. A fresh addon heartbeat contradicts that classification.
+        recover = state == previous_state and (
+            state == "closed" or (state == "login" and connected is not True)
+        )
         if (recover and now >= next_retry) or (
             state == "characters" and (now >= next_retry or state != previous_state)
         ):
@@ -118,8 +140,8 @@ def monitor(start_helper):
                     entered_world = False
                     password = read_viewer_password()
                     if relay("inspect", "-f", "{{.State.Running}}") == "true":
-                        resume_relay = True
                         relay("stop", "--timeout", "2")
+                        paused_at = time.monotonic()
                     if relay("inspect", "-f", "{{.State.Running}}") != "false":
                         raise RuntimeError("The LAN relay could not be paused.")
                     result = run_helper("recover", password)
@@ -150,8 +172,16 @@ def monitor(start_helper):
             if attempts >= 3:
                 attempts = 0
         elif in_world and now >= next_keepalive:
-            run_helper("keepalive")
-            next_keepalive = now + 45
+            try:
+                result = run_helper("keepalive")
+                if result.returncode == 20:
+                    return
+                sent = result.returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                sent = False
+            if not sent:
+                print(time.strftime("%F %T"), "Viewer keepalive failed. Retrying.", flush=True)
+            next_keepalive = now + (45 if sent else 5)
             attempts = 0
             next_retry = 0
         previous_state = state

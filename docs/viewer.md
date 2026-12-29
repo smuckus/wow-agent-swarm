@@ -65,6 +65,7 @@ cp -R client-addons/WowSwarmViewer "$WOWSWARM_CLIENT_DIR/Interface/AddOns/"
 
 The addon:
 
+- shows native overhead names and health bars for nearby friendly and enemy units on login, world entry and camera attachment,
 - joins the configured private channel (`WowSwarmViewer` by default);
 - sends `.gm visible off` after login;
 - accepts `WSV1:VIEW:<seq>:<agent>` messages from the bridge;
@@ -92,6 +93,7 @@ Useful in-client commands:
 | `/wsv help` | Show command help |
 | `/wsv view <agent>` | Manually attach the camera to an agent |
 | `/wsv detach` | Return to your own camera and clear the dashboard's active watch request |
+| `/wsv plates on` or `/wsv plates off` | Show or hide both sets of overhead nameplates. Saved across logins. |
 | `/wsv orbit` | Pause heading follow so you can rotate the spectator camera freely |
 | `/wsv behind` | Resume heading follow using the current camera angle as the starting angle |
 | `/wsv channel <name>` | Switch the private control channel |
@@ -174,24 +176,36 @@ The monitor sends keepalive to the viewer while the bridge sees it in world. It
 reenters from the verified character selection. If the viewer returns to sign-in,
 the monitor pauses the LAN relay and restarts its own client process. It sends the
 password once to the fresh login screen and resumes the relay after the viewer
-returns in world. Run one reconnect monitor per WSL user.
+returns in world. A current viewer heartbeat vetoes a login-screen match. If
+the helper rejects a recovery after pausing the relay, two consecutive world
+screens and a heartbeat after the previous heartbeat expires let the monitor
+resume the relay it paused. A manually stopped relay stays off. Run one
+reconnect monitor per WSL user.
 
 The bridge follows the selected agent across map and instance changes by
 watching the dashboard roster. It waits through long loading screens and retries
 a transient attachment timeout with a fresh request. When a watched agent stops
 reporting, the camera returns to the viewer. It reattaches when the agent reports
-again or when the viewer rejoins the channel while the agent is online. The
-bridge accepts only character names present in the current non-stale dashboard
+again or when the viewer rejoins the channel while the agent is online.
+Until a fresh addon receives a camera assignment, it repeats the login greeting
+on each ten-second heartbeat. This covers a lost first message even when the
+bridge still considers the old session connected. A deliberate detach keeps the
+camera off. Run `lua tests/lua/viewer_heartbeat.lua` with Lua 5.0 to test this
+behavior. The bridge accepts only character names present in the current non-stale dashboard
 roster and rejects arbitrary commands.
 
 ## Keep the dedicated client active
 
 WoW 1.12.1 decides whether the viewer is AFK and when to idle-log it out from
 local client input. Chat-channel traffic keeps the connection busy but does not
-reset those timers. Leave the graphical viewer window in the foreground and
-disable sleep and automatic screen locking on its host.
+reset those timers. The session helper sends a single Shift press and release
+with the left Shift scan code every 45 seconds to its own viewer window. No
+global keystroke or foreground focus is required. The previous scan-less F15
+message succeeded at the Windows API but the viewer still went AFK. The monitor
+logs screen changes and retries a failed keepalive in five seconds. Restart the
+dedicated helper when updating its compiled input code.
 
-The Windows viewer setup can use the checked-in helper to send an otherwise
+For a manually opened foreground viewer, a separate script can send an otherwise
 unused F15 key every 45 seconds. It checks the full path of the foreground
 executable. The default is `Downloads\SoloCraft\SoloCraft 1.12.1\WoW.exe`
 under the Windows user profile. Pass `-ClientPath` for a different installation.
@@ -246,14 +260,47 @@ same canvas size. Fit the game capture into a **900 × 554** bounding box at
 **X 14, Y 76** using **Scale to inner bounds**. Leave the browser source at
 **X 0, Y 0** so it can fill the header, side rail, and equipment strip.
 
-The overlay follows the current camera target. It shows the reported agent loop,
-decision and outcome, recent encounter outcomes, quests, equipment, and inventory.
-Long lists page through their entries automatically. During map search the rail
-shows the exact local image submitted to the model, then highlights its numbered
-waypoint after a reply. Agents without image telemetry show their in-game zone
-map and the latest reported waypoint. With local exploration enabled, the overlay
-shows the selected viewpoint and its status on the in-game map. Switch back to
-the clean SoloCraft scene to restore the full-size game for all viewers.
+The overlay follows the current camera target. The header shows the level,
+character, area, health, resource and XP. Inventory and equipment page through
+long lists. The inventory header shows current gold, silver and copper.
+Equipment shows the mean remaining durability percentage across equipped
+items with a durability limit. Broken gear counts as zero. A dash indicates
+missing data or no equipment that wears down. The right side shows the following information.
+
+* **Current task** shows the long-term goal, active skill, arguments and last
+  finished step. An interruption can put a different skill on top of the plan.
+  Labeled arguments belong to the running call, including a child skill.
+  The overlay resolves a matching target GUID to its name and a quest ID
+  to its title when available. The candidate count includes the winning
+  plan. The time beside it measures local plan selection. The previous
+  result is labeled with its own skill.
+* **Plan scores** shows the first action of each of the top three local plans.
+  The diamond marks the selected plan. The running skill above can differ when
+  a reaction interrupts it. **Combat scores** takes over while the ability
+  policy is active. A lower-ranked selection is labeled **Exploring** and
+  appears as an extra row if it falls outside the top three. Each model has
+  its own score scale. Higher scores rank first, and they can be negative.
+  The panel samples the latest decision on each telemetry update and hides
+  when the character goes stale.
+* **Last survival check** is the most recent tactical choice. It can outlive
+  the encounter. The comparison counts decisions where the predictive policy
+  chose differently from its starter reference. A change alone says nothing
+  about whether the outcome improved.
+* **Last search**, encounters and quests give the surrounding gameplay context.
+  Search uses the character's discovered map and latest viewpoint. Vision runs
+  can display their submitted map. The footer counts quest rewards, deaths and
+  distance from the recorded journal.
+
+The survival section occupies a fixed space that can temporarily show a
+progress warning, learning update or pending planner call. Add future sources
+such as peer answers or consultation results in `contextNote` in
+[stream-overlay.js](../src/wowswarm/dashboard/stream-overlay.js). Keep the
+source, status and short public summary together. Keep unverified advice
+separate from the executed action and its result. Avoid adding more rows to the
+720p layout. Older clients without `local_plan` still show the checkpoint,
+active skill and previous result. They omit option counts and ranking time.
+
+Switch back to the clean SoloCraft scene to restore the full-size game for all viewers.
 
 ## Watch live tests
 
@@ -350,9 +397,10 @@ scripts/server viewer logs -f viewer-bridge
   start it through `scripts/server viewer`.
 - **Viewer offline:** the bridge container is not reachable. Check the bridge log
   and its health status (`scripts/server viewer ps`).
-- **Viewer becomes AFK or logs out:** keep the graphical client in the foreground
-  and run `scripts/keep-viewer-active.ps1`; confirm the host is not sleeping or
-  locking the desktop.
+- **Viewer becomes AFK or logs out**. Check the reconnect monitor for screen
+  changes and failed keepalives. Verify that the helper is still running and the
+  desktop is awake. Use `scripts/keep-viewer-active.ps1` only for a manually
+  opened foreground client.
 - **Request stays Attaching…:** check `/wsv status` in the game client, confirm
   both characters are in the same faction, and confirm the bridge and addon use
   the same channel name.
@@ -396,3 +444,31 @@ Two short trials used Qwen3.8 27B, two successive screenshots, click-to-move and
 * With the expanded key reference, Nenefefe started with the weapons shop already open and blank notes. The model closed it, reopened it once, then recorded that the shop offered no quest and walked away. It overlooked a quest marker and tried to interact with an apparent NPC while facing a pillar. The controller was reattached after move 13 with its notes, inputs and previous frame preserved. After 25 moves the server recorded no quest.
 
 These are different starting conditions. Neither run isolates the effect of changing the prompt.
+
+### Blocker consultations on the OBS overlay
+
+[Automatic consultations](local-autonomy.md#automatic-consultation) use the
+reporting agent's dashboard connection. The manual command accepts
+`--dashboard` to publish a short-lived investigation. The sidebar follows
+the attached character by GUID and shows the last two requests, evidence
+previews and a short advice preview. Once a subgoal is active the sidebar
+returns to the current skill and its arguments. The subgoal panel shows
+the required evidence, steps, displacement and follow-up budget. When a
+review is pending it shows the reason. With the camera detached, a requested
+replay fills the frame and is labeled as recorded gameplay. The graphical
+player overlay takes priority. Completed sessions expire after 60 seconds,
+and abandoned sessions expire after 190 seconds. The overlay receives no raw
+prompt, model reasoning, private chat or full tool payloads.
+
+
+### Quest item conversations
+
+Enable `WOWSWARM_SOCIAL_OVERLAY=1` on the reporting agent to share the
+current item question and reply with dashboard and stream viewers. This
+is off by default. The panel follows the attached character. It replaces the
+context and recent encounters while the exchange is active and leaves the
+current action visible. The clock measures time from sending the question,
+including any time offline. Only the controlled delay test displays the queue
+test label. A reply remains an unverified lead until that character observes
+the source and acquires the item. Other private chat stays out of the overlay
+and the public journal.

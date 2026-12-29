@@ -28,8 +28,10 @@ inactive objects privately because the server can activate one with a field
 update alone.
 
 - **Sight** checks terrain and static collision from the character to nearby
-  objects in one batch every 250 ms. Sight is omnidirectional and limited to
-  130 yards. This approximates player visibility without a camera or dynamic
+  objects in a batch about every 250 ms. If the character moves at least
+  3 yards or changes maps during a check, the client discards the old result
+  and retries once immediately. The planner waits for a current view after
+  movement. Sight is omnidirectional and limited to 130 yards. This approximates player visibility without a camera or dynamic
   door collision. Missing geometry or a failed request hides the affected
   objects. Losing sight invalidates current action handles. Previously observed
   locations can remain in memory.
@@ -361,7 +363,8 @@ WOWSWARM_REQUIRE_SERVER=1 uv run pytest -n 0 tests/server/test_m2_quests.py::tes
 
 The player snapshot also includes party membership and pending invitations.
 Members' live details follow the client's visibility rules. Players use
-`say` and read local speech in the journal. `invite` takes a visible player's
+`say` and read local speech in the journal. Use `whisper(recipient, message)`
+to reply privately by character name. `invite` takes a visible player's
 GUID and enforces /say range. `accept_invite` responds to a pending invitation.
 
 The Northshire rendezvous baseline gives the two characters each other's names.

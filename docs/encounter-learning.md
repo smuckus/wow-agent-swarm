@@ -124,10 +124,31 @@ every arm of a comparison.
 Each agent learns its own corrections to the starting predictions and keeps
 its examples, fitted parameters, feature statistics and discoveries private
 across restarts. Never fold live agents' updates back into the common model.
-Agents can pass information through `/say` and in-game mail (R4, R5, R11).
+Agents can pass information through `/say`, whispers and in-game mail (R4, R5, R11).
 Keep a report's source and distinguish it from a firsthand observation.
 Test isolation by updating one agent and checking that another agent's
 prediction on the same fixed input stays unchanged.
+
+### Retention for persistent local agents
+
+The predictor uses the latest 192 eligible examples **per action**. The
+`training` table in `transitions.sqlite` saves these private windows separately
+from the verbose snapshots. Delayed results update the corresponding example.
+Combat openings and individual abilities keep their own 192-example windows.
+On first opening a legacy database, the agent imports the examples its previous
+loader could restore. The import cannot recreate earlier evidence that loader
+had already forgotten.
+
+At startup and every 256 action completions, the agent keeps the most recent
+1,024 transitions and decisions, plus rows needed by outstanding actions,
+follow-ups, repeat checks, recent fight evidence and dispatch links. It drops
+unreferenced gear snapshots and rolls retired counts into lifetime totals.
+SQLite reuses the freed pages. The file can retain its previous peak size.
+
+Older actions may no longer be replayable in full. The limit is a row budget,
+not a byte quota. Client journals, audit logs, work plans and durable world
+knowledge are separate from training and still consume disk. Use an uncapped
+disposable trial for analyses that need an entire action trace.
 
 ### Delegated decisions
 

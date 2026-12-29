@@ -195,7 +195,13 @@ async def opponent(admin, client, player, tree, entry):
     point = await player.project_walkable(pos.x + direction * yards, pos.y, pos.z)
     assert point is not None
     assert client.map_id == FIELD_MAP
-    await admin.say(".go xyzo " + " ".join(map(str, point)) + f" 0 {FIELD_MAP}")
+    async with summoned_opponent(admin, point, FIELD_MAP, entry) as guid:
+        yield guid
+
+
+@asynccontextmanager
+async def summoned_opponent(admin, point, map_id, entry):
+    await admin.say(".go xyzo " + " ".join(map(str, point)) + f" 0 {map_id}")
     assert await admin.wait_until(
         lambda: math.dist((admin.position.x, admin.position.y, admin.position.z), point) < 1, 5
     )

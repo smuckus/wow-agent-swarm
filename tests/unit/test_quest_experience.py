@@ -118,7 +118,7 @@ def test_reward_confirmation_rejects_wrong_quest_ambiguous_request_and_unrelated
 
 def test_recipient_reflection_requires_both_the_search_and_reward(tmp_path):
     search = {
-        "action": "search",
+        "action": "search_nearby",
         "args": {"target": "Guard Smith"},
         "result": "within 4 yards of Guard Smith",
     }
@@ -135,7 +135,7 @@ def test_recipient_reflection_requires_both_the_search_and_reward(tmp_path):
     assert confirmed_recipient_search(evidence, 3) == 2
     lesson = {
         "when": "A quest names an out-of-sight recipient.",
-        "action": "search",
+        "action": "search_nearby",
         "strategy": "Use the quest's directions to search for the recipient.",
         "evidence_steps": [2, 3],
     }
@@ -164,5 +164,5 @@ def test_recipient_reflection_requires_both_the_search_and_reward(tmp_path):
             recipient_context={"objective": "Speak to Guard Smith."},
         )
     )
-    assert result.action == "search"
+    assert result.action == "search_nearby"
     assert json.loads(path.read_text()) == lesson

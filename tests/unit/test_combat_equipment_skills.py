@@ -360,3 +360,15 @@ def test_rest_selects_drink_even_at_full_health_and_tracks_last_item():
         assert calls == [("use_item", 8)]
 
     asyncio.run(scenario())
+
+
+def test_fire_interrupts_rest_even_without_attackers():
+    state = dict(
+        character=dict(guid="01", alive=True, map_id=1, health=24, max_health=100), nearby=[]
+    )
+    hit = dict(target="01", map_id=1, damage_type="fire", damage=12, age_seconds=0.1)
+    observations = iter([state, dict(state, environmental_damage=hit)])
+    ctx = SimpleNamespace(inputs={}, snapshot=lambda **_: next(observations))
+    result = asyncio.run(QuestSkills({}).rest(ctx))
+    assert result.status == "needs_replan"
+    assert "fire" in result.reason

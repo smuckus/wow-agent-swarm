@@ -74,7 +74,7 @@ def test_progress_inspection_distinguishes_craft_and_travel_inputs_from_outcomes
         receipts.append({"recipe": 2330, "outputs": [{"item": 118, "count": 1}]})
         baseline.recent.append(
             {
-                "action": "travel",
+                "action": "travel_to_known_place",
                 "args": {"destination": "Goldshire"},
                 "revision": BUILTIN_SKILL_REVISION,
                 "status": "done",
@@ -91,7 +91,7 @@ def test_progress_inspection_distinguishes_craft_and_travel_inputs_from_outcomes
 
         baseline.recent.append(
             {
-                "action": "travel",
+                "action": "travel_to_known_place",
                 "args": {"destination": "Goldshire"},
                 "revision": BUILTIN_SKILL_REVISION,
                 "status": "needs_replan",
@@ -690,12 +690,12 @@ def test_known_target_keeps_partial_sighting_then_rechecks_and_chases_a_moving_u
             snapshot=lambda **_: {"character": character, "nearby": nearby},
             action=action,
         )
-        assert (await skill.search(ctx)).status == "progress"
+        assert (await skill.search_nearby(ctx)).status == "progress"
         assert "scout" in sightings
-        assert (await skill.goto(ctx)).status == "done"
+        assert (await skill.approach_known_target(ctx)).status == "done"
         assert calls == [20, 20, 30, 38]
         nearby.clear()
-        assert (await skill.goto(ctx)).status == "needs_replan"
+        assert (await skill.approach_known_target(ctx)).status == "needs_replan"
         assert "scout" not in sightings
 
     asyncio.run(scenario())
@@ -721,9 +721,9 @@ def test_search_skips_corpses_and_resets_when_the_character_changes_maps():
             action=action,
         )
         skill = QuestSkills({})
-        assert (await skill.search(ctx)).status == "progress"
+        assert (await skill.search_nearby(ctx)).status == "progress"
         character.update(map_id=1, position=position(500))
-        assert (await skill.search(ctx)).status == "progress"
+        assert (await skill.search_nearby(ctx)).status == "progress"
         assert len(moves) == 6
         assert moves[0] == ("move_to", 40.0, 0)
         assert moves[3] == ("move_to", 540.0, 0)
@@ -743,14 +743,14 @@ def test_search_resolves_plural_against_observed_names_without_switching_targets
         inputs={"target": "Test Spiders"},
         snapshot=lambda **_: snapshot,
     )
-    result = asyncio.run(QuestSkills({}).search(ctx))
+    result = asyncio.run(QuestSkills({}).search_nearby(ctx))
     assert result.status == "done"
     assert result.reason == "within 4 yards of Test Spider"
 
 
 def test_explicit_travel_and_loot_inputs():
-    travel = decision('{"action":"travel","destination":"Brill"}')
-    assert travel.skill.name == "travel"
+    travel = decision('{"action":"travel_to_known_place","destination":"Brill"}')
+    assert travel.skill.name == "travel_to_known_place"
     assert travel.inputs == {"destination": "Brill"}
     loot = decision('{"action":"loot","target":"Crate"}')
     assert loot.skill.name == "loot"
@@ -782,8 +782,11 @@ def test_goto_uses_a_learned_local_map_pin_when_the_target_is_not_visible():
         ctx = SimpleNamespace(
             inputs={"target": "Deeprun Tram"}, snapshot=lambda **_: snapshot, action=action
         )
-        assert _observed_skill_inputs(snapshot, {})["goto"] == ("target", ["Deeprun Tram"])
-        result = await QuestSkills({}).goto(ctx)
+        assert _observed_skill_inputs(snapshot, {})["approach_known_target"] == (
+            "target",
+            ["Deeprun Tram"],
+        )
+        result = await QuestSkills({}).approach_known_target(ctx)
         assert result.reason == "Arrived at the learned map pin for Deeprun Tram"
 
     asyncio.run(scenario())
@@ -810,22 +813,22 @@ def test_search_uses_heading_and_skips_off_mesh_or_previously_attempted_points()
             action=action,
         )
         skill = QuestSkills({"vendor": {"map_id": 0, "position": position(250)}})
-        assert (await skill.search(ctx)).status == "progress"
-        exhausted = await skill.search(ctx)
+        assert (await skill.search_nearby(ctx)).status == "progress"
+        exhausted = await skill.search_nearby(ctx)
         assert exhausted.status == "needs_replan"
         assert "Reached 1 of 4 walkable waypoints" in exhausted.reason
         assert {round(x) for x, _, _ in requests} == {-35, -65, -82, -95}
         assert all(x != -65 and z == 8 for x, _, z in moves)
 
-        cached = await skill.search(ctx)
+        cached = await skill.search_nearby(ctx)
         assert cached.status == "needs_replan"
         assert "different position" in cached.reason
-        assert (await skill.search(ctx)) == cached
+        assert (await skill.search_nearby(ctx)) == cached
         assert len(requests) == 5
         assert len(moves) == 4
 
         character["position"] = position(-90)
-        assert (await skill.search(ctx)).status == "progress"
+        assert (await skill.search_nearby(ctx)).status == "progress"
         assert len(requests) == 8
         assert all(x < -90 for x, _, _ in requests[5:])
 
@@ -850,7 +853,7 @@ def test_directed_search_can_step_around_a_walkable_bend():
             snapshot=lambda **_: {"character": character, "nearby": []},
             action=action,
         )
-        await QuestSkills({}).search(ctx)
+        await QuestSkills({}).search_nearby(ctx)
         assert moves == [(0, -25, 0)]
 
     asyncio.run(scenario())
@@ -870,7 +873,7 @@ def test_scout_only_moves_to_projected_ground():
             snapshot=lambda: {"character": {"position": position(0)}},
             action=action,
         )
-        result = await QuestSkills({}).scout(ctx)
+        result = await QuestSkills({}).move_by_bearing(ctx)
 
         assert result.status == "needs_replan"
         assert len(calls) == 1
@@ -879,9 +882,10 @@ def test_scout_only_moves_to_projected_ground():
     asyncio.run(scenario())
 
 
-def test_named_minimap_dot_allows_only_a_coarse_approach_until_visible():
+@pytest.mark.parametrize("height", [55, -35, 0])
+def test_named_minimap_dot_allows_only_a_coarse_approach_until_visible(height):
     async def scenario():
-        dot = {"name": "Guide", "bearing": "W", "approx_yards": 10}
+        dot = {"name": "Guide", "bearing": "W", "approx_yards": 10, "approx_vertical_yards": height}
         snapshot = {
             "character": {"map_id": 0, "position": {"x": 1, "y": 2, "z": 3}},
             "nearby": [],
@@ -889,29 +893,75 @@ def test_named_minimap_dot_allows_only_a_coarse_approach_until_visible():
             "minimap_turn_ins": [dot],
         }
         options = _observed_skill_inputs(snapshot, {})
-        assert options["goto"] == ("target", ["Guide"])
+        assert options["approach_known_target"] == ("target", ["Guide"])
         assert not options["talk"][1] and not options["turn_in"][1]
 
         async def action(command, *args, **kwargs):
-            assert args == pytest.approx((1, 12, 3))
+            assert args == pytest.approx((1, 12, 3 + height))
             if command == "project_walkable":
+                assert kwargs["search"] == (6, 6, 6)
                 return args
             assert command == "move_to"
-            snapshot["character"]["position"] = {"x": 1, "y": 12, "z": 3}
+            snapshot["character"]["position"] = {"x": 1, "y": 12, "z": 3 + height}
+            dot.update(approx_yards=0, approx_vertical_yards=0)
             return {"result": "arrived"}
 
         ctx = SimpleNamespace(
             inputs={"target": "Guide"}, snapshot=lambda **_: snapshot, action=action
         )
         skills = QuestSkills({})
-        assert (await skills.goto(ctx)).status == "progress"
+        assert (await skills.approach_known_target(ctx)).status == "progress"
         assert not skills.sightings
         snapshot["minimap_turn_ins"].append(dict(dot, bearing="E"))
-        assert not _observed_skill_inputs(snapshot, {})["goto"][1]
-        assert (await skills.goto(ctx)).status == "needs_replan"
+        assert not _observed_skill_inputs(snapshot, {})["approach_known_target"][1]
+        assert (await skills.approach_known_target(ctx)).status == "needs_replan"
         snapshot["minimap_turn_ins"].clear()
-        assert (await skills.goto(ctx)).status == "needs_replan"
+        assert (await skills.approach_known_target(ctx)).status == "needs_replan"
         assert not skills.sightings
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("returns", [True, False])
+def test_approach_rechecks_same_guid_after_transient_sight_loss(returns):
+    async def scenario():
+        unit = dict(guid="0x01", name="Guide", distance=12, position=dict(x=1, y=2, z=3))
+        other = dict(unit, guid="0x02", distance=1)
+        frames = iter([[other], [other, dict(unit, distance=2)] if returns else [other]])
+
+        async def action(command, *args):
+            assert command == "move_to"
+            return {"result": "arrived"}
+
+        ctx = SimpleNamespace(snapshot=lambda **_: {"nearby": next(frames)}, action=action)
+        result = await QuestSkills._approach(ctx, unit)
+        assert result.status == ("done" if returns else "needs_replan")
+
+    asyncio.run(scenario())
+
+
+def test_minimap_moving_on_an_unreachable_floor_is_not_progress():
+    async def scenario():
+        snapshot = {
+            "character": {"map_id": 0, "position": {"x": 1, "y": 2, "z": 3}},
+            "nearby": [],
+            "quest_log": {},
+            "minimap_turn_ins": [
+                dict(name="Guide", bearing="W", approx_yards=10, approx_vertical_yards=55)
+            ],
+        }
+
+        async def action(command, *args, **kwargs):
+            if command == "project_walkable":
+                return args
+            assert command == "move_to"
+            snapshot["character"]["position"] = {"x": 1, "y": 10, "z": 3}
+            return {"result": "partial"}
+
+        ctx = SimpleNamespace(
+            inputs={"target": "Guide"}, snapshot=lambda **_: snapshot, action=action
+        )
+        assert (await QuestSkills({}).approach_known_target(ctx)).status == "needs_replan"
 
     asyncio.run(scenario())
 
@@ -934,3 +984,129 @@ def test_planner_uses_its_own_self_and_optional_loot_syntax(tmp_path):
         baseline._planner_skill_inputs(card, {"target": "Wolf", "item": "Fang"}, {})["item"]
         == "Fang"
     )
+
+
+def test_equip_resolves_spare_bag_when_identical_bag_is_worn():
+    class Context:
+        inputs = dict(item=4496)
+
+        def snapshot(self):
+            bag = dict(entry=4496, name="Pouch", count=1)
+            return dict(
+                equipment=[],
+                inventory=[bag | dict(guid="0x01", equipped_bag=True), bag | dict(guid="0x02")],
+            )
+
+        async def action(self, name, *args):
+            assert (name, args) == ("equip_item", (2, None))
+            return dict(result="equipped", slot_name="bag")
+
+    assert asyncio.run(QuestSkills({}).equip(Context())).status == "done"
+
+
+def test_partial_scout_is_not_arrival():
+    async def action(name, *point, **kwargs):
+        if name == "project_walkable":
+            return point
+        return {"result": "partial", "reason": "path ends short"}
+
+    ctx = SimpleNamespace(
+        inputs={"heading": "S", "yards": 30},
+        snapshot=lambda: {"character": {"position": position(0)}},
+        action=action,
+    )
+    result = asyncio.run(QuestSkills({}).move_by_bearing(ctx))
+    assert result.status == "needs_replan" and result.reason == "path ends short"
+
+
+@pytest.mark.parametrize("skill", ["search_nearby", "explore_for"])
+def test_exact_area_entry_verifies_search_without_needing_a_unit(skill):
+    from wowswarm.runtime.skill_effects import STARTER_EFFECTS, measure
+
+    char = dict(map_id=0, guid="0x1", position=position(0))
+    before = dict(
+        character=dict(char, location=dict(zone="Hills", subzone="Camp")), nearby=[], journal_id="a"
+    )
+    after = dict(before, character=dict(char, location=dict(zone="Hills", subzone="West Pass")))
+    args = dict(target="west pass")
+    contract = STARTER_EFFECTS[skill]
+    assert measure(contract, args, before, after, [])[0]["status"] == "verified"
+    for name in ("West", "Hills", "Camp"):
+        assert measure(contract, dict(target=name), before, after, [])[0]["status"] != "verified"
+
+
+def test_search_stops_on_entry_to_a_named_subzone():
+    char = dict(map_id=0, position=position(0), location=dict(zone="Hills"))
+    moves = []
+
+    async def action(name, *point, **kwargs):
+        if name == "project_walkable":
+            return point
+        moves.append(point)
+        char["location"]["subzone"] = "West Pass"
+        return dict(result="arrived")
+
+    ctx = SimpleNamespace(
+        inputs=dict(target="West Pass"),
+        snapshot=lambda **kw: dict(character=char, nearby=[]),
+        action=action,
+    )
+    skill = QuestSkills({})
+    assert asyncio.run(skill.search_nearby(ctx)).status == "done"
+    assert asyncio.run(skill.search_nearby(ctx)).status == "done"
+    assert len(moves) == 1
+
+
+def test_combined_dialog_dispatches_only_current_unique_entries():
+    from unittest.mock import AsyncMock
+
+    from wowswarm.evaluation.scenario_skills import ScenarioSkills
+
+    skills = ScenarioSkills({}, None, (), None)
+    skills.dialog_entries = _dialog_entries
+    guide = dict(
+        guid="0x000000000000000A",
+        name="Trainer",
+        type="creature",
+        alive=True,
+        distance=2,
+        quest_marker="yellow_question_mark",
+    )
+    dialog = dict(
+        guid=10,
+        kind="gossip",
+        quests=[dict(quest_id=7, quest_icon=5)],
+        options=[dict(id=0, message="Supplies")],
+    )
+    state = dict(
+        character=dict(map_id=0),
+        nearby=[guide],
+        quests={7: dict(title="Delivery")},
+        quest_log={},
+        dialog=dialog,
+    )
+    action = AsyncMock(return_value=dict(result="accepted"))
+
+    def choose(label):
+        ctx = SimpleNamespace(inputs=dict(option=label), action=action, snapshot=lambda **_: state)
+        return asyncio.run(skills.choose_dialog_option(ctx))
+
+    assert choose("Accept Delivery").status == "done"
+    action.assert_awaited_once_with("accept_quest", 10, 7)
+    action.reset_mock()
+    state["quest_log"][7] = {}
+    state["dialog"] = dict(
+        guid=10,
+        kind="offer_reward",
+        quest_id=7,
+        choice_item_rewards=[dict(item=1, name="Belt"), dict(item=2, name="Boots")],
+    )
+    assert choose("Accept Delivery").status == "needs_replan"
+    action.assert_not_awaited()
+    action.return_value = dict(result="rewarded")
+    assert choose("Boots").status == "done"
+    action.assert_awaited_once_with("choose_reward", 10, 7, "1 (Boots)")
+    action.reset_mock()
+    state["dialog"]["choice_item_rewards"][0]["name"] = "Boots"
+    assert choose("Boots").status == "needs_replan"
+    action.assert_not_awaited()

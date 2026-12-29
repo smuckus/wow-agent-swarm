@@ -21,7 +21,7 @@ from wowswarm.client.dbc import dbc_version
 from wowswarm.client.gameplay import guid_text, reason_name
 from wowswarm.client.objects import UNIT_NPC_FLAG_REPAIR, UNIT_NPC_FLAG_VENDOR, F
 from wowswarm.client.perception import interaction_blocker
-from wowswarm.client.spells import load_spell_catalog
+from wowswarm.client.spells import describe_spells, load_spell_catalog
 
 ITEM_SPELL_ON_USE = 0
 
@@ -420,7 +420,11 @@ class ItemMixin:
                         if (price := self._item_info.get(item["entry"], {}).get("sell_price"))
                         else {}
                     ),
-                    **({"equipped_bag": True} if bag == MAIN_BAG and slot in BAG_SLOTS else {}),
+                    **(
+                        {"equipped_bag": True, "bag_slot": slot}
+                        if bag == MAIN_BAG and slot in BAG_SLOTS
+                        else {}
+                    ),
                 }
             )
         return items
@@ -445,7 +449,9 @@ class ItemMixin:
             return
         quality = _quality_name(m.quality)
         category, subtype = _item_type(m.class_and_sub_class)
+        raw = getattr(m.class_and_sub_class, "value", m.class_and_sub_class)
         info = {
+            "class_and_subclass": raw,
             "name": str(m.name1)[:64],
             "quality": quality if quality in ITEM_QUALITIES else "",
             "category": category,
@@ -465,6 +471,22 @@ class ItemMixin:
         for key in ("stat_bonuses", "damage", "resistances", "item_spells"):
             if value := getattr(m, key, ()):
                 info[key] = value
+        # Resolve the tooltip once, when the item query arrives. Only expose
+        # the activation the default use_item action can actually invoke.
+        for spell_id, trigger, *_ in info.get("item_spells", ()):
+            if trigger != ITEM_SPELL_ON_USE:
+                continue
+            spell = load_spell_catalog(self.settings.data_dir).get(spell_id)
+            if spell:
+                [tooltip] = describe_spells([spell_id], data_dir=self.settings.data_dir)
+                info["activation"] = dict(
+                    spell=spell_id,
+                    description=tooltip["description"],
+                    implicit=spell.caster_only or spell.around_caster or spell.nearby_entry,
+                    proximity=spell.around_caster or spell.nearby_entry,
+                    range_yards=tooltip.get("max_range_yards"),
+                )
+            break
         self._item_info[entry] = info
         for obj in self.objects.objects.values():
             if obj.kind in ("item", "container") and obj.entry == entry:
@@ -496,12 +518,13 @@ class ItemMixin:
                 else {}
             ),
             **{
-                key: info[key]
+                key: dict(info[key]) if key == "activation" else info[key]
                 for key in (
                     "stat_bonuses",
                     "damage",
                     "resistances",
                     "item_spells",
+                    "activation",
                     "requirements",
                     "weapon_delay_ms",
                 )

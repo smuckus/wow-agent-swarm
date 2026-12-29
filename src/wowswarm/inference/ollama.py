@@ -15,9 +15,12 @@ from .backend import InferenceError, InferenceUnavailable, ModelReply, OpenAICom
 class TimedOllamaBackend(OpenAICompatibleBackend):
     """Stream native chat to measure partial requests and server-side generation."""
 
-    def __init__(self, settings, *, response_schema, record: Callable[..., None]):
+    def __init__(
+        self, settings, *, response_schema, record: Callable[..., None], context_length=None
+    ):
         super().__init__(settings, response_schema=response_schema)
         self.record = record
+        self.context_length = context_length
         self.url = f"{settings.base_url.rstrip('/').removesuffix('/v1')}/api/chat"
 
     async def complete(self, messages: list[dict], *, max_tokens: int | None = None) -> ModelReply:
@@ -28,6 +31,8 @@ class TimedOllamaBackend(OpenAICompatibleBackend):
             "stream": True,
             "options": {"temperature": body["temperature"], "num_predict": body["max_tokens"]},
         }
+        if self.context_length:
+            native["options"]["num_ctx"] = self.context_length
         if response_format := body.get("response_format"):
             native["format"] = response_format.get("json_schema", {}).get("schema", "json")
         if effort := self.settings.reasoning_effort:

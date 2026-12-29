@@ -249,7 +249,11 @@ def gather_reaction_evidence(decisions, events):
             arm = None
         if row["kind"] != "reaction_step" or not arm:
             continue
-        if arm["skill"] != "gather" or arm["action"] not in {"scout", "search", "follow_road"}:
+        if arm["skill"] != "gather" or arm["action"] not in {
+            "move_by_bearing",
+            "search_nearby",
+            "follow_road_segment",
+        }:
             continue
         trace = row["records"]
         selected = next((event for event in trace if event["kind"] == "reaction_selected"), None)

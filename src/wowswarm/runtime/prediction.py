@@ -13,8 +13,10 @@ from dataclasses import dataclass
 from heapq import nlargest
 from itertools import pairwise
 
+from .exposure import breath_pressure, ongoing_damage
 from .route_risk import _segment_distance, _visible_risk
 from .skill_effects import BOUND, UNBOUND
+from .spatial import named_dot
 
 VERSION = 1
 PRIVATE_LIMIT = 192
@@ -22,6 +24,8 @@ WINDOWS = (5, 30, 120)
 CHANGES = ("death", "work", "xp", "loot", "health_change", "power_change", "durability_loss")
 # One bandwidth per input in natural units. Keep both current and relative HP.
 SCALES = dict(
+    environmental_hit=0.06,
+    breath_pressure=0.4,
     health=180,
     health_fraction=0.33,
     max_health=300,
@@ -41,6 +45,8 @@ SCALES = dict(
     hostile_count=4,
     reclaim_clearance=20,
     distance=48,
+    dot_horizontal=48,
+    dot_vertical=25,
     target_delta=2,
     target_hp=0.6,
     hostile=1,
@@ -57,6 +63,10 @@ SCALES = dict(
     copper=30,
     free_slots=4,
     price_gap=8,
+    elapsed=12,
+    active_effect=0.5,
+    repeated=0.8,
+    effect_left=8,
 )
 OUTCOMES = frozenset(
     [
@@ -150,7 +160,10 @@ def features(snapshot, *, target=None, route=None, coverage=None):
             return u["level"] - level
         return None
 
+    hit = ongoing_damage(snapshot)
     row = dict(
+        environmental_hit=hit["damage"] / (char.get("max_health") or 1) if hit else 0,
+        breath_pressure=breath_pressure(snapshot),
         health=char.get("health"),
         max_health=char.get("max_health"),
         health_fraction=fraction(char, "health"),
@@ -181,6 +194,9 @@ def features(snapshot, *, target=None, route=None, coverage=None):
         else None,
         coverage=coverage,
     )
+    if not unit and (dot := named_dot(snapshot, target)):
+        row["dot_horizontal"] = dot.get("approx_yards")
+        row["dot_vertical"] = dot.get("approx_vertical_yards")
     if char.get("ghost") and (here := position(char)):
         distances = [math.dist(here, position(u)) for u in hostiles if u.get("position")]
         if distances:
@@ -237,6 +253,19 @@ class Example:
     location: tuple = ()
     contact_point: tuple = ()
     opponent: str = ""
+    category: str = ""
+
+    @classmethod
+    def from_record(cls, data):
+        return cls(
+            **(
+                data
+                | {
+                    "location": tuple(data.get("location", ())),
+                    "contact_point": tuple(data.get("contact_point", ())),
+                }
+            )
+        )
 
 
 @dataclass(frozen=True)
@@ -265,7 +294,13 @@ class OutcomeModel:
     def __init__(self, foundation=(), extensions=()):
         self.frozen = defaultdict(list)
         for sample in foundation:
-            if sample.location or sample.revision or sample.contact_point or sample.opponent:
+            if (
+                sample.location
+                or sample.revision
+                or sample.contact_point
+                or sample.opponent
+                or sample.category
+            ):
                 raise ValueError("Foundation must be anonymous")
             self.frozen[sample.action].append(sample)
         self.private = defaultdict(lambda: deque(maxlen=PRIVATE_LIMIT))
@@ -278,7 +313,16 @@ class OutcomeModel:
             self.private[sample.action].append(sample)
 
     def predict(
-        self, action, inputs, revision="", location=(), route=(), *, trial=None, opponent=""
+        self,
+        action,
+        inputs,
+        revision="",
+        location=(),
+        route=(),
+        *,
+        trial=None,
+        opponent="",
+        category="",
     ):
         interactions = (*self.extensions, trial) if trial else self.extensions
 
@@ -319,7 +363,13 @@ class OutcomeModel:
             return weight
 
         def neighbors(rows, limit, strength):
-            ranked = ((similarity(ex) * strength, i, ex) for i, ex in enumerate(rows))
+            if category:
+                # Categorical outcomes have no distance ordering. Use all exact
+                # trials in the private window, including rare positives.
+                return [(strength, i, ex) for i, ex in enumerate(rows) if ex.category == category]
+            ranked = (
+                (similarity(ex) * strength, i, ex) for i, ex in enumerate(rows) if not ex.category
+            )
             if not opponent:
                 return nlargest(limit, ranked)
             # Pool observations across opponents, without letting repeats on

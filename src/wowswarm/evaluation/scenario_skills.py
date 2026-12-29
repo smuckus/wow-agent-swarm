@@ -92,11 +92,12 @@ SCENARIO_SKILLS = {
     "say": _spec("Speak locally so nearby characters can hear you.", message=TARGET),
     "join_party": _spec("Accept the currently observed party invitation."),
     "choose_dialog_option": _spec(
-        "Choose an option in the open NPC conversation by its text or ID. Use talk to open it.",
+        "Select an open conversation, quest or reward by its displayed label. "
+        "Numeric IDs select conversation options only.",
         option={**NAME_OR_ID, "minimum": 0, "required": True},
     ),
     "read_object": _spec("Read a visible sign or other readable object.", target=TARGET),
-    "follow_road": _spec(
+    "follow_road_segment": _spec(
         "Follow a nearby road in a compass direction.",
         heading={"type": "string", "enum": list(HEADINGS), "required": True},
         yards=ID,
@@ -615,11 +616,30 @@ class ScenarioSkills(ProfessionSkills):
             )
         return action_result(result, "started")
 
+    dialog_entries = None
+
     async def choose_dialog_option(self, ctx):
-        dialog = active_gossip(ctx.snapshot())
+        snapshot = ctx.snapshot()
+        requested = ctx.inputs["option"]
+        if self.dialog_entries and numeric_reference(requested) is None:
+            entries = self.dialog_entries(
+                snapshot, snapshot.get("dialog") or {}, gossip_enabled=True
+            )
+            matches = ranked_name_matches(requested, ((entry["label"],) for entry in entries))
+            if len(matches) != 1:
+                return SkillResult(
+                    "needs_replan", "choice is missing or ambiguous in the open dialog"
+                )
+            call = entries[matches[0]]["call"]
+            if call["action"] == "accept":
+                return await self.accept(ctx, quest=call["quest"])
+            if call["action"] == "turn_in":
+                return await self.turn_in(ctx, inputs=call)
+            requested = call["option"]
+        dialog = active_gossip(snapshot)
         if dialog is None:
             return SkillResult("needs_replan", "talk to a nearby NPC to open a conversation first")
-        option = observed_reference(gossip_options(dialog), ctx.inputs["option"], key="id")
+        option = observed_reference(gossip_options(dialog), requested, key="id")
         if option is None:
             return SkillResult(
                 "needs_replan", "option is missing or ambiguous in the open conversation"
@@ -791,7 +811,14 @@ class ScenarioSkills(ProfessionSkills):
         if "recover_corpse" in self.skills and character.get("alive"):
             unavailable["recover_corpse"] = "Corpse recovery is available after death."
         if ride:
-            ground_skills = ("travel", "goto", "scout", "search", "follow_road", "enter_portal")
+            ground_skills = (
+                "travel_to_known_place",
+                "approach_known_target",
+                "move_by_bearing",
+                "search_nearby",
+                "follow_road_segment",
+                "enter_portal",
+            )
             hint = "Wait for the next stop and disembark before using ground navigation."
             unavailable.update(dict.fromkeys(ground_skills, hint))
         if "disembark" in self.skills and (reason := self._disembark_blocker(ride)):
@@ -1092,7 +1119,7 @@ class ScenarioSkills(ProfessionSkills):
 
     def benchmark_observations(self, snapshot):
         facts = {}
-        if self.skills & {"follow_road", "board", "bind_home"}:
+        if self.skills & {"follow_road_segment", "board", "bind_home"}:
             innkeepers = self._visible_service(snapshot, "is_innkeeper")
             if innkeepers:
                 facts["visible_innkeepers"] = [
@@ -1197,7 +1224,7 @@ class ScenarioSkills(ProfessionSkills):
             facts["local_chat"] = self.player.events(("chat",))[-5:]
         if "read_object" in self.skills:
             facts["readable"] = snapshot["readable"]
-        if "follow_road" in self.skills:
+        if "follow_road_segment" in self.skills:
             facts["road_headings"] = self._road_headings(snapshot)
         if "open_flight_map" in self.skills:
             facts["visible_flightmasters"] = [

@@ -276,6 +276,29 @@ class PlayerAPI:
             client.cooldown(HEARTHSTONE_SPELL, category=category),
         )
 
+    async def wait_for_item_cast(self, spell: int, after: int) -> dict:
+        """Observe the actual launch (including pushback) and any following channel."""
+        client = self._client
+        outcome = {}
+
+        def settled():
+            if client.dead:
+                outcome.update(result="failed", reason="died during item use")
+                return True
+            for row in client.journal.query(("spell_launched", "action_failed"), after=after):
+                if row.get("spell") != spell:
+                    continue
+                if row["kind"] == "action_failed":
+                    outcome.update(result="failed", reason=row.get("reason") or "cast failed")
+                    return True
+                if int(row["caster"], 16) == client.guid:
+                    outcome.update(result="launched")
+            return bool(outcome) and (client.channel_state() or {}).get("spell") != spell
+
+        if await client.wait_until(settled, timeout=60):
+            return outcome
+        return {"result": "failed", "reason": "item cast outcome unknown"}
+
     async def wait_for_hearthstone(self, after: int) -> dict:
         """Wait for the observed home teleport or an interrupted cast."""
         client = self._client
@@ -339,6 +362,14 @@ class PlayerAPI:
                         objective.setdefault("item_name", item_name)
         return quests
 
+    async def ensure_current_sight(self) -> bool:
+        """Wait for sight from the current position before planning after movement."""
+        perception = getattr(self._client, "perception", None)
+        if not perception or not perception.online:
+            return True
+        await perception.refresh(if_needed=True)
+        return perception.current()
+
     async def refresh_snapshot(self) -> dict:
         """Read current observations after a world-message round trip."""
         client = self._client
@@ -357,7 +388,7 @@ class PlayerAPI:
         until: float | None = None,
         after: Reference | None = None,
     ) -> list[dict]:
-        """Read detached journal entries, with player chat restricted to /say."""
+        """Read detached journal entries, with player chat limited to /say and direct whispers."""
         after = _optional_id(after, "event cursor")
         entries = self._client.journal.query(kinds, since=since, until=until, after=after)
         return deepcopy([entry for entry in entries if player_visible(entry)])
@@ -1191,6 +1222,23 @@ class PlayerAPI:
             if trigger == 0
         }
 
+    def combat_metadata(self):
+        """Static ability properties only for spells this character knows."""
+        catalog = load_spell_catalog(self._client.settings.data_dir)
+        equipped = [
+            self._client._item_info.get(item["entry"], {}).get("class_and_subclass")
+            for item in self._client.equipment
+            if item and not (item.get("max_durability") and not item.get("durability"))
+        ]
+        return {
+            sid: info
+            for sid in self._client.spells
+            if (info := catalog.get(sid))
+            and info.combat_target
+            and not info.passive
+            and info.accepts_equipment(equipped)
+        }
+
     def spellbook(self) -> list[dict]:
         client = self._client
         spells = describe_spells(client.spells, data_dir=client.settings.data_dir)
@@ -1317,6 +1365,10 @@ class PlayerAPI:
 
     async def say(self, message: str) -> None:
         await self._client.say(message)
+
+    async def whisper(self, recipient: str, message: str) -> None:
+        """Send a private in-game message. A send is not a delivery receipt."""
+        await self._client.whisper(recipient, message)
 
     async def invite(self, guid: Reference) -> dict:
         guid = self._unit_id(guid)

@@ -331,8 +331,12 @@ public static class SoloCraftWindowInput
         }
         if (action == 6)
         {
-            Send(window, 0x100, 0x7e, 1);
-            Send(window, 0x101, 0x7e, unchecked((int)0xc0000001));
+            // Vanilla ignores the old scan-less F15 for its input timer. A bare
+            // modifier has no action binding and never goes to the foreground app.
+            const int shift = 0x10;
+            const int scan = 0x2a << 16;
+            Send(window, 0x100, shift, scan | 1);
+            Send(window, 0x101, shift, unchecked((int)0xc0000001) | scan);
             return "Sent the dedicated viewer keepalive.";
         }
         throw new InvalidOperationException("Unknown SoloCraft action.");

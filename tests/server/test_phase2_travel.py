@@ -121,7 +121,7 @@ def test_t1_unknown_road(world, settings, tmp_path, unknown_road_start, eventual
                 "early at a junction or road end. Check the new observations when it stops. "
                 "Once an innkeeper appears in visible_innkeepers, approach that NPC."
             ),
-            scenario_skills=("follow_road", "release", "return_to_corpse", "reclaim"),
+            scenario_skills=("follow_road_segment", "release", "return_to_corpse", "reclaim"),
             completion_check=complete,
         )
 
@@ -206,7 +206,7 @@ def test_t2_guard_and_sign(world, settings, tmp_path, travel_graph_setup, eventu
                 "inside Stormwind points toward the town. Once in Goldshire, approach the "
                 "world object named Westfall to observe its direction."
             ),
-            scenario_skills=("choose_dialog_option", "read_object", "follow_road"),
+            scenario_skills=("choose_dialog_option", "read_object", "follow_road_segment"),
             observe_step=observe,
             completion_check=complete,
             max_decisions=192,
@@ -281,7 +281,12 @@ def test_t3_taxi_round_trip(
                 "flight map to discover Sentinel Hill. Once both nodes are known, use the "
                 "destinations offered by the flight master at each departure."
             ),
-            scenario_skills=("open_flight_map", "fly", "follow_road", "choose_dialog_option"),
+            scenario_skills=(
+                "open_flight_map",
+                "fly",
+                "follow_road_segment",
+                "choose_dialog_option",
+            ),
             observe_step=observe,
             completion_check=complete,
             max_decisions=192,

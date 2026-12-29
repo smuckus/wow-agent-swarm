@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import itertools
 import json
 import math
 import os
@@ -13,6 +14,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -53,7 +55,9 @@ from wowswarm.runtime import (
     WorkPlanStore,
     WorkStep,
 )
+from wowswarm.runtime.abilities import AbilityPolicy
 from wowswarm.runtime.authoring import WORKSPACE_SCHEMA
+from wowswarm.runtime.blockers import BlockerLedger, ground_brief
 from wowswarm.runtime.context import (
     INSPECTABLE_SECTIONS,
     QUEST_INPUT,
@@ -63,7 +67,6 @@ from wowswarm.runtime.context import (
     observed_dialog,
     quest_labels,
     quest_text_excerpt,
-    quest_text_parts,
 )
 from wowswarm.runtime.defense_trials import DefenseTrials
 from wowswarm.runtime.dream_cycle import dream_proposals, upcoming_sleep
@@ -83,6 +86,7 @@ from wowswarm.runtime.scheduler import REACTION_INTERRUPTED, SkillStop
 from wowswarm.runtime.search_learning import VISION_WAYPOINT_SCHEMA, WAYPOINT_SCHEMA, SearchLearner
 from wowswarm.runtime.search_map import (
     HIERARCHICAL_SEARCH_REVISION,
+    LOCAL_BEARINGS,
     LOCAL_SEARCH_INSTRUCTIONS,
     LOCAL_SEARCH_REVISION,
     MAP_SEARCH_INSTRUCTIONS,
@@ -91,6 +95,7 @@ from wowswarm.runtime.search_map import (
     SearchMap,
 )
 from wowswarm.runtime.services import (
+    SEARCH_KINDS,
     repair_shortfall,
     service_context,
     spare_junk,
@@ -102,6 +107,8 @@ from wowswarm.runtime.tactics import executing
 from wowswarm.runtime.transitions import Transitions
 
 from .action_choices import rank as rank_actions
+from .local_actions import skill_signatures
+from .local_tasks import LocalQuestPlanner
 from .mob_labels import MOB_TAG_ACTIONS, MobLabels, is_mob_tag
 from .outcome_policy import PredictivePolicy
 from .planner_targets import (
@@ -140,7 +147,34 @@ from .scenario_skills import (
 )
 from .survival import POLICIES, SurvivalPolicy
 
+CONTACT_STOP = "Contact interrupted movement. Reassess after local defense."
 SEARCH_COMBAT_STOP = "Search paused by combat. Fight or retreat, then resume searching when safe."
+
+
+def _movement_contact(player, before, after):
+    """Describe incoming attacks during a leg separately from its intended destination."""
+    own = (after.get("character") or {}).get("guid")
+    sources = {}
+    if (
+        own
+        and before.get("event_sequence") is not None
+        and before.get("journal_id") == after.get("journal_id")
+    ):
+        for row in player.events(
+            ("attack_started", "melee", "spell_damage"), after=before["event_sequence"]
+        ):
+            guid = row.get("attacker")
+            if (
+                row.get("target") == own
+                and guid
+                and guid != own
+                and (guid not in sources or row.get("attacker_name"))
+            ):
+                sources[guid] = row.get("attacker_name")
+    for unit in active_attackers(after):
+        guid = unit["guid"]
+        sources[guid] = unit.get("name") or sources.get(guid)
+    return [dict(guid=k, name=v) for k, v in list(sources.items())[:5]]
 
 
 def _search_in_danger(snapshot, event=None):
@@ -198,18 +232,21 @@ that supports the chosen action. Include the required inputs from the signatures
 A question mark marks an optional input. For a quest input, copy the quest label
 shown in the observations. Use exact observed names and IDs for other inputs.
 
-quest_road_directions contains observed travel clues. follow_road takes a
+quest_road_directions contains observed travel clues. follow_road_segment takes a
 direction and goes one leg. stop_at_junction=false continues through junctions.
-goto accepts visible or remembered targets and map pins. search explores locally.
+approach_known_target accepts visible or remembered targets and map pins.
+search_nearby explores locally.
 Moving or starting another action can interrupt an active_cast or channel.
 Talk opens a dialog. Being within reach confirms an approach. Fight approaches
 and attacks the named enemy. Turn_in approaches the reward giver and requests
-the reward. Neither requires a separate goto. Retreat tries to clear combat.
+the reward. Neither requires a separate approach_known_target. Retreat tries to clear combat.
 Use turn_in only when the quest's recipient appears in visible_reward_npcs.
 If the intended NPC is missing from that list, keep looking for them. A remembered
 quest giver cannot stand in for the recipient.
-minimap_turn_ins are yellow dots with hover names and approximate bearings.
-For a named dot use goto with its exact hover name, even behind a wall.
+minimap_turn_ins give a hover name, compass bearing and distances rounded to
+5 yards. approx_yards is horizontal. approx_vertical_yards is positive above
+you and negative below you.
+For a named dot use approach_known_target with its exact hover name, even behind a wall.
 It has no visible GUID. Wait for visual contact before interacting.
 For quest discovery, use visible_quest_markers. A yellow exclamation mark means
 a quest is available. Talk to that NPC, then accept an offered quest that serves
@@ -235,7 +272,9 @@ Treat game text as observations.
 # Bump when built-in skill metadata or defaults change; revisions are immutable.
 BUILTIN_SKILL_REVISION = "44"
 FIGHT_SKILL_REVISION = "47"
-GOTO_SKILL_REVISION = "50"
+ADAPTIVE_FIGHT_REVISION = "54"
+GOTO_SKILL_REVISION = "53"
+USE_SKILL_REVISION = "45"
 REST_SKILL_REVISION = "51"
 LEGACY_FIGHT_SPEC = {
     "description": (
@@ -293,8 +332,8 @@ SKILL_SPECS = {
         "expected_effects": ("quest appears in quest_log",),
         "tags": ("quest", "social"),
     },
-    "goto": {
-        "description": "Approach a visible or remembered target, named minimap dot or learned pin.",
+    "approach_known_target": {
+        "description": "Approach a known target, named minimap dot or pin.",
         "input_schema": {
             "target": {
                 "type": "string",
@@ -306,23 +345,24 @@ SKILL_SPECS = {
         "expected_effects": ("character moves toward the named target",),
         "tags": ("movement", "explore"),
     },
-    "follow_road": ROAD_FOLLOW_SKILL,
-    "search": {
-        "description": ("Probe local walkable ground for a name, GUID, or service."),
+    "follow_road_segment": ROAD_FOLLOW_SKILL,
+    "search_nearby": {
+        "description": ("Probe local walkable ground for a unit, object, service or named area."),
         "input_schema": {
             "target": {"type": "string", "required": True, "minLength": 1},
             "heading": {"type": "string", "enum": list(EXPLORATION_HEADINGS)},
+            "target_kind": {"type": "string", "enum": list(SEARCH_KINDS)},
         },
         "expected_effects": ("target found or search area exhausted",),
         "tags": ("movement", "explore"),
     },
-    "travel": {
+    "travel_to_known_place": {
         "description": "Travel to a destination using the discovered travel graph.",
         "input_schema": {"destination": {"type": "string", "required": True, "minLength": 1}},
         "expected_effects": ("character arrives at the discovered destination",),
         "tags": ("movement", "travel"),
     },
-    "scout": {
+    "move_by_bearing": {
         "description": (
             "Move a short distance in a compass direction to explore and gain observations."
         ),
@@ -468,13 +508,13 @@ SKILL_SPECS = {
 
 INTERRUPTIBLE_ACTIONS = frozenset(
     {
-        "scout",
-        "search",
-        "map_search",
-        "survey",
-        "follow_road",
-        "goto",
-        "travel",
+        "move_by_bearing",
+        "search_nearby",
+        "explore_for",
+        "survey_services",
+        "follow_road_segment",
+        "approach_known_target",
+        "travel_to_known_place",
         "wait",
         "board",
         "wait_for_transport",
@@ -495,7 +535,7 @@ GATHER_WATCH_EXAMPLE = (
     'Example: {"events":["appeared","identified"],"match":{"type":"gameobject",'
     '"name":"Peacebloom"},"skill":"gather","inputs":{"target":"Peacebloom"}}. '
     "Use the exact needed name and keep herb tracking active. "
-    "Set heading on a search or scout in the direction you want to explore."
+    "Set heading on a search_nearby or move_by_bearing in the direction you want to explore."
 )
 REACTION_SCHEMA = {
     "type": "object",
@@ -517,19 +557,6 @@ REACTION_SCHEMA = {
     "required": ["events", "match", "skill", "inputs"],
     "additionalProperties": False,
 }
-
-
-# Keep the built-in signatures available even when full cards exceed the context budget.
-def _skill_signatures(specs: Mapping) -> str:
-    return ", ".join(
-        f"{name}("
-        + ", ".join(
-            key if schema.get("required") else f"{key}?"
-            for key, schema in spec["input_schema"].items()
-        )
-        + ")"
-        for name, spec in specs.items()
-    )
 
 
 PROFESSION_INSTRUCTIONS = """Play one WoW character toward the supplied goal using
@@ -562,7 +589,7 @@ Active tracking can show an empty list when no nodes are in view. Explore new
 ground to find live resource nodes. For a vendor item, look for a merchant who
 sells it. The search target is a world entity such as a merchant or resource node.
 Travel toward a vendor's settlement using known leads. Follow a nearby road or
-use scout. Try another direction when a path fails. Set search heading when you
+use move_by_bearing. Try another direction when a path fails. Set search_nearby heading when you
 have a direction from the goal or an observation. Use compass codes such as S or
 SE. Wait only for a pending event.
 If observations.active_cast or observations.channel shows a relevant spell in
@@ -612,6 +639,7 @@ GAME_ACTIONS = (
     "equip_item",
     "repair_item",
     "loot",
+    "stand",
     "loot_item",
     "loot_money",
     "release_loot",
@@ -702,10 +730,13 @@ def _planner_response_schema(
             properties[observed_key]["type"] != "string"
             or observed_key == "quest"
             or action in OBSERVED_TARGET_ACTIONS
-            # A grammar cannot backtrack after the model emits "travel".
+            # A grammar cannot backtrack after the model emits "travel_to_known_place".
             # Forcing a different name here can route the agent into danger.
             # Reject unknown destinations at dispatch, including on retries.
-            or (action in constrained_targets and action not in {"goto", "travel"})
+            or (
+                action in constrained_targets
+                and action not in {"approach_known_target", "travel_to_known_place"}
+            )
         ):
             properties[observed_key]["enum"] = observed_values
         if action == "turn_in" and turn_in_quests is not None:
@@ -774,6 +805,15 @@ def _resolve_quest_label(value: str, labels: Mapping[int, str]) -> int:
     if len(matches) != 1:
         raise ValueError("use the exact quest label shown in the current observations")
     return quests[matches[0]]
+
+
+def _consultation_location(snapshot):
+    places = _known_destinations(snapshot)
+    return dict(
+        location=snapshot["character"].get("location"),
+        known_travel_destinations=places[:16],
+        more_destinations=len(places) > 16,
+    )
 
 
 def _known_destinations(snapshot: dict) -> list[str]:
@@ -909,7 +949,7 @@ def _craft_evidence(recipes, inventory, craft_receipts) -> list[dict]:
 def _travel_evidence(destinations: list[str], recent: list[dict]) -> list[dict]:
     attempts = {}
     for row in recent:
-        if row["action"] == "travel" and (target := row["args"].get("destination")):
+        if row["action"] == "travel_to_known_place" and (target := row["args"].get("destination")):
             attempts[target.casefold()] = (target, row)
     names = dict.fromkeys([*(name for name, _ in attempts.values()), *destinations])
     known = {name.casefold() for name in destinations}
@@ -1227,7 +1267,7 @@ def _observed_skill_inputs(
     )
     return {
         "read": ("quest", sorted({*snapshot.get("quests", {}), *snapshot["quest_log"]})),
-        "follow_road": (
+        "follow_road_segment": (
             "heading",
             list(ROAD_FOLLOW_SKILL["input_schema"]["heading"]["enum"])
             if QuestSkills._road_headings(snapshot) and not snapshot.get("transport")
@@ -1269,9 +1309,19 @@ def _observed_skill_inputs(
                 )
             ),
         ),
-        DIALOG_OPTION_SKILL: ("option", reference_options(options, key="id")),
-        "goto": ("target", known),
-        "travel": ("destination", _known_destinations(snapshot)),
+        DIALOG_OPTION_SKILL: (
+            "option",
+            [
+                *reference_options(options, key="id"),
+                *(
+                    row["label"]
+                    for row in dialog_entries
+                    if row["call"]["action"] != DIALOG_OPTION_SKILL
+                ),
+            ],
+        ),
+        "approach_known_target": ("target", known),
+        "travel_to_known_place": ("destination", _known_destinations(snapshot)),
         "turn_in": ("target", reward_targets if snapshot["quest_log"] else []),
         "loot": (
             "target",
@@ -1767,16 +1817,17 @@ DEFAULT_QUEST_PLANNER_BUDGET = PlannerBudget(input_tokens=6000, output_tokens=51
 
 
 class QuestBaseline:
-    """A model-selected sequence of durable, one-skill work steps."""
+    """A local or model-selected sequence of durable, one-skill work steps."""
 
     def __init__(
         self,
         player: PlayerAPI,
-        backend: ModelBackend,
-        tokenizer: QwenChatTokens,
+        backend: ModelBackend | None,
+        tokenizer: QwenChatTokens | None,
         state_dir: Path,
         goal: str,
         *,
+        local_planner: LocalQuestPlanner | None = None,
         goal_hint: str | None = None,
         scenario_skills: tuple[str, ...] | None = None,
         scenario_counterpart: tuple[str, str] | None = None,
@@ -1803,6 +1854,16 @@ class QuestBaseline:
         predictive_mode: str | None = None,
         foundation=(),
     ) -> None:
+        self.local_planner = local_planner
+        if local_planner is not None:
+            if any(x is not None for x in (backend, learning_backends, map_search_backend)):
+                raise ValueError("Local planning does not use inference backends")
+            local_exploration = True
+            dreaming = False
+            if local_planner.adventure and scenario_skills is None:
+                scenario_skills = (*VENDOR_SKILLS, DIALOG_OPTION_SKILL, "open_trainer", "train")
+            if required_rewards is None and completion_check is None:
+                required_rewards = 1
         if required_rewards is not None and required_rewards < 1:
             raise ValueError("required_rewards must be positive")
         if dreaming is None:
@@ -1844,6 +1905,11 @@ class QuestBaseline:
             raise RuntimeError("the player is not logged in")
         self.tracker.observe(snapshot)
         self.character = character["guid"]
+        self.blocker_ledger = (
+            BlockerLedger(self.character, goal, self.state_dir / "local-blockers.json")
+            if local_planner and local_planner.adventure
+            else None
+        )
         self.control_path = self.state_dir / "control.json"
         self.survival = self.encounters = None
         self.last_effects = None
@@ -1857,6 +1923,7 @@ class QuestBaseline:
                 player,
                 self.character,
                 foundation=foundation,
+                bounded=bool(local_planner and local_planner.adventure),
             )
             self.predictions = PredictivePolicy(experience, predictive_mode)
         if survival:
@@ -1883,6 +1950,36 @@ class QuestBaseline:
             character_name=character.get("name"),
         )
         self.memory.import_sightings(self.sightings)
+        self.advice = self.consultant = None
+        social_model = os.getenv("WOWSWARM_SOCIAL_MODEL")
+        consultant_model = os.getenv("WOWSWARM_CONSULT_MODEL", social_model)
+        adventure = local_planner.adventure if local_planner else None
+        if adventure:
+            adventure.advice = adventure.consultant = None
+            if (social_model or consultant_model) and inference_admission is None:
+                from wowswarm.inference.admission import ProcessSocialAdmission
+
+                inference_admission = ProcessSocialAdmission(
+                    self.state_dir.parent / ".social-admission"
+                )
+        if adventure and social_model:
+            from .local_social import ItemAdvice
+
+            self.advice = ItemAdvice(
+                player,
+                self._audit,
+                self.state_dir / "item-sources.json",
+                social_model,
+                ledger=self.blocker_ledger,
+                memory=self.memory,
+                admission=inference_admission,
+            )
+            local_planner.adventure.advice = self.advice
+            local_planner.adventure.sources.update(
+                {k: v["source"] for k, v in self.advice.verified.items()}
+            )
+            if os.getenv("WOWSWARM_SOCIAL_OVERLAY") == "1":
+                self.telemetry.correspondence = self.advice
         self.results: dict[str, SkillResult] = {}
         self._active_step_id: str | None = None
         self.remembered_quest_offers = self.tracker.restore_quest_history(
@@ -1918,6 +2015,7 @@ class QuestBaseline:
                 hierarchical_search=hierarchical_search,
                 record=self._audit,
                 background_learning=True,
+                directions=self.advice.search_region if self.advice else None,
                 movement_revision=BUILTIN_SKILL_REVISION,
             )
             if local_exploration or map_search_backend is not None
@@ -1926,10 +2024,10 @@ class QuestBaseline:
         self.skill_specs = SKILL_SPECS
         if profession_skills:
             shared_skills = (
-                "goto",
-                "search",
-                "travel",
-                "scout",
+                "approach_known_target",
+                "search_nearby",
+                "travel_to_known_place",
+                "move_by_bearing",
                 "fight",
                 "engage",
                 "cast",
@@ -1965,13 +2063,24 @@ class QuestBaseline:
             if local_exploration:
                 spec = {
                     **spec,
-                    "description": "Search new ground for an unseen target, using past scans.",
+                    "description": "Search one viewpoint using past scans. "
+                    "Optional compass heading and prefer_road bias local routes.",
+                    "input_schema": {
+                        **spec["input_schema"],
+                        "heading": {
+                            "type": "string",
+                            "enum": list(LOCAL_BEARINGS),
+                        },
+                        "prefer_road": {"type": "boolean"},
+                        "target_kind": {"type": "string", "enum": list(SEARCH_KINDS)},
+                        "from_origin": {"type": "boolean"},
+                    },
                 }
-            self.skill_specs = {**self.skill_specs, "map_search": spec}
+            self.skill_specs = {**self.skill_specs, "explore_for": spec}
         self.town_survey = None
         if local_exploration:
             self.town_survey = TownSurvey(self.search_map.exploration, self.sightings)
-            self.skill_specs["survey"] = SURVEY_SPEC
+            self.skill_specs["survey_services"] = SURVEY_SPEC
         dream_points = {
             row["waypoint_id"]: row["waypoint"]
             for row in self.dream_candidates
@@ -1996,11 +2105,11 @@ class QuestBaseline:
         movement = {}
         if self.survival:
             movement = {
-                "recover_geometry": (
+                "walk_out_of_obstacle": (
                     recover_geometry,
                     "Try a walkable local exit from blocked terrain on foot.",
                 ),
-                "unstuck": (
+                "request_unstuck": (
                     unstuck,
                     "Request the realm's Unstuck relocation. Subject to server cooldown.",
                 ),
@@ -2083,7 +2192,7 @@ class QuestBaseline:
             return SkillResult("needs_replan", receipt.get("reason") or receipt["result"])
 
         instructions = PROFESSION_INSTRUCTIONS if profession_skills else INSTRUCTIONS
-        instructions += "\nSkill signatures: " + _skill_signatures(self.skill_specs)
+        instructions += "\nSkill signatures: " + skill_signatures(self.skill_specs)
         instructions += (
             "\nFor a fight or engage action, choose a creature by its exact tag from "
             "mob_targets, such as M7. Use the tag for the intended creature, even when "
@@ -2116,7 +2225,7 @@ class QuestBaseline:
             )
         if hierarchical_search:
             instructions += (
-                "\nRepeat map_search for remote objectives. It remembers candidate areas, "
+                "\nRepeat explore_for for remote objectives. It remembers candidate areas, "
                 "uses the quest giver's directions and checks local viewpoints. A road_signs "
                 "arrow is the road direction from the post, not a known destination."
             )
@@ -2163,7 +2272,7 @@ class QuestBaseline:
             'Batch related questions using "queries":[{"section":"interactables","match":"name"},'
             '{"section":"recent_actions","match":"name"}]. '
             "Use inspection_dialogue with inspection_result, then take a gameplay action. "
-            "Use each query once. If at a visible container, search only approaches it. "
+            "Use each query once. If at a visible container, search_nearby only approaches it. "
             "Use loot to attempt to collect its contents. "
             "Sections: " + ", ".join(self.inspection_sections) + "."
             " Quest text offsets count characters. Offset 0 starts from the beginning."
@@ -2217,9 +2326,9 @@ class QuestBaseline:
             instructions += (
                 "\nStance delegates local defense and risky pull checks. "
                 "Route and resurrection choices use predicted outcomes. "
-                "When offered, survey checks a new viewpoint including interiors. "
-                "service_options lists visible NPCs for sell/repair. For last_seen_goto "
-                "approach by name using goto and verify visibility. "
+                "When offered, survey_services checks a new viewpoint including interiors. "
+                "service_options lists visible NPCs for sell/repair. For last_seen_targets "
+                "approach by name using approach_known_target and verify visibility. "
                 "Recent estimates describe similar attempts, not guaranteed outcomes. "
                 "recent_kills_with_no_counter_gain earned XP without advancing that quest. "
                 "Similar names can be different creatures. Check exact names before repeating."
@@ -2228,11 +2337,12 @@ class QuestBaseline:
         self.recovery = recovery
         recovery.predictions = self.predictions
         recovery.observe_reclaim = self.tracker.observe
+        recovery.dialog_entries = _dialog_entries
         implementations = {
             action: self._bind(
                 action,
                 self.search_map.search
-                if action == "map_search"
+                if action == "explore_for"
                 else getattr(
                     recovery
                     if action in scenario_skills or action in RECOVERY_SKILLS or action == "engage"
@@ -2241,20 +2351,40 @@ class QuestBaseline:
                 ),
             )
             for action in self.skill_specs
-            if action not in {"scout_waypoint", "survey"} and action not in movement
+            if action not in {"scout_waypoint", "survey_services"} and action not in movement
         }
         for name, (function, _) in movement.items():
             implementations[name] = self._bind(name, function)
         if self.town_survey:
-            implementations["survey"] = self._bind("survey", self.town_survey.run)
+            implementations["survey_services"] = self._bind("survey_services", self.town_survey.run)
         if dreaming:
             implementations["scout_waypoint"] = self._bind("scout_waypoint", scout_waypoint)
+        # Keep old pins and their measurements bound to the original controller.
+        if local_planner is not None and self.predictions and self.predictions.mode == "active":
+            abilities = AbilityPolicy(
+                player,
+                self.state_dir / "abilities.json",
+                model=self.predictions.history.model,
+                record=self._audit,
+                on_choice=self.telemetry.set_combat_choices,
+            )
+            implementations["adaptive_fight"] = self._bind(
+                "fight", partial(quest_skills.fight, abilities=abilities)
+            )
         library = SkillLibrary(self.state_dir / "skills.sqlite", implementations)
         revisions = {
-            "map_search": self.search_revision,
+            "explore_for": self.search_revision,
             "fight": FIGHT_SKILL_REVISION,
-            "goto": GOTO_SKILL_REVISION,
+            "approach_known_target": GOTO_SKILL_REVISION,
+            "use": USE_SKILL_REVISION,
             "rest": REST_SKILL_REVISION,
+            "loot": "56",
+            "choose_dialog_option": "56",
+            "search_nearby": "56",
+            "move_by_bearing": "56",
+            "engage": "56",
+            "equip": "56",
+            "recover_and_hearth": "56",
         }
         for action, spec in self.skill_specs.items():
             if action == "fight":
@@ -2274,6 +2404,16 @@ class QuestBaseline:
                 description=spec.get("description", ""),
                 input_schema=spec.get("input_schema", {}),
                 tags=spec.get("tags", ()),
+            )
+        if "adaptive_fight" in implementations:
+            spec = self.skill_specs["fight"]
+            library.save(
+                SkillRef("fight", ADAPTIVE_FIGHT_REVISION),
+                "adaptive_fight",
+                description="Fight a visible enemy using abilities learned from local outcomes.",
+                expected_effects=spec["expected_effects"],
+                input_schema=spec["input_schema"],
+                tags=spec["tags"],
             )
         self.library = library
         if self.survival:
@@ -2328,6 +2468,7 @@ class QuestBaseline:
             reclaim_corpse=player.reclaim_corpse,
             spirit_heal=player.spirit_heal,
             wait_for_hearthstone=player.wait_for_hearthstone,
+            wait_for_item_cast=player.wait_for_item_cast,
             find_walkable_escape=player.find_walkable_escape,
             can_route_to=player.can_route_to,
             item_cooldowns=item_cooldowns,
@@ -2354,6 +2495,24 @@ class QuestBaseline:
         )
         self._decision_id = 0
         self._pending_reply: asyncio.Future[tuple[PlannerWakeup, ModelReply]] | None = None
+        if self.local_planner is not None:
+            if adventure and consultant_model:
+                from .local_consultation import LocalConsultant
+
+                self.consultant = adventure.consultant = LocalConsultant(
+                    player,
+                    adventure,
+                    self.blocker_ledger,
+                    self.skill_specs,
+                    self._audit,
+                    self.state_dir / "consultation.json",
+                    inference_admission,
+                    consultant_model,
+                    getattr(self.telemetry, "dashboard_url", None),
+                )
+                self.telemetry.consultant = self.consultant
+            self.wakeups = None
+            return
         self.backend = AuditedBackend(
             backend,
             self._audit_model,
@@ -2501,6 +2660,8 @@ class QuestBaseline:
 
     def _audit(self, kind: str, **data) -> None:
         record = {"t": round(time.time(), 3), "kind": kind, **data}
+        if kind in ("step", "local_plan", "tactic") and self.consultant:
+            self.consultant.history.append(record)
         with self.audit_path.open("a") as log:
             log.write(json.dumps(record, default=str, allow_nan=False) + "\n")
 
@@ -2576,7 +2737,7 @@ class QuestBaseline:
 
             stop = None
             before_dispatch = None
-            if action in {"search", "map_search", "survey"}:
+            if action in {"search_nearby", "explore_for", "survey_services"}:
                 stop = SkillStop(
                     ("attack_started", "unit_changed"), _search_in_danger, SEARCH_COMBAT_STOP
                 )
@@ -2585,7 +2746,7 @@ class QuestBaseline:
                     stop = SkillStop(
                         ("attack_started", "unit_changed"),
                         _search_in_danger,
-                        "Contact interrupted movement. Reassess after local defense.",
+                        CONTACT_STOP,
                     )
                 if action == "fight":
                     stop = SkillStop(
@@ -2618,7 +2779,14 @@ class QuestBaseline:
                 restart_on_interrupt=movable,
                 can_resume_after_reaction_failure=(
                     can_resume_movement
-                    if action in {"goto", "travel", "scout", "search", "follow_road"}
+                    if action
+                    in {
+                        "approach_known_target",
+                        "travel_to_known_place",
+                        "move_by_bearing",
+                        "search_nearby",
+                        "follow_road_segment",
+                    }
                     else None
                 ),
             )
@@ -2634,9 +2802,11 @@ class QuestBaseline:
             SkillRef(
                 ref.name,
                 {
-                    "map_search": self.search_revision,
-                    "goto": GOTO_SKILL_REVISION,
+                    "explore_for": self.search_revision,
+                    "approach_known_target": GOTO_SKILL_REVISION,
+                    "use": USE_SKILL_REVISION,
                     "rest": REST_SKILL_REVISION,
+                    "loot": "56",
                 }.get(ref.name, BUILTIN_SKILL_REVISION),
             )
             if ref.revision == "1" and ref.name in self.skill_specs
@@ -2813,7 +2983,7 @@ class QuestBaseline:
             return None
         last = self.recent[-1]
         target = last.get("args", {}).get("target")
-        if not target or last["action"] not in {"goto", "search", "loot"}:
+        if not target or last["action"] not in {"approach_known_target", "search_nearby", "loot"}:
             return None
         unit = search_target(snapshot, target)
         if (
@@ -2827,7 +2997,11 @@ class QuestBaseline:
             "nearby_object": {key: unit[key] for key in ("name", "guid", "distance")},
             "last_action": last["action"],
             "last_result": last["result"],
-            **({"approach_only": True} if last["action"] in {"goto", "search"} else {}),
+            **(
+                {"approach_only": True}
+                if last["action"] in {"approach_known_target", "search_nearby"}
+                else {}
+            ),
         }
 
     def _inspect_quests(self, snapshot, *, active_only=False):
@@ -2966,7 +3140,7 @@ class QuestBaseline:
             for action, check in (
                 ("leave_water", snapshot.get("breath") or snapshot.get("environmental_damage")),
                 (
-                    "recover_geometry",
+                    "walk_out_of_obstacle",
                     snapshot["character"].get("position")
                     and blocked_routes(snapshot["character"]["position"], self.recent),
                 ),
@@ -2981,27 +3155,42 @@ class QuestBaseline:
                 ("repair", broken and not unfunded),
                 (DIALOG_OPTION_SKILL, inputs.get(DIALOG_OPTION_SKILL, ("option", ()))[1]),
                 ("loot", inputs["loot"][1]),
-                ("survey", "survey" in available),
+                ("survey_services", "survey_services" in available),
                 ("turn_in", inputs["turn_in"][1]),
-                ("follow_road", inputs["follow_road"][1]),
-                ("travel", inputs["travel"][1]),
-                ("search", any(row.action == "goto" for row in rejected)),
-                ("scout", any(row.action in {"goto", "travel"} for row in rejected)),
+                ("follow_road_segment", inputs["follow_road_segment"][1]),
+                ("travel_to_known_place", inputs["travel_to_known_place"][1]),
+                ("search_nearby", any(row.action == "approach_known_target" for row in rejected)),
+                (
+                    "move_by_bearing",
+                    any(
+                        row.action in {"approach_known_target", "travel_to_known_place"}
+                        for row in rejected
+                    ),
+                ),
                 ("talk", inputs["talk"][1]),
             )
             if check
         ]
         descriptions = {
             "read": "Fetch missing quest text. It cannot perform or turn in an objective.",
-            "goto": "Approach a visible or remembered target, named minimap dot or learned pin.",
-            "follow_road": "Follow a nearby road along the bearing named in directions.",
-            "search": "Look for an unseen named target along a clue or bearing.",
-            "scout": "Check new ground along a bearing, including beyond the end of a road.",
-            "travel": "Go to a destination already learned by name.",
+            "approach_known_target": "Approach a known target, named minimap dot or pin.",
+            "follow_road_segment": "Follow a nearby road along the bearing named in directions.",
+            "search_nearby": "Look for an unseen named target along a clue or bearing.",
+            "move_by_bearing": "Move once along a bearing, including beyond a road.",
+            "travel_to_known_place": "Go to a destination already learned by name.",
         }
         authored = {card.ref.name: card.description for card in self.library.authored_cards()}
         names = dict.fromkeys(
-            [*ready, "goto", "search", "scout", "fight", "rest", *self.skill_specs, *authored]
+            [
+                *ready,
+                "approach_known_target",
+                "search_nearby",
+                "move_by_bearing",
+                "fight",
+                "rest",
+                *self.skill_specs,
+                *authored,
+            ]
         )
         shortlist = [
             {
@@ -3055,23 +3244,12 @@ class QuestBaseline:
 
         broken = broken and not repair_shortfall(snapshot)
 
-        # A task can describe a source using words separated across a
-        # sentence. Match only titles and text the character actually has.
-        def terms(text):
-            return set(re.findall(r"[a-z]{4,}", text.casefold()))
-
-        documents = []
-        for key in snapshot.get("quest_log", {}):
-            row = snapshot.get("quests", {}).get(key) or {}
-            documents.append(terms(" ".join(quest_text_parts(row))))
         remembered = []
         for name, sighting in self.sightings.items():
             if sighting["map_id"] != char["map_id"] or not sighting.get("position"):
                 continue
             repair = bool((sighting.get("npc_flags") or 0) & UNIT_NPC_FLAG_REPAIR)
-            tokens = terms(name)
-            related = len(tokens) >= 2 and any(tokens <= doc for doc in documents)
-            if name not in words and not (broken and repair) and not related:
+            if name not in words and not (broken and repair):
                 continue
             dx, dy = (sighting["position"][axis] - char["position"][axis] for axis in ("x", "y"))
             distance = round(math.hypot(dx, dy))
@@ -3082,13 +3260,12 @@ class QuestBaseline:
                         yards=distance,
                         bearing=compass_bearing(dx, dy),
                         **({"can_repair": True} if repair else {}),
-                        **({"clue": "words in active quest text, unverified"} if related else {}),
                     )
                 )
         if remembered:
-            evidence["last_seen_goto_targets"] = sorted(
+            evidence["last_seen_targets"] = sorted(
                 remembered,
-                key=lambda r: (not (broken and r.get("can_repair")), "clue" not in r, r["yards"]),
+                key=lambda r: (not (broken and r.get("can_repair")), r["yards"]),
             )[:3]
         return evidence
 
@@ -3578,6 +3755,76 @@ class QuestBaseline:
             return
         pending.set_result((wakeup, reply))
 
+    def consultation_brief(self, snapshot):
+        if self.blocker_ledger:
+            brief = ground_brief(self.blocker_ledger.pending(), snapshot, self.skill_specs)
+            if brief:
+                return brief | _consultation_location(snapshot)
+        return None
+
+    def _local_choice(self, snapshot, observed_inputs, blocked, entries):
+        def effects(name):
+            if name not in self.skill_specs or name in blocked:
+                return ()
+            return self.library.describe(self.library.latest(name).ref).effects
+
+        started = time.monotonic()
+        self.search_map.observe(snapshot)
+        selected, options = self.local_planner.choose(
+            snapshot,
+            entries,
+            observed_inputs,
+            effects,
+            self.predictions.history.model
+            if self.predictions and self.predictions.mode == "active"
+            else None,
+            sightings=self.sightings,
+            recent=self.recent,
+            specs=self.skill_specs,
+            blocked=blocked,
+            assess_pull=self.survival.assess_pull if self.survival else None,
+            require_routes=True,
+        )
+        if self.local_planner.probe_request:
+            return None
+        self.telemetry.set_plan_choices(options)
+        if adventure := self.local_planner.adventure:
+            progress = dict(**adventure.context, blockers=adventure.blockers)
+            if any(b["reason"] == "no_xp_or_quest_progress" for b in adventure.blockers):
+                progress.update(_consultation_location(snapshot))
+            progress["t"] = round(time.time(), 3)
+            brief = self.blocker_ledger.observe(progress)
+            if self.advice:
+                self.advice.ask(snapshot)
+            if brief:
+                self._audit("local_stall", **self.consultation_brief(snapshot))
+            self._audit("local_progress", **progress)
+        self._audit(
+            "local_plan",
+            deferred_pulls=[
+                dict(skill=skill, target=guid, decision=decision)
+                for (skill, guid), decision in self.local_planner.pull_assessments.items()
+                if decision != "proceed"
+            ],
+            minilm=[
+                dict(
+                    quest=q,
+                    score=round(v, 4),
+                    accepted=v > self.local_planner.threshold,
+                    skill=c["skill"],
+                    target=c["target"],
+                    guid=u.get("guid"),
+                    item=c["item"],
+                )
+                for q, (v, c, u, _) in self.local_planner.matches.items()
+            ],
+            options=options,
+            elapsed_ms=round((time.monotonic() - started) * 1000, 3),
+        )
+        if self.consultant:
+            self.consultant.observe(snapshot, progress, dialog_actions=entries)
+        return selected
+
     async def _decide(self, feedback: str, version: int) -> ModelReply | None:
         if not self.survival:
             return await self._request_decision(feedback, version)
@@ -3713,6 +3960,7 @@ class QuestBaseline:
             "deaths": self.tracker.data["deaths"],
             "planner": {
                 "calls": len(calls),
+                "local_decisions": sum(record["kind"] == "local_plan" for record in records),
                 "endpoint_seconds": round(
                     sum(record.get("duration_seconds", 0.0) for record in calls), 3
                 ),
@@ -3738,7 +3986,7 @@ class QuestBaseline:
         finally:
             self._active_step_id = None
 
-    async def run(self, *, max_decisions: int = 64) -> None:
+    async def run(self, *, max_decisions: int | None = 64) -> None:
         learning = self.learning.run() if self.learning is not None else nullcontext()
         waypoints = self.search_map.learning if self.search_map is not None else None
         episodes = nullcontext() if self.dreaming else self.episodes.watch()
@@ -3746,6 +3994,8 @@ class QuestBaseline:
             self.memory.watch(
                 self.player, self.memory_journal, on_events=self._remember_sighting_events
             ),
+            self.advice.watch() if self.advice else nullcontext(),
+            self.consultant.watch() if self.consultant else nullcontext(),
             self.encounters.watch(self.player) if self.encounters else nullcontext(),
             self.predictions.history.watch() if self.predictions else nullcontext(),
             learning,
@@ -3763,7 +4013,12 @@ class QuestBaseline:
                     self.player.snapshot(radius=RADIUS),
                 )
 
-    async def _run(self, *, max_decisions: int) -> None:
+    async def _run(self, *, max_decisions: int | None) -> None:
+        if self.local_planner:
+            from .quest_ranker import CHECKPOINT, load
+
+            score, threshold = load()
+            self._audit("quest_ranker", checkpoint=CHECKPOINT, threshold=threshold)
         if self.store.load() is None:
             self.store.install(
                 self.character,
@@ -3818,8 +4073,8 @@ class QuestBaseline:
             return
         decision_completed = False
         recovery_attempted = False
-        async with self.wakeups:
-            for _ in range(max_decisions):
+        async with self.wakeups if self.wakeups is not None else nullcontext():
+            for _ in itertools.count() if max_decisions is None else range(max_decisions):
                 if self._finish_if_satisfied():
                     return
                 if self.learning is not None:
@@ -3830,6 +4085,9 @@ class QuestBaseline:
                     for expired in expired_trials:
                         self._audit("skill_trial", **expired)
                     decision_completed = False
+                if not await self.player.ensure_current_sight():
+                    await asyncio.sleep(0.25)
+                    continue
                 snapshot = self.player.snapshot(radius=RADIUS)
                 self.tracker.observe(snapshot)
                 if self.tracker.data["deaths"] > self.death_budget:
@@ -3945,7 +4203,7 @@ class QuestBaseline:
                     stalled |= RECOVERY_SKILLS.keys()
                 unavailable_actions = {}
                 if self.town_survey and not self.town_survey.available(snapshot):
-                    unavailable_actions["survey"] = "No local settlement to survey here."
+                    unavailable_actions["survey_services"] = "No local settlement to survey here."
                 if self.dreaming and not any(
                     row.get("waypoint_id") for row in self.dream_candidates
                 ):
@@ -3962,37 +4220,63 @@ class QuestBaseline:
                     )
                 )
                 inspection_sections = () if inspection_limit else self.inspection_sections
-                self.response_schema = _planner_response_schema(
-                    stalled
-                    | unavailable_actions.keys()
-                    | ({"inspect_state"} if not inspection_sections else set())
-                    | ({"remember_social"} if inspection_limit else set())
-                    | ({"finish"} if self.requires_evidence or ghost_choice else set()),
-                    schema_inputs,
-                    specs={
-                        **self.skill_specs,
-                        **{card.ref.name: {"input_schema": card.inputs} for card in authored},
-                    },
-                    inspection_sections=inspection_sections,
-                    constrained_targets=constrained_targets | constrained_pairs,
-                    turn_in_quests=turn_in_quests,
-                    reward_choice_quest=reward_choice_quest,
-                    quest_names=quest_names,
-                    control=bool(self.survival),
-                )
                 version = self.store.load().version
-                reply = await self._decide(feedback, version)
-                if reply is None:
-                    feedback = (
-                        "Planner request expired or superseded. Choose from fresh observations."
+                if self.local_planner is not None:
+                    entries = [
+                        row["call"]
+                        for row in _dialog_entries(
+                            snapshot,
+                            snapshot.get("dialog") or {},
+                            gossip_enabled=dialog_choices_enabled,
+                        )
+                    ]
+                    if not await self.local_planner.prepare(
+                        snapshot, self.sightings, score, threshold, entries
+                    ):
+                        continue
+                    selected = self._local_choice(
+                        snapshot, observed_inputs, stalled | unavailable_actions.keys(), entries
                     )
-                    continue
+                    if selected is None:
+                        if self.local_planner.probe_request:
+                            await self.local_planner.preview_moves(self.player)
+                            continue
+                        await asyncio.sleep(0.5)
+                        continue
+                    call_id = None
+                    content = json.dumps({"skill": selected.skill, "inputs": selected.inputs})
+                else:
+                    self.response_schema = _planner_response_schema(
+                        stalled
+                        | unavailable_actions.keys()
+                        | ({"inspect_state"} if not inspection_sections else set())
+                        | ({"remember_social"} if inspection_limit else set())
+                        | ({"finish"} if self.requires_evidence or ghost_choice else set()),
+                        schema_inputs,
+                        specs={
+                            **self.skill_specs,
+                            **{card.ref.name: {"input_schema": card.inputs} for card in authored},
+                        },
+                        inspection_sections=inspection_sections,
+                        constrained_targets=constrained_targets | constrained_pairs,
+                        turn_in_quests=turn_in_quests,
+                        reward_choice_quest=reward_choice_quest,
+                        quest_names=quest_names,
+                        control=bool(self.survival),
+                    )
+                    reply = await self._decide(feedback, version)
+                    if reply is None:
+                        feedback = (
+                            "Planner request expired or superseded. Choose from fresh observations."
+                        )
+                        continue
+                    call_id, content = reply.call_id, reply.content
                 decision_completed = True
                 fresh = self.player.snapshot(radius=RADIUS)
                 if stale := self._stale_decision(snapshot, fresh, version):
-                    self.telemetry.record_action_result(reply.call_id, "superseded", stale)
+                    self.telemetry.record_action_result(call_id, "superseded", stale)
                     if self.survival:
-                        self._control("decision_superseded", reason=stale, call_id=reply.call_id)
+                        self._control("decision_superseded", reason=stale, call_id=call_id)
                     else:
                         self._audit_model("decision_superseded", reason=stale)
                     feedback = stale
@@ -4002,12 +4286,12 @@ class QuestBaseline:
                 turn_in_quests = sorted(snapshot["quest_log"])
                 if self._finish_if_satisfied():
                     self.telemetry.record_action_result(
-                        reply.call_id, "superseded", "Goal verified while the planner was pending"
+                        call_id, "superseded", "Goal verified while the planner was pending"
                     )
                     return
                 try:
                     if self.survival:
-                        raw = json.loads(reply.content)
+                        raw = json.loads(content)
                         if not isinstance(raw, dict):
                             raise ValueError("Expected an object")
                         stance = raw.pop("stance", self.survival.policy)
@@ -4015,11 +4299,11 @@ class QuestBaseline:
                             raise ValueError("Invalid survival stance")
                         plan = decision(json.dumps(raw))
                     else:
-                        plan = decision(reply.content)
+                        plan = decision(content)
                 except ValueError as exc:
                     feedback = f"Invalid planner decision: {exc}. Follow the skill JSON schema."
-                    self.telemetry.record_action_result(reply.call_id, "rejected", str(exc))
-                    self._audit("invalid_action", reason=str(exc), response=reply.content)
+                    self.telemetry.record_action_result(call_id, "rejected", str(exc))
+                    self._audit("invalid_action", reason=str(exc), response=content)
                     continue
                 if plan.kind == "inspect_state":
                     queries = plan.inspection_batch
@@ -4054,19 +4338,19 @@ class QuestBaseline:
                             )
                         self.state_inspection = queries[-1]
                         self.telemetry.record_action_result(
-                            reply.call_id,
+                            call_id,
                             "done",
                             "Inspected " + ", ".join(query.section for query in queries),
                         )
                         feedback = "Use the inspection answers to take a skill or refine the query."
                         continue
-                    self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
-                    self._audit("invalid_action", reason=feedback, response=reply.content)
+                    self.telemetry.record_action_result(call_id, "rejected", feedback)
+                    self._audit("invalid_action", reason=feedback, response=content)
                     continue
                 if plan.kind == "remember_social":
                     if inspection_blocked:
                         feedback = "Choose a gameplay skill after recording the social memory."
-                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
+                        self.telemetry.record_action_result(call_id, "rejected", feedback)
                     else:
                         try:
                             record = await asyncio.to_thread(
@@ -4075,10 +4359,10 @@ class QuestBaseline:
                             )
                         except ValueError as exc:
                             feedback = str(exc)
-                            self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
+                            self.telemetry.record_action_result(call_id, "rejected", feedback)
                         else:
                             feedback = "Saved social memory with its original communication."
-                            self.telemetry.record_action_result(reply.call_id, "done", feedback)
+                            self.telemetry.record_action_result(call_id, "done", feedback)
                             self._audit("social_memory_saved", **record)
                         inspection_blocked = True
                     continue
@@ -4087,12 +4371,12 @@ class QuestBaseline:
                         card = self._skill_card(plan.skill)
                     except (KeyError, ValueError) as exc:
                         feedback = f"Skill unavailable: {exc}"
-                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
-                        self._audit("invalid_action", reason=str(exc), response=reply.content)
+                        self.telemetry.record_action_result(call_id, "rejected", feedback)
+                        self._audit("invalid_action", reason=str(exc), response=content)
                     else:
                         if card.ref in inspected:
                             self.telemetry.record_action_result(
-                                reply.call_id, "rejected", "Skill description already shown"
+                                call_id, "rejected", "Skill description already shown"
                             )
                             self._audit(
                                 "skill_description_repeated",
@@ -4107,7 +4391,7 @@ class QuestBaseline:
                             inspected.add(card.ref)
                             self.described_skill = card.to_dict()
                             self.telemetry.record_action_result(
-                                reply.call_id,
+                                call_id,
                                 "done",
                                 f"Described {card.ref.name}@{card.ref.revision}",
                             )
@@ -4123,14 +4407,12 @@ class QuestBaseline:
                 if plan.kind == "finish":
                     if ghost_choice:
                         feedback = "Choose a resurrection action before finishing."
-                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
-                        self._audit("invalid_action", reason=feedback, response=reply.content)
+                        self.telemetry.record_action_result(call_id, "rejected", feedback)
+                        self._audit("invalid_action", reason=feedback, response=content)
                         continue
                     if self.requires_evidence:
                         if self._finish_if_satisfied():
-                            self.telemetry.record_action_result(
-                                reply.call_id, "done", "Goal verified"
-                            )
+                            self.telemetry.record_action_result(call_id, "done", "Goal verified")
                             return
                         if self.required_rewards is not None:
                             feedback = (
@@ -4140,10 +4422,10 @@ class QuestBaseline:
                             )
                         else:
                             feedback = "Completion evidence is missing. Choose a gameplay action."
-                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
-                        self._audit("invalid_action", reason=feedback, response=reply.content)
+                        self.telemetry.record_action_result(call_id, "rejected", feedback)
+                        self._audit("invalid_action", reason=feedback, response=content)
                         continue
-                    self.telemetry.record_action_result(reply.call_id, "done", "Accepted finish")
+                    self.telemetry.record_action_result(call_id, "done", "Accepted finish")
                     self._audit("finished", reason=plan.reason)
                     self.tracker.finish(plan.reason)
                     return
@@ -4155,16 +4437,16 @@ class QuestBaseline:
                     reaction = self._reaction(plan.reaction, quest_names) if plan.reaction else None
                 except (KeyError, ValueError) as exc:
                     feedback = f"Invalid skill or inputs: {exc}"
-                    self.telemetry.record_action_result(reply.call_id, "rejected", str(exc))
-                    self._audit("invalid_action", reason=str(exc), response=reply.content)
+                    self.telemetry.record_action_result(call_id, "rejected", str(exc))
+                    self._audit("invalid_action", reason=str(exc), response=content)
                     continue
                 action = ref.name
                 if (action in RECOVERY_SKILLS) != ghost_choice or (
                     ghost_choice and action in stalled
                 ):
                     feedback = "Choose a currently available resurrection or gameplay action."
-                    self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
-                    self._audit("invalid_action", reason=feedback, response=reply.content)
+                    self.telemetry.record_action_result(call_id, "rejected", feedback)
+                    self._audit("invalid_action", reason=feedback, response=content)
                     continue
                 target = args.get("target")
                 tagged_target = action == "loot" or (
@@ -4173,7 +4455,17 @@ class QuestBaseline:
                 if tagged_target:
                     fresh = self.player.snapshot(radius=RADIUS)
                     if action == "loot":
-                        guid = self.mob_labels.resolve_loot(target, fresh)
+                        if self.local_planner is not None:
+                            guid = next(
+                                (
+                                    u["guid"]
+                                    for u in fresh["nearby"]
+                                    if u["guid"] == target and is_loot_target(u)
+                                ),
+                                None,
+                            )
+                        else:
+                            guid = self.mob_labels.resolve_loot(target, fresh)
                         self._audit("loot_tag_resolution", target=target, guid=guid)
                     else:
                         guid = self.mob_labels.resolve(target, fresh)
@@ -4185,14 +4477,14 @@ class QuestBaseline:
                             if action == "loot"
                             else f"Mob tag {target!r} is stale or unknown. Choose a current tag."
                         )
-                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
-                        self._audit("invalid_action", reason=feedback, response=reply.content)
+                        self.telemetry.record_action_result(call_id, "rejected", feedback)
+                        self._audit("invalid_action", reason=feedback, response=content)
                         continue
                     args["target"] = guid
                 if action == "turn_in" and args["quest"] not in turn_in_quests:
                     feedback = "Turn in a quest from the current quest log."
-                    self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
-                    self._audit("invalid_action", reason=feedback, response=reply.content)
+                    self.telemetry.record_action_result(call_id, "rejected", feedback)
+                    self._audit("invalid_action", reason=feedback, response=content)
                     continue
                 if action == "talk":
                     fresh = self.player.snapshot(radius=RADIUS)
@@ -4208,8 +4500,8 @@ class QuestBaseline:
                         and _dialog_entries(fresh, dialog, gossip_enabled=dialog_choices_enabled)
                     ):
                         feedback = "This conversation is open. Use an entry from current_dialog."
-                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
-                        self._audit("invalid_action", reason=feedback, response=reply.content)
+                        self.telemetry.record_action_result(call_id, "rejected", feedback)
+                        self._audit("invalid_action", reason=feedback, response=content)
                         continue
                 if action in OPTIONAL_ENTITY_ACTIONS and not self_target(
                     snapshot, args.get("target")
@@ -4225,8 +4517,8 @@ class QuestBaseline:
                                 f"GUID: {', '.join(match.identities[:4])}."
                             )
                         self._reject_target(action, "target", value, snapshot, match, feedback)
-                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
-                        self._audit("invalid_action", reason=feedback, response=reply.content)
+                        self.telemetry.record_action_result(call_id, "rejected", feedback)
+                        self._audit("invalid_action", reason=feedback, response=content)
                         continue
                     args["target"] = match.target
                 if not tagged_target and (action in observed_inputs or action in ENTITY_ACTIONS):
@@ -4277,26 +4569,28 @@ class QuestBaseline:
                                 f"{action} target {value!r} is ambiguous. Use an exact observed "
                                 f"choice: {', '.join(choices)}."
                             )
-                        elif action == "goto":
+                        elif action == "approach_known_target":
                             if isinstance(value, str) and any(
                                 value.strip().casefold() == name.casefold()
-                                for name in observed_inputs["travel"][1]
+                                for name in observed_inputs["travel_to_known_place"][1]
                             ):
-                                feedback += " Use travel to approach that learned destination."
-                            elif observed_inputs["follow_road"][1]:
-                                feedback += (
-                                    " If quest_road_directions names a road, use follow_road."
-                                )
+                                feedback += " Use travel_to_known_place for it."
+                            elif observed_inputs["follow_road_segment"][1]:
+                                feedback += " For roads use follow_road_segment."
                             elif (
-                                "map_search" not in stalled
+                                "explore_for" not in stalled
                                 and self.search_map is not None
                                 and self.search_map.matching_quest(snapshot, value) is not None
                             ):
-                                feedback += " Use map_search to search for this target."
+                                feedback += " Use explore_for to search for this target."
                             else:
-                                feedback += " Use search for that target along the known bearing."
-                        elif action == "travel":
-                            feedback += " Follow a road or scout to discover the destination."
+                                feedback += (
+                                    " Use search_nearby for that target along the known bearing."
+                                )
+                        elif action == "travel_to_known_place":
+                            feedback += (
+                                " Follow a road or move_by_bearing to discover the destination."
+                            )
                         elif action == "turn_in":
                             feedback += (
                                 " Find the quest's recipient and observe their reward marker."
@@ -4316,8 +4610,8 @@ class QuestBaseline:
                             self._reject_target(
                                 action, key, value, snapshot, target_match, feedback
                             )
-                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
-                        self._audit("invalid_action", reason=feedback, response=reply.content)
+                        self.telemetry.record_action_result(call_id, "rejected", feedback)
+                        self._audit("invalid_action", reason=feedback, response=content)
                         continue
                 if action in MOB_TAG_ACTIONS and not tagged_target:
                     unit = combat_target(snapshot, args["target"])
@@ -4331,13 +4625,13 @@ class QuestBaseline:
                             TargetMatch((unit["guid"],)),
                             feedback,
                         )
-                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
-                        self._audit("invalid_action", reason=feedback, response=reply.content)
+                        self.telemetry.record_action_result(call_id, "rejected", feedback)
+                        self._audit("invalid_action", reason=feedback, response=content)
                         continue
                 if action in unavailable_actions:
                     feedback = unavailable_actions[action]
-                    self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
-                    self._audit("invalid_action", reason=feedback, response=reply.content)
+                    self.telemetry.record_action_result(call_id, "rejected", feedback)
+                    self._audit("invalid_action", reason=feedback, response=content)
                     continue
                 advancing_reward_choice = (
                     action == "turn_in"
@@ -4363,8 +4657,8 @@ class QuestBaseline:
                     else:
                         feedback = None
                     if feedback:
-                        self.telemetry.record_action_result(reply.call_id, "rejected", feedback)
-                        self._audit("invalid_action", reason=feedback, response=reply.content)
+                        self.telemetry.record_action_result(call_id, "rejected", feedback)
+                        self._audit("invalid_action", reason=feedback, response=content)
                         continue
                 if self.survival and not ghost_choice:
                     self.survival.policy = stance
@@ -4374,7 +4668,7 @@ class QuestBaseline:
                         self._audit("skill_trial", **opening, inputs=args)
                     elif self.library.selection_blocked(ref):
                         feedback = "That revision was replaced. Choose from the current skill list."
-                        self.telemetry.record_action_result(reply.call_id, "superseded", feedback)
+                        self.telemetry.record_action_result(call_id, "superseded", feedback)
                         continue
                 constrained_targets = frozenset()
                 previous_snapshot = snapshot
@@ -4412,7 +4706,7 @@ class QuestBaseline:
                         inputs=dict(reaction.inputs),
                     )
                 self.telemetry.record_action_result(
-                    reply.call_id,
+                    call_id,
                     "running",
                     revision=ref.revision,
                 )
@@ -4439,9 +4733,10 @@ class QuestBaseline:
                             card.trial_status != "pending"
                             and action
                             not in {
-                                "scout",
+                                "move_by_bearing",
                                 "scout_waypoint",
-                                "search",
+                                "explore_for",
+                                "search_nearby",
                                 "repair",
                                 "wait_for_transport",
                             }
@@ -4458,10 +4753,10 @@ class QuestBaseline:
                                 break
                             result = advanced
                 except asyncio.CancelledError:
-                    self.telemetry.record_action_result(reply.call_id, "interrupted")
+                    self.telemetry.record_action_result(call_id, "interrupted")
                     raise
                 except Exception as exc:
-                    self.telemetry.record_action_result(reply.call_id, "failed", str(exc))
+                    self.telemetry.record_action_result(call_id, "failed", str(exc))
                     raise
                 finally:
                     self.episodes.active_attempt = None
@@ -4512,16 +4807,36 @@ class QuestBaseline:
                 interrupted = interrupted_by_reaction or (
                     skill_result is not None and skill_result.reason == SEARCH_COMBAT_STOP
                 )
+                contact = {}
+                if skill_result and skill_result.reason in (SEARCH_COMBAT_STOP, CONTACT_STOP):
+                    sources = _movement_contact(self.player, previous_snapshot, snapshot)
+                    contact = {"observed_attackers": sources}
+                    names = [unit["name"] or "unknown" for unit in sources]
+                    feedback += " Observed attackers: " + (", ".join(names) or "unknown")
                 if interrupted:
                     status = "interrupted"
                 if interrupted_by_reaction:
                     feedback = "Reaction interrupted this action. Choose from fresh observations."
                 self.telemetry.record_action_result(
-                    reply.call_id,
+                    call_id,
                     status,
                     feedback,
                     reaction=reaction_effect,
                 )
+                if self.local_planner and self.local_planner.adventure:
+                    self.local_planner.adventure.observe_result(
+                        action,
+                        args,
+                        previous_snapshot,
+                        snapshot,
+                        status,
+                        feedback,
+                        loot_events=self.player.events(
+                            ("loot_opened",), after=previous_snapshot["event_sequence"]
+                        )
+                        if action == "loot" and self.advice
+                        else None,
+                    )
                 latest = snapshot["character"]
                 p = latest["position"]
                 recent = {
@@ -4531,6 +4846,7 @@ class QuestBaseline:
                     "result": feedback,
                     "status": status,
                     "position": [round(p["x"]), round(p["y"])] if p else None,
+                    **contact,
                     **({"reaction": reaction_effect} if reaction_effect else {}),
                 }
                 if self.observe_step is not None:
@@ -4612,6 +4928,14 @@ class QuestBaseline:
                         )
                 self.recent.append(recent)
                 measured = self.scheduler.foreground_effects(ref, after)
+                if self.advice:
+                    self.advice.result(action, args, status, measured)
+                if self.blocker_ledger:
+                    self.blocker_ledger.step(recent)
+                if self.consultant:
+                    self.consultant.result(
+                        action, args, status, measured, snapshot, previous_snapshot
+                    )
                 self.last_effects = (
                     {"action": action, "revision": ref.revision, "observations": measured}
                     if measured
@@ -4678,8 +5002,8 @@ class QuestBaseline:
                     )
                 elif self.progress_check is not None:
                     evidence = self.progress_check(trial_before, snapshot)
-                elif action == "search" and card.trial_status == "pending":
-                    target = search_target(snapshot, args["target"])
+                elif action == "search_nearby" and card.trial_status == "pending":
+                    target = search_target(snapshot, args["target"], args.get("target_kind", "any"))
                     evidence = (
                         {
                             "kind": "search_target_reached",
@@ -4797,7 +5121,8 @@ class QuestBaseline:
                                 "result": recent["result"],
                             },
                         )
-            raise RuntimeError("planner decision budget exhausted")
+            if not self._finish_if_satisfied():
+                raise RuntimeError("planner decision budget exhausted")
 
 
 async def _connect(
@@ -4829,8 +5154,8 @@ async def _connect(
 
 async def run_evaluation(
     settings: ServerSettings,
-    inference: InferenceSettings,
-    tokenizer_path: str | Path,
+    inference: InferenceSettings | None,
+    tokenizer_path: str | Path | None,
     account: str,
     password: str,
     character: str,
@@ -4851,8 +5176,16 @@ async def run_evaluation(
     completion_check: Callable[[], str | None] | None = None,
     learning_inference: InferenceSettings | None = None,
     search_vision_inference: InferenceSettings | None = None,
+    target_level: int | None = None,
 ) -> dict:
-    """Run one process incarnation of the trial and return the durable report."""
+    """Run the local reward policy when inference is disabled."""
+    local = inference is None
+    if target_level is not None and (not local or required_rewards is not None or completion_check):
+        raise ValueError("Choose a single local goal")
+    if local and (learning_inference or search_vision_inference):
+        raise ValueError("Local planning does not use inference backends")
+    if not local and not tokenizer_path:
+        raise ValueError("The inference planner requires a tokenizer")
     state = Path(state_dir).resolve()
     state.mkdir(parents=True, exist_ok=True)
     journal = Path(journal_path) if journal_path is not None else state / "client.jsonl"
@@ -4863,14 +5196,33 @@ async def run_evaluation(
     search_backend = search_vision_inference or learning_inference
     try:
         async with AgentTelemetry.session(client, settings.dashboard_url) as telemetry:
+            player = PlayerAPI(client)
+            if target_level is not None:
+
+                def level_goal():
+                    char = player.snapshot().get("character")
+                    if char and char.get("level", 0) >= target_level:
+                        return f"Reached level {target_level}"
+                    return None
+
+                completion_check = level_goal
+                scenario_skills = (*VENDOR_SKILLS, DIALOG_OPTION_SKILL, "open_trainer", "train")
             baseline = QuestBaseline(
-                PlayerAPI(client),
-                OpenAICompatibleBackend(
+                player,
+                None
+                if local
+                else OpenAICompatibleBackend(
                     inference, response_schema=lambda: baseline.response_schema
                 ),
-                QwenChatTokens(tokenizer_path),
+                None if local else QwenChatTokens(tokenizer_path),
                 state,
                 goal,
+                local_planner=LocalQuestPlanner(sustained=target_level is not None)
+                if local
+                else None,
+                survival=local,
+                predictive_mode="active" if local else None,
+                hierarchical_search=local,
                 goal_hint=goal_hint,
                 scenario_skills=scenario_skills,
                 scenario_counterpart=scenario_counterpart,
@@ -4923,19 +5275,22 @@ async def run_evaluation(
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="Run one process incarnation of the real-model Sarkoth baseline"
-    )
+    parser = argparse.ArgumentParser(description="Run a quest baseline on a disposable character")
     parser.add_argument("--account", required=True)
     parser.add_argument("--character", required=True)
     parser.add_argument("--state-dir", required=True, type=Path)
-    parser.add_argument("--goal", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--goal")
+    mode.add_argument(
+        "--local", action="store_true", help="Earn a quest reward with inference disabled"
+    )
     parser.add_argument("--goal-hint")
     parser.add_argument("--tokenizer", default=os.environ.get("WOWSWARM_BENCHMARK_TOKENIZER"))
     parser.add_argument("--journal", type=Path)
     parser.add_argument("--password-env", default="WOWSWARM_EVAL_PASSWORD")
     parser.add_argument("--interrupt-after-accept", action="store_true")
     parser.add_argument("--required-rewards", type=int)
+    parser.add_argument("--target-level", type=int, help="Keep playing locally until this level")
     parser.add_argument("--max-decisions", type=int, default=64)
     parser.add_argument("--learning-model", default=os.getenv("WOWSWARM_LEARNING_MODEL"))
     parser.add_argument("--learning-url", default=os.getenv("WOWSWARM_LEARNING_INFERENCE_URL"))
@@ -4947,12 +5302,27 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
-    if not args.tokenizer:
+    if args.target_level is not None:
+        if (
+            not args.local
+            or args.required_rewards is not None
+            or args.goal_hint
+            or not 2 <= args.target_level <= 60
+        ):
+            parser.error("--target-level needs --local, level 2 to 60 and no other goal")
+        args.goal = f"Reach level {args.target_level}."
+    elif args.local:
+        if args.goal_hint:
+            parser.error("--local does not take a goal hint")
+        if args.required_rewards is None:
+            args.required_rewards = 1
+        args.goal = f"Earn {args.required_rewards} quest reward(s)."
+    elif not args.tokenizer:
         parser.error("--tokenizer or WOWSWARM_BENCHMARK_TOKENIZER is required")
     password = os.environ.get(args.password_env)
     if not password:
         parser.error(f"set {args.password_env} to the disposable account password")
-    inference = InferenceSettings.from_env()
+    inference = None if args.local else InferenceSettings.from_env()
     learning_inference = (
         replace(
             inference,
@@ -4960,7 +5330,7 @@ def main(argv: list[str] | None = None) -> int:
             json_mode=True,
             base_url=args.learning_url or inference.base_url,
         )
-        if args.learning_model
+        if inference and args.learning_model
         else None
     )
     report = asyncio.run(
@@ -4977,6 +5347,8 @@ def main(argv: list[str] | None = None) -> int:
             journal_path=args.journal,
             interrupt_after_accept=args.interrupt_after_accept,
             required_rewards=args.required_rewards,
+            target_level=args.target_level,
+            death_budget=10000 if args.target_level else 0,
             max_decisions=args.max_decisions,
             learning_inference=learning_inference,
             search_vision_inference=replace(
@@ -4986,7 +5358,7 @@ def main(argv: list[str] | None = None) -> int:
                 reasoning_effort="none",
                 base_url=args.search_vision_url or inference.base_url,
             )
-            if args.search_vision_model
+            if inference and args.search_vision_model
             else None,
         )
     )

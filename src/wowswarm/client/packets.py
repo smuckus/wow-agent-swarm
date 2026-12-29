@@ -109,6 +109,7 @@ CMSG_TAXIQUERYAVAILABLENODES = 0x1AC
 CMSG_ACTIVATETAXI = 0x1AD
 
 CHAT_SAY = 0x00
+CHAT_WHISPER = 0x06
 CHAT_CHANNEL = 0x0E
 LANG_UNIVERSAL = 0
 LANG_ORCISH = 1
@@ -373,6 +374,14 @@ def page_text_query(page_id: int, guid: int) -> bytes:
 
 def say(message: str, language: int) -> bytes:
     return struct.pack("<II", CHAT_SAY, language) + cstring(message)
+
+
+def whisper(recipient: str, message: str, language: int) -> bytes:
+    if not (2 <= len(recipient) <= 12 and recipient.isalpha()):
+        raise ValueError("expected a character name")
+    if not message.strip() or len(message.encode()) > 255 or not message.isprintable():
+        raise ValueError("expected a single chat message of up to 255 bytes")
+    return struct.pack("<II", CHAT_WHISPER, language) + cstring(recipient) + cstring(message)
 
 
 def join_channel(channel: str, password: str = "") -> bytes:

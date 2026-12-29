@@ -35,6 +35,7 @@ GO_NO_INTERACT = 0x10
 GO_DYNAMIC_NO_INTERACT = 0x04
 # Client approximations for the size of a visible object and local sight range.
 SIGHT_RANGE = 130
+SIGHT_TOLERANCE = 3.0
 NODE_DETAIL_RANGE = 30
 TRACK_RANGE = 100
 SKULL_DELTA = 10
@@ -89,6 +90,7 @@ class PlayerPerception:
     def __init__(self, client):
         self.client = client
         self.online = False
+        self._refresh_lock = asyncio.Lock()
         self._view = None
         self._last_cover = None
         self.failed = False
@@ -142,7 +144,11 @@ class PlayerPerception:
             distance = math.hypot(dx, dy)
             if distance > min(TRACK_RANGE, radius):
                 continue
-            dot = {"bearing": compass_bearing(dx, dy), "approx_yards": round(distance / 5) * 5}
+            dot = {
+                "bearing": compass_bearing(dx, dy),
+                "approx_yards": round(distance / 5) * 5,
+                "approx_vertical_yards": round((point.z - origin.z) / 5) * 5,
+            }
             if name := c._creature_names.get(obj.entry) or obj.name:
                 dot["name"] = name
             dots.append(dot)
@@ -260,12 +266,37 @@ class PlayerPerception:
                 )
         self._last_cover = (map_id, origin, cover)
 
-    async def refresh(self):
+    def current(self):
+        if not self._view or self.failed:
+            return False
+        map_id, origin, _ = self._view
+        return self._at_origin(map_id, origin)
+
+    def _at_origin(self, map_id, origin):
+        c = self.client
+        return (
+            c.map_id == map_id
+            and c.position is not None
+            and c.position.distance_to(origin) < SIGHT_TOLERANCE
+        )
+
+    async def refresh(self, *, if_needed=False):
+        # The decision loop can join a background refresh after a movement leg.
+        # Bound the immediate retry so continuous motion cannot monopolize sight.
+        async with self._refresh_lock:
+            if if_needed and self.current():
+                return
+            if await self._refresh_once():
+                await self._refresh_once()
+
+    async def _refresh_once(self):
+        """Publish one consistent observation, returning True if it needs a retry."""
         c = self.client
         origin, map_id = c.position, c.map_id
         if origin is None or map_id is None or not c.me:
             return
         rays = []
+        hidden = []
         # No per-object waits. Only a single frame can be in flight per player.
         for obj in c.objects.wire_objects():
             if obj.guid == c.guid or obj.kind not in WORLD_KINDS:
@@ -274,7 +305,7 @@ class PlayerPerception:
             distance = origin.distance_to(point) if point else float("inf")
             if distance > SIGHT_RANGE:
                 if obj.in_sight:
-                    self._publish(obj, False)
+                    hidden.append(obj)
                 continue
             if obj.gameobject_type == 3:
                 if obj.entry not in c._gameobject_info:
@@ -282,7 +313,7 @@ class PlayerPerception:
                 needs = c._gathering_requirements(c._gameobject_info[obj.entry])
                 if needs and distance > self.node_range(needs):
                     if obj.in_sight:
-                        self._publish(obj, False)
+                        hidden.append(obj)
                     continue
             height = 1.35 if obj.is_unit and obj.fields.get(F.UNIT_HEALTH) else 0.7
             # A road sign is read at board height. A ray to its base hits the post itself.
@@ -314,31 +345,37 @@ class PlayerPerception:
             self.failed = True
             clear = [False] * (len(rays) + len(markers))
         else:
+            # A late answer says nothing about visibility at our new location.
+            # In particular, never turn it into a mass disappearance event.
+            if not self._at_origin(map_id, origin):
+                return True
             self.failed = False
-            if c.map_id == map_id and c.position and c.position.distance_to(origin) < 3:
-                self._observe_cover(map_id, origin, eye, clear[-len(sky) :])
+            self._observe_cover(map_id, origin, eye, clear[-len(sky) :])
             clear = clear[: -len(sky)]
         if c.map_id != map_id or c.position is None:
-            return
-        current = c.position.distance_to(origin) < 3
+            return False
+        for obj in hidden:
+            if c.objects.raw(obj.guid) is obj:
+                self._publish(obj, False)
         c._visible_portals = {
             key
             for key, seen in zip(markers, clear[len(rays) :], strict=True)
-            if current and (seen or key in c._area_trigger_inside)
+            if seen or key in c._area_trigger_inside
         }
+        retry = False
         for (obj, ray), visible in zip(rays, clear[: len(rays)], strict=True):
             if c.objects.raw(obj.guid) is not obj:
                 continue
             point = obj.current_position()
-            self._publish(
-                obj,
-                bool(
-                    current
-                    and visible
-                    and point
-                    and math.hypot(point.x - ray[0], point.y - ray[1]) < 3
-                ),
-            )
+            if (
+                not self.failed
+                and point
+                and math.hypot(point.x - ray[0], point.y - ray[1]) >= SIGHT_TOLERANCE
+            ):
+                retry = True
+                continue
+            self._publish(obj, bool(visible and point))
+        return retry
 
     async def run(self):
         while True:

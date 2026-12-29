@@ -13,8 +13,10 @@ def test_spell_range_metadata_joins_vanilla_dbc_records(tmp_path, monkeypatch):
     monkeypatch.setenv("WOWSWARM_SPELL_DBC", str(path))
     spell = [0] * 139
     spell[0], spell[36], spell[61], spell[120] = 133, 35, 2, 1
+    spell[18], spell[64], spell[76], spell[82] = 7, 5, 10, 6
     explosion = [0] * 139
     explosion[0], explosion[61], explosion[82], explosion[85], explosion[120] = 1449, 2, 22, 15, 10
+    explosion[88] = 8
     hearthstone = [0] * 139
     hearthstone[0], hearthstone[61:63], hearthstone[82:84] = 8690, [5, 77], [1, 1]
     hearthstone[85], hearthstone[120] = 9, 27
@@ -33,6 +35,19 @@ def test_spell_range_metadata_joins_vanilla_dbc_records(tmp_path, monkeypatch):
         + b"\0"
     )
 
+    path.with_name("SpellCastTimes.dbc").write_bytes(
+        struct.pack("<4s5Ii", b"WDBC", 1, 2, 8, 0, 7, 1250)
+    )
+    path.with_name("SpellRadius.dbc").write_bytes(
+        struct.pack("<4s5If", b"WDBC", 1, 2, 8, 0, 8, 7.5)
+    )
+    catalog = read_spell_catalog(path)
+    assert catalog[133].combat_target == "enemy"
+    assert catalog[133].base_damage == 13
+    assert catalog[133].cast_ms == 1250
+    assert catalog[1449].combat_target == "area"
+    assert catalog[1449].radius == 7.5
+    assert not catalog[8690].combat_target
     known, unknown, aoe = describe_spells([133, 999, 1449])
     assert known["min_range_yards"] == 0
     assert known["max_range_yards"] == 35

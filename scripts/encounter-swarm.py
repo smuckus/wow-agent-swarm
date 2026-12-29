@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Provision or resume ten private persistent characters with encounter control."""
+"""Provision or resume private persistent characters with encounter control."""
 
 import argparse
 import asyncio
@@ -25,9 +25,11 @@ from wowswarm.evaluation import (
     wait_for_account,
 )
 from wowswarm.evaluation.adventuring import ADVENTURING_GOAL
+from wowswarm.evaluation.local_fleet import low_space_volume
+from wowswarm.evaluation.local_tasks import LocalQuestPlanner
 from wowswarm.evaluation.quest_baseline import QuestBaseline
 from wowswarm.inference import InferenceSettings, OpenAICompatibleBackend, QwenChatTokens
-from wowswarm.inference.admission import InferenceAdmission
+from wowswarm.inference.admission import InferenceAdmission, ProcessSocialAdmission
 from wowswarm.inference.ollama import TimedOllamaBackend
 from wowswarm.player import PlayerAPI
 from wowswarm.runtime import AgentTelemetry
@@ -56,6 +58,30 @@ CHARACTERS = [
     ("dwarf", "hunter"),
     ("night_elf", "druid"),
     ("orc", "shaman"),
+    ("undead", "mage"),
+]
+
+
+LOCAL_ROSTER = [
+    ("human", "paladin"),
+    ("human", "mage"),
+    ("human", "rogue"),
+    ("human", "priest"),
+    ("dwarf", "warrior"),
+    ("dwarf", "paladin"),
+    ("gnome", "mage"),
+    ("night_elf", "druid"),
+    ("night_elf", "rogue"),
+    ("night_elf", "priest"),
+    ("orc", "warrior"),
+    ("orc", "shaman"),
+    ("troll", "mage"),
+    ("troll", "priest"),
+    ("tauren", "druid"),
+    ("tauren", "shaman"),
+    ("tauren", "warrior"),
+    ("undead", "rogue"),
+    ("undead", "priest"),
     ("undead", "mage"),
 ]
 
@@ -93,6 +119,25 @@ def agent_session(player, state, goal, telemetry, admission):
         character = player.snapshot().get("character")
         return "Reached level 20" if character and character["level"] >= 20 else None
 
+    if isinstance(admission, ProcessSocialAdmission):
+        return QuestBaseline(
+            player,
+            None,
+            None,
+            state,
+            goal,
+            local_planner=LocalQuestPlanner(sustained=True),
+            death_budget=10_000,
+            completion_check=complete,
+            telemetry=telemetry,
+            survival=True,
+            predictive_mode=PREDICTIVE_MODE,
+            foundation=FOUNDATION,
+            memory_journal=state / "client.jsonl",
+            local_exploration=True,
+            hierarchical_search=HIERARCHICAL_SEARCH,
+            inference_admission=admission,
+        )
     baseline = QuestBaseline(
         player,
         OpenAICompatibleBackend(INFERENCE, response_schema=lambda: baseline.response_schema),
@@ -127,11 +172,26 @@ def agent_session(player, state, goal, telemetry, admission):
     return baseline
 
 
+async def wait_for_stop(stop):
+    while not stop.is_set():
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), timeout=30)
+        if not stop.is_set() and (volume := low_space_volume(ROOT)):
+            logging.error("Logging out to preserve disk space on %s", volume)
+            stop.set()
+
+
 async def play(entry, stop, ready, admission):
     client = None
     name = entry["name"]
     state = ROOT / name
+    if (state / "transitions.sqlite.zst").exists() and not (state / "transitions.sqlite").exists():
+        raise SystemExit(f"Restore archived transitions for {name} before resuming")
     while not stop.is_set():
+        if volume := low_space_volume(ROOT):
+            logging.error("Insufficient disk space on %s", volume)
+            stop.set()
+            return
         baseline = task = disconnected = stopped = None
         try:
             if client is None:
@@ -142,10 +202,12 @@ async def play(entry, stop, ready, admission):
 
             async with AgentTelemetry.session(client, SETTINGS.dashboard_url) as telemetry:
                 baseline = agent_session(player, state, ADVENTURING_GOAL, telemetry, admission)
-                task = asyncio.create_task(baseline.run(max_decisions=5000))
+                # Persistent CPU agents run until goal, stop or disconnect.
+                limit = None if baseline.local_planner is not None else 5000
+                task = asyncio.create_task(baseline.run(max_decisions=limit))
 
                 disconnected = asyncio.create_task(client.closed.wait())
-                stopped = asyncio.create_task(stop.wait())
+                stopped = asyncio.create_task(wait_for_stop(stop))
                 ready.set()
                 done, _ = await asyncio.wait(
                     {task, disconnected, stopped},
@@ -185,11 +247,13 @@ async def play(entry, stop, ready, admission):
                 await asyncio.wait_for(stop.wait(), timeout=4)
 
 
-async def provision():
+async def provision(*, local=False):
     gm = admin_gm(SETTINGS)
     path = ROOT / "accounts.json"
     entries = json.loads(path.read_text()) if path.exists() else []
-    slots = CHARACTERS * 2
+    slots = LOCAL_ROSTER if local else CHARACTERS * 2
+    if [(e["race"], e["class"]) for e in entries] != slots[: len(entries)]:
+        raise RuntimeError("The existing roster does not match the requested fleet")
     for index, (race, character_class) in enumerate(slots):
         if index < len(entries):
             entry = entries[index]
@@ -212,7 +276,13 @@ async def provision():
         try:
             await wait_for_account(db, entry["account"])
             with db.characters.cursor() as cursor:
-                cursor.execute("SELECT guid FROM characters WHERE name = %s", (entry["name"],))
+                # Resume only a character created by this account. A name taken
+                # by another player must go through the normal rename retry.
+                cursor.execute(
+                    "SELECT c.guid FROM characters c JOIN realmd.account a ON a.id=c.account "
+                    "WHERE c.name = %s AND a.username = %s",
+                    (entry["name"], entry["account"]),
+                )
                 existing = cursor.fetchone()
         finally:
             await asyncio.to_thread(db.close)
@@ -253,11 +323,27 @@ async def provision():
         "run.json",
         {
             "provisioned": time.time(),
-            "model": MODEL,
+            "model": "local" if local else MODEL,
             "dashboard": SETTINGS.dashboard_url,
             "characters": [{k: e[k] for k in ("name", "guid", "race", "class")} for e in entries],
         },
     )
+
+
+async def local_agent(name):
+    """Run one independently restartable CPU planner on a provisioned character."""
+    entries = json.loads((ROOT / "accounts.json").read_text())
+    entry = next((e for e in entries if e["name"] == name and e.get("guid")), None)
+    if entry is None:
+        raise RuntimeError("Unknown or unprovisioned character")
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(signum, stop.set)
+    with (ROOT / name / "agent.lock").open("a") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        print(f"Local planner for {name}, pid {os.getpid()}", flush=True)
+        await play(entry, stop, asyncio.Event(), ProcessSocialAdmission(ROOT / ".social-admission"))
 
 
 async def run():
@@ -332,6 +418,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("provision", "run"))
     parser.add_argument("directory", type=Path, help="Private state directory outside the checkout")
+    parser.add_argument(
+        "--local-twenty", action="store_true", help="Provision the balanced twenty-agent roster"
+    )
+    parser.add_argument(
+        "--local-agent", help="Run one named local planner with shared GPU admission"
+    )
     parser.add_argument("--tokenizer", type=Path, help="Local Qwen chat tokenizer")
     parser.add_argument(
         "--hierarchical-search",
@@ -354,10 +446,18 @@ def main():
     if ROOT.stat().st_mode & 0o077:
         parser.error("The agent directory must be private (mode 0700)")
     os.environ["WOWSWARM_PHASE2_AUDIT"] = "1"
+    if args.local_agent:
+        if args.mode != "run":
+            parser.error("Use --local-agent with run")
+        from wowswarm.evaluation.quest_ranker import load
+
+        load()
+        asyncio.run(local_agent(args.local_agent))
+        return
     with (ROOT / "runner.lock").open("a") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.mode == "provision":
-            asyncio.run(provision())
+            asyncio.run(provision(local=args.local_twenty))
         else:
             TOKENIZER = QwenChatTokens(args.tokenizer or ROOT / "tokenizer.json")
             asyncio.run(run())

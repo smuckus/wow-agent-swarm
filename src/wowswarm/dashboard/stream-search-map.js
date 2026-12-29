@@ -111,7 +111,10 @@ export function updateMapSearch(character) {
     map.update(character);
   }
 
-  $("search-heading").textContent = local ? "Local search" : "Map search";
+  const plan = character.lifecycle?.plan;
+  const searching = submitted || (plan?.skill === "explore_for" && plan.outcome_unknown)
+    || character.lifecycle?.active_skills?.some(skill => skill.skill === "explore_for");
+  $("search-heading").textContent = !searching ? "Last search" : local ? "Local search" : "Map search";
   $("search-status").textContent = submitted ? "Submitted map" : "Player map";
   $("search-target").textContent = submitted ? preview.target : point?.target || coverage.quest || "";
   $("search-waypoint").textContent = submitted

@@ -169,6 +169,44 @@ def _decision(records):
     return {}
 
 
+def _local_plan(records):
+    """Publish the winning proposal separately from the current skill and survival policy."""
+    for i in range(len(records) - 1, -1, -1):
+        row = records[i]
+        if row.get("kind") == "planner":
+            break
+        if row.get("kind") != "local_plan":
+            continue
+        result = {"time": row.get("t"), "elapsed_ms": row.get("elapsed_ms")}
+        progress = records[i - 1] if i else {}
+        if progress.get("kind") == "local_progress":
+            result["seconds_without_progress"] = progress.get("seconds_without_progress")
+            blockers = progress.get("blockers") or []
+            reasons = [b.get("reason") for b in blockers if isinstance(b, dict)]
+            result["blocker"] = next(
+                (r for r in reasons if r not in {"action_failed", "no_xp_or_quest_progress"}), ""
+            )
+        options = row.get("options")
+        if not isinstance(options, list):
+            return {}
+        result["options"] = len(options)
+        if options:
+            try:
+                best = options[0]
+                steps = best["steps"]
+                result.update(
+                    action=_text(steps[0]["action"], 96),
+                    subject=_text(best.get("subject"), 96),
+                    target=_text(steps[0].get("target"), 96),
+                    effect=_text(best["goal"]["kind"], 48),
+                    sequence=" → ".join(_text(step["action"], 48) for step in steps[:3]),
+                )
+            except (KeyError, IndexError, TypeError, AttributeError):
+                return {}
+        return result
+    return {}
+
+
 def _timeline(records):
     timeline = []
     for row in records:
@@ -178,6 +216,7 @@ def _timeline(records):
                 {
                     "time": row["t"],
                     "phase": phase,
+                    "status": _text(row.get("status"), 32),
                     "kind": kind,
                     "title": _text(
                         row.get("action") or row.get("skill") or row.get("section"), 100
@@ -356,6 +395,7 @@ def agent_lifecycle(directory: Path, trace: Sequence[dict] = ()) -> dict:
     return {
         "plan": _plan(directory),
         "decision": _decision(records),
+        "local_plan": _local_plan(records),
         "active_skills": _active_skills(trace),
         "control": control_summary(_read_json(directory / "control.json")),
         "timeline": _timeline(records),

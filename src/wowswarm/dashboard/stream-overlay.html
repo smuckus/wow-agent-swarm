@@ -11,6 +11,7 @@
 <body>
   <main id="overlay" data-stale="true">
     <header class="plate identity">
+      <div class="level" id="level" aria-label="Level"></div>
       <div class="character">
         <h1 id="character-name">Waiting for the camera</h1>
         <p id="character-details"></p>
@@ -18,6 +19,9 @@
       <div class="meters">
         <div id="health" class="metric" hidden>
           <span></span><progress aria-label="Health"></progress>
+        </div>
+        <div id="resource" class="metric" hidden>
+          <span></span><progress aria-label="Resource"></progress>
         </div>
         <div id="experience" class="metric" hidden>
           <span></span><progress aria-label="Experience"></progress>
@@ -29,32 +33,46 @@
 
     <section class="plate gear-strip" aria-label="Equipment and bags">
       <div class="item-group">
-        <div class="group-title"><h2>Equipment</h2><span id="gear-summary"></span></div>
+        <div class="group-title"><h2>Equipment</h2><strong id="gear-wear"></strong><span id="gear-summary"></span></div>
         <div id="gear-slots" class="slots" aria-label="Equipped items"></div>
       </div>
       <div class="item-group">
-        <div class="group-title"><h2>Inventory</h2><span id="bag-summary"></span></div>
+        <div class="group-title"><h2>Inventory</h2><strong id="wallet"><span id="gold"></span> <span id="silver"></span> <span id="copper"></span></strong><span id="bag-summary"></span></div>
         <div id="bag-slots" class="slots" aria-label="Bag items"></div>
       </div>
     </section>
 
     <aside class="plate rail" aria-label="Agent telemetry">
-      <section>
-        <div class="section-title"><h2>Agent loop</h2><span id="telemetry-state">Awaiting watch</span></div>
-        <ol class="phases" id="phases">
-          <li data-phase="observe">Observe</li>
-          <li data-phase="plan">Plan</li>
-          <li data-phase="act">Act</li>
-          <li data-phase="learn">Learn</li>
-        </ol>
-        <p id="plan-step" class="emphasis"></p>
-        <p id="plan-meta" class="muted clamp"></p>
+      <section class="work">
+        <div class="section-title">
+          <h2 id="planner-source">Agent</h2><span id="telemetry-state"></span>
+        </div>
+        <p id="goal" class="truncate"></p>
+        <div class="action-line">
+          <svg width="19" height="19" viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M10 1 19 10 10 19 1 10Z" stroke="currentColor" fill="none"/>
+            <path d="M8 6.5 14 10 8 13.5Z" fill="currentColor"/>
+          </svg>
+          <h3 class="truncate" id="action"></h3>
+        </div>
+        <p id="action-detail" aria-label="Running skill arguments"></p>
+        <p id="plan-detail" class="truncate muted"></p>
+        <p id="receipt" class="clamp"></p>
       </section>
-      <section>
-        <h2>Decision</h2>
-        <p id="decision-action" class="emphasis"></p>
-        <p id="decision-reason" class="clamp"></p>
-        <p id="decision-outcome" class="muted truncate"></p>
+      <section id="ranking" hidden aria-label="Current decision scores">
+        <div class="section-title"><h2 id="ranking-title"></h2><span id="rank-key"></span></div>
+        <ol id="rank-rows"></ol>
+      </section>
+      <section id="exchange" hidden aria-label="Quest item conversation">
+        <div class="section-title"><h2 id="exchange-peer"></h2><span id="exchange-time"></span></div>
+        <p id="exchange-question"></p>
+        <p id="exchange-answer"></p>
+        <div id="exchange-state"></div>
+      </section>
+      <section id="context">
+        <div class="section-title"><h2 id="context-title"></h2><span id="context-meta"></span></div>
+        <p id="context-detail" class="clamp"></p>
+        <p id="model-stats" class="truncate muted"></p>
       </section>
       <section id="map-search" hidden>
         <div class="section-title"><h2 id="search-heading">Map search</h2><span id="search-status"></span></div>
@@ -75,15 +93,36 @@
           </div>
         </div>
       </section>
-      <section>
+      <section id="encounters">
         <div class="section-title"><h2>Recent encounters</h2><span id="encounter-count"></span></div>
         <div id="encounter-rows"></div>
       </section>
-      <section>
+      <section id="quests">
         <div class="section-title"><h2>Quest tracker</h2><span id="quest-count"></span></div>
         <ul id="quest-rows"></ul>
       </section>
+      <footer id="session">
+        <span>Rewards <b id="rewards"></b></span>
+        <span>Deaths <b id="deaths"></b></span>
+        <span>Traveled <b id="distance"></b></span>
+      </footer>
     </aside>
+    <section class="plate" id="consultation" hidden aria-label="Blocker investigation">
+      <header>
+        <div class="section-title"><h2 id="consult-label"></h2><span id="consult-model"></span></div>
+        <h3 id="consult-name"></h3>
+        <p id="consult-subject"></p>
+        <p id="consult-meta"></p>
+      </header>
+      <section>
+        <div class="section-title"><h2>Tool requests &amp; evidence</h2><span id="read-count"></span></div>
+        <ol id="consult-reads"></ol>
+      </section>
+      <footer>
+        <h2 id="consult-phase"></h2>
+        <p id="consult-answer"></p>
+      </footer>
+    </section>
   </main>
   <main id="vision" hidden>
     <header>

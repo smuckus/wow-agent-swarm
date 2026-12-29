@@ -27,6 +27,9 @@ class PredictivePolicy:
         self.choices, self.changed = history.db.execute(
             "SELECT count(*),coalesce(sum(reference!=chosen),0) FROM decisions"
         ).fetchone()
+        retired, changed = getattr(history, "retired_choices", (0, 0))
+        self.choices += retired
+        self.changed += changed
 
     def summary(self):
         return dict(
@@ -196,11 +199,14 @@ class PredictivePolicy:
             return "Similar attempts predict poor returns or survival. Reassess"
         return None
 
+    def preview_approach(self, snapshot, action, target, stance):
+        options = self._approaches(snapshot, action, target, stance)
+        return self._preferred(options)["name"]
+
     def avoid(self, snapshot, action, target, stance):
         if self.mode != "active":
             return False
-        options = self._approaches(snapshot, action, target, stance)
-        return self._preferred(options)["name"] != "proceed"
+        return self.preview_approach(snapshot, action, target, stance) != "proceed"
 
     def exposed(self, snapshot, target, stance):
         """Incidental exposure has no intended kill. Compare observed contacts

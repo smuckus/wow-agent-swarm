@@ -31,19 +31,22 @@ def test_missing_target_stays_rejected_until_relevant_observation_changes(tmp_pa
     rejected = RejectedTargets(path)
     selector = "  Marshal   Dughn "
     feedback = "Observe the target or learn its position."
-    observed = {"goto": ("target", ["Goldshire"])}
-    options = target_options("goto", snapshot, observed["goto"][1])
+    observed = {"approach_known_target": ("target", ["Goldshire"])}
+    options = target_options(
+        "approach_known_target", snapshot, observed["approach_known_target"][1]
+    )
     match = resolve_target(selector, options)
-    assert not rejected.remember("goto", "target", selector, 0, match, feedback)
-    assert rejected.remember("goto", "target", "marshal dughn", 0, match, feedback)
+    assert not rejected.remember("approach_known_target", "target", selector, 0, match, feedback)
+    assert rejected.remember("approach_known_target", "target", "marshal dughn", 0, match, feedback)
     rejected = RejectedTargets(path)
     assert [row.selector for row in rejected.active(snapshot, observed)] == ["marshal dughn"]
-    observed["goto"][1].append("Innkeeper Farley")
+    observed["approach_known_target"][1].append("Innkeeper Farley")
     assert len(rejected.active(snapshot, observed)) == 1
     assert resolve_target(
-        "Innkeeper Farley", target_options("goto", snapshot, observed["goto"][1])
+        "Innkeeper Farley",
+        target_options("approach_known_target", snapshot, observed["approach_known_target"][1]),
     ).target
-    observed["goto"][1].append("Marshal Dughan")
+    observed["approach_known_target"][1].append("Marshal Dughan")
     assert rejected.active(snapshot, observed) == []
     assert RejectedTargets(path).active(snapshot, observed) == []
 
@@ -61,3 +64,11 @@ def test_rejected_ambiguous_name_does_not_block_an_exact_creature():
     units.pop()
     assert rejected.active(snapshot, {}) == []
     assert resolve_target("Kobold Vermn", target_options("fight", snapshot, ())).target == "0x700"
+
+
+def test_corpse_approach_is_exact_and_does_not_steal_living_name():
+    living = creature("0x10", "Fawn")
+    corpse = creature("0x11", "Fawn") | dict(alive=False)
+    options = target_options("approach_known_target", {"nearby": [corpse, living]}, ["Fawn"])
+    assert resolve_target("Fawn", options).target == "0x10"
+    assert resolve_target("0x11", options).target == "0x11"

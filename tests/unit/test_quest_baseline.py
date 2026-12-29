@@ -32,11 +32,11 @@ from wowswarm.runtime.context import StateInspection, quest_labels
 
 def test_decision_uses_skill_refs_and_accepts_legacy_action_shape():
     assert decision(
-        '{"skill":{"name":"goto","revision":"2"},"inputs":{"target":"Hana\'zua"},'
+        '{"skill":{"name":"approach_known_target","revision":"2"},"inputs":{"target":"Hana\'zua"},'
         '"reason":"return to the quest giver"}'
     ) == PlannerDecision(
         "skill",
-        SkillRef("goto", "2"),
+        SkillRef("approach_known_target", "2"),
         {"target": "Hana'zua"},
         "return to the quest giver",
     )
@@ -68,20 +68,20 @@ def test_decision_uses_skill_refs_and_accepts_legacy_action_shape():
         "finish", reason="level 20 reached"
     )
     assert decision(
-        '{"skill":"scout@2","inputs":{"heading":"N","yards":20},"reason":"explore"}'
-    ).skill == SkillRef("scout", "2")
+        '{"skill":"move_by_bearing@2","inputs":{"heading":"N","yards":20},"reason":"explore"}'
+    ).skill == SkillRef("move_by_bearing", "2")
 
     for content in (
         '{"action":"accept","args":{"quest":790},"quest":790,"reason":"duplicate"}',
         '{"action":"finish","reason":false}',
-        '{"skill":{"name":"goto"},"inputs":[],"reason":"bad inputs"}',
-        '{"skill":{"name":"goto"},"action":"goto","reason":"duplicate"}',
+        '{"skill":{"name":"approach_known_target"},"inputs":[],"reason":"bad inputs"}',
+        '{"skill":{"name":"approach_known_target"},"action":"approach_known_target","reason":"duplicate"}',
     ):
         with pytest.raises(ValueError):
             decision(content)
 
     stripped = decision(
-        '{"skill":{"name":"scout","revision":"3"},'
+        '{"skill":{"name":"move_by_bearing","revision":"3"},'
         '"inputs":{"heading":"N","yards":30,"_step":"runtime-only"},"reason":"explore"}'
     )
     assert stripped.inputs == {"heading": "N", "yards": 30}
@@ -92,20 +92,22 @@ def test_service_schema_lists_real_npcs_but_never_forces_a_substitute_destinatio
     schema = _planner_response_schema(
         observed_inputs={
             "repair": ("target", ["Dermot Johns"]),
-            "goto": ("target", ["Dermot Johns"]),
-            "travel": ("destination", ["The Hushed Bank"]),
+            "approach_known_target": ("target", ["Dermot Johns"]),
+            "travel_to_known_place": ("destination", ["The Hushed Bank"]),
             "open_flight_map": ("target", ["Dungar Longdrink"]),
         },
         specs={**SKILL_SPECS, "open_flight_map": SCENARIO_SKILLS["open_flight_map"]},
-        constrained_targets=frozenset({"goto", "travel"} if constrain_goto else ()),
+        constrained_targets=frozenset(
+            {"approach_known_target", "travel_to_known_place"} if constrain_goto else ()
+        ),
     )
     choices = {
         choice["properties"]["action"]["const"]: choice["properties"] for choice in schema["anyOf"]
     }
     assert choices["repair"]["target"]["enum"] == ["Dermot Johns"]
     assert choices["open_flight_map"]["target"]["enum"] == ["Dungar Longdrink"]
-    assert "enum" not in choices["goto"]["target"]
-    assert "enum" not in choices["travel"]["destination"]
+    assert "enum" not in choices["approach_known_target"]["target"]
+    assert "enum" not in choices["travel_to_known_place"]["destination"]
 
 
 def test_quest_action_schema_and_dispatch_use_the_same_observed_labels():
@@ -254,7 +256,7 @@ def test_search_finds_a_visible_flight_master_by_service():
             snapshot=lambda **_: {"character": character, "nearby": units},
             action=action,
         )
-        assert await QuestSkills({}).search(ctx) == SkillResult(
+        assert await QuestSkills({}).search_nearby(ctx) == SkillResult(
             "done", "within 4 yards of Dungar Longdrink"
         )
         assert steps == ["project_walkable", "move_to"]
@@ -263,7 +265,7 @@ def test_search_finds_a_visible_flight_master_by_service():
 
 
 def test_road_planner_observes_innkeepers_separately_from_nearby_creatures():
-    skills = ScenarioSkills({}, SimpleNamespace(), ("follow_road",), None)
+    skills = ScenarioSkills({}, SimpleNamespace(), ("follow_road_segment",), None)
     snapshot = {
         "nearby": [
             {"name": "Farmer", "distance": 5},
@@ -291,10 +293,10 @@ def test_ordinary_quest_planner_can_follow_road_directions_with_one_bounded_leg(
         }
 
     # A sign can give a general heading even when the local road bends.
-    assert "S" in actions()["follow_road"]["heading"]["enum"]
-    assert actions()["follow_road"]["yards"]["maximum"] == 150
+    assert "S" in actions()["follow_road_segment"]["heading"]["enum"]
+    assert actions()["follow_road_segment"]["yards"]["maximum"] == 150
     snapshot["roads"]["distance"] = 30
-    assert "follow_road" not in actions()
+    assert "follow_road_segment" not in actions()
 
     async def follow(name, heading, **options):
         assert name == "follow_road" and heading > 3
@@ -302,7 +304,7 @@ def test_ordinary_quest_planner_can_follow_road_directions_with_one_bounded_leg(
         return {"result": "arrived", "road_distance": 100}
 
     result = asyncio.run(
-        QuestSkills({}).follow_road(
+        QuestSkills({}).follow_road_segment(
             SimpleNamespace(
                 inputs={"heading": "S", "yards": 100, "stop_at_junction": False},
                 action=follow,
@@ -333,7 +335,7 @@ def test_party_planner_can_approach_visible_players_and_join_a_pending_invitatio
         "party": {"invitation": None},
     }
     inputs = _observed_skill_inputs(snapshot, {})
-    assert inputs["goto"] == ("target", ["Ally"])
+    assert inputs["approach_known_target"] == ("target", ["Ally"])
     assert inputs["talk"] == ("target", [])
     assert "join_party" in skills.unavailable_actions(snapshot)
     snapshot["party"]["invitation"] = {"inviter": "0x01"}
@@ -537,9 +539,9 @@ def test_passenger_waits_for_next_stop_before_disembarking():
         skills = ScenarioSkills({}, None, ("board", "wait_for_transport", "disembark"), None)
         assert skills.observed_inputs(ctx.snapshot())["board"] == ("target", [])
         assert "disembark" in skills.unavailable_actions({})
-        assert "travel" not in skills.unavailable_actions({})
+        assert "travel_to_known_place" not in skills.unavailable_actions({})
         assert "disembark" in skills.unavailable_actions(ctx.snapshot())
-        assert "travel" in skills.unavailable_actions(ctx.snapshot())
+        assert "travel_to_known_place" in skills.unavailable_actions(ctx.snapshot())
         assert (await skills.disembark(ctx)).status == "needs_replan"
         await skills.wait_for_transport(ctx)
         assert "disembark" not in skills.unavailable_actions(ctx.snapshot())
@@ -716,7 +718,7 @@ def test_skill_results_bind_by_active_step_without_planner_input():
         async def run(_context):
             return SkillResult("done", "finished")
 
-        skill = baseline._bind("scout", run)({"heading": "N", "yards": 30})
+        skill = baseline._bind("move_by_bearing", run)({"heading": "N", "yards": 30})
         ctx = SimpleNamespace(inputs={"heading": "N", "yards": 30}, cause=None)
         result = await skill.run(ctx)
         assert result == SkillResult("done", "finished")
@@ -837,13 +839,13 @@ def test_planner_schema_uses_observed_dialog_targets_and_travel_endpoints():
     assert options["accept"]["quest"]["enum"] == [41]
     assert observed["talk"] == ("target", ["Guide"])
     assert options["talk"]["target"]["enum"] == ["Guide"]
-    assert observed["goto"] == ("target", ["Guide", "Marker", "merchant"])
-    assert observed["travel"] == ("destination", ["Crossroads"])
+    assert observed["approach_known_target"] == ("target", ["Guide", "Marker", "merchant"])
+    assert observed["travel_to_known_place"] == ("destination", ["Crossroads"])
     assert observed["turn_in"] == ("target", ["Guide"])
     assert "enum" not in options["turn_in"]["target"]
     assert observed["loot"] == ("target", ["Corpse"])
     assert options["loot"]["target"]["enum"] == ["Corpse"]
-    assert "enum" not in options["goto"]["target"]
+    assert "enum" not in options["approach_known_target"]["target"]
     assert options["use"]["item"]["enum"] == [90, 91]
     assert options["cast"]["spell"]["enum"] == [
         133,
@@ -861,7 +863,7 @@ def test_planner_schema_uses_observed_dialog_targets_and_travel_endpoints():
     }
     snapshot["nearby"][0]["npc_flags"] = 0
     observed = _observed_skill_inputs(snapshot, sightings)
-    assert "Guide" in observed["goto"][1]
+    assert "Guide" in observed["approach_known_target"][1]
     assert "Guide" not in observed["talk"][1]
     assert "Guide" not in observed["turn_in"][1]
 
@@ -950,7 +952,8 @@ def test_generic_observed_names_accept_unique_typos_and_numeric_text():
     assert observed_reference(rows, "Linen Cloak", key="entry") is cloak
 
 
-def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
+@pytest.mark.parametrize("limit", [16, None])
+def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path, limit):
     async def scenario():
         journal = Journal()
         quest_reads = []
@@ -1032,7 +1035,7 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
         baseline = QuestBaseline(
             player, Backend(), count_tokens, tmp_path, "Read a quest", goal_hint="Ask a guide"
         )
-        await baseline.run(max_decisions=16)
+        await baseline.run(max_decisions=limit)
 
         assert quest_reads == [790] * 4
         assert all(context["goal"] == "Read a quest" for context in contexts)
@@ -1051,8 +1054,8 @@ def test_catalog_describes_validates_and_runs_the_selected_revision(tmp_path):
         contexts = [exhausted, *remaining]
         cards = {card["name"]: card for card in contexts[0]["available_skills"]}
         assert {
-            "search",
-            "travel",
+            "search_nearby",
+            "travel_to_known_place",
             "loot",
             "use",
             "fight",
@@ -1123,8 +1126,8 @@ def test_unseen_goto_returns_its_own_error_without_starting_map_search(tmp_path)
         }
         replies = iter(
             [
-                {"action": "goto", "target": "Shadow Priest Sarvis"},
-                {"action": "goto", "target": "Shadow Priest Sarvis"},
+                {"action": "approach_known_target", "target": "Shadow Priest Sarvis"},
+                {"action": "approach_known_target", "target": "Shadow Priest Sarvis"},
                 {"action": "gossip", "option": 1},
                 {"action": "finish"},
             ]
@@ -1138,7 +1141,11 @@ def test_unseen_goto_returns_its_own_error_without_starting_map_search(tmp_path)
                     x["properties"]["action"]["const"]: x["properties"]
                     for x in baseline.response_schema["anyOf"]
                 }
-                offered.append(props["goto"]["target"].get("enum") if "goto" in props else "paused")
+                offered.append(
+                    props["approach_known_target"]["target"].get("enum")
+                    if "approach_known_target" in props
+                    else "paused"
+                )
                 return ModelReply(json.dumps(next(replies)))
 
         class MapLearner:
@@ -1157,12 +1164,14 @@ def test_unseen_goto_returns_its_own_error_without_starting_map_search(tmp_path)
         await baseline.run(max_decisions=4)
         rows = [json.loads(line) for line in baseline.audit_path.read_text().splitlines()]
         rejection, repeat, alias = [row for row in rows if row["kind"] == "invalid_action"]
-        assert rejection["reason"].startswith("goto cannot use target 'Shadow Priest Sarvis'")
-        assert "Use map_search" in rejection["reason"]
+        assert rejection["reason"].startswith(
+            "approach_known_target cannot use target 'Shadow Priest Sarvis'"
+        )
+        assert "Use explore_for" in rejection["reason"]
         assert repeat["reason"] == rejection["reason"]
         assert offered == [None] * 4
         assert "unknown skill: gossip" in alias["reason"]
-        assert all(row.get("action") != "map_search" for row in rows)
+        assert all(row.get("action") != "explore_for" for row in rows)
 
     asyncio.run(scenario())
 
@@ -1204,9 +1213,9 @@ def test_repeated_approaches_leave_interaction_available(tmp_path):
         }
         replies = iter(
             [
-                {"action": "goto", "target": "Guide"},
-                {"action": "goto", "target": "Guide"},
-                {"action": "goto", "target": "Guide"},
+                {"action": "approach_known_target", "target": "Guide"},
+                {"action": "approach_known_target", "target": "Guide"},
+                {"action": "approach_known_target", "target": "Guide"},
                 {"action": "talk", "target": "Guide"},
                 {"action": "finish"},
             ]
@@ -1225,9 +1234,9 @@ def test_repeated_approaches_leave_interaction_available(tmp_path):
 
         baseline = QuestBaseline(player, Backend(), lambda _: 1, tmp_path, "Find a guide")
         await baseline.run(max_decisions=5)
-        assert "goto" in choices[1]
-        assert "goto" in choices[2]
-        assert "goto" in choices[3] and "talk" in choices[3]
+        assert "approach_known_target" in choices[1]
+        assert "approach_known_target" in choices[2]
+        assert "approach_known_target" in choices[3] and "talk" in choices[3]
         assert conversations == [10]
         assert baseline.report()["invalid_actions"] == 0
         rows = [json.loads(line) for line in baseline.audit_path.read_text().splitlines()]
@@ -1524,7 +1533,7 @@ def test_profession_schema_uses_current_offers_and_craftable_recipes():
     assert choices()["train"]["offer"]["enum"] == [42]
     assert choices()["track"]["skill_id"]["enum"] == [182]
     assert choices()["craft"]["recipe"]["enum"] == [12]
-    assert "follow_road" in choices()
+    assert "follow_road_segment" in choices()
     assert "buy" not in choices()
     assert "gather" not in choices()
     assert "open_trainer" in choices()
@@ -1534,7 +1543,7 @@ def test_profession_schema_uses_current_offers_and_craftable_recipes():
     assert "open_trainer" in choices()
 
     snapshot["roads"]["distance"] = 50
-    assert "follow_road" not in choices()
+    assert "follow_road_segment" not in choices()
 
 
 def test_profession_observations_keep_recipe_materials_beyond_the_first_inventory_rows():
@@ -1605,17 +1614,17 @@ def test_planner_can_arm_a_skill_on_arbitrary_observation_kinds():
     reaction = {
         "events": ["weather_changed", "area_discovered"],
         "match": {"weather": "rain"},
-        "skill": "search",
+        "skill": "search_nearby",
         "inputs": {"target": "Shelter"},
     }
     plan = decision(
-        json.dumps({"action": "scout", "heading": "N", "yards": 50, "reaction": reaction})
+        json.dumps({"action": "move_by_bearing", "heading": "N", "yards": 50, "reaction": reaction})
     )
 
     assert plan.inputs == {"heading": "N", "yards": 50}
     assert plan.reaction.events == ("weather_changed", "area_discovered")
     assert plan.reaction.match == {"weather": "rain"}
-    assert plan.reaction.skill == SkillRef("search", "latest")
+    assert plan.reaction.skill == SkillRef("search_nearby", "latest")
     assert plan.reaction.inputs == {"target": "Shelter"}
 
     with pytest.raises(ValueError, match="only movement and wait"):
@@ -2246,7 +2255,10 @@ def test_passing_contact_while_planner_pending_is_remembered_for_navigation(tmp_
             return QuestBaseline(player, SimpleNamespace(), lambda _: 1, tmp_path, "Find a guide")
 
         baseline = start()
-        assert "guide" not in baseline._observed_selectors(player.snapshot())["goto"][1]
+        assert (
+            "guide"
+            not in baseline._observed_selectors(player.snapshot())["approach_known_target"][1]
+        )
         position = {"x": 8, "y": -10, "z": 25}
         npc = dict(type="creature", guid="0x1", map_id=0, npc_flags=3, position=position)
         journal.record("appeared", **npc)
@@ -2258,7 +2270,7 @@ def test_passing_contact_while_planner_pending_is_remembered_for_navigation(tmp_
         journal.record("questgiver_status", **npc, name="Unseen")
         # Validate the pending response before the periodic observer gets a turn.
         options = baseline._observed_selectors(player.snapshot())
-        assert "guide" in options["goto"][1]
+        assert "guide" in options["approach_known_target"][1]
         assert not options["talk"][1] and not options["turn_in"][1]
         assert not player.snapshot()["nearby"]
         assert set(baseline.sightings) == {"guide"}
@@ -2280,7 +2292,10 @@ def test_passing_contact_while_planner_pending_is_remembered_for_navigation(tmp_
             async with asyncio.timeout(3):
                 while "crate" not in restored.sightings:
                     await asyncio.sleep(0.01)
-            assert "crate" not in restored._observed_selectors(player.snapshot())["goto"][1]
+            assert (
+                "crate"
+                not in restored._observed_selectors(player.snapshot())["approach_known_target"][1]
+            )
             journal.record("appeared", **npc, name="Guide")
             restored._observed_selectors(player.snapshot())
             restored.sightings.pop("guide")
@@ -2425,9 +2440,9 @@ def test_reclaim_no_longer_vetoed_by_nearby_hostile():
     assert result.status == "done"
 
 
-def test_stalled_recall_links_separated_words_only_in_active_text_to_personal_sightings():
+def test_stalled_recall_does_not_infer_an_item_source_from_separated_words():
     def plateau():
-        return dict(repeated={"search": 10}, areas_sampled=8)
+        return dict(repeated={"search_nearby": 10}, areas_sampled=8)
 
     baseline = SimpleNamespace(
         predictions=SimpleNamespace(mode="active", history=SimpleNamespace(plateau=plateau)),
@@ -2449,7 +2464,6 @@ def test_stalled_recall_links_separated_words_only_in_active_text_to_personal_si
         },
     )
     row = QuestBaseline._stalled_attempts(baseline, snapshot)
-    assert [r["name"] for r in row["last_seen_goto_targets"]] == ["equipment boxes"]
-    assert "unverified" in row["last_seen_goto_targets"][0]["clue"]
+    assert "last_seen_targets" not in row
     snapshot["quest_log"].clear()
-    assert "last_seen_goto_targets" not in QuestBaseline._stalled_attempts(baseline, snapshot)
+    assert "last_seen_targets" not in QuestBaseline._stalled_attempts(baseline, snapshot)

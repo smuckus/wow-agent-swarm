@@ -13,14 +13,17 @@ from wowswarm.reference.matching import numeric_reference, ranked_name_matches
 from wowswarm.roads import DEFAULT_ROAD_SNAP
 from wowswarm.runtime import SkillResult
 from wowswarm.runtime.context import learned_directions
+from wowswarm.runtime.exposure import rest_interruption
 from wowswarm.runtime.replay_protocol import WAITING_FOR_REWARD
-from wowswarm.runtime.services import offers_service, service_flag
-from wowswarm.runtime.spatial import dot_location
+from wowswarm.runtime.services import search_contact as search_target
+from wowswarm.runtime.spatial import dot_location, in_area
 
 RADIUS = 130.0
+PARTIAL_APPROACH = "Path ended short of the target and sight was lost."
 BASIC_MELEE_SPELL = 6603
 RETREAT_YARDS = 45.0
 RETREAT_PREVIEWS = 8
+SCOUT_OFF_MESH = "no navigation mesh near that scout point"
 EXPLORATION_GROUND_SEARCH = (4.0, 4.0, 10.0)
 EXPLORATION_MAX_PATH_YARDS = 150.0
 WEAPON_SLOTS = ("main_hand", "off_hand", "ranged")
@@ -60,6 +63,12 @@ def coordinates(position: dict) -> tuple[float, float, float]:
     return position["x"], position["y"], position["z"]
 
 
+def scout_endpoint(position, heading, yards):
+    x, y, z = position
+    angle = math.radians(EXPLORATION_HEADINGS[heading])
+    return x + yards * math.cos(angle), y + yards * math.sin(angle), z
+
+
 def matches(snapshot: dict, name: str) -> list[dict]:
     key = name.casefold()
     return sorted(
@@ -80,19 +89,6 @@ def visible(snapshot: dict, name: str, *, alive: bool | None = None) -> dict | N
             if alive is None or unit.get("alive", True) == alive
         ),
         None,
-    )
-
-
-def search_target(snapshot: dict, target: str) -> dict | None:
-    if unit := visible(snapshot, target, alive=True):
-        return unit
-    flag = service_flag(target)
-    if not flag:
-        return None
-    return min(
-        (unit for unit in snapshot["nearby"] if offers_service(unit, flag)),
-        key=lambda unit: unit.get("distance", float("inf")),
-        default=None,
     )
 
 
@@ -264,7 +260,7 @@ class QuestSkills:
         self.rank_retreat_points = None
         self.preview_retreat_routes = None
         self.predictions = None
-        self._search_key: tuple[int, str, str | None] | None = None
+        self._search_key: tuple[int, str, str | None, str] | None = None
         self._search_center: tuple[float, float, float] | None = None
         self._search_index = 0
         self._search_reached = 0
@@ -290,18 +286,24 @@ class QuestSkills:
             if movement["result"] not in {"arrived", "partial"}:
                 return action_result(movement, "arrived")
             unit = visible(ctx.snapshot(radius=RADIUS), guid, alive=alive)
+            if unit is None and movement["result"] == "partial":
+                return SkillResult("needs_replan", PARTIAL_APPROACH)
+            if unit is None and movement["result"] == "arrived":
+                # A sight sample taken on the final bend may still be active
+                # at arrival. Allow a new frame, keeping the exact target.
+                await asyncio.sleep(0.3)
+                unit = visible(ctx.snapshot(radius=RADIUS), guid, alive=alive)
             if unit is None:
                 return SkillResult("needs_replan", "target left observation range or changed state")
         if unit["distance"] <= distance:
             return SkillResult("done", f"within {distance:g} yards of {label}")
         return SkillResult("progress", f"target is still {unit['distance']:.1f} yards away")
 
-    async def scout(self, ctx) -> SkillResult:
+    async def move_by_bearing(self, ctx) -> SkillResult:
         current = ctx.snapshot()["character"]
-        x, y, z = coordinates(current["position"])
-        angle = math.radians(EXPLORATION_HEADINGS[ctx.inputs["heading"]])
-        distance = ctx.inputs["yards"]
-        candidate = (x + distance * math.cos(angle), y + distance * math.sin(angle), z)
+        candidate = scout_endpoint(
+            coordinates(current["position"]), ctx.inputs["heading"], ctx.inputs["yards"]
+        )
         try:
             ground = await ctx.action(
                 "project_walkable", *candidate, search=EXPLORATION_GROUND_SEARCH
@@ -309,34 +311,40 @@ class QuestSkills:
         except NavigationError as exc:
             return SkillResult("needs_replan", str(exc))
         if ground is None:
-            return SkillResult("needs_replan", "no navigation mesh near that scout point")
+            return SkillResult("needs_replan", SCOUT_OFF_MESH)
         result = await ctx.action("move_to", *ground, max_yards=EXPLORATION_MAX_PATH_YARDS)
         if result.get("stopped") == "step_limit":
             return SkillResult("progress", "Scout paused after a terrain detour.")
         return SkillResult(
-            "done" if result["result"] in {"arrived", "partial"} else "needs_replan",
+            "done" if result["result"] == "arrived" else "needs_replan",
             result.get("reason") or result["result"],
         )
 
-    async def goto(self, ctx) -> SkillResult:
+    async def approach_known_target(self, ctx) -> SkillResult:
         return await self._goto(ctx, ctx.inputs["target"])
 
     async def _goto(self, ctx, target: str) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
-        if unit := visible(snapshot, target, alive=True):
+        exact = target.casefold().startswith("0x")
+        unit = visible(snapshot, target, alive=None if exact else True)
+        if exact and unit is None:
+            # Perception can drop a moving unit for one update. Recheck
+            # the same GUID only, never substitute another by name.
+            await asyncio.sleep(0.35)
+            snapshot = ctx.snapshot(radius=RADIUS)
+            unit = visible(snapshot, target)
+        if unit:
             return await self._approach(ctx, unit)
         key = target.casefold()
         known = self.sightings.get(key)
         map_id = snapshot["character"]["map_id"]
         if not known or known["map_id"] != map_id:
             if dot := dot_location(snapshot, key):
-                # The minimap supplies a coarse horizontal estimate only.
-                # Recheck visibility before reporting any actual contact.
+                # Anchor projection to the estimated floor. A wide vertical
+                # search can silently snap to another storey below the marker.
                 position = snapshot["character"]["position"]
                 try:
-                    ground = await ctx.action(
-                        "project_walkable", *dot, position["z"], search=(6, 6, 30)
-                    )
+                    ground = await ctx.action("project_walkable", *dot, search=(6, 6, 6))
                 except NavigationError as exc:
                     return SkillResult("needs_replan", str(exc))
                 if not ground or math.dist(ground, coordinates(position)) < 1:
@@ -349,6 +357,8 @@ class QuestSkills:
                     return await self._approach(ctx, unit)
                 if moved["result"] not in {"partial", "arrived"}:
                     return action_result(moved, "arrived")
+                if moved["result"] == "partial" and moved.get("stopped") != "step_limit":
+                    return SkillResult("needs_replan", "Only a partial path to the minimap dot.")
                 if (
                     dot_location(fresh, key)
                     and math.dist(
@@ -383,7 +393,7 @@ class QuestSkills:
             "needs_replan", f"{target} was not visible at its last observed position"
         )
 
-    async def follow_road(self, ctx):
+    async def follow_road_segment(self, ctx):
         heading = math.radians(HEADINGS[ctx.inputs["heading"]])
         result = await ctx.action(
             "follow_road",
@@ -437,12 +447,16 @@ class QuestSkills:
             )
         )
 
-    async def search(self, ctx) -> SkillResult:
+    async def search_nearby(self, ctx) -> SkillResult:
         target = ctx.inputs["target"]
         snapshot = ctx.snapshot(radius=RADIUS)
         character = snapshot["character"]
         if not character or not character["position"]:
             return SkillResult("needs_replan", "search origin is unavailable")
+        kind = ctx.inputs.get("target_kind", "any")
+        if kind in ("any", "area") and in_area(character, target):
+            self._search_key = None
+            return SkillResult("done", "Search area reached.")
         observed_names = {
             name: name
             for name, sighting in self.sightings.items()
@@ -459,13 +473,18 @@ class QuestSkills:
         candidates = ranked_name_matches(target, ((name,) for name in names))
         if len(candidates) == 1:
             target = names[candidates[0]]
-        if unit := search_target(snapshot, target):
+        if unit := search_target(snapshot, target, kind):
             self._search_key = None
             return await self._approach(ctx, unit)
         heading = ctx.inputs.get("heading")
-        key = (character["map_id"], target.casefold(), heading)
+        key = (character["map_id"], target.casefold(), heading, kind)
         remembered = self.sightings.get(key[1])
-        if heading is None and remembered is not None and remembered["map_id"] == key[0]:
+        if (
+            kind == "any"
+            and heading is None
+            and remembered is not None
+            and remembered["map_id"] == key[0]
+        ):
             self._search_key = None
             return await self._goto(ctx, target)
         if key != self._search_key:
@@ -539,7 +558,10 @@ class QuestSkills:
             if (snapshot["character"] or {}).get("map_id") != key[0]:
                 self._search_key = None
                 return SkillResult("needs_replan", "map changed during search")
-            if unit := search_target(snapshot, target):
+            if kind in ("any", "area") and in_area(snapshot["character"], ctx.inputs["target"]):
+                self._search_key = None
+                return SkillResult("done", "Search area reached.")
+            if unit := search_target(snapshot, target, kind):
                 self._search_key = None
                 return await self._approach(ctx, unit)
             if paused:
@@ -554,7 +576,7 @@ class QuestSkills:
             return SkillResult("needs_replan", f"{target} was not seen. {reached}{detail}")
         return SkillResult("progress", f"Searching for {target}. {reached}")
 
-    async def travel(self, ctx) -> SkillResult:
+    async def travel_to_known_place(self, ctx) -> SkillResult:
         result = await ctx.action("travel_to", ctx.inputs["destination"])
         return action_result(result, "arrived")
 
@@ -570,13 +592,16 @@ class QuestSkills:
             return SkillResult("done", "dialog opened; server reports unmet quest requirements")
         return action_result(result, "opened")
 
-    async def accept(self, ctx) -> SkillResult:
+    async def accept(self, ctx, *, quest=None) -> SkillResult:
         snapshot = ctx.snapshot()
         dialog = snapshot["dialog"]
         if not dialog:
             return SkillResult("needs_replan", "open the giver's quest dialog before accepting")
         return action_result(
-            await ctx.action("accept_quest", dialog["guid"], ctx.inputs["quest"]), "accepted"
+            await ctx.action(
+                "accept_quest", dialog["guid"], quest if quest is not None else ctx.inputs["quest"]
+            ),
+            "accepted",
         )
 
     async def read(self, ctx) -> SkillResult:
@@ -686,7 +711,7 @@ class QuestSkills:
             return SkillResult("done")
         return action_result(result, "arrived")
 
-    async def fight(self, ctx) -> SkillResult:
+    async def fight(self, ctx, *, abilities=None) -> SkillResult:
         snapshot = ctx.snapshot(radius=RADIUS)
         target = combat_target(snapshot, ctx.inputs["target"])
         if target is None:
@@ -700,6 +725,8 @@ class QuestSkills:
                 "needs_replan", f"{target.get('name') or target['guid']} is {blocker}."
             )
         target_guid = target["guid"]
+        if abilities is not None:
+            return await abilities.fight(ctx, target_guid, self._approach)
         guid = int(target_guid, 16)
         spellbook = snapshot["spellbook"]
         spell_reference = ctx.inputs.get("spell")
@@ -850,6 +877,8 @@ class QuestSkills:
                 return SkillResult("needs_replan", "character is not alive")
             if character.get("in_combat") or active_attackers(snapshot):
                 return SkillResult("needs_replan", "combat interrupted rest")
+            if hazard := rest_interruption(snapshot):
+                return SkillResult("needs_replan", f"{hazard} interrupted rest")
             item = None
             if requested is not None and not used_item:
                 item = carried_item(snapshot["inventory"], requested)
@@ -878,7 +907,11 @@ class QuestSkills:
         snapshot = ctx.snapshot()
         equipped = {row["guid"] for row in snapshot["equipment"] if row}
         item = carried_item(
-            [row for row in snapshot["inventory"] if row["guid"] not in equipped],
+            [
+                row
+                for row in snapshot["inventory"]
+                if row["guid"] not in equipped and not row.get("equipped_bag")
+            ],
             ctx.inputs["item"],
         )
         slot = equipment_slot(ctx.inputs.get("slot"))
@@ -968,7 +1001,8 @@ class QuestSkills:
             moved = await self._approach(ctx, unit, distance)
             if moved.status != "done":
                 return moved
-            opened = await ctx.action("loot", int(unit["guid"], 16))
+            guid = int(unit["guid"], 16)
+            opened = await ctx.action("loot", guid)
             if opened["result"] != "opened":
                 if opened.get("reason") in {"chest_in_use", "not_visible", "server_released"}:
                     last_reason = opened["reason"]
@@ -1043,6 +1077,13 @@ class QuestSkills:
             if item.get("entry") == HEARTHSTONE_ITEM:
                 outcome = await ctx.action("wait_for_hearthstone", snapshot["event_sequence"])
                 return action_result(outcome, "arrived")
+            # Cast acceptance is not quest progress. Let an observed item
+            # cast/channel finish before a new movement or attack cancels it.
+            if item.get("activation") and result["result"] == "started":
+                outcome = await ctx.action(
+                    "wait_for_item_cast", result["spell"], snapshot["event_sequence"]
+                )
+                return action_result(outcome, "launched")
             return SkillResult("done", result["result"])
         if target and result.get("reason") == "out_of_range":
             return SkillResult(
@@ -1054,12 +1095,13 @@ class QuestSkills:
             )
         return action_result(result, "started")
 
-    async def turn_in(self, ctx) -> SkillResult:
-        quest = ctx.inputs["quest"]
-        target = ctx.inputs["target"]
+    async def turn_in(self, ctx, *, inputs=None) -> SkillResult:
+        inputs = inputs or ctx.inputs
+        quest = inputs["quest"]
+        target = inputs["target"]
         if len(matches(ctx.snapshot(radius=RADIUS), target)) > 1:
             return SkillResult("needs_replan", "reward recipient is ambiguous; use its GUID")
-        moved = await self.goto(ctx)
+        moved = await self._goto(ctx, target)
         if moved.status != "done":
             return moved
         snapshot = ctx.snapshot(radius=RADIUS)
@@ -1091,7 +1133,7 @@ class QuestSkills:
                 "needs_replan", offered.get("reason") or offered.get("kind") or offered["result"]
             )
         choices = offered.get("choice_item_rewards")
-        choice = None if choices == [] else ctx.inputs.get("choice")
+        choice = None if choices == [] else inputs.get("choice")
         if choices and len(choices) > 1 and choice is None:
             return await self._reward_issue(
                 ctx,

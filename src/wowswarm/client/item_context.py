@@ -140,6 +140,8 @@ def equipment_options(inventory, equipment, storage, character, skills, spells):
                 unknown.append("Weapon proficiency needs verification.")
         if proficiency is not None and proficiency not in skills:
             blockers.append(f"{subtype.title()} proficiency is not learned.")
+        if slots == ("off_hand",) and by_slot.get("main_hand", {}).get("inventory_type") == 17:
+            blockers.append("A two-handed weapon occupies both hands.")
         bag = slots == ("bag",)
         if bag and not storage.get("empty_bag_slots"):
             blockers.append("No empty bag slot.")

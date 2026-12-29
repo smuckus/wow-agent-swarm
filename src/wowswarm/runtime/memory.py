@@ -362,10 +362,10 @@ class AgentMemory:
                             source,
                         )
         elif kind in ("chat", "said"):
-            if kind == "chat" and event.get("chat_type") != "say":
+            if kind == "chat" and event.get("chat_type") not in ("say", "whisper"):
                 return
             data = {
-                **_pick(event, "sender sender_guid"),
+                **_pick(event, "sender sender_guid recipient chat_type"),
                 "direction": "heard" if kind == "chat" else "said",
                 "message": str(event.get("message", ""))[:600],
             }

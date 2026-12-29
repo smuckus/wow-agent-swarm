@@ -11,9 +11,11 @@ import time
 from collections import Counter
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
 from .commitment import Commitment
 from .consequences import Horizon, context, effects, state_key
+from .objective_outcomes import ObjectiveReceipts
 from .prediction import (
     PRIVATE_LIMIT,
     VERSION,
@@ -29,6 +31,7 @@ from .prediction import (
     target_unit,
 )
 from .skill_effects import EVENTS, STARTER_EFFECTS, measure
+from .training_history import SWEEP_INTERVAL, TrainingHistory
 
 _LOG = logging.getLogger(__name__)
 _CREDIT = {
@@ -71,6 +74,8 @@ def _view(snapshot):
             "journal_id",
             "event_sequence",
             "state_version",
+            "breath",
+            "environmental_damage",
             "character",
             "equipment",
             "inventory",
@@ -178,11 +183,15 @@ def outcomes(before, after, events, kind, seconds, *, target=None, result=None):
 def examples(db, limit=4096):
     rows = db.execute(
         """SELECT action,inputs,labels,revision,location,followup,
-        json_extract(details,'$.contact_point'),json_extract(details,'$.encounter') FROM transitions
+        json_extract(details,'$.contact_point'),json_extract(details,'$.encounter'),
+        json_extract(details,'$.objective_trials') FROM transitions
         WHERE labels IS NOT NULL AND version=? ORDER BY id DESC LIMIT ?""",
         (VERSION, limit),
     ).fetchall()
-    for action, x, y, revision, loc, later, contact, joined in reversed(rows):
+    for action, x, y, revision, loc, later, contact, joined, trials in reversed(rows):
+        if trials:
+            for trial in json.loads(trials):
+                yield Example.from_record(trial)
         inputs, labels = json.loads(x), json.loads(y)
         if joined:
             data = json.loads(joined)
@@ -222,10 +231,13 @@ class UnfinishedFight:
 class Transitions:
     """One writer per agent, no fleet training, including normalization statistics."""
 
-    def __init__(self, path, player, owner, *, foundation=()):
+    def __init__(self, path, player, owner, *, foundation=(), bounded=False):
         self.player = player
         self.owner = owner
         self.model = OutcomeModel(foundation)
+        self.objectives = ObjectiveReceipts()
+        if path != ":memory:" and not Path(path).exists() and Path(f"{path}.zst").exists():
+            raise FileExistsError(f"Restore archived history {path}.zst before resuming")
         self.db = sqlite3.connect(path, isolation_level=None)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
@@ -236,19 +248,48 @@ class Transitions:
             CREATE TABLE IF NOT EXISTS experiments(version INTEGER,proposal TEXT,episode TEXT,
                 n INTEGER DEFAULT 0, baseline_loss REAL DEFAULT 0, trial_loss REAL DEFAULT 0,
                 PRIMARY KEY(version,proposal));
-            CREATE TABLE IF NOT EXISTS transitions(id INTEGER PRIMARY KEY, stamp REAL,
-                version INTEGER, token TEXT, parent TEXT, decision INTEGER, action TEXT,
-                revision TEXT, args TEXT, inputs TEXT, location TEXT,
-                before TEXT, status TEXT, details TEXT, labels TEXT, followup TEXT);
             CREATE TABLE IF NOT EXISTS commitments(opening INTEGER PRIMARY KEY, sample TEXT);
-            CREATE INDEX IF NOT EXISTS recent_fights ON transitions(id)
-                WHERE action='skill:fight' AND status='skill_completed';
+            CREATE TABLE IF NOT EXISTS loadouts(id INTEGER PRIMARY KEY, contents TEXT);
         """)
         self.db.execute("INSERT OR IGNORE INTO identity VALUES(1,?)", (owner,))
         if self.db.execute("SELECT guid FROM identity").fetchone()[0] != owner:
             self.db.close()
             raise ValueError("Experience belongs to another character")
-        self.db.execute("UPDATE transitions SET status='unknown' WHERE status IS NULL")
+        # Keep old rows in place. The public SQL view restores both snapshots for
+        # offline replay, including readers that open SQLite without this class.
+        if self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='transitions'"
+        ).fetchone():
+            self.db.executescript("""
+                BEGIN IMMEDIATE;
+                ALTER TABLE transitions RENAME TO transition_records;
+                ALTER TABLE transition_records ADD COLUMN before_loadout INTEGER;
+                ALTER TABLE transition_records ADD COLUMN after_loadout INTEGER;
+                COMMIT;
+            """)
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS transition_records(id INTEGER PRIMARY KEY, stamp REAL,
+                version INTEGER, token TEXT, parent TEXT, decision INTEGER, action TEXT,
+                revision TEXT, args TEXT, inputs TEXT, location TEXT,
+                before TEXT, status TEXT, details TEXT, labels TEXT, followup TEXT,
+                before_loadout INTEGER, after_loadout INTEGER);
+            CREATE INDEX IF NOT EXISTS recent_fights ON transition_records(id)
+                WHERE action='skill:fight' AND status='skill_completed';
+            CREATE VIEW IF NOT EXISTS transitions AS
+                SELECT r.id, stamp, version, token, parent, decision, action, revision,
+                       args, inputs, location,
+                       CASE WHEN before_loadout IS NULL THEN r.before
+                            ELSE json_patch(r.before, b.contents) END AS before,
+                       status,
+                       CASE WHEN after_loadout IS NULL THEN r.details
+                            ELSE json_patch(r.details, json_object('after',json(a.contents)))
+                       END AS details, labels, followup
+                FROM transition_records r
+                LEFT JOIN loadouts b ON b.id=r.before_loadout
+                LEFT JOIN loadouts a ON a.id=r.after_loadout;
+        """)
+        self._last_loadout = (None, None)
+        self.db.execute("UPDATE transition_records SET status='unknown' WHERE status IS NULL")
         self.trials = {}
         for (proposal,) in self.db.execute(
             "SELECT proposal FROM experiments WHERE version=? AND n<100 LIMIT 3",
@@ -263,18 +304,54 @@ class Transitions:
         self.unfinished_fight = None
         self.continuations = {}
         self.commitment = None
+        self.training = None
+        self._until_sweep = SWEEP_INTERVAL
+        self.retired_choices = (0, 0)
+        self.total = self.db.execute(
+            "SELECT count(*) FROM transition_records WHERE labels IS NOT NULL"
+        ).fetchone()[0]
+        if (
+            bounded
+            or self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_totals'"
+            ).fetchone()
+        ):
+            self.training = TrainingHistory(self.db, self.model, examples(self.db))
+            self.total += self.db.execute("SELECT examples FROM history_totals").fetchone()[0]
+            self.db.execute("BEGIN IMMEDIATE")
+            with self.db:
+                self.training.sweep(())
+            self.retired_choices = self.db.execute(
+                "SELECT choices,changed FROM history_totals"
+            ).fetchone()
+        else:
+            for row in examples(self.db):
+                self.model.learn(row)
         for (payload,) in reversed(
             self.db.execute(
                 "SELECT sample FROM commitments ORDER BY opening DESC LIMIT ?", (PRIVATE_LIMIT,)
             ).fetchall()
         ):
-            self.model.learn(Example(**json.loads(payload)))
+            self.model.learn(Example.from_record(json.loads(payload)))
         self.staged = None
-        self.total = self.db.execute(
-            "SELECT count(*) FROM transitions WHERE labels IS NOT NULL"
-        ).fetchone()[0]
-        for row in examples(self.db):
-            self.model.learn(row)
+
+    def _record_view(self, snapshot):
+        view = _view(snapshot)
+        # Lists are atomic in JSON Merge Patch, including nulls inside item fields.
+        items = {
+            k: view.pop(k)
+            for k in ("inventory", "equipment")
+            if isinstance(view.get(k), (list, tuple))
+        }
+        if not items:
+            return view, None
+        contents = _encode(items)
+        if contents != self._last_loadout[0]:
+            key = self.db.execute(
+                "INSERT INTO loadouts(contents) VALUES (?)", (contents,)
+            ).lastrowid
+            self._last_loadout = (contents, key)
+        return view, self._last_loadout[1]
 
     def propose(self, spec, episode):
         """Start a shadow comparison against future examples only."""
@@ -368,7 +445,7 @@ class Transitions:
             """SELECT action, args, labels, json_extract(before,'$.character.position'), revision,
                       CASE WHEN status='skill_needs_replan'
                       THEN json_extract(details,'$.reason') END
-               FROM transitions
+               FROM transition_records
                WHERE parent IS NULL AND action LIKE 'skill:%'
                ORDER BY id DESC LIMIT 12"""
         ).fetchall()
@@ -439,7 +516,7 @@ class Transitions:
         counts = {q: Counter() for q in log}
         seen = set()
         for args, before, details in self.db.execute(
-            """SELECT args, before, details FROM transitions
+            """SELECT args, before, details FROM transition_records
                WHERE action='skill:fight' AND status='skill_completed'
                ORDER BY id DESC LIMIT 24"""
         ):
@@ -510,6 +587,8 @@ class Transitions:
                     )
                     if k in event
                 }
+                if event["kind"] == "loot_opened" and "items" in event:
+                    row["items"] = [{"item": i["item"]} for i in event["items"]]
                 if event["kind"] == "dialog":
                     row["dialog"] = {"guid": event["dialog"].get("guid")}
                 compact.append(row)
@@ -544,7 +623,7 @@ class Transitions:
         if action == "action:move_to" and parent in self.open:
             # The destination is tactical. Sightings belong to the actual search target.
             origin = self.open[parent]
-            if origin[3] in {"skill:map_search", "skill:search"}:
+            if origin[3] in {"skill:explore_for", "skill:search_nearby"}:
                 target = origin[-1]
         loc = ()
         route = None
@@ -566,10 +645,11 @@ class Transitions:
         if inputs is None:
             inputs = features(snapshot, target=target, route=route)
         inputs = inputs | context(snapshot, action, args)
+        view, loadout = self._record_view(snapshot)
         row = self.db.execute(
-            """INSERT INTO transitions
-            (stamp,version,token,parent,decision,action,revision,args,inputs,location,before)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            """INSERT INTO transition_records
+            (stamp,version,token,parent,decision,action,revision,args,inputs,location,before,before_loadout)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 time.time(),
                 VERSION,
@@ -581,7 +661,8 @@ class Transitions:
                 _encode(args),
                 _encode(inputs),
                 _encode(loc),
-                _encode(_view(snapshot)),
+                _encode(view),
+                loadout,
             ),
         ).lastrowid
         if decision:
@@ -607,7 +688,8 @@ class Transitions:
             if previous in self.horizons:
                 self.horizons[row] = self.horizons.pop(previous)
             self.db.execute(
-                "UPDATE transitions SET followup=(SELECT followup FROM transitions WHERE id=?) "
+                "UPDATE transition_records SET followup="
+                "(SELECT followup FROM transition_records WHERE id=?) "
                 "WHERE id=?",
                 (previous, row),
             )
@@ -621,6 +703,25 @@ class Transitions:
             )
 
     def end(self, token, kind, reason=None, result=None):
+        if not self.training:
+            return self._end(token, kind, reason, result)
+        # Commit the raw result and its learning evidence together.
+        self.db.execute("BEGIN IMMEDIATE")
+        with self.db:
+            result = self._end(token, kind, reason, result)
+            self._until_sweep -= 1
+            if self._until_sweep <= 0:
+                protected = self.pending.keys() | self.horizons.keys()
+                if self.unfinished_fight:
+                    protected.add(self.unfinished_fight.row)
+                if self.commitment:
+                    protected.add(self.commitment.row)
+                self.training.sweep(protected)
+                self._last_loadout = (None, None)
+                self._until_sweep = SWEEP_INTERVAL
+            return result
+
+    def _end(self, token, kind, reason, result):
         item = self.open.pop(token, None)
         if not item:
             return
@@ -723,8 +824,16 @@ class Transitions:
             and char.get("map_id") == loc[0]
         ):
             contact_point = position(char) or ()
+        trials = (
+            list(self.objectives.observe(action, target, before, after, events)) if labels else []
+        )
+        for trial in trials:
+            self.model.learn(trial)
+            if self.training:
+                self.training.remember(trial)
+        view, loadout = self._record_view(after)
         self.db.execute(
-            "UPDATE transitions SET status=?,details=?,labels=? WHERE id=?",
+            "UPDATE transition_records SET status=?,details=?,labels=?,after_loadout=? WHERE id=?",
             (
                 kind if labels else "unknown",
                 _encode(
@@ -734,13 +843,15 @@ class Transitions:
                         events=events,
                         contract=[asdict(e) for e in contract],
                         effects=observations,
-                        after=_view(after),
+                        after=view,
                         contact_point=contact_point,
                         forecasts=forecasts,
+                        **({"objective_trials": [asdict(t) for t in trials]} if trials else {}),
                         **({"encounter": encounter} if encounter else {}),
                     )
                 ),
                 _encode(labels) if labels else None,
+                loadout,
                 row,
             ),
         )
@@ -772,10 +883,12 @@ class Transitions:
             labels.update(trace.labels)
         elif action == "action:move_to" or action.startswith("skill:"):
             later = self.db.execute(
-                "SELECT followup FROM transitions WHERE id=?", (row,)
+                "SELECT followup FROM transition_records WHERE id=?", (row,)
             ).fetchone()[0]
             labels.update(json.loads(later or "{}"))
         self.model.learn(sample)
+        if self.training:
+            self.training.remember(sample, row)
         # A skill can finish before the first combat packet arrives.
         if char.get("alive") and (
             action.startswith("skill:")
@@ -793,8 +906,11 @@ class Transitions:
         return observations
 
     def _merge_followup(self, row, values):
+        if self.training:
+            self.training.followup(row, values)
         self.db.execute(
-            "UPDATE transitions SET followup=json_patch(coalesce(followup,'{}'),?) WHERE id=?",
+            "UPDATE transition_records SET "
+            "followup=json_patch(coalesce(followup,'{}'),?) WHERE id=?",
             (_encode(values), row),
         )
 
@@ -883,5 +999,5 @@ class Transitions:
             worker.cancel()
             with suppress(asyncio.CancelledError):
                 await worker
-            self.db.execute("UPDATE transitions SET status='unknown' WHERE status IS NULL")
+            self.db.execute("UPDATE transition_records SET status='unknown' WHERE status IS NULL")
             self.db.close()

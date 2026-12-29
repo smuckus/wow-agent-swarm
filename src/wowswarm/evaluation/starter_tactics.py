@@ -8,8 +8,10 @@ from wowswarm.runtime.authoring import compile_score, evaluate
 from wowswarm.runtime.prediction import WINDOWS
 from wowswarm.runtime.tactics import current
 
+MAX_EXPLORATION = 0.18
 
-def value(est, stance="balanced", *, reserve=False):
+
+def value(est, stance="balanced", *, reserve=False, pursuing=False, progress_value=None):
     # These cumulative observations overlap. Blend them, don't award a kill
     # four times or assign the next skill's work as direct credit.
     def metric(name):
@@ -25,9 +27,10 @@ def value(est, stance="balanced", *, reserve=False):
     if reserve:
         # Death and exhausting the current HP reserve overlap.
         death = max(death, est.adjusted("depleted"))
+    work = 0.6 * metric("work") if progress_value is None else progress_value
     return (
-        0.6 * metric("work")
-        + 0.38 * math.tanh(metric("xp") / 20)
+        work
+        + (0 if pursuing else 0.38 * math.tanh(metric("xp") / 20))
         + 0.08 * metric("loot")
         + 0.22 * est.adjusted("found")
         + 0.35 * metric("health_change")
@@ -38,6 +41,27 @@ def value(est, stance="balanced", *, reserve=False):
         - 2.4 * death * (1 if stance == "balanced" else 1.5)
         - 0.12 * min(1, est.adjusted("seconds") / 45)
     )
+
+
+def exploration_value(row):
+    """Separate the empirical rate from the value of retrying a noisy drop."""
+    p, n = row["rate"], row["trials"]
+    # Trying an unknown source has information value, never observed credit.
+    # Use the starter's existing exploration budget, independent of proposal origin.
+    if not n:
+        return MAX_EXPLORATION
+    bonus = 0
+    if row["kind"] == "item":
+        # A single roll cannot settle a stochastic objective. Scale exploration
+        # by the remaining one-standard-error Wilson interval above the mean.
+        upper = (n * p + 0.5 + math.sqrt(n * p * (1 - p) + 0.25)) / (n + 1)
+        bonus = MAX_EXPLORATION * (upper - p)
+    return bonus
+
+
+def objective_value(rows):
+    # Keep estimates and exploration separate in the decision trace.
+    return max((0.6 * (r["rate"] or 0) + r["exploration"] for r in rows), default=0)
 
 
 def uncertainty(est):
@@ -51,7 +75,7 @@ def uncertainty(est):
     support = max(
         (est.support.get(k, 0) for k in ("death", "work", "health_change", "xp")), default=0
     )
-    return min(0.18, math.hypot(0.085, spread) / math.sqrt(1 + support))
+    return min(MAX_EXPLORATION, math.hypot(0.085, spread) / math.sqrt(1 + support))
 
 
 def score(hook, snapshot, options):

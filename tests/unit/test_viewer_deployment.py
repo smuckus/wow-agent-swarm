@@ -39,6 +39,11 @@ def test_viewer_addon_is_checked_in_with_the_gm_camera_sequence():
     assert "WowSwarmViewer.lua" in toc
     for expected in (
         "TargetByName(name, true)",
+        "ShowNameplates()",
+        "ShowFriendNameplates()",
+        "HideNameplates()",
+        "HideFriendNameplates()",
+        'WowSwarmViewerDB.nameplates = option == "on"',
         'SendChatMessage(command, "SAY")',
         'SendChatMessage(MARKER .. payload, "CHANNEL", nil, id)',
         "GetChannelName(channel)",
@@ -77,3 +82,98 @@ def test_viewer_examples_keep_bridge_values_as_placeholders():
     assert "WOWSWARM_VIEWER_BRIDGE_CHARACTER=Viewerbridge" in env_example
     assert "WOWSWARM_VIEWER_TOKEN=" in env_example
     assert "WOWSWARM_VIEWER_ENV_FILE" not in env_example
+
+
+def test_owned_viewer_retries_a_failed_keepalive_and_missed_screen_poll(monkeypatch):
+    import runpy
+    import subprocess
+    from types import SimpleNamespace
+
+    monitor = runpy.run_path(ROOT / "scripts/solocraft-reconnect.py")["monitor"]
+    calls = []
+    clock = [100]
+    screens = iter(["world", None, "world", "stopped"])
+
+    def run(command, **kwargs):
+        action = command[-1]
+        calls.append((action, clock[0]))
+        if action == "screen-status":
+            state = next(screens)
+            if state is None:
+                raise subprocess.TimeoutExpired(command, 34)
+            return SimpleNamespace(returncode=20 if state == "stopped" else 0, stdout=state)
+        assert action == "keepalive"
+        return SimpleNamespace(returncode=1 if clock[0] == 100 else 0)
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr("signal.signal", lambda *args: None)
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **k: "ps")
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setitem(monitor.__globals__, "viewer_connected", lambda: True)
+    monkeypatch.setitem(
+        monitor.__globals__,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock[0], strftime=lambda f: "", sleep=sleep),
+    )
+    monitor(False)
+    assert [t for action, t in calls if action == "keepalive"] == [100, 106]
+
+
+def _run_viewer_screens(monkeypatch, screens, *, running=True):
+    import runpy
+    import subprocess
+    from types import SimpleNamespace
+
+    monitor = runpy.run_path(ROOT / "scripts/solocraft-reconnect.py")["monitor"]
+    clock = [100]
+    events = []
+    polls = iter(screens)
+    online = [False]
+
+    def run(command, **kwargs):
+        action = command[-1]
+        if action == "screen-status":
+            state, online[0] = next(polls, ("stop", False))
+            return SimpleNamespace(returncode=20 if state == "stop" else 0, stdout=state)
+        if action != "keepalive":
+            events.append(action)
+        return SimpleNamespace(returncode=1 if action == "recover" else 0)
+
+    def relay(command, *args):
+        nonlocal running
+        if command == "inspect":
+            return str(running).lower()
+        events.append(command)
+        running = command == "start"
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr("signal.signal", lambda *args: None)
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **k: "ps")
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setitem(monitor.__globals__, "viewer_connected", lambda: online[0])
+    monkeypatch.setitem(monitor.__globals__, "read_viewer_password", lambda: "dummy")
+    monkeypatch.setitem(monitor.__globals__, "relay", relay)
+    monkeypatch.setitem(
+        monitor.__globals__,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock[0], strftime=lambda f: "", sleep=sleep),
+    )
+    monitor(False)
+    return events
+
+
+def test_viewer_live_heartbeat_prevents_false_login_recovery(monkeypatch):
+    screens = [("world", True), ("login", True), ("login", True), ("world", True)]
+    assert _run_viewer_screens(monkeypatch, screens) == []
+
+
+def test_failed_recovery_can_resume_its_own_relay_after_confirmed_return(monkeypatch):
+    screens = [("login", False)] * 2 + [("world", False)] * 14
+    assert _run_viewer_screens(monkeypatch, screens) == ["stop", "recover"]
+    screens += [("world", True)] * 2
+    assert _run_viewer_screens(monkeypatch, screens) == ["stop", "recover", "start"]
+    assert _run_viewer_screens(monkeypatch, screens, running=False) == ["recover"]

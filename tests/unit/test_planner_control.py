@@ -145,12 +145,16 @@ def test_real_attack_interrupts_search_and_binds_only_incoming_attacker(tmp_path
         scheduler = ReactionScheduler(
             player,
             {},
-            stops={"search": SkillStop(("attack_started",), _search_in_danger, SEARCH_COMBAT_STOP)},
+            stops={
+                "search_nearby": SkillStop(
+                    ("attack_started",), _search_in_danger, SEARCH_COMBAT_STOP
+                )
+            },
         )
         with scheduler.armed(callback):
             task = asyncio.create_task(
                 scheduler.run(
-                    Skill("search", search, interruptible=True, restart_on_interrupt=True)
+                    Skill("search_nearby", search, interruptible=True, restart_on_interrupt=True)
                 )
             )
             await moved.wait()
@@ -361,10 +365,12 @@ def test_local_map_search_is_available_without_requesting_background_inference(t
         assert baseline.search_map.learning is None
         assert baseline.search_map.learner is None
         assert baseline.search_map.exploration is not None
-        assert "past scans" in baseline.library.latest("map_search").description
+        assert "past scans" in baseline.library.latest("explore_for").description
         await baseline.run(max_decisions=1)
         assert ("candidate areas" in prompts[0][0]["content"]) == (policy == "hierarchical_search")
-        assert baseline.search_revision == ("49" if policy == "hierarchical_search" else "48")
+        assert baseline.search_revision == ("58" if policy == "hierarchical_search" else "57")
+        kinds = baseline.skill_specs["explore_for"]["input_schema"]["target_kind"]["enum"]
+        assert {"attackable", "corpse", "lootable"} <= set(kinds)
         assert "one reachable viewpoint" in prompts[0][0]["content"]
         assert "waypoint request is background learning" not in prompts[0][0]["content"]
 

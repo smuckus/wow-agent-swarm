@@ -53,6 +53,7 @@ OBSERVATION_KINDS = frozenset(
         "channel_started",
         "character_created",
         "chat",
+        "whisper_unavailable",
         "cinematic_skipped",
         "client_error",
         "connected",
@@ -205,6 +206,8 @@ OBSERVATION_KINDS = frozenset(
 def player_visible(entry: dict) -> bool:
     if entry["kind"] in ("channel_joined", "channel_sent"):
         return False
+    if entry["kind"] == "chat" and entry.get("chat_type") == "whisper":
+        return entry.get("event_source") == "SMSG_MESSAGECHAT" and bool(entry.get("sender_guid"))
     return entry["kind"] != "chat" or entry.get("chat_type") in ("say", "monster_say")
 
 

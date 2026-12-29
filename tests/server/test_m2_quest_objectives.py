@@ -232,7 +232,7 @@ async def reach_objective(new_client, client, *, walk: bool, **options):
 
 
 def test_use_quest_item_near_live_enemy(
-    world, settings, query, eventually, db, saveall, *, scored=False
+    world, settings, query, eventually, db, saveall, *, scored=False, local=None
 ):
     navigator = Navigator(settings.navigation_url or "http://127.0.0.1:8090")
     giver = query(
@@ -295,20 +295,24 @@ def test_use_quest_item_near_live_enemy(
         player = PlayerAPI(client)
         await inventory_item(player, 9283)
         trogg_unit = await visible_unit(player, entry=6213, radius=40, timeout=30)
-        if trogg_unit["distance"] > 8.0:
-            approach = await player.move_to(*position(trogg_unit))
-            assert approach["result"] in ("arrived", "partial"), approach
-        trogg_unit = min(
-            (
-                unit
-                for unit in player.snapshot(radius=60)["nearby"]
-                if unit.get("entry") == 6213 and unit.get("alive")
-            ),
-            key=lambda unit: unit["distance"],
-        )
-        assert trogg_unit["health"] > 0
-        assert trogg_unit["distance"] <= 12.0, trogg_unit
-        used = await player.use_item(empty_guid)
+        if local:
+            used = await local(player)
+        else:
+            if trogg_unit["distance"] > 8.0:
+                approach = await player.move_to(*position(trogg_unit))
+                assert approach["result"] in ("arrived", "partial"), approach
+            trogg_unit = min(
+                (
+                    unit
+                    for unit in player.snapshot(radius=60)["nearby"]
+                    if unit.get("entry") == 6213 and unit.get("alive")
+                ),
+                key=lambda unit: unit["distance"],
+            )
+            assert trogg_unit["health"] > 0
+            assert trogg_unit["distance"] <= 12.0, trogg_unit
+            used = await player.use_item(empty_guid)
+        assert "target" not in used
         assert used["result"] in ("started", "launched"), used
         assert used["spell"] == 11513
         assert await client.wait_until(
@@ -397,7 +401,7 @@ def taming_start(settings, query, eventually, db):
 
 
 def test_use_targeted_quest_item_on_live_creature(
-    world, query, eventually, saveall, taming_start, *, scored=False
+    world, query, eventually, saveall, taming_start, *, scored=False, local=None
 ):
     prepare, giver_floor, hunting_ground = taming_start
 
@@ -434,18 +438,27 @@ def test_use_targeted_quest_item_on_live_creature(
         rod = await inventory_item(player, 15914)
         target = await visible_unit(player, entry=2956, radius=150, timeout=30)
         assert target["alive"] and target["health"] > 0
-        approached = await player.move_to(*position(target))
-        assert approached["result"] in ("arrived", "partial"), approached
-        target = min(
-            (
-                unit
-                for unit in player.snapshot(radius=60)["nearby"]
-                if unit.get("entry") == 2956 and unit.get("alive")
-            ),
-            key=lambda unit: unit["distance"],
-        )
-        assert target["distance"] <= 25.0, target
-        used = await player.use_item(int(rod["guid"], 16), int(target["guid"], 16))
+        if local:
+            candidates = {
+                u["guid"]: u
+                for u in player.snapshot(radius=None)["nearby"]
+                if u.get("entry") == 2956 and u.get("alive")
+            }
+            used = await local(player)
+            target = candidates[used["target"]]
+        else:
+            approached = await player.move_to(*position(target))
+            assert approached["result"] in ("arrived", "partial"), approached
+            target = min(
+                (
+                    unit
+                    for unit in player.snapshot(radius=60)["nearby"]
+                    if unit.get("entry") == 2956 and unit.get("alive")
+                ),
+                key=lambda unit: unit["distance"],
+            )
+            assert target["distance"] <= 25.0, target
+            used = await player.use_item(int(rod["guid"], 16), int(target["guid"], 16))
         assert used["result"] in ("started", "launched"), used
         assert used["spell"] == 19688 and used["target"] == target["guid"]
         assert await client.wait_until(
@@ -482,7 +495,9 @@ def test_use_targeted_quest_item_on_live_creature(
     world(scenario, timeout=480 if scored else 180.0)
 
 
-def test_use_quest_item_on_corpse(world, settings, query, eventually, db, gm, saveall):
+def test_use_quest_item_on_corpse(
+    world, settings, query, eventually, db, gm, saveall, *, local=None
+):
     navigator = Navigator(settings.navigation_url or "http://127.0.0.1:8090")
     giver = query(
         "mangos",
@@ -597,7 +612,7 @@ def test_use_quest_item_on_corpse(world, settings, query, eventually, db, gm, sa
         corpse = player.snapshot(radius=40)["nearby"]
         corpse = next(unit for unit in corpse if unit["guid"] == rageclaw["guid"])
         assert corpse["alive"] is False
-        used = await player.use_item(charm_guid, guid)
+        used = await local(player) if local else await player.use_item(charm_guid, guid)
         assert used["result"] in ("started", "launched"), used
         assert used["spell"] == 10617 and used["target"] == rageclaw["guid"]
         assert await client.wait_until(

@@ -115,7 +115,7 @@ def confirmed_recipient_search(evidence: list[dict], reward_step: int) -> int:
     matches = [
         number
         for number, row in enumerate(evidence[: reward_step - 1], start=1)
-        if row.get("action") == "search"
+        if row.get("action") == "search_nearby"
         and row["args"]["target"].casefold() == recipient
         and row["result"].casefold() == f"within 4 yards of {recipient}"
     ]

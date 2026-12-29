@@ -9,7 +9,7 @@ from wowswarm.reference.matching import numeric_reference, ranked_name_matches
 
 from .quest_skills import is_loot_target
 
-ENTITY_ACTIONS = frozenset({"goto", "talk", "loot", "fight", "engage"})
+ENTITY_ACTIONS = frozenset({"approach_known_target", "talk", "loot", "fight", "engage"})
 OPTIONAL_ENTITY_ACTIONS = frozenset({"use", "cast"})
 
 
@@ -46,6 +46,12 @@ def target_options(action, snapshot, choices):
         else []
     )
     options = {unit["guid"]: (unit.get("name") or unit["guid"],) for unit in units}
+    if action == "approach_known_target":
+        # A corpse can be approached for an item interaction. Keep it
+        # addressable only by exact identity so living names stay unambiguous.
+        for unit in snapshot["nearby"]:
+            if unit.get("type") == "creature" and unit.get("alive") is False:
+                options[unit["guid"]] = (unit["guid"],)
     entity_names = {_name(aliases[0]) for aliases in options.values()}
     options.update(
         (choice, (choice,))

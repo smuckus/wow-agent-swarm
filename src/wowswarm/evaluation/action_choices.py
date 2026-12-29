@@ -47,18 +47,18 @@ def opportunities(snapshot, tags, loot, services, markers):
             {"name": row["name"], "level": row.get("level"), "yards": row["yards"]},
         )
     for name in (
-        "search",
-        "map_search",
-        "follow_road",
-        "scout",
-        "goto",
-        "travel",
-        "survey",
+        "search_nearby",
+        "explore_for",
+        "follow_road_segment",
+        "move_by_bearing",
+        "approach_known_target",
+        "travel_to_known_place",
+        "survey_services",
         "talk",
         "rest",
-        "recover_geometry",
+        "walk_out_of_obstacle",
         "leave_water",
-        "unstuck",
+        "request_unstuck",
     ):
         yield {"action": name}, {}
 

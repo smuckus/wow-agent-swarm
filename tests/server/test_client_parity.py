@@ -42,7 +42,12 @@ async def check_chapel(subject, visible):
     if visible:
         assert subject.observe(npc.guid)["quest_marker"] == "yellow_question_mark"
         return
-    dot = {"name": name, "bearing": "N", "approx_yards": 20}
+    dot = {
+        "name": name,
+        "bearing": "N",
+        "approx_yards": 20,
+        "approx_vertical_yards": round((npc.current_position().z - subject.position.z) / 5) * 5,
+    }
     assert dot in snapshot["minimap_turn_ins"]
     context = PlannerContext(player, None, lambda _: 0)
     for section in ("nearby", "minimap_turn_ins"):

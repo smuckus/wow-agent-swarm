@@ -124,6 +124,10 @@ class AgentTelemetry:
         self._learning: dict | None = None
         self._skill_library = None
         self._lifecycle = None
+        self._plan_choices = []
+        self._combat_choices = []
+        self.correspondence = None
+        self.consultant = None
         self._search_preview = None
         self._search_preview_ready = asyncio.Event()
         self._lock = threading.RLock()
@@ -138,6 +142,7 @@ class AgentTelemetry:
             yield existing
             return
         telemetry = cls().attach(client)
+        telemetry.dashboard_url = dashboard_url
         client._agent_telemetry_session = telemetry
         publisher = (
             asyncio.create_task(
@@ -184,6 +189,7 @@ class AgentTelemetry:
             or kind in _JOURNAL_EXCLUDED
             or type(observed) not in (int, float)
             or not math.isfinite(observed)
+            or event.get("chat_type") == "whisper"
             or not player_visible(event)
         ):
             return
@@ -341,9 +347,39 @@ class AgentTelemetry:
             )
         return encode_skill_catalog(guid, cards)
 
+    def set_plan_choices(self, options):
+        """The local planner selects the first step of its first ranked plan."""
+        rows = []
+        for rank, option in enumerate(options[:3], 1):
+            step = option["steps"][0]
+            detail = option.get("subject") or step.get("destination") or step.get("target")
+            bearing = step.get("heading")
+            if step.get("yards"):
+                bearing = f"{bearing or ''} {step['yards']} yd".strip()
+            rows.append(
+                dict(
+                    rank=rank,
+                    action=step["action"],
+                    score=option["score"],
+                    selected=rank == 1,
+                    detail=" · ".join(str(v) for v in (detail, bearing) if v)[:80],
+                )
+            )
+        with self._lock:
+            self._plan_choices = rows
+
+    def set_combat_choices(self, rows):
+        with self._lock:
+            self._combat_choices = rows
+
     def fields(self) -> dict:
         with self._lock:
             fields = {"journal": self.journal(), "llm": self.llm()}
+            if rows := self._combat_choices or self._plan_choices:
+                fields["ranking"] = dict(
+                    source="combat" if self._combat_choices else "planner",
+                    rows=copy.deepcopy(rows),
+                )
             if self._learning is not None:
                 fields["learning"] = copy.deepcopy(self._learning)
             return fields
@@ -420,5 +456,12 @@ class AgentTelemetry:
                     report["character_history"] = await asyncio.to_thread(
                         history.update, client.journal, lookup.locate if lookup else None
                     )
+                    if (
+                        self.correspondence
+                        and self.correspondence.exchange.get("expires", 0) > time.time()
+                    ):
+                        report["correspondence"] = dict(self.correspondence.exchange)
+                    if self.consultant:
+                        report["subgoal"] = self.consultant.summary()
                     await publish_lifecycle(url, str(client.guid), report)
             await asyncio.sleep(max(0.1, 2 - (time.monotonic() - started)))

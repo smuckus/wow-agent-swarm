@@ -14,9 +14,9 @@ HOOKS = {
     "fight": ("approach", "defense", "continuation"),
     "engage": ("approach",),
     "retreat": ("escape",),
-    "map_search": ("search",),
-    "survey": ("search",),
-    "search": ("search",),
+    "explore_for": ("search",),
+    "survey_services": ("search",),
+    "search_nearby": ("search",),
     "recover_corpse": ("recovery", "reclaim"),
 }
 HOOK_NAMES = {"exposure"}.union(*HOOKS.values())

@@ -12,9 +12,9 @@ from wowswarm.runtime.navigation_recovery import (
 
 
 def test_blocked_routes_requires_route_failure_and_constrained_movement():
-    stuck = {"action": "goto", "position": [10, 10], "result": "no route"}
-    partial = {"action": "scout", "position": [15, 12], "result": "partial"}
-    miss = {"action": "search", "position": [10, 10], "result": "Reached 0 of 0 waypoints."}
+    stuck = {"action": "approach_known_target", "position": [10, 10], "result": "no route"}
+    partial = {"action": "move_by_bearing", "position": [15, 12], "result": "partial"}
+    miss = {"action": "search_nearby", "position": [10, 10], "result": "Reached 0 of 0 waypoints."}
     assert blocked_routes({"x": 10, "y": 10}, [stuck, miss, partial])
     assert not blocked_routes({"x": 10, "y": 10}, [miss, partial, miss])
     assert not blocked_routes({"x": 30, "y": 10}, [stuck] * 5)
@@ -179,3 +179,26 @@ def test_short_walk_inside_disconnected_pocket_does_not_count_as_escape():
     assert asyncio.run(api.find_walkable_escape()) is None
     nav.exit = True
     assert asyncio.run(api.find_walkable_escape()) is not None
+
+
+def test_moving_around_inside_a_small_pocket_can_still_warrant_an_exit_probe():
+    history = []
+    for heading, x in (("N", 40), ("SE", 10), ("W", -15)):
+        history.extend(
+            [
+                dict(
+                    action="move_by_bearing",
+                    args={"heading": heading},
+                    position=[x, 0],
+                    result="partial",
+                ),
+                dict(
+                    action="explore_for",
+                    position=[x, 0],
+                    result="No reachable search viewpoint nearby.",
+                ),
+            ]
+        )
+    assert blocked_routes(dict(x=-15, y=0), history)
+    assert not blocked_routes(dict(x=115, y=0), history)
+    assert not blocked_routes(dict(x=-15, y=0), history[:-2])

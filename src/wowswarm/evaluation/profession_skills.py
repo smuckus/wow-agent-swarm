@@ -50,7 +50,7 @@ PROFESSION_SKILLS = {
         "expected_effects": ("nearby resource nodes appear in tracking",),
         "tags": ("profession", "gathering"),
     },
-    "follow_road": ROAD_FOLLOW_SKILL,
+    "follow_road_segment": ROAD_FOLLOW_SKILL,
     "gather": {
         "description": "Approach an observed resource by name or GUID, gather and loot it.",
         "input_schema": {"target": TARGET},
@@ -405,7 +405,7 @@ class ProfessionSkills(QuestSkills):
                 if trainer
                 else [],
             ),
-            "follow_road": ("heading", self._road_headings(snapshot)),
+            "follow_road_segment": ("heading", self._road_headings(snapshot)),
             "track": (
                 "skill_id",
                 reference_options(
@@ -498,7 +498,7 @@ class ProfessionSkills(QuestSkills):
                 for name in TRACKING_RESOURCE_KEYS.values()
                 if snapshot["tracked_resources"][name]
             ],
-            "nearby_road_headings": inputs["follow_road"][1],
+            "nearby_road_headings": inputs["follow_road_segment"][1],
             "visible_resource_nodes": [
                 [
                     node.get("name"),

@@ -40,10 +40,35 @@ class SpellInfo:
     power_cost_percent: int = 0
     range_id: int = 0
     around_caster: bool = False
+    nearby_entry: bool = False
     caster_only: bool = False
     targets_enemy: bool = False
     out_of_combat_only: bool = False
     base_heal: tuple[int, int] | None = None
+    combat_target: str = ""
+    cast_ms: int = 0
+    radius: float = 0
+    base_damage: float = 0
+    periodic_damage: float = 0
+    periodic_heal: float = 0
+    on_swing: bool = False
+    form: bool = False
+    equipment_class: int = -1
+    equipment_mask: int = 0
+
+    def accepts_equipment(self, equipped) -> bool:
+        """Compare the Spell.dbc requirement with packed item-query class fields."""
+        if self.equipment_class < 0:
+            return True
+        for raw in equipped:
+            if not isinstance(raw, int) or raw & 0xFFFFFFFF != self.equipment_class:
+                continue
+            subtype = raw >> 32
+            if not self.equipment_mask or (
+                0 <= subtype < 32 and self.equipment_mask & (1 << subtype)
+            ):
+                return True
+        return False
 
 
 POWER_TYPES = {
@@ -69,6 +94,18 @@ def _signed32(value: int) -> int:
     return value - 0x100000000 if value & 0x80000000 else value
 
 
+def _effect_table(path, fmt):
+    """Optional companion DBCs. Missing records default to zero radius or cast time."""
+    try:
+        data = path.read_bytes()
+        magic, count, fields, size, _ = struct.unpack_from("<4s4I", data)
+        if magic != b"WDBC" or size != 4 * fields or size < 8:
+            return {}
+        return dict(struct.unpack_from("<I" + fmt, data, 20 + size * i) for i in range(count))
+    except (OSError, struct.error):
+        return {}
+
+
 def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
     """Read the fields used by observations from a 1.12.1 Spell.dbc."""
     data = path.read_bytes()
@@ -83,6 +120,8 @@ def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
         raise ValueError("expected a 1.12.1 Spell.dbc")
     strings = data[strings_start:]
     catalog = {}
+    casts = _effect_table(path.with_name("SpellCastTimes.dbc"), "i")
+    radii = _effect_table(path.with_name("SpellRadius.dbc"), "f")
     for index in range(count):
         row = struct.unpack_from(f"<{fields}I", data, 20 + index * size)
         spell_id = int(row[0])
@@ -99,6 +138,24 @@ def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
         targets = {
             (row[82 + index], row[85 + index]) for index, effect in enumerate(effects) if effect
         }
+        # Vanilla implicit targets: hostile unit, caster's area, friendly
+        # unit, caster or party. Do not infer combat spells from names.
+        combat_target = ""
+        if not row[6] & (0x80 | 0x20) and any(
+            e in (2, 6, 10, 17, 30, 31, 58, 96, 121) for e in effects
+        ):
+            if any(6 in t for t in targets):
+                combat_target = "enemy"
+            elif targets == {(22, 15)}:
+                combat_target = "area"
+            elif targets and targets <= {(21, 0), (1, 0), (20, 0)}:
+                combat_target = "friend" if (21, 0) in targets else "caster"
+
+        # SpellEffects base points are stored minus one. Periodic magnitudes
+        # describe one tick, not a guarantee of the full duration.
+        def magnitude(i, row=row):
+            return max(0, _signed32(row[76 + i]) + (1 + max(1, row[64 + i])) / 2)
+
         outputs = []
         heals = []
         for effect_index, effect in enumerate(effects):
@@ -126,6 +183,8 @@ def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
             range_id=int(row[36]),
             targets_enemy=any(6 in pair for pair in targets),
             around_caster=targets == {(22, 15)},
+            # Caster with a secondary scripted selection in the vicinity.
+            nearby_entry=targets == {(1, 38)},
             # Target 1 is the caster. A secondary target of 9 is their home destination.
             caster_only=bool(targets) and targets <= {(1, 0), (1, 9)},
             out_of_combat_only=bool(row[6] & 0x10000000),
@@ -133,6 +192,20 @@ def read_spell_catalog(path: Path) -> dict[int, SpellInfo]:
             if heals
             else None,
             effects=effects,
+            combat_target=combat_target,
+            cast_ms=max(0, casts.get(row[18], 0)),
+            radius=max(radii.get(row[i], 0) for i in range(88, 91)),
+            base_damage=sum(magnitude(i) for i, e in enumerate(effects) if e in (2, 17, 58)),
+            periodic_damage=sum(
+                magnitude(i) for i, e in enumerate(effects) if e == 6 and row[91 + i] == 3
+            ),
+            periodic_heal=sum(
+                magnitude(i) for i, e in enumerate(effects) if e == 6 and row[91 + i] == 8
+            ),
+            on_swing=bool(row[6] & (4 | 0x400)),
+            form=36 in row[91:94],
+            equipment_class=_signed32(row[58]),
+            equipment_mask=row[59],
             effect_misc=tuple(_signed32(int(value)) for value in row[106:109]),
             reagents=reagents,
             outputs=tuple(outputs),

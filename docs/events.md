@@ -55,7 +55,9 @@ the policy's predicate against each matching fact and the current snapshot.
 Use `changed` for both edges and `level` to report each true evaluation.
 A condition includes the triggering fact and the version of the snapshot
 used to evaluate it. Callback actions and condition parameters belong to
-the script. Both live and historical player APIs filter chat to /say.
+the script. Live and historical player APIs expose local speech and direct whispers.
+A received whisper carries the server sender GUID. A sent whisper records
+the recipient. A send event alone does not confirm delivery.
 
 Active auras are available in character and nearby-unit snapshots and through
 `player.auras(guid)`. `aura_observed` reports an effect already present on a newly
@@ -392,7 +394,7 @@ or `social_memory` for a paged search. Episode records link to the saved
 episode and any later reflection. Reflection also sees summaries of relevant
 earlier episodes.
 
-Social memory stores player sightings, /say, observed mail and party history.
+Social memory stores player sightings, /say, private whispers, observed mail and party history.
 Use `remember_social` with the key from a conversation or mail result to
 save a note or commitment tied to the exact original words. The runtime does
 not infer who heard /say or treat a remembered statement as current state.

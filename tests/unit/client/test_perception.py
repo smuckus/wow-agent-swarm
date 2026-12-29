@@ -1,6 +1,7 @@
 """Regression tests for the boundary between streamed objects and player observations."""
 
 import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -119,6 +120,127 @@ def test_out_of_range_helpers_and_late_sight_reply(client):
     asyncio.run(scenario())
     assert not client.nearby(150)
     assert not client.journal.query(["appeared", "identified", "disappeared"])
+
+
+def test_movement_during_sight_retries_without_emptying_the_next_decision(client):
+    async def scenario():
+        player = PlayerAPI(client)
+        client.objects.store(wolf())
+        await client.perception.refresh()
+        client.objects.store(wolf(3))
+        calls = []
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        retrying = asyncio.Event()
+        release, finish = threading.Event(), threading.Event()
+
+        def sight(map_id, eye, targets):
+            calls.append(eye[0])
+            if len(calls) == 1:
+                loop.call_soon_threadsafe(started.set)
+                assert release.wait(2)
+                # This stale answer would hide the visible wolf and reveal another.
+                return [False, True] + [True] * (len(targets) - 2)
+            loop.call_soon_threadsafe(retrying.set)
+            assert finish.wait(2)
+            return [True, False] + [True] * (len(targets) - 2)
+
+        client.navigator.sight = sight
+        background = asyncio.create_task(client.perception.refresh())
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            client.position = Position(3.5, 0, 0)
+            planning = asyncio.create_task(player.ensure_current_sight())
+            release.set()
+            await asyncio.wait_for(retrying.wait(), 2)
+            assert not planning.done()
+            assert client.observe(2) and not client.observe(3)
+        finally:
+            release.set()
+            finish.set()
+        await background
+        assert await planning
+        assert calls == [0, 3.5]
+        assert client.observe(2) and not client.observe(3)
+        assert len(client.journal.query(["appeared"])) == 1
+        assert not client.journal.query(["disappeared"])
+
+        # A real occlusion from a current viewpoint must still remove the unit.
+        client.navigator.sight = lambda m, eye, targets: [False] * len(targets)
+        await client.perception.refresh()
+        assert not client.observe(2)
+        assert len(client.journal.query(["disappeared"])) == 1
+
+    asyncio.run(scenario())
+
+
+def test_continuous_movement_bounds_retries_and_defers_planning(client):
+    async def scenario():
+        player = PlayerAPI(client)
+        client.objects.store(wolf())
+        await client.perception.refresh()
+        loop = asyncio.get_running_loop()
+        calls = []
+
+        def moving(map_id, eye, targets):
+            calls.append(eye[0])
+            loop.call_soon_threadsafe(setattr, client, "position", Position(eye[0] + 4, 0, 0))
+            return [False] * len(targets)
+
+        client.navigator.sight = moving
+        client.position = Position(4, 0, 0)
+        assert not await asyncio.wait_for(player.ensure_current_sight(), 2)
+        assert calls == [4, 8]
+        assert client.observe(2)
+        client.navigator.sight = lambda m, eye, targets: [True] * len(targets)
+        assert await player.ensure_current_sight()
+
+    asyncio.run(scenario())
+
+
+def test_moving_target_requires_a_ray_to_its_new_position(client):
+    async def scenario():
+        mob = wolf()
+        client.objects.store(mob)
+        await client.perception.refresh()
+        loop = asyncio.get_running_loop()
+        checked = []
+
+        def sight(map_id, eye, targets):
+            checked.append(targets[0][0])
+            if len(checked) == 1:
+                loop.call_soon_threadsafe(setattr, mob, "position", Position(11, 0, 0))
+                return [False] * len(targets)
+            return [True] * len(targets)
+
+        client.navigator.sight = sight
+        await client.perception.refresh()
+        assert checked == [7, 11]
+        assert client.observe(2)["position"]["x"] == 11
+        assert not client.journal.query(["disappeared"])
+
+    asyncio.run(scenario())
+
+
+def test_previous_map_cannot_reveal_a_contact_even_at_identical_coordinates(client):
+    async def scenario():
+        client.objects.store(wolf())
+        loop = asyncio.get_running_loop()
+        maps = []
+
+        def sight(map_id, eye, targets):
+            maps.append(map_id)
+            if map_id == 0:
+                loop.call_soon_threadsafe(setattr, client, "map_id", 1)
+            return [map_id == 0] * len(targets)
+
+        client.navigator.sight = sight
+        assert await PlayerAPI(client).ensure_current_sight()
+        assert maps == [0, 1]
+        assert not client.observe(2)
+        assert not client.journal.query(["appeared", "disappeared"])
+
+    asyncio.run(scenario())
 
 
 def test_conditional_reactivation_requires_a_new_sighting(client):
@@ -246,7 +368,14 @@ def test_hidden_turn_in_only_discloses_the_minimap_tooltip(client):
     client._on_SMSG_QUESTGIVER_STATUS(answer)
     player = PlayerAPI(client)
     snap = player.snapshot(radius=None)
-    assert snap["minimap_turn_ins"] == [{"name": "Recipient", "bearing": "N", "approx_yards": 20}]
+    assert snap["minimap_turn_ins"] == [
+        {"name": "Recipient", "bearing": "N", "approx_yards": 20, "approx_vertical_yards": 0}
+    ]
+    for height, expected_height in [(56.2, 55), (-55.9, -55)]:
+        npc.position = Position(19.31, 1.37, height)
+        [dot] = client.perception.minimap_turn_ins(21)
+        assert dot == dict(snap["minimap_turn_ins"][0], approx_vertical_yards=expected_height)
+    npc.position = Position(19.31, 1.37, 2.19)
     assert not snap["nearby"] and not client.questgiver_statuses
     assert not client.journal.query(["appeared", "identified", "questgiver_status"])
     assert "Recipient" not in str({k: v for k, v in snap.items() if k != "minimap_turn_ins"})
@@ -369,3 +498,16 @@ def test_overhead_cover_and_threshold_do_not_reveal_contents(client, tmp_path):
     client.navigator.sight = lambda m, eye, targets: [True] * len(targets)
     asyncio.run(client.perception.refresh())
     assert len(client.journal.query(["cover_changed"])) == 1
+
+
+def test_combat_records_keep_visible_names_but_do_not_identify_unseen_units(client):
+    client.objects.store(wolf())
+    asyncio.run(client.perception.refresh())
+    client.objects.store(wolf(3, name="Unseen"))
+    client._on_SMSG_ATTACKSTART(SimpleNamespace(attacker=3, victim=client.guid))
+    client._on_SMSG_ATTACKSTART(SimpleNamespace(attacker=2, victim=client.guid))
+    client._on_SMSG_ATTACKSTOP(SimpleNamespace(player=client.guid, enemy=2))
+    hidden, seen, stopped = client.journal.query(["attack_started", "attack_stopped"])
+    assert "attacker_name" not in hidden
+    assert seen["attacker_name"] == stopped["target_name"] == "Wolf"
+    assert seen["attacker"] == stopped["target"] == "0x0000000000000002"

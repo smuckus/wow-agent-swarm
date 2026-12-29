@@ -972,6 +972,9 @@ class HeadlessClient(
         await self.sync()
         self.journal.record("cinematic_skipped", cinematic=cinematic)
 
+    def _on_SMSG_CHAT_PLAYER_NOT_FOUND(self, m) -> None:
+        self.journal.record("whisper_unavailable", recipient=m.name, chat_type="whisper")
+
     def _on_SMSG_MESSAGECHAT(self, m) -> None:
         sender = m.speech_bubble_credit or m.sender1 or m.sender2 or m.player
         name = m.sender_name or m.monster_name
@@ -1250,6 +1253,13 @@ class HeadlessClient(
         )
         await self.conn.drain()
         self.journal.record("said", message=message)
+
+    async def whisper(self, recipient: str, message: str) -> None:
+        assert self.conn is not None
+        body = packets.whisper(recipient, message, packets.default_language(self.race))
+        self.conn.send(packets.CMSG_MESSAGECHAT, body)
+        await self.conn.drain()
+        self.journal.record("said", chat_type="whisper", recipient=recipient, message=message)
 
     async def join_channel(self, channel: str, password: str = "", timeout: float = 5.0) -> None:
         """Join a custom chat channel and wait for the server's join result."""
